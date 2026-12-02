@@ -204,11 +204,14 @@ static tlHandle _list_hash(tlTask* task, tlArgs* args) {
     return tlINT(hash);
 }
 
-//. get(index): return the element from the list at index
+//. get(index, default): return the element from the list at index
+//. or #default (or undefined) if index is outside of the list
 static tlHandle _list_get(tlTask* task, tlArgs* args) {
     TL_TARGET(tlList, list);
     int at = at_offset(tlArgsGet(args, 0), tlListSize(list));
-    return tlOR_UNDEF(tlListGet(list, at));
+    tlHandle res = tlListGet(list, at);
+    if (!res && tlArgsSize(args) > 1) return tlArgsGet(args, 1);
+    return tlOR_UNDEF(res);
 }
 static tlHandle _list_first(tlTask* task, tlArgs* args) {
     tlList* list = tlListAs(tlArgsTarget(args));

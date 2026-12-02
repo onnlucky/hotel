@@ -81,3 +81,10 @@ test "reverse 2":
     assert res[3] == 2
     assert isUndefined(res[4])
 
+
+test "get with a default":
+    a = Array.new
+    a.add(1)
+    assert a.get(1, 0) == 1
+    assert a.get(2, 0) == 0
+    assert isUndefined(a.get(2))

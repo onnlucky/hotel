@@ -1749,7 +1749,12 @@ resume:;
         tlHandle method = bmethodResolve(target, mname, safe);
         trace("method resolve: %s %s", tl_str(call->fn), tl_str(method));
         if (!method && !safe) {
-            TL_THROW_NORETURN("'%s' is not a property of '%s'", tl_str(mname), tl_str(target));
+            if (mname == s__set) {
+                // `o.x = v` or `o.x += v` on something without a `_set`, like a {x=1} value object
+                TL_THROW_NORETURN("cannot set a field of '%s': it is not mutable (use Object.set(o, {x=v}), or a class with 'var x')", tl_str(target));
+            } else {
+                TL_THROW_NORETURN("'%s' is not a property of '%s'", tl_str(mname), tl_str(target));
+            }
             // TODO remove this duplication
             if (calltop >= 0) frame->calls[calltop].at = arg; // mark as current
             trace("pause attach: %s pc: %d", tl_str(frame), frame->pc);

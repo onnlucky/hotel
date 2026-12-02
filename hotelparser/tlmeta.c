@@ -323,6 +323,7 @@ static tlSym g_s_classmethod;
 static tlSym g_s_asyncmethod;
 static tlSym g_s_safemethod;
 static tlSym g_s_setfieldop;
+static tlSym g_s_setindexop;
 
 static void init() {
     if (g_s_string) return;
@@ -354,6 +355,7 @@ static void init() {
     g_s_asyncmethod = tlSYM("asyncmethod");
     g_s_safemethod = tlSYM("safemethod");
     g_s_setfieldop = tlSYM("setfieldop");
+    g_s_setindexop = tlSYM("setindexop");
 }
 
 // ** tools **
@@ -533,6 +535,10 @@ static tlHandle process_get(tlHandle key, tlHandle tail, tlHandle pos) {
 static tlHandle process_set(tlHandle key, tlHandle value, tlHandle pos) {
     return tlObjectFrom("target", tlNull, "args", tlListFrom2(key, value), "method", g_s_set,
             "type", g_s_method, "pos", pos, null);
+}
+
+static tlHandle process_setop(tlHandle key, tlHandle value, tlHandle pos, tlHandle op) {
+    return tlObjectFrom("target", tlNull, "type", g_s_setindexop, "key", key, "rhs", value, "pos", pos, "op", op, null);
 }
 
 static tlHandle process_slice(tlHandle from, tlHandle to, tlHandle tail, tlHandle pos) {

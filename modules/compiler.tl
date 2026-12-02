@@ -586,11 +586,26 @@ compile = (text, ast ->
         { term.type == "varref" }:
             return scope.ref(term.name)
         { term.type == "setfieldop" }:
+            # o.f op= v -> o._set("f", o.f op v), but evaluate o only once: unless it is a
+            # plain name, it goes into a hidden local of an inline block: (.opassign = o; .opassign._set(...))
+            pos = term.pos
+            fieldop = target ->
+                lhs = {type="method",method=term.field,{target,pos}}
+                op = {type="op",op=term.op,lhs=lhs,rhs=term.rhs.v,{pos}}
+                {type="method",method="_set",args=[{v={type="string",data=term.field}},{v=op}],{target,pos}}
+            { term.target?type == "ref" }: lex(scope, fieldop(term.target))
+            {                            }:
+                tmp = {type="ref",name=".opassign",{pos}}
+                init = {type="assign",to={type="local",name=".opassign",{pos}},value=term.target}
+                lex(scope, {type="scope",body=[init, fieldop(tmp)],{pos}})
+        { term.type == "setindexop" }:
+            # x[k] op= v -> _setindexop(x, k, <op function>, v), evaluates x and k once,
+            # and a missing slot (undefined) counts as null, like an unset var
             target = lex(scope, term.target)
-            lhs = {type="method",method=term.field,{target}}
-            rhs = lex(scope, term.rhs.v)
-            op = {type="op",op=term.op,{lhs,rhs}}
-            {type="method",method="_set",args=[{type="string",data=term.field},op],pos=term.pos,{target}}
+            key = lex(scope, term.key.v)
+            fn = {type="global",name=opname(term.op),pos=term.pos}
+            value = lex(scope, term.rhs.v)
+            {type="call",target={type="global",name="_setindexop",pos=term.pos},args=[target,key,fn,value],pos=term.pos}
         { term.type == "assignop" }:
             ref = scope.ref(term.to)
             if ref.type == "global" or ref?stype != "var":

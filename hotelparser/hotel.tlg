@@ -158,6 +158,7 @@ mcallarg: v=mcall
         | pos=pos .".".. m=method .op=op "="!"=".. @"a value" value=setarg         -> process_setop_field(m, value, pos, op)
         | pos=pos .o=met..@"a method call" m=method t=tail                         -> process_method(o, m, tlListEmpty(), t, pos)
         | pos=pos "[".. key=garg .."]" ."="!"=".. @"a value" value=setarg          -> process_set(key, value, pos)
+        | pos=pos "[".. key=garg .."]" .op=op "="!"=".. @"a value" value=setarg    -> process_setop(key, value, pos, op)
         | pos=pos "[".. key=garg .."]" t=tail                                      -> process_get(key, t, pos)
         | pos=pos "["..@"a closing ']'" from=sarg?..":"..to=sarg?.."]" t=tail      -> process_slice(from, to, t, pos)
         | ""                                                                       -> tlNull
@@ -172,7 +173,7 @@ mcallarg: v=mcall
         | pos=pos value=ref block=block                                          -> process_add_block(value, block, pos)
         | pos=pos value=call block=block?                                        -> process_add_block(value, block, pos)
 
-      op: "+" | "-" | "**" | "*" | "//" | "/." | "/" | "%" | "~" | "|" | "&" | "^"
+      op: "+" | "-" | "**" | "*" | "//" | "/." | "/" | "%" | "~" | "|" | "&" | "^" | "<<" | ">>>" | ">>"
     expr: "!". pos=pos rhs=logical &eoexpr type=<async>
         | e=logical &eoexpr                                                      -> e
 

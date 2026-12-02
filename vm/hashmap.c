@@ -21,7 +21,11 @@ tlKind* tlHashMapKind;
 struct tlHashMap {
     tlHead head;
     LHashMap* map;
+    tlHandle deflt;   // returned by get for a missing key: HashMap.new(default=0)
+    tlHandle factory; // or called with the key, the result is stored: HashMap.new: Array.new
 };
+
+static tlSym s_default;
 
 static int map_equals(void* left, void* right) {
     return tlHandleEquals(left, right);
@@ -91,6 +95,13 @@ static tlHandle addAllToMap(tlHashMap* hash, tlTask* task, tlArgs* args) {
             }
             continue;
         }
+        if (tlMapIs(h)) {
+            tlMap* map = tlMapAs(h);
+            for (int i = 0; i < tlMapSize(map); i++) {
+                tlHashMapSet(hash, tlMapKeyIter(map, i), tlMapValueIter(map, i));
+            }
+            continue;
+        }
         if (tlHashMapIs(h)) {
             LHashMapIter* iter = lhashmapiter_new(tlHashMapAs(h)->map);
             while (true) {
@@ -103,16 +114,29 @@ static tlHandle addAllToMap(tlHashMap* hash, tlTask* task, tlArgs* args) {
             }
             continue;
         }
-        TL_THROW("expect object or map");
+        TL_THROW("expected an Object, Map or HashMap");
     }
     return hash;
 }
 
 //. object HashMap: a mutable mapping of keys to values
 
-//. HashMap.new: create a new hashmap
+//. HashMap.new(maps..., default=value): create a new hashmap
+//. it is filled with the keys and values of any #Objects, #Maps or #HashMaps passed in
+//. [default] returned by #get (so also `map[key]`) for a missing key; it is not stored,
+//. so use a #block for mutable defaults like an #Array
+//. [block] called as `block(key)` for a missing key, the result is stored and returned
+//. > counts = HashMap.new(default=0); counts["a"] += 1; counts["a"] == 1
+//. > groups = HashMap.new: Array.new; groups["a"].add(1); groups["a"].size == 1
 static tlHandle _HashMap_new(tlTask* task, tlArgs* args) {
     tlHashMap* hash = tlHashMapNew();
+    tlHandle deflt = tlArgsGetNamed(args, s_default);
+    if (deflt && !tlUndefinedIs(deflt)) hash->deflt = deflt;
+    tlHandle block = tlArgsBlock(args);
+    if (block) {
+        if (hash->deflt) TL_THROW("HashMap.new expects a default or a block, not both");
+        hash->factory = block;
+    }
     return addAllToMap(hash, task, args);
 }
 
@@ -134,8 +158,27 @@ static tlHandle _hashmap_clear(tlTask* task, tlArgs* args) {
     return tlHashMapClear(map);
 }
 
-//. get(key): get a value from the map
-//. will return undefined if the key is not in the hashmap
+typedef struct tlHashMapDefaultFrame {
+    tlFrame frame;
+    tlHashMap* map;
+    tlHandle key;
+} tlHashMapDefaultFrame;
+
+// the factory block returned a value for a missing key, store it
+static tlHandle resumeHashMapDefault(tlTask* task, tlFrame* _frame, tlHandle value, tlHandle error) {
+    if (!value) return null;
+    tlHashMapDefaultFrame* frame = (tlHashMapDefaultFrame*)_frame;
+    tlTaskPopFrame(task, _frame);
+    value = tlFirst(value);
+    if (!value || tlUndefinedIs(value)) value = tlNull;
+    tlHashMapSet(frame->map, frame->key, value);
+    return value;
+}
+
+//. get(key, default): get a value from the map
+//. for a missing key returns #default if given, else the default of the map (see
+//. #HashMap.new), else undefined
+//. > HashMap.new.get("a", 0) == 0
 static tlHandle _hashmap_get(tlTask* task, tlArgs* args) {
     TL_TARGET(tlHashMap, map);
     tlHandle key = tlArgsGet(args, 0);
@@ -144,7 +187,18 @@ static tlHandle _hashmap_get(tlTask* task, tlArgs* args) {
 
     tlHandle val = tlHashMapGet(map, key);
     trace("%s == %s", tl_str(key), tl_str(val));
-    return tlOR_UNDEF(val);
+    if (val) return val;
+    if (tlArgsSize(args) > 1) return tlArgsGet(args, 1);
+    if (map->deflt) return map->deflt;
+    if (!map->factory) return tlUndef();
+
+    tlHashMapDefaultFrame* frame = tlFrameAlloc(resumeHashMapDefault, sizeof(tlHashMapDefaultFrame));
+    frame->map = map;
+    frame->key = key;
+    tlTaskPushFrame(task, (tlFrame*)frame);
+    tlHandle res = tlEval(task, tlCallFrom(map->factory, key, null));
+    if (!res) return null;
+    return resumeHashMapDefault(task, (tlFrame*)frame, res, null);
 }
 
 //. set(key, value): set a key in the map to a certain value
@@ -264,6 +318,7 @@ static tlHandle _hashmap_toObject(tlTask* task, tlArgs* args) {
 }
 
 void hashmap_init() {
+    s_default = tlSYM("default");
     tlClass* cls = tlCLASS("HashMap", null,
     tlMETHODS(
         "size", _hashmap_size,

@@ -109,3 +109,8 @@ test "reduce":
     assert [1].reduce(initial=42, (tmp, e -> tmp)) == 42
     assert [1,2,3].reduce(initial=42, (tmp, e -> tmp)) == 42
 
+
+test "get with a default":
+    assert [1, 2].get(2, 0) == 2
+    assert [1, 2].get(3, 0) == 0
+    assert isUndefined([1, 2].get(3))

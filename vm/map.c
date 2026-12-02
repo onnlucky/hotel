@@ -152,12 +152,13 @@ static tlHandle _map_values(tlTask* task, tlArgs* args) {
     tlMap* map = tlMapAs(tlArgsTarget(args));
     return tlMapValues(map);
 }
-//. get(key): return the value for #key
+//. get(key, default): return the value for #key, or #default (or undefined) if it is missing
 static tlHandle _map_get(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMap, map);
     tlHandle key = tlArgsGet(args, 0);
     if (!key) TL_THROW("Excpected a key");
     tlHandle res = tlMapGet(map, key);
+    if (!res && tlArgsSize(args) > 1) return tlArgsGet(args, 1);
     return tlOR_UNDEF(res);
 }
 //. set(key, value): return a new #Map with a new mapping from #key to #value

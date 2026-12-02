@@ -78,7 +78,9 @@ object's fields as `[[name, value], …]`, without calling getters.
 # line comment;   (# inline comment #);   ### multi-line comment ###
 x = 42                       # immutable binding
 var n = 0                    # mutable variable (closures can mutate it)
-n += 1                       # op-assign: += -= *= /= etc. only on vars
+n += 1                       # op-assign: += -= *= /= //= %= **= <<= >>= etc.
+m[k] += 1                    # also on an index (HashMap, Array) and a mutable field `o.n += 1`;
+                             # target and key are evaluated once, a missing slot counts as null
 var $total = 0               # `$` is just a legal name char; convention for mutables
 a, b = f()                   # multiple return values: `return 1, 2`
 x, var y, z = f()            # mix new immutable/mutable bindings
@@ -217,6 +219,9 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
 - Type checks: `isNumber isString isList isArray isMap isObject isFunction isDefined isUndefined`.
 - `Number("42")` parses (returns `null` on failure). `String(x)`, `repr(x)`, `toString(x)`.
 - Lists: `size each map filter reduce(initial=…) find sum min max mean median sort sort((a,b -> a > b)) join flatten random randomize slice`. `HashMap`/`Map`: `keys values each map has get set`.
+- `get(key, default)` on HashMap, Map, List and Array returns `default` for a missing key/index.
+- `HashMap.new(default=0)`: missing keys read as `0` (not stored). `HashMap.new: Array.new`:
+  missing keys call the block with the key and store the result (`groups[k].add(x)`, memoizing).
 - `Array.new` is the mutable list: `add`, `remove(at)`, `toList`, `clear`, `cat`.
 - Strings: `size split(on, trim=true, keepempty=false) find replace upper lower trim startsWith endsWith reverse each map times`; `"x".eval` evaluates code.
 - `Regex` is **POSIX ERE** — no `\d`/`\w`; use `[0-9]`, `[a-z]`. `Regex("([0-9]+)").match(s)[1]`, `.find(s)`.
@@ -225,8 +230,7 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
 ```hotel
 lines = io.File("input.txt").readString.split("\n", keepempty=false)
 counts = HashMap.new
-lines.each: l ->
-    counts[l] = (counts[l] or 0) + 1
+lines.each: l -> counts[l] += 1
 counts.map(k, v -> [v, k]).sort[-3:].map(e -> e[1]).sum   # printed as the answer
 ```
 

@@ -18,6 +18,15 @@ _and = left, &right ->
     return left
 _install_global("and", _and)
 
+# the compiler turns `x[k] op= v` into `_setindexop(x, k, <op>, v)`: x and k are evaluated once,
+# a missing slot (undefined) counts as null like an unset var, so `counts[k] += 1` just works
+_setindexop = target, key, op, value ->
+    old = target.get(key)
+    new = op(bool(isUndefined(old), null, old), value)
+    target.set(key, new)
+    new
+_install_global("_setindexop", _setindexop)
+
 while = &cond ->
     block = args.block; if not block: throw "while expects a block"
     loop:
