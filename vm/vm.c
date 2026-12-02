@@ -342,7 +342,7 @@ static tlHandle _brrshift(tlTask* task, tlArgs* args) {
 static tlHandle _neg(tlTask* task, tlArgs* args) {
     tlHandle v = tlArgsGet(args, 0);
     if (tlNullIs(v)) return tlINT(0);
-    if (tlIntIs(v)) return tlINT(-tlIntToInt(v));
+    if (tlIntIs(v)) return tlNUM(-tlIntToInt(v)); // -TL_MIN_INT does not fit an Int
     if (tlFloatIs(v)) return tlFLOAT(-tl_double(v));
     if (tlNumberIs(v)) return tlNumNeg(tlNumTo(v));
     TL_THROW("'-' not implemented for: -%s", tl_str(v));

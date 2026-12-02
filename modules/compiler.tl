@@ -73,8 +73,11 @@ encodeNumber = num ->
     if n < 1 <<  39: return Bin(0b1100_0000 | 4,                            n >> 31, n >> 23, n >> 15, n >> 7, n << 1 | bool(pos,0,1))
     if n < 1 <<  47: return Bin(0b1100_0000 | 5,                   n >> 39, n >> 31, n >> 23, n >> 15, n >> 7, n << 1 | bool(pos,0,1))
     if n < 1 <<  55: return Bin(0b1100_0000 | 6,          n >> 47, n >> 39, n >> 31, n >> 23, n >> 15, n >> 7, n << 1 | bool(pos,0,1))
-    if n < 1 <<  63: return Bin(0b1100_0000 | 7, n >> 55, n >> 47, n >> 39, n >> 31, n >> 23, n >> 15, n >> 7, n << 1 | bool(pos,0,1))
+    # not `1 << 63`: shifts are 64 bit signed, that overflows to a negative number
+    if n < 2 **  63: return Bin(0b1100_0000 | 7, n >> 55, n >> 47, n >> 39, n >> 31, n >> 23, n >> 15, n >> 7, n << 1 | bool(pos,0,1))
 
+    # from here on num is always a bignum (Num), whose bytes are 7 bits + sign then 8 bit digits;
+    # Int.bytes is a different (32 bit) format
     bytes = num.bytes
     return Bin(0b1110_0110, encodeInt(bytes.size), bytes)
 

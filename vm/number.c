@@ -106,7 +106,7 @@ static tlHandle _int_self(tlTask* task, tlArgs* args) {
 
 static tlHandle _int_abs(tlTask* task, tlArgs* args) {
     intptr_t i = tlIntToInt(tlArgsTarget(args));
-    if (i < 0) return tlINT(-i);
+    if (i < 0) return tlNUM(-i); // -TL_MIN_INT does not fit an Int
     return tlArgsTarget(args);
 }
 
@@ -388,6 +388,7 @@ tlNum* tlNumPow(tlNum* l, intptr_t r) {
 
 static tlHandle _num_abs(tlTask* task, tlArgs* args) {
     tlNum* num = tlNumAs(tlArgsTarget(args));
+    if (num->value.sign == MP_NEG) return tlNumNeg(num);
     return num;
 }
 static tlHandle _num_toString(tlTask* task, tlArgs* args) {

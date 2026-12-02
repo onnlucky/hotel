@@ -68,3 +68,36 @@ test "null is almost 0":
 
     assert sin(null) == sin(0)
     assert cos(null) == cos(0)
+
+test "large literals compile to the right value":
+    # each literal is compared with the same digits parsed at runtime
+    assert 2147483647 == Number("2147483647") and 2147483648 == Number("2147483648")
+    assert 4294967295 == Number("4294967295") and 4294967296 == Number("4294967296")
+    assert 9007199254740993 == Number("9007199254740993")
+    assert 36028797018963967 == Number("36028797018963967")    # 2^55 - 1
+    assert 36028797018963968 == Number("36028797018963968")    # 2^55
+    assert 1000000000000000000 == Number("1000000000000000000")
+    assert 2880067194370816120 == Number("2880067194370816120")
+    assert 4611686018427387903 == Number("4611686018427387903")  # 2^62 - 1, largest Int
+    assert 4611686018427387904 == Number("4611686018427387904")  # 2^62
+    assert 9223372036854775807 == Number("9223372036854775807")  # 2^63 - 1
+    assert 9223372036854775808 == Number("9223372036854775808")  # 2^63
+    assert 18446744073709551616 == Number("18446744073709551616")  # 2^64
+    assert 123456789012345678901234567890 == Number("123456789012345678901234567890")
+    assert -1000000000000000000 == Number("-1000000000000000000")
+    assert -9223372036854775808 == Number("-9223372036854775808")
+    assert toString(2880067194370816120) == "2880067194370816120"
+    assert -4611686018427387904 == Number("-4611686018427387904")  # smallest Int
+    assert -4611686018427387905 == Number("-4611686018427387905")
+    assert -18446744073709551616 == Number("-18446744073709551616")
+    assert -123456789012345678901234567890 == Number("-123456789012345678901234567890")
+
+test "abs and negation do not overflow at the Int limits":
+    min = Number("-4611686018427387904")
+    assert min.abs == Number("4611686018427387904")
+    negmin = -min
+    assert negmin == Number("4611686018427387904")
+    big = Number("-18446744073709551616")
+    assert big.abs == Number("18446744073709551616")
+    negbig = -big
+    assert negbig.abs == big.abs and negbig == big.abs
