@@ -233,6 +233,30 @@ function placement(state, from, to, result, traced) {
 // along with edits; the lines that show them are derived from this below. Traced values (from
 // inside functions and blocks) are marks too, over their own statement
 const valueMark = (result, stale) => Decoration.mark({ result, stale })
+// whether the code at pos (its first non-space from there) is in a line comment: after a # on its
+// line that is not in a string or an inline (# comment #). A statement made into a comment has no
+// value anymore, so it is dropped right away instead of kept as stale. (Text typed at the start of
+// a value's mark goes before it, so the # is usually just before pos)
+function commentedAt(doc, pos) {
+  const line = doc.lineAt(pos), text = line.text
+  let stop = pos - line.from
+  while (stop < text.length && /\s/.test(text[stop])) stop++
+  for (let i = 0, inString = false; i <= stop && i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (ch === "\\") i++
+      else if (ch === '"') inString = false
+    } else if (ch === '"') inString = true
+    else if (ch === "'") i += text[i + 1] === "\\" ? 3 : 2
+    else if (ch === "#") {
+      if (text[i - 1] !== "(") return true
+      const close = text.indexOf("#)", i + 1)
+      if (close < 0) return true
+      i = close + 1
+    }
+  }
+  return false
+}
 const setResults = StateEffect.define()
 const results = StateField.define({
   create: () => Decoration.none,
@@ -240,10 +264,12 @@ const results = StateField.define({
     values = values.map(tr.changes)
     if (tr.docChanged) {
       // values from the edited statement down are out of date until the server answers
-      let edited = tr.state.doc.length
-      tr.changes.iterChangedRanges((a, b, from) => { edited = Math.min(edited, tr.state.doc.lineAt(from).from) })
+      const doc = tr.state.doc
+      let edited = doc.length
+      tr.changes.iterChangedRanges((a, b, from) => { edited = Math.min(edited, doc.lineAt(from).from) })
       const ranges = []
-      values.between(0, tr.state.doc.length, (from, to, v) => {
+      values.between(0, doc.length, (from, to, v) => {
+        if (to >= edited && commentedAt(doc, from)) return
         ranges.push(valueMark(v.spec.result, v.spec.stale || to >= edited).range(from, to))
       })
       values = Decoration.set(ranges, true)
@@ -334,6 +360,10 @@ const runWidgets = StateField.define({
   create: () => Decoration.none,
   update(widgets, tr) {
     widgets = widgets.map(tr.changes)
+    if (tr.docChanged) {
+      const doc = tr.state.doc
+      widgets = widgets.update({ filter: from => !commentedAt(doc, doc.lineAt(from).from) })
+    }
     for (const e of tr.effects) if (e.is(setRunWidgets)) widgets = e.value
     return widgets
   },
