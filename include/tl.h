@@ -589,6 +589,7 @@ struct tlFrame {
     intptr_t kind;
     tlFrame* caller;     // the frame below/after us
     tlResumeCb resumecb; // the resume function to be called when this frame is to resume
+    long depth;          // how many function calls deep this frame is, see tlTaskPushFrame
 };
 
 

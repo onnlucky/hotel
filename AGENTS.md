@@ -184,7 +184,14 @@ t = !slowCompute()        # run in a new task, returns a Task
 t.value                   # wait for its result
 bg = !( ...block... )     # background block
 Task.yield
+t = Task.new(100_000, depth=1000)   # sandbox: throws Error "Out of quota" after 100k calls,
+t.run: loop: 1 + 1                  # "Out of recursion" past 1000 nested calls
+t.abort                             # stop it from another task
 ```
+Default recursion depth is 1,000,000 calls per task (~400MB of frames); `!` and
+`Task.new` inherit the current task's depth, `depth=0` is unlimited. Calls nest on the C
+stack and are unwound into heap frames when it gets deep (`vm/stack.c`), so deep recursion
+does not crash.
 
 ### Modules
 Referencing an unknown global name `foo` loads module `foo` from the module path.

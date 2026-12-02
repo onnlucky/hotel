@@ -21,6 +21,7 @@
 #include "frame.h"
 #include "error.h"
 #include "bcode.h"
+#include "stack.h"
 
 #define START_TICKS 10000
 
@@ -116,7 +117,16 @@ void print_backtrace(tlFrame* frame) {
 // after a worker has picked a task from the run queue, it will run it
 // that means sometimes when returning from resumecb, the task might be in other queues
 // at that point any other worker could aready have picked up this task
+static void taskRun(tlTask* task);
+
 void tlTaskRun(tlTask* task) {
+    // record where on the C stack this task started, see stack.c
+    char* saved = tlStackEnterRun();
+    taskRun(task);
+    tlStackLeaveRun(saved);
+}
+
+static void taskRun(tlTask* task) {
     trace(">>> running %s <<<", tl_str(task));
     assert(task->state == TL_STATE_READY);
     assert(task->worker);
@@ -172,6 +182,7 @@ tlTask* tlTaskNew(tlVm* vm, tlObject* locals) {
     task->worker = vm->waiter;
     task->locals = locals;
     task->ticks = START_TICKS;
+    task->maxdepth = TL_DEFAULT_MAX_DEPTH;
     trace("new %s", tl_str(task));
     return task;
 }
@@ -392,6 +403,7 @@ void tlTaskPushFrame(tlTask* task, tlFrame* frame) {
     trace("%p push: %p", task, frame);
     assert(!tlTaskHasError(task));
     frame->caller = task->stack;
+    frame->depth = frame->caller? frame->caller->depth : 0;
     task->stack = frame;
 }
 
@@ -400,6 +412,7 @@ void tlTaskPushResume(tlTask* task, tlResumeCb resume, tlHandle value) {
     tlFrame* frame = tlFrameAlloc(resume, sizeof(tlFrame));
     trace("%p push: %p value: %s", task, frame, tl_str(value));
     frame->caller = task->stack;
+    frame->depth = frame->caller? frame->caller->depth : 0;
     task->stack = frame;
     task->value = value;
 }
@@ -464,7 +477,7 @@ bool tlTaskTick(tlTask* task) {
     }
     if (task->limit) {
         if (task->limit == 1) {
-            TL_THROW_SET("Out of quota");
+            tlErrorThrow(task, tlSTR("Out of quota")); // an Error, like "Out of recursion"
             return false;
         }
         task->limit -= 1;
@@ -481,6 +494,7 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
     if (tlCallableIs(v)) v = tlCallFrom(v, null);
 
     tlTask* ntask = tlTaskNew(tlTaskGetVm(task), task->locals);
+    ntask->maxdepth = task->maxdepth;
     tlTaskEval(ntask, v);
     tlTaskStart(ntask);
     return ntask;
@@ -488,10 +502,18 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
 
 //. object Task: all code is executed on a task, you can get to this task by calling #Task.current
 
-//. new: create a new task
+//. new(limit, depth): create a new task
+//. [limit] how many calls the task may make before it throws "Out of quota", default unlimited
+//. [depth] how deep its function calls may recurse before it throws "Out of recursion",
+//. 0 is unlimited, default is the depth limit of the current task
+//. > t = Task.new(100_000, depth=1000)
+//. > t.run: loop: 1 + 1
+//. > t.value  #. throws "Out of quota"
 static tlHandle _Task_new_none(tlTask* task, tlArgs* args) {
     tlTask* ntask = tlTaskNew(tlVmCurrent(task), task->locals);
     ntask->limit = tl_int_or(tlArgsGet(args, 0), -1) + 1; // 0 means disabled, 1 means at limit, so off by one ...
+    ntask->maxdepth = tl_int_or(tlArgsGetNamed(args, tlSYM("depth")), task->maxdepth);
+    if (ntask->maxdepth < 0) TL_THROW("depth must be >= 0");
     return ntask;
 }
 

@@ -26,6 +26,10 @@ struct tlUndefined {
 
 bool tlCodeFrameIs(tlHandle);
 
+// how many frames of a very deep stack a stacktrace keeps from the top and from the bottom
+#define STACKTRACE_HEAD 50
+#define STACKTRACE_TAIL 10
+
 // TODO it would be nice if we can "hide" implementation details, like the [boot.tl:42 throw()]
 tlStackTrace* tlStackTraceNew(tlTask* task, tlFrame* stack, int skip) {
     if (skip < 0) skip = 0;
@@ -49,13 +53,29 @@ tlStackTrace* tlStackTraceNew(tlTask* task, tlFrame* stack, int skip) {
     }
     trace("size %d", size);
 
+    // deep recursion can leave a million frames, keep the top and bottom, and note the rest
+    int omitted = 0;
+    if (size > STACKTRACE_HEAD + STACKTRACE_TAIL + 1) {
+        omitted = size - STACKTRACE_HEAD - STACKTRACE_TAIL;
+        size = STACKTRACE_HEAD + 1 + STACKTRACE_TAIL;
+    }
+
     tlStackTrace* trace = tlAlloc(tlStackTraceKind, sizeof(tlStackTrace) + sizeof(tlHandle) * size * 3);
     trace->size = size;
     trace->task = task;
     assert(trace->task);
     int at = 0;
-    for (tlFrame* frame = start; frame; frame = frame->caller) {
+    int n = 0;
+    for (tlFrame* frame = start; frame; frame = frame->caller, n++) {
         //if (!tlCodeFrameIs(frame)) continue;
+        if (omitted && n >= STACKTRACE_HEAD && n < STACKTRACE_HEAD + omitted) {
+            if (n > STACKTRACE_HEAD) continue;
+            // shows as: "  at ...:999940 frames omitted"
+            trace->entries[at++] = tlSTR("...");
+            trace->entries[at++] = tlSTR("frames omitted");
+            trace->entries[at++] = tlINT(omitted);
+            continue;
+        }
         tlString* file;
         tlString* function;
         tlInt line;

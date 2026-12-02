@@ -17,6 +17,7 @@
 #include "eval.h"
 #include "vm.h"
 #include "map.h"
+#include "stack.h"
 
 #include "../llib/lhashmap.h"
 
@@ -1026,6 +1027,14 @@ tlHandle tlInvokeBinop(tlTask* task, tlArgs* call, bool lhs) {
 
 tlHandle tlInvoke(tlTask* task, tlArgs* call) {
     assert(!tlTaskHasError(task));
+    // calls nest on the C stack, when that grows too deep, unwind it; all frames are on the
+    // heap already, tlTaskRun will resume us with a fresh C stack (see stack.c)
+    tlStackState stack = tlStackCheck();
+    if (stack) {
+        if (stack == TL_STACK_FULL) TL_THROW("Out of C stack");
+        tlTaskPushResume(task, afterYieldQuota, call);
+        return null;
+    }
     if (!tlTaskTick(task)) {
         if (tlTaskHasError(task)) return null;
 
@@ -1271,7 +1280,11 @@ tlHandle eval_args(tlTask* task, tlArgs* args) {
     // init debugger state if needed
     if (tlDebuggerFor(task)) frame->stepping = 1;
 
+    long depth = (task->stack? task->stack->depth : 0) + 1;
+    if (task->maxdepth && depth > task->maxdepth) TL_THROW("Out of recursion");
+
     tlTaskPushFrame(task, (tlFrame*)frame);
+    frame->frame.depth = depth;
     return beval(task, frame, null);
 }
 

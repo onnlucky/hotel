@@ -36,6 +36,7 @@ struct tlTask {
     void* data;
     long ticks; // tasks will suspend/resume every now and then
     long limit; // tasks can have a tick limit
+    long maxdepth; // how deep function calls may recurse, 0 means unlimited
     long id; // task id
 };
 
@@ -61,6 +62,9 @@ tlHandle tlTaskUnwindFrame(tlTask* task, tlFrame* upto, tlHandle value);
 
 void tlTaskWaitNothing1(tlTask* task);
 void tlTaskWaitNothing2(tlTask* task);
+
+// default for Task.maxdepth, deep enough for anything sane, before using gigabytes of frames
+#define TL_DEFAULT_MAX_DEPTH 1000000
 
 void task_init();
 void task_vm_default(tlVm* vm);
