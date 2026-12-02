@@ -2081,18 +2081,22 @@ static tlHandle _frame_run(tlTask* task, tlArgs* args) {
     return tlNull;
 }
 
+//. locals: return the names stored in this frame and their values, as an #Object, like
+//. #get, also those of the frames it continues from (`eval(frame=...)`)
+//. > f = "x = 10".eval(frame=true); f.run; f.locals.x == 10
 static tlHandle _frame_locals(tlTask* task, tlArgs* args) {
     TL_TARGET(tlCodeFrame, frame);
 
     tlEnv* env = frame->locals;
     tlList* names = env->names;
-    tlObject* map = tlObjectNew(0);
+    tlObject* map = tlObjectEmpty();
     for (int i = 0; i < tlListSize(names); i++) {
         tlHandle name = tlListGet(names, i);
+        if (!name || !tlSymIs(name)) continue;
         tlHandle v = tlEnvGet(env, i);
-        if (!name) continue;
+        if (!v) v = tlEnvGetVar(env, i); // stored in a frame this one continues from
         if (!v) continue;
-        map = tlObjectSet(map, tlSymAs(name), v);
+        map = tlObjectSet(map, name, v);
     }
     return map;
 }

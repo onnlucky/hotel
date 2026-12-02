@@ -32,6 +32,21 @@ test "frame.get":
 
     assert frame[2].name == "foo"
 
+test "frame.locals":
+    locals = frame.locals
+    assert isObject(locals)
+    assert locals.x == 42
+    assert isFunction(Object.get(locals, "foo"))
+    assert Object.keys(locals).size == 2
+
+    f1 = "a = 1".eval(frame=true, {})
+    f1.run
+    f2 = "m = HashMap.new; m[\"k\"] = 2".eval(frame=f1, {})
+    f2.run
+    assert f2.locals.a == 1
+    assert f2.locals.m["k"] == 2
+    assert Object.keys("1 + 1".eval(frame=true, {}).locals).size == 0
+
 # TODO better test this at some core semantics test
 test "frame.get undefined is all undefined":
     value, name, type, pos, foobar = frame.get(100)
