@@ -109,6 +109,7 @@ ev.o: libev/*.c libev/*.h config.h Makefile
 
 tl: $(BOOTFILES) ev.o $(LIBMP) llib/*.h llib/*.c vm/*.c vm/*.h include/*.h Makefile
 	$(MAKE) -C vm tl
+	rm -f tl # a new file, not overwritten in place: macOS kills binaries changed in place
 	cp vm/tl tl
 
 $(C_MODULES): cmodules/*.c
@@ -165,6 +166,7 @@ install: tl tlmeta $(TLG_MODULES) $(C_MODULES) $(BIN_MODULES) modules/tldoc.txt
 	cp modules/*.tl $(MODDIR)/
 	cp modules/*.tlb $(MODDIR)/
 	cp modules/tldoc.txt $(MODDIR)/
+	cp -R modules/live $(MODDIR)/
 	cp cmodules/*.mod $(MODDIR)/
 	cp tlmeta $(BINDIR)/
 	cp tlmeta-base.tl $(MODDIR)/

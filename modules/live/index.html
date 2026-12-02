@@ -1,0 +1,707 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hotel live</title>
+<style>
+  :root {
+    --bg: #fbfaf7; --fg: #24292f; --muted: #6e7781; --line: #e4e1da; --panel: #f3f1ec;
+    --ok: #1a7f37; --err: #cf222e; --limit: #bc4c00; --accent: #0969da;
+    --kw: #8250df; --str: #0a3069; --num: #0550ae; --cmt: #8c959f; --def: #953800;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16181c; --fg: #e6edf3; --muted: #8b949e; --line: #2d333b; --panel: #1e2228;
+      --ok: #3fb950; --err: #f85149; --limit: #db6d28; --accent: #58a6ff;
+      --kw: #d2a8ff; --str: #a5d6ff; --num: #79c0ff; --cmt: #6e7681; --def: #ffa657;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 12px; padding: 8px 16px;
+    border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  #file { color: var(--muted); font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+  #status { margin-left: auto; color: var(--muted); font-size: 13px; }
+  button { font: inherit; padding: 4px 12px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--panel); color: var(--fg); }
+  button:hover { border-color: var(--accent); }
+  main { flex: 1; display: flex; min-height: 0; }
+  #editor { flex: 1; min-width: 0; overflow: auto; }
+  .cm-editor .cm-scroller { position: relative; }
+  .overlay { position: absolute; z-index: 10; min-width: 120px; max-width: min(520px, 80vw);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+    box-shadow: 0 4px 16px rgb(0 0 0 / 0.12); font: 13px/1.45 ui-monospace, Menlo, monospace; }
+  .overlay.pinned { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+  .overlay.stale .overlay-body { opacity: 0.45; }
+  .overlay-head { display: flex; align-items: center; gap: 8px; padding: 3px 4px 3px 10px;
+    border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  .overlay.pinned .overlay-head { cursor: move; }
+  .overlay-title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .overlay-button { padding: 0 8px; font-size: 12px; line-height: 18px; }
+  .overlay-more { padding: 0 4px; margin-left: -6px; }
+  .overlay-button[hidden] { display: none; }
+  .overlay-menu { position: absolute; right: 4px; top: 26px; z-index: 11; padding: 4px 0;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+    box-shadow: 0 4px 16px rgb(0 0 0 / 0.15); font-family: -apple-system, sans-serif; }
+  .overlay-menu[hidden] { display: none; }
+  .overlay-menu-item { display: block; width: 100%; text-align: left; border: none; border-radius: 0;
+    background: none; padding: 4px 14px; font-size: 13px; }
+  .overlay-menu-item:hover { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+  .overlay-body { padding: 4px 10px 6px 24px; max-height: min(60vh, 480px); overflow: auto; }
+  .node { padding-left: 16px; }
+  .row { white-space: nowrap; padding: 1px 0; }
+  .row.open-able { cursor: pointer; }
+  .row .tw { display: inline-block; width: 16px; margin-left: -16px; color: var(--muted); }
+  .row .key { color: var(--def); }
+  .row.ok > .val { color: var(--ok); }
+  .row.error > .val { color: var(--err); }
+  .row.limit > .val { color: var(--limit); }
+  .cm-editor { height: 100%; background: var(--bg); color: var(--fg); }
+  .cm-editor .cm-content { font-family: ui-monospace, Menlo, monospace; font-size: 14px; cursor: text; }
+  .cm-editor .cm-gutters { background: var(--bg); border-right: 1px solid var(--line); color: var(--muted); }
+  .cm-editor .cm-activeLine, .cm-editor .cm-activeLineGutter { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+  .cm-editor.cm-focused .cm-cursor { border-left-color: var(--fg); }
+  .cm-editor .cm-selectionBackground, .cm-editor.cm-focused .cm-selectionBackground,
+  .cm-editor ::selection { background: color-mix(in srgb, var(--accent) 25%, transparent) !important; }
+  /* values are drawn by CSS on the line (from data-value), not as elements in the text, so the
+     cursor, clicks and selections never see them */
+  .cm-line.live-end::after { content: "\2192\00a0\00a0" attr(data-value); margin-left: 2.5em; cursor: text; }
+  .cm-line.live-below { position: relative; }
+  .cm-line.live-below::after { content: "\21b3\00a0\00a0" attr(data-value); position: absolute;
+    left: calc(6px + 1ch); top: 0; white-space: pre; pointer-events: none; }
+  .cm-line.live-end::after, .cm-line.live-below::after { color: var(--muted); font-style: italic; }
+  .cm-line.live-ok::after { color: var(--ok); }
+  .cm-line.live-error::after { color: var(--err); font-style: normal; }
+  .cm-line.live-limit::after { color: var(--limit); font-style: normal; }
+  .cm-line.live-pass::after, .cm-line.live-fail::after { content: attr(data-value); font-style: normal; }
+  .cm-line.live-pass::after { color: var(--ok); }
+  .cm-line.live-fail::after { color: var(--err); }
+  .cm-line.live-stale::after { opacity: 0.4; }
+  .tok-keyword { color: var(--kw); }
+  .tok-string { color: var(--str); }
+  .tok-number, .tok-atom { color: var(--num); }
+  .tok-comment { color: var(--cmt); font-style: italic; }
+  .tok-definition { color: var(--def); }
+  .tok-operator { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>hotel live</h1>
+  <span id="file"></span>
+  <span id="status">starting</span>
+  <button id="restart" title="run the whole script from scratch">Restart</button>
+  <button id="save" title="save (Cmd/Ctrl-S)">Save</button>
+</header>
+<main>
+  <div id="editor"></div>
+</main>
+<!-- every package is loaded once: esm.sh "*" leaves its dependencies as bare imports, which this map
+     pins to one version each (two copies of @codemirror/state or view break codemirror) -->
+<script type="importmap">
+{
+  "imports": {
+    "codemirror":                 "https://esm.sh/*codemirror@6.0.2",
+    "@codemirror/state":          "https://esm.sh/*@codemirror/state@6.7.6",
+    "@codemirror/view":           "https://esm.sh/*@codemirror/view@6.44.2",
+    "@codemirror/language":       "https://esm.sh/*@codemirror/language@6.13.1",
+    "@codemirror/streamparser":   "https://esm.sh/*@codemirror/streamparser@6.0.0",
+    "@codemirror/commands":       "https://esm.sh/*@codemirror/commands@6.11.2",
+    "@codemirror/search":         "https://esm.sh/*@codemirror/search@6.7.3",
+    "@codemirror/autocomplete":   "https://esm.sh/*@codemirror/autocomplete@6.20.4",
+    "@codemirror/lint":           "https://esm.sh/*@codemirror/lint@6.9.8",
+    "@lezer/common":              "https://esm.sh/*@lezer/common@1.5.7",
+    "@lezer/highlight":           "https://esm.sh/*@lezer/highlight@1.2.5",
+    "@lezer/lr":                  "https://esm.sh/*@lezer/lr@1.4.13",
+    "@marijn/find-cluster-break": "https://esm.sh/*@marijn/find-cluster-break@1.0.4",
+    "crelt":                      "https://esm.sh/*crelt@1.0.7",
+    "style-mod":                  "https://esm.sh/*style-mod@4.1.5",
+    "w3c-keyname":                "https://esm.sh/*w3c-keyname@2.2.8"
+  }
+}
+</script>
+<script type="module">
+import { basicSetup } from "codemirror"
+import { EditorView, ViewPlugin, Decoration, keymap } from "@codemirror/view"
+import { StateField, StateEffect, EditorSelection, Prec } from "@codemirror/state"
+import { StreamLanguage, syntaxHighlighting, HighlightStyle, indentUnit } from "@codemirror/language"
+import { indentMore, indentLess } from "@codemirror/commands"
+import { tags } from "@lezer/highlight"
+
+// ---- syntax highlighting: a small stream tokenizer for hotel ----
+const keywords = new Set(["if", "unless", "else", "loop", "while", "return", "break", "continue",
+  "goto", "throw", "catch", "var", "class", "extend", "super", "this", "and", "or", "xor", "not", "isa"])
+const atoms = new Set(["true", "false", "null", "undefined"])
+function token(stream, state) {
+  if (state.inString) {
+    while (!stream.eol()) {
+      const ch = stream.next()
+      if (ch === "\\") { stream.next(); continue }
+      if (ch === '"') { state.inString = false; break }
+    }
+    return "string"
+  }
+  if (stream.eatSpace()) return null
+  if (stream.match("###")) { stream.skipToEnd(); return "comment" }
+  if (stream.peek() === "#") { stream.skipToEnd(); return "comment" }
+  if (stream.peek() === '"') { stream.next(); state.inString = true; return token(stream, state) }
+  if (stream.match(/^'(\\.|[^'\\])'/)) return "string"
+  if (stream.match(/^0x[0-9a-fA-F_]+|^0b[01_]+|^\d[\d_]*(\.\d+)?/)) return "number"
+  if (stream.match(/^->|^[-+*\/%<>=!&|^~?:]+/)) return "operator"
+  const word = stream.match(/^\$?[A-Za-z_][\w$]*/)
+  if (word) {
+    const w = word[0]
+    if (keywords.has(w)) return "keyword"
+    if (atoms.has(w)) return "atom"
+    if (/^\s*(=[^=]|->)/.test(stream.string.slice(stream.pos)) && stream.start === stream.indentation()) return "def"
+    return "variable"
+  }
+  stream.next()
+  return null
+}
+const hotel = StreamLanguage.define({
+  startState: () => ({ inString: false }),
+  token,
+  languageData: { commentTokens: { line: "#" } },
+})
+const hotelStyle = HighlightStyle.define([
+  { tag: tags.keyword, class: "tok-keyword" },
+  { tag: tags.string, class: "tok-string" },
+  { tag: tags.number, class: "tok-number" },
+  { tag: tags.atom, class: "tok-atom" },
+  { tag: tags.comment, class: "tok-comment" },
+  { tag: tags.operator, class: "tok-operator" },
+  { tag: tags.definition(tags.variableName), class: "tok-definition" },
+])
+
+// ---- values: where each statement's value is shown ----
+// After the last line for errors, short expressions and multiline assignments that end in a
+// closing ) ] or }; on the line below when that line is empty; otherwise only in an overlay
+// while the mouse is over the statement (see value overlays below).
+const SHORT_LINE = 40
+const isAssignment = text => /^\s*[^=(:>"']*?[^=!<>]=(?!=)/.test(text)
+const isClosing = text => /^[)\]}]+$/.test(text.trim())
+
+function placement(state, from, to, result) {
+  const doc = state.doc
+  const first = doc.lineAt(from), last = doc.lineAt(to)
+  const assignment = isAssignment(first.text), multiline = first.number !== last.number
+  if (result.status !== "ok") return { at: last.to, kind: "end" } // errors, limits, passing asserts
+  if (!assignment && last.text.length <= SHORT_LINE) return { at: last.to, kind: "end" }
+  if (assignment && multiline && isClosing(last.text)) return { at: last.to, kind: "end" }
+  if (last.number < doc.lines) {
+    const next = doc.line(last.number + 1)
+    if (next.text.trim() === "") return { at: next.from, kind: "below" }
+  }
+  return null // hover only
+}
+
+// the value of each statement, as an (invisible) mark over the statement's lines, so it moves
+// along with edits; the lines that show them are derived from this below
+const valueMark = (result, stale) => Decoration.mark({ result, stale })
+const setResults = StateEffect.define()
+const results = StateField.define({
+  create: () => Decoration.none,
+  update(values, tr) {
+    values = values.map(tr.changes)
+    if (tr.docChanged) {
+      // values from the edited statement down are out of date until the server answers
+      let edited = tr.state.doc.length
+      tr.changes.iterChangedRanges((a, b, from) => { edited = Math.min(edited, tr.state.doc.lineAt(from).from) })
+      const ranges = []
+      values.between(0, tr.state.doc.length, (from, to, v) => {
+        ranges.push(valueMark(v.spec.result, v.spec.stale || to >= edited).range(from, to))
+      })
+      values = Decoration.set(ranges, true)
+    }
+    for (const e of tr.effects) if (e.is(setResults)) values = e.value
+    return values
+  },
+})
+
+// a line decoration (class + data-value) on the line where a value shows; CSS draws the text
+const valueLines = EditorView.decorations.compute([results, "doc"], state => {
+  const ranges = []
+  state.field(results).between(0, state.doc.length, (from, to, v) => {
+    const r = v.spec.result, p = placement(state, from, to, r)
+    if (!p) return
+    const cls = `live-${p.kind} live-${r.status}${v.spec.stale ? " live-stale" : ""}`
+    ranges.push(Decoration.line({ class: cls, attributes: { "data-value": r.value ?? "" } }).range(state.doc.lineAt(p.at).from))
+  })
+  return Decoration.set(ranges, true)
+})
+
+// the statement (from, to and its value mark) that contains pos, if any
+function statementAt(state, pos) {
+  let found = null
+  state.field(results).between(pos, pos, (from, to, value) => {
+    if (from <= pos && pos <= to) found = { from, to, value }
+  })
+  return found
+}
+
+// fresh values for the statements that ran; older (stale) values below them are kept until
+// those statements run again
+function valuesFor(state, list) {
+  const doc = state.doc
+  const ranges = []
+  let end = -1
+  for (const r of list) {
+    if (r.from < 1 || r.line < r.from || r.line > doc.lines) continue
+    const from = doc.line(r.from).from
+    end = doc.line(r.line).to
+    if (end > from) ranges.push(valueMark(r, false).range(from, end))
+  }
+  state.field(results).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from, to)) })
+  return Decoration.set(ranges, true)
+}
+
+// ---- talking to the server ----
+const statusEl = document.getElementById("status")
+const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body) }).then(r => r.json())
+
+let latest = 0 // only the newest request may update the editor
+async function run(mode) {
+  const seq = ++latest
+  const doc = view.state.doc
+  const line = doc.lineAt(view.state.selection.main.head).number
+  statusEl.textContent = "running"
+  const started = performance.now()
+  let res
+  try {
+    res = await post("/run", { source: doc.toString(), line, mode })
+  } catch (e) {
+    if (seq === latest) statusEl.textContent = "server not reachable"
+    return
+  }
+  if (seq !== latest || res.stale) return
+  if (view.state.doc !== doc) return // edited meanwhile, a newer run is on its way
+  view.dispatch({ effects: setResults.of(valuesFor(view.state, res.results)) })
+  const ms = Math.round(performance.now() - started)
+  statusEl.textContent = `${res.results.length} of ${res.total} statements, ${ms} ms`
+}
+
+// rerun the edited statement soon after typing, everything below it after a pause
+const EDIT_DELAY = 150, IDLE_DELAY = 1000
+let editTimer = null, idleTimer = null
+function scheduleRuns() {
+  clearTimeout(editTimer); clearTimeout(idleTimer)
+  editTimer = setTimeout(() => run("edit"), EDIT_DELAY)
+  idleTimer = setTimeout(() => run("all"), IDLE_DELAY)
+}
+
+// ---- value overlays ----
+// Resting the mouse on a statement (its code or its value) opens an overlay with the value as a
+// tree, to copy it (as text, hotel code or json) or pin it. Pinning keeps it open: it stays attached
+// to its statement while editing and scrolling, follows the value when the statement reruns
+// and keeps what was expanded. Pinned overlays can be dragged by their header.
+
+async function copyText(text) {
+  try { return await navigator.clipboard.writeText(text) } catch (e) {}
+  // fallback for browsers that refuse the clipboard api
+  const area = el("textarea")
+  area.value = text
+  area.style.position = "fixed"; area.style.opacity = "0"
+  document.body.append(area)
+  area.select()
+  document.execCommand("copy")
+  area.remove()
+}
+
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag)
+  if (cls) e.className = cls
+  if (text !== undefined) e.textContent = text
+  return e
+}
+
+class ValueOverlay {
+  constructor(manager, pinned) {
+    this.manager = manager
+    this.pinned = pinned
+    this.anchor = -1             // start of the statement, mapped through edits
+    this.result = null
+    this.expanded = new Set([""]) // paths of open nodes, the root is open by default
+    this.dx = 0; this.dy = 0     // where it was dragged to, relative to its statement
+    this.renders = 0
+
+    this.dom = el("div", "overlay")
+    const head = el("div", "overlay-head")
+    this.title = el("span", "overlay-title")
+    // copy: the value as text; the menu next to it copies it as hotel code or as json
+    this.copyButton = el("button", "overlay-button", "copy")
+    this.copyButton.title = "copy the value"
+    this.copyButton.onclick = () => this.copy("text")
+    this.moreButton = el("button", "overlay-button overlay-more", "\u25be")
+    this.moreButton.title = "copy as\u2026"
+    this.moreButton.onclick = () => { this.menu.hidden = !this.menu.hidden }
+    this.menu = el("div", "overlay-menu")
+    this.menu.hidden = true
+    for (const [format, label] of [["hotel", "Copy as hotel code"], ["json", "Copy as JSON"]]) {
+      const item = el("button", "overlay-menu-item", label)
+      item.onclick = () => { this.menu.hidden = true; this.copy(format) }
+      this.menu.append(item)
+    }
+    this.pinButton = el("button", "overlay-button")
+    this.pinButton.onclick = () => this.pinned ? manager.close(this) : manager.pin(this)
+    head.append(this.title, this.copyButton, this.moreButton, this.pinButton)
+    for (const b of [this.copyButton, this.moreButton, this.pinButton, ...this.menu.children]) {
+      b.onmousedown = e => e.preventDefault() // keep focus (and scroll) in the editor
+    }
+    this.body = el("div", "overlay-body")
+    this.body.onclick = () => { this.menu.hidden = true }
+    this.dom.append(head, this.menu, this.body)
+    this.dom.onmousedown = e => e.stopPropagation() // keep the editor from starting a selection
+    this.dom.onmouseenter = () => manager.keepHover(this)
+    this.dom.onmouseleave = () => { if (this === manager.hover) manager.leaveHover() }
+    head.onmousedown = e => this.drag(e)
+    this.updateHead()
+  }
+
+  updateHead() {
+    this.dom.classList.toggle("pinned", this.pinned)
+    this.pinButton.textContent = this.pinned ? "×" : "pin"
+    this.pinButton.title = this.pinned ? "close" : "keep this open"
+  }
+
+  set(result, stale, title) {
+    this.title.textContent = title
+    this.dom.classList.toggle("stale", stale)
+    if (result === this.result) return
+    this.result = result
+    this.render()
+  }
+
+  render() {
+    const r = this.result, render = ++this.renders
+    this.moreButton.hidden = !r.id // errors and asserts only have their text
+    this.body.replaceChildren(this.node(null, r.value ?? "", r.open ? r.id : null, "", r.status, render))
+  }
+
+  async copy(format) {
+    const r = this.result
+    let text = r.value ?? ""
+    if (r.id) {
+      const res = await post("/copy", { id: r.id, format })
+      if (res.error) return this.flash(res.error)
+      text = res.text
+    }
+    await copyText(text)
+    this.flash(format === "text" ? "copied" : `copied ${format === "json" ? "JSON" : "code"}`)
+  }
+
+  flash(message) {
+    this.copyButton.textContent = message
+    clearTimeout(this.flashTimer)
+    this.flashTimer = setTimeout(() => { this.copyButton.textContent = "copy" }, 1200)
+  }
+
+  // one row of the tree; containers open lazily, and reopen after a rerun if they were open
+  node(key, value, id, path, status, render) {
+    const wrap = el("div")
+    const row = el("div", `row ${status ?? ""}`)
+    const twisty = el("span", "tw", id ? "▸" : "")
+    row.append(twisty)
+    if (key !== null) row.append(el("span", "key", key + ": "))
+    row.append(el("span", "val", value))
+    wrap.append(row)
+    if (!id) return wrap
+    let kids = null
+    const open = async () => {
+      twisty.textContent = "▾"
+      this.expanded.add(path)
+      if (kids) { kids.hidden = false; return }
+      kids = el("div", "node")
+      wrap.append(kids)
+      const res = await post("/inspect", { id })
+      if (render !== this.renders) return // the value changed meanwhile
+      for (const c of res.children) kids.append(this.node(c.key, c.value, c.id, path + "\u0000" + c.key, null, render))
+      this.manager.measure()
+    }
+    const close = () => { twisty.textContent = "▸"; this.expanded.delete(path); kids.hidden = true; this.manager.measure() }
+    row.onclick = () => kids && !kids.hidden ? close() : open()
+    row.classList.add("open-able")
+    if (this.expanded.has(path)) open()
+    return wrap
+  }
+
+  drag(e) {
+    if (!this.pinned || e.target.closest("button")) return
+    e.preventDefault()
+    const start = { x: e.clientX - this.dx, y: e.clientY - this.dy }
+    const move = m => { this.dx = m.clientX - start.x; this.dy = m.clientY - start.y; this.manager.measure() }
+    const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up) }
+    window.addEventListener("mousemove", move)
+    window.addEventListener("mouseup", up)
+  }
+}
+
+// Hover intent: an overlay only opens once the mouse rests on a statement. Cold (no overlay
+// open recently) that takes a while; warm (one is open, or just closed) resting briefly on a
+// nearby statement switches to it. Moving far or fast, scrolling, typing, clicking or Escape
+// closes the overlay and goes cold again, so nothing opens until the mouse rests again.
+const HOVER = {
+  rest: 6,      // px the mouse may drift and still count as resting
+  cold: 700,    // ms of rest before an overlay opens
+  warm: 200,    // ms of rest to switch to another statement while an overlay is open
+  warmFor: 800, // ms after an overlay closed that switching stays quick
+  far: 160,     // px from where the overlay opened that closes it
+  fast: 1.2,    // px/ms (measured over ~40ms) that closes it
+  leave: 300,   // ms grace when the mouse leaves, e.g. to move into the overlay
+}
+
+const overlays = ViewPlugin.fromClass(class {
+  constructor(view) {
+    this.view = view
+    this.pins = []
+    this.hover = null
+    this.restTimer = this.hideTimer = null
+    this.restPoint = null  // where the mouse started resting
+    this.speedFrom = null  // earlier mouse position, to measure speed
+    this.openedAt = null   // where the mouse was when the hover overlay opened
+    this.warmUntil = 0
+    this.onScroll = () => this.cancelHover()
+    this.onKey = e => { if (!["Shift", "Control", "Alt", "Meta"].includes(e.key)) this.cancelHover() }
+    view.scrollDOM.addEventListener("scroll", this.onScroll, { passive: true })
+    window.addEventListener("keydown", this.onKey)
+  }
+
+  all() { return this.hover ? [...this.pins, this.hover] : this.pins }
+
+  update(u) {
+    if (u.docChanged) for (const o of this.all()) o.anchor = u.changes.mapPos(o.anchor, 1)
+    this.sync()
+    if (u.docChanged || u.viewportChanged || u.geometryChanged || u.transactions.some(t => t.effects.length)) this.measure()
+  }
+
+  // attach every overlay to the current value of its statement; drop those whose statement is gone
+  sync() {
+    for (const o of this.all()) {
+      const s = statementAt(this.view.state, o.anchor)
+      if (!s) { o.pinned ? this.close(o) : this.hideHover(); continue }
+      o.anchor = s.from
+      const title = this.view.state.doc.lineAt(s.from).text.trim()
+      o.set(s.value.spec.result, s.value.spec.stale, title.length > 48 ? title.slice(0, 45) + "..." : title)
+    }
+  }
+
+  add(o, anchor) {
+    o.anchor = anchor
+    this.view.scrollDOM.append(o.dom)
+    this.sync()
+    this.measure()
+  }
+
+  // next to the end of the statement's last line, or below it when there is no room
+  measure() {
+    this.view.requestMeasure({
+      key: this,
+      read: view => {
+        const scroller = view.scrollDOM, box = scroller.getBoundingClientRect()
+        const contentLeft = view.contentDOM.getBoundingClientRect().left - box.left + scroller.scrollLeft
+        return this.all().map(o => {
+          const s = statementAt(view.state, o.anchor)
+          const c = s && view.coordsAtPos(view.state.doc.lineAt(s.to).to, 1)
+          if (!c) return null
+          let x = c.right - box.left + scroller.scrollLeft + 24
+          let y = c.top - box.top + scroller.scrollTop - 3
+          const maxX = scroller.scrollLeft + scroller.clientWidth - o.dom.offsetWidth - 8
+          if (x > maxX) { x = Math.max(contentLeft + 32, maxX); y = c.bottom - box.top + scroller.scrollTop + 2 }
+          return { o, x: x + o.dx, y: y + o.dy }
+        })
+      },
+      write: positions => {
+        for (const o of this.all()) o.dom.style.display = "none"
+        for (const p of positions) {
+          if (!p) continue
+          p.o.dom.style.display = ""
+          p.o.dom.style.left = p.x + "px"
+          p.o.dom.style.top = p.y + "px"
+        }
+      },
+    })
+  }
+
+  pin(o) {
+    if (o === this.hover) this.hover = null
+    o.pinned = true
+    o.updateHead()
+    this.pins.push(o)
+    this.measure()
+  }
+
+  close(o) {
+    o.dom.remove()
+    this.pins = this.pins.filter(p => p !== o)
+  }
+
+  // the statement under point p, or -1: hovering its code or its value (also a value drawn on
+  // the empty line below it) opens its overlay
+  hoverTarget(p) {
+    const pos = this.view.posAtCoords(p, false)
+    if (pos === null) return -1
+    const state = this.view.state, line = state.doc.lineAt(pos)
+    let s = statementAt(state, pos)
+    if (!s && line.number > 1 && line.text.trim() === "") {
+      const above = statementAt(state, state.doc.line(line.number - 1).to)
+      const p = above && placement(state, above.from, above.to, above.value.spec.result)
+      if (p && p.kind === "below") s = above
+    }
+    if (!s) return -1
+    return this.pins.some(o => o.anchor === s.from) ? -1 : s.from
+  }
+
+  mouseMoved(e) {
+    const now = performance.now(), p = { x: e.clientX, y: e.clientY, t: now }
+    if (this.hover) {
+      if (!this.speedFrom || now - this.speedFrom.t > 40) {
+        const fast = this.speedFrom && now - this.speedFrom.t < 200 &&
+          Math.hypot(p.x - this.speedFrom.x, p.y - this.speedFrom.y) / (now - this.speedFrom.t) > HOVER.fast
+        this.speedFrom = p
+        if (fast) return this.cancelHover()
+      }
+      if (Math.hypot(p.x - this.openedAt.x, p.y - this.openedAt.y) > HOVER.far) return this.cancelHover()
+      if (this.hoverTarget(p) === this.hover.anchor) clearTimeout(this.hideTimer)
+    }
+    if (this.restPoint && Math.hypot(p.x - this.restPoint.x, p.y - this.restPoint.y) <= HOVER.rest) return
+    // moved: wait for the mouse to come to rest here
+    this.restPoint = p
+    clearTimeout(this.restTimer)
+    const warm = this.hover || now < this.warmUntil
+    this.restTimer = setTimeout(() => this.rested(p), warm ? HOVER.warm : HOVER.cold)
+  }
+
+  rested(p) {
+    const target = this.hoverTarget(p)
+    if (target === (this.hover ? this.hover.anchor : -1)) return
+    this.hideHover()
+    if (target < 0) return
+    this.hover = new ValueOverlay(this, false)
+    this.openedAt = p
+    this.speedFrom = null
+    this.add(this.hover, target)
+  }
+
+  keepHover(o) {
+    if (o !== this.hover) return
+    clearTimeout(this.hideTimer)
+    clearTimeout(this.restTimer)
+  }
+  leaveHover() {
+    clearTimeout(this.restTimer)
+    this.restPoint = null
+    if (!this.hover) return
+    clearTimeout(this.hideTimer)
+    this.hideTimer = setTimeout(() => this.hideHover(), HOVER.leave)
+  }
+  hideHover() {
+    clearTimeout(this.hideTimer)
+    if (!this.hover) return
+    this.hover.dom.remove()
+    this.hover = null
+    this.warmUntil = performance.now() + HOVER.warmFor
+  }
+  // close the hover overlay and go cold: the next one needs the mouse to rest a while again
+  cancelHover() {
+    clearTimeout(this.restTimer)
+    this.restPoint = null
+    this.hideHover()
+    this.warmUntil = 0
+  }
+
+  destroy() {
+    for (const o of this.all()) o.dom.remove()
+    this.view.scrollDOM.removeEventListener("scroll", this.onScroll)
+    window.removeEventListener("keydown", this.onKey)
+  }
+}, {
+  eventHandlers: {
+    mousemove(e) { this.mouseMoved(e) },
+    mouseleave() { this.leaveHover() },
+    mousedown() { this.cancelHover() },
+    wheel() { this.cancelHover() },
+  },
+})
+
+// ---- the editor ----
+
+// Tab inserts spaces up to the next multiple of 4 (or indents the selected lines), Shift-Tab
+// dedents; without this the browser moves focus out of the editor
+const INDENT = 4
+const tabKeys = Prec.high(keymap.of([
+  { key: "Tab", run: view => {
+    if (view.state.selection.ranges.some(r => !r.empty)) return indentMore(view)
+    view.dispatch(view.state.changeByRange(range => {
+      const column = range.head - view.state.doc.lineAt(range.head).from
+      const spaces = " ".repeat(INDENT - column % INDENT)
+      return { changes: { from: range.head, insert: spaces }, range: EditorSelection.cursor(range.head + spaces.length) }
+    }), { scrollIntoView: true, userEvent: "input" })
+    return true
+  } },
+  { key: "Shift-Tab", run: indentLess },
+]))
+
+// the file being edited; without one this is the scratch file (kept by the server as you
+// type), which "Save as" turns into a real file
+const loaded = await fetch("/source").then(r => r.json())
+let file = loaded.file || null, dirty = false
+const fileEl = document.getElementById("file"), saveButton = document.getElementById("save")
+function showFile() {
+  fileEl.textContent = (file ?? "scratch") + (file && dirty ? " \u2022" : "")
+  fileEl.title = file ? "" : "not saved to a file yet, it is kept in ~/.tlscratch.tl"
+  saveButton.textContent = file ? "Save" : "Save as\u2026"
+  document.title = `${file ?? "scratch"} \u2013 hotel live`
+}
+
+async function save() {
+  if (!file) return saveAs()
+  const res = await post("/save", { source: view.state.doc.toString() })
+  if (res.saved) { dirty = false; showFile() }
+  statusEl.textContent = res.error ?? `saved ${res.saved}`
+}
+
+async function saveAs() {
+  const name = prompt(`Save as, relative to ${loaded.cwd}`, "script.tl")
+  if (!name) return
+  const source = view.state.doc.toString()
+  let res = await post("/saveas", { name, source })
+  if (res.exists) {
+    if (!confirm(`${res.exists} already exists. Replace it?`)) return
+    res = await post("/saveas", { name, source, overwrite: true })
+  }
+  if (res.saved) { file = res.file; dirty = false; showFile() }
+  statusEl.textContent = res.error ?? `saved ${res.saved}`
+}
+const view = new EditorView({
+  parent: document.getElementById("editor"),
+  doc: loaded.source,
+  extensions: [
+    basicSetup,
+    tabKeys,
+    indentUnit.of(" ".repeat(INDENT)),
+    hotel,
+    syntaxHighlighting(hotelStyle),
+    results,
+    valueLines,
+    overlays,
+    keymap.of([{ key: "Mod-s", run: () => { save(); return true } }]),
+    EditorView.updateListener.of(u => {
+      if (!u.docChanged) return
+      if (!dirty) { dirty = true; showFile() }
+      scheduleRuns()
+    }),
+  ],
+})
+document.getElementById("restart").onclick = () => { clearTimeout(editTimer); clearTimeout(idleTimer); run("restart") }
+saveButton.onclick = save
+showFile()
+view.focus()
+run("restart")
+</script>
+</body>
+</html>

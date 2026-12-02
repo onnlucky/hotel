@@ -999,10 +999,34 @@ static tlKind _tlWorkerKind = {
 tlKind* tlVmKind;
 tlKind* tlWorkerKind;
 
+#include <limits.h> // PATH_MAX
+#include <stdlib.h> // realpath
+#ifdef __APPLE__
+#include <mach-o/dyld.h> // _NSGetExecutablePath
+#endif
+
+// the absolute path of the running tl binary, symlinks resolved, or tlNull if unknown; init.tl
+// uses it to find the modules of a source checkout next to a ./tl
+static tlHandle executablePath() {
+    char buf[PATH_MAX + 1];
+    char real[PATH_MAX + 1];
+#ifdef __APPLE__
+    uint32_t size = sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) != 0) return tlNull;
+#else
+    ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (len <= 0) return tlNull;
+    buf[len] = 0;
+#endif
+    if (!realpath(buf, real)) return tlNull;
+    return tlStringFromCopy(real, 0);
+}
+
 void vm_init() {
     tl_register_natives(__vm_natives);
     tlObject* system = tlObjectFrom(
             "prefix", tlSTR(TL_PREFIX),
+            "exe", executablePath(),
             "version", tlSTR(TL_VERSION),
             "platform", tlSTR(PLATFORM),
             "cpu", tlSTR(CPU),

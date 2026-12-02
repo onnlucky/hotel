@@ -639,8 +639,13 @@ test "Mock object works":
 # TODO should be immutable
 _module_paths = Array.new
 
-# default module path
-(_io_getenv("TL_MODULE_PATH") or "$(system.prefix)/lib/tl").split(":").each(p -> _module_paths.add(p))
+# default module path: TL_MODULE_PATH if set; else a tl in a source checkout (with modules/
+# next to it, like ./tl in the repo) uses that checkout's modules; else the installed modules
+_default_module_path = ->
+    dir = system.exe and dirname(system.exe)
+    if dir and _Path_stat("$dir/modules/init.tl").ino != 0: return "$dir/modules:$dir/cmodules"
+    return "$(system.prefix)/lib/tl"
+(_io_getenv("TL_MODULE_PATH") or _default_module_path()).split(":").each(p -> _module_paths.add(p))
 
 # TODO should be keyed on start env?
 _modules = HashMap.new
@@ -744,6 +749,12 @@ runmain = as ->
 
     if as.size == 0: return resolve("commandline")()
     #if as[1] == "snippets": return snippets.run
+
+    # tl --editor [file] [port]: the live editor, served in the browser
+    if as[1] == "--editor":
+        editor = fileFromModulePath("live/server.tl")
+        if not editor: throw Error("tl --editor: live/server.tl not found in the module path")
+        return compiler.load(_stringFromFile(editor), name=editor, _env, (name -> resolve(name, dirname(editor)))).run(as[2:])
 
     file = as[1]
     path = dirname(io.readlink(file, file))

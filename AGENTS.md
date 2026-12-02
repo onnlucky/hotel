@@ -15,10 +15,13 @@ make test                # unit tests (vm/), test/noboot, spec/*.tl, test/*.tl
 make install             # installs to /usr/local (tl, lib/tl/*.tl, *.tlb, *.mod)
 ```
 
-- **Always run the in-repo build with the repo's modules**, otherwise `./tl` loads the
-  *installed* modules from `/usr/local/lib/tl`:
-  `TL_MODULE_PATH=./modules:./cmodules ./tl script.tl`
+- Module path: `TL_MODULE_PATH` (`:` separated) if set; otherwise a `tl` with `modules/`
+  next to it (`./tl` in the repo, also via a symlink) uses that checkout's `modules` and
+  `cmodules`; otherwise the installed `$(prefix)/lib/tl`. So `./tl script.tl` uses the repo's
+  modules and `/usr/local/bin/tl` the installed ones. `system.exe` is the resolved binary path.
 - `tl` with no arguments starts the interactive REPL (`modules/commandline.tl`).
+- `tl --editor [file.tl] [port]` starts the live browser editor (`modules/live/`) and prints
+  its url; without a file it edits a scratch file (`~/.tlscratch.tl`).
 - `tl file.tl a b` runs a script; `args` holds `["a","b"]`. If the script's last
   expression has a value, it is printed (that is how AoC answers get shown).
 - Module loading prefers `name.tlb` (compiled) if it is not older than `name.tl`, else
@@ -50,6 +53,7 @@ make install             # installs to /usr/local (tl, lib/tl/*.tl, *.tlb, *.mod
 | `spec/*.tl` | Behaviour specs, the best reference for how built-ins behave |
 | `test/`, `test/noboot/` | More tests; `noboot` compares output against `.ref` files |
 | `graphics/` | `gtl`, cairo/cocoa graphics environment |
+| `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value; see `modules/live/README.md` |
 
 Doc comments: `//.` in C, `#.` in hotel, e.g. `//. split(on): …` or
 `#. List.map([fn]): …`. `make doc` turns them into `doc.html`, and `make` turns them into
@@ -64,7 +68,8 @@ Doc comments: `//.` in C, `#.` in hotel, e.g. `//. split(on): …` or
 
 REPL introspection natives (in `vm/object.c`): `_names_of(value)` returns a HashMap
 name → `"field"|"method"|"static"` without calling anything; `_type_name(value)`
-returns `"String"`, `"List"`, a user class name, etc.
+returns `"String"`, `"List"`, a user class name, etc.; `_fields_of(obj)` returns a user
+object's fields as `[[name, value], …]`, without calling getters.
 
 ## Language cheat sheet
 

@@ -1073,6 +1073,24 @@ static tlHandle _names_of(tlTask* task, tlArgs* args) {
     return res;
 }
 
+// _fields_of(value): return the fields of a user object as a #List of [name, value] pairs,
+// reading them directly, so no methods or getters are called; used by the live editor inspector
+static tlHandle _fields_of(tlTask* task, tlArgs* args) {
+    tlHandle v = tlArgsGet(args, 0);
+    if (!v || !tlUserObjectIs(v)) return tlListEmpty();
+    tlUserObject* oop = tlUserObjectAs(v);
+    tlSet* fields = oop->cls->fields;
+    int size = fields? tlSetSize(fields) : 0;
+    tlList* res = tlListNew(size);
+    for (int i = 0; i < size; i++) {
+        tlList* pair = tlListNew(2);
+        tlListSet_(pair, 0, tlStringFromSym(tlSetGet(fields, i)));
+        tlListSet_(pair, 1, tlOR_NULL(oop->fields[i]));
+        tlListSet_(res, i, pair);
+    }
+    return res;
+}
+
 // _type_name(value): return the name of the type of value as a #String, like "String", "List" or a user class name
 static tlHandle _type_name(tlTask* task, tlArgs* args) {
     tlHandle v = tlArgsGet(args, 0);
@@ -1155,5 +1173,6 @@ void object_init() {
     tl_register_global("isUserClass", tlNativeNew(_isUserClass, tlSYM("isUserClass")));
     tl_register_global("_names_of", tlNativeNew(_names_of, tlSYM("_names_of")));
     tl_register_global("_type_name", tlNativeNew(_type_name, tlSYM("_type_name")));
+    tl_register_global("_fields_of", tlNativeNew(_fields_of, tlSYM("_fields_of")));
 }
 

@@ -4,6 +4,8 @@
 
 // use TL_MODULE_PATH to change where it will look for modules, a ':' separated path
 // e.g. TL_MODULE_PATH=/usr/local/lib/tl:/home/username/.tlmodules/
+// without it, a tl with a modules/ dir next to it (a source checkout) uses that, else the
+// installed modules in $(prefix)/lib/tl; see _default_module_path in modules/init.tl
 
 #include "platform.h"
 #include "tl.h"
