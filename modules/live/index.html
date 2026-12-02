@@ -9,12 +9,14 @@
     --bg: #fbfaf7; --fg: #24292f; --muted: #6e7781; --line: #e4e1da; --panel: #f3f1ec;
     --ok: #1a7f37; --err: #cf222e; --limit: #bc4c00; --accent: #0969da;
     --kw: #8250df; --str: #0a3069; --num: #0550ae; --cmt: #8c959f; --def: #953800;
+    --trace: #5a7fa8;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #16181c; --fg: #e6edf3; --muted: #8b949e; --line: #2d333b; --panel: #1e2228;
       --ok: #3fb950; --err: #f85149; --limit: #db6d28; --accent: #58a6ff;
       --kw: #d2a8ff; --str: #a5d6ff; --num: #79c0ff; --cmt: #6e7681; --def: #ffa657;
+      --trace: #7d9cc0;
     }
   }
   * { box-sizing: border-box; }
@@ -81,6 +83,22 @@
   .cm-line.live-pass::after { color: var(--ok); }
   .cm-line.live-fail::after { color: var(--err); }
   .cm-line.live-stale::after { opacity: 0.4; }
+  /* values inside functions and blocks, from the run picked for that body */
+  .cm-line.live-trace::after { color: var(--trace); }
+  .runs { margin-left: 1.5em; font: 11px/1 -apple-system, BlinkMacSystemFont, sans-serif;
+    color: var(--muted); white-space: nowrap; user-select: none; cursor: default; }
+  .runs-count { margin-right: 3px; }
+  .runs button { font: inherit; padding: 1px 5px; margin: 0 1px; border-radius: 4px; line-height: 1;
+    border: 1px solid transparent; background: none; color: var(--muted); }
+  .runs button:hover { border-color: var(--line); }
+  .runs button.on, .run-choice button.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+  /* codemirror ends a line that ends in a widget with a <br>, which would push a value drawn
+     after the line onto a line of its own */
+  .cm-line > .runs + br { display: none; }
+  .run-choice { display: flex; align-items: center; gap: 2px; color: var(--muted); font-size: 13px; }
+  .run-choice span { margin-right: 4px; }
+  .run-choice button { padding: 2px 8px; font-size: 12px; white-space: nowrap; }
   .tok-keyword { color: var(--kw); }
   .tok-string { color: var(--str); }
   .tok-number, .tok-atom { color: var(--num); }
@@ -94,6 +112,13 @@
   <h1>hotel live</h1>
   <span id="file"></span>
   <span id="status">starting</span>
+  <span class="run-choice" id="run-choice" title="which run of every function and block shows its values; the numbers after a function pick it for that one">
+    <span>runs</span>
+    <button data-choice="first">first</button>
+    <button data-choice="second">second</button>
+    <button data-choice="secondLast">second last</button>
+    <button data-choice="last">last</button>
+  </span>
   <button id="restart" title="run the whole script from scratch">Restart</button>
   <button id="save" title="save (Cmd/Ctrl-S)">Save</button>
 </header>
@@ -126,7 +151,7 @@
 </script>
 <script type="module">
 import { basicSetup } from "codemirror"
-import { EditorView, ViewPlugin, Decoration, keymap } from "@codemirror/view"
+import { EditorView, ViewPlugin, Decoration, WidgetType, keymap } from "@codemirror/view"
 import { StateField, StateEffect, EditorSelection, Prec } from "@codemirror/state"
 import { StreamLanguage, syntaxHighlighting, HighlightStyle, indentUnit } from "@codemirror/language"
 import { indentMore, indentLess } from "@codemirror/commands"
@@ -181,17 +206,21 @@ const hotelStyle = HighlightStyle.define([
 // ---- values: where each statement's value is shown ----
 // After the last line for errors, short expressions and multiline assignments that end in a
 // closing ) ] or }; on the line below when that line is empty; otherwise only in an overlay
-// while the mouse is over the statement (see value overlays below).
+// while the mouse is over the statement (see value overlays below). A multiline statement whose
+// last line shows a value from inside it (a loop body) shows its own after its first line.
+// Values inside functions and blocks (traced) show after the line their statement ends on.
 const SHORT_LINE = 40
 const isAssignment = text => /^\s*[^=(:>"']*?[^=!<>]=(?!=)/.test(text)
 const isClosing = text => /^[)\]}]+$/.test(text.trim())
 
-function placement(state, from, to, result) {
+function placement(state, from, to, result, traced) {
   const doc = state.doc
   const first = doc.lineAt(from), last = doc.lineAt(to)
+  if (result.trace) return { at: last.to, kind: "end" }
   const assignment = isAssignment(first.text), multiline = first.number !== last.number
-  if (result.status !== "ok") return { at: last.to, kind: "end" } // errors, limits, passing asserts
-  if (!assignment && last.text.length <= SHORT_LINE) return { at: last.to, kind: "end" }
+  const endAt = multiline && traced && traced.has(last.number) ? first.to : last.to
+  if (result.status !== "ok") return { at: endAt, kind: "end" } // errors, limits, passing asserts
+  if (!assignment && last.text.length <= SHORT_LINE) return { at: endAt, kind: "end" }
   if (assignment && multiline && isClosing(last.text)) return { at: last.to, kind: "end" }
   if (last.number < doc.lines) {
     const next = doc.line(last.number + 1)
@@ -201,7 +230,8 @@ function placement(state, from, to, result) {
 }
 
 // the value of each statement, as an (invisible) mark over the statement's lines, so it moves
-// along with edits; the lines that show them are derived from this below
+// along with edits; the lines that show them are derived from this below. Traced values (from
+// inside functions and blocks) are marks too, over their own statement
 const valueMark = (result, stale) => Decoration.mark({ result, stale })
 const setResults = StateEffect.define()
 const results = StateField.define({
@@ -223,41 +253,172 @@ const results = StateField.define({
   },
 })
 
-// a line decoration (class + data-value) on the line where a value shows; CSS draws the text
+// a line decoration (class + data-value) on the line where a value shows; CSS draws the text.
+// One value per line: a statement's own value wins over traced ones, the outermost traced one
+// (starting first) over those inside it
 const valueLines = EditorView.decorations.compute([results, "doc"], state => {
-  const ranges = []
-  state.field(results).between(0, state.doc.length, (from, to, v) => {
-    const r = v.spec.result, p = placement(state, from, to, r)
-    if (!p) return
-    const cls = `live-${p.kind} live-${r.status}${v.spec.stale ? " live-stale" : ""}`
-    ranges.push(Decoration.line({ class: cls, attributes: { "data-value": r.value ?? "" } }).range(state.doc.lineAt(p.at).from))
+  const doc = state.doc, traced = new Set(), lines = new Map()
+  state.field(results).between(0, doc.length, (from, to, v) => {
+    if (v.spec.result.trace) traced.add(doc.lineAt(to).number)
   })
-  return Decoration.set(ranges, true)
+  state.field(results).between(0, doc.length, (from, to, v) => {
+    const r = v.spec.result, p = placement(state, from, to, r, traced)
+    if (!p) return
+    const line = doc.lineAt(p.at).from, rank = r.trace ? 1 : 0, had = lines.get(line)
+    if (had && (had.rank < rank || (had.rank === rank && had.from <= from))) return
+    const status = r.trace ? "trace" : r.status
+    const cls = `live-${p.kind} live-${status}${v.spec.stale ? " live-stale" : ""}`
+    lines.set(line, { rank, from, deco: Decoration.line({ class: cls, attributes: { "data-value": r.value ?? "" } }).range(line) })
+  })
+  return Decoration.set([...lines.values()].map(l => l.deco), true)
 })
 
-// the statement (from, to and its value mark) that contains pos, if any
+// the innermost statement (from, to and its value mark) that contains pos, if any
 function statementAt(state, pos) {
   let found = null
   state.field(results).between(pos, pos, (from, to, value) => {
-    if (from <= pos && pos <= to) found = { from, to, value }
+    if (from <= pos && pos <= to && (!found || from > found.from || (from === found.from && to < found.to))) found = { from, to, value }
   })
   return found
 }
 
-// fresh values for the statements that ran; older (stale) values below them are kept until
-// those statements run again
-function valuesFor(state, list) {
+// ---- runs: which run of a function or block shows its values ----
+// The server keeps the first, second, second last and last run of every body (a function, block,
+// guard or ( ) scope). The header picks one for all of them, the numbers after a multiline body's
+// first line pick one for that body.
+let runChoice = "last"
+const bodyChoices = new Map() // body key -> choice, overriding runChoice
+const CHOICES = [["first", "first"], ["second", "second"], ["secondLast", "second last"], ["last", "last"]]
+const runNumber = (choice, count) =>
+  Math.min(count, Math.max(1, { first: 1, second: 2, secondLast: count - 1, last: count }[choice]))
+const bodyKey = (doc, b) => `${doc.line(b.line).text.trim()}@${b.col}`
+const bodyChoice = (doc, b) => bodyChoices.get(bodyKey(doc, b)) ?? runChoice
+
+// the runs a body has, as [choice, run number], without repeating a number
+function runOptions(count) {
+  const seen = new Set(), res = []
+  for (const [choice] of CHOICES) {
+    const n = runNumber(choice, count)
+    if (count < 1 || seen.has(n)) continue
+    seen.add(n)
+    res.push([choice, n])
+  }
+  return res
+}
+
+class RunsWidget extends WidgetType {
+  constructor(key, count, selected) { super(); this.key = key; this.count = count; this.selected = selected }
+  eq(o) { return o.key === this.key && o.count === this.count && o.selected === this.selected }
+  toDOM() {
+    const wrap = el("span", "runs")
+    wrap.title = this.count ? `ran ${this.count} time${this.count === 1 ? "" : "s"}; showing run ${this.selected}` : "did not run"
+    wrap.append(el("span", "runs-count", this.count ? `${this.count}×` : "not run"))
+    if (this.count < 2) return wrap
+    let prev = 0
+    for (const [choice, n] of runOptions(this.count)) {
+      if (n > prev + 1) wrap.append(el("span", "runs-gap", "…"))
+      prev = n
+      const b = el("button", n === this.selected ? "on" : "", String(n))
+      b.title = `show the ${CHOICES.find(c => c[0] === choice)[1]} run`
+      b.onmousedown = e => { e.preventDefault(); e.stopPropagation() }
+      b.onclick = () => { bodyChoices.set(this.key, choice); showRuns() }
+      wrap.append(b)
+    }
+    return wrap
+  }
+  ignoreEvent() { return true }
+}
+
+const setRunWidgets = StateEffect.define()
+const runWidgets = StateField.define({
+  create: () => Decoration.none,
+  update(widgets, tr) {
+    widgets = widgets.map(tr.changes)
+    for (const e of tr.effects) if (e.is(setRunWidgets)) widgets = e.value
+    return widgets
+  },
+  provide: f => EditorView.decorations.from(f),
+})
+
+// the run of body b that is picked from its runs (tally), or null
+function pickedRun(doc, b, tally) {
+  if (!tally || !tally.count) return null
+  const n = runNumber(bodyChoice(doc, b), tally.count)
+  return tally.runs.find(r => r.n === n) ?? null
+}
+
+// visit(body, tally, run) every body that shows: those not inside another one, and in the picked
+// run of each, the bodies inside it, with their runs during that run (a block inside a function
+// shows what it did in the picked call of the function)
+function eachShown(doc, traced, visit) {
+  if (!traced) return
+  const inside = new Map() // parent id -> bodies
+  for (const b of traced.bodies) {
+    if (!inside.has(b.parent)) inside.set(b.parent, [])
+    inside.get(b.parent).push(b)
+  }
+  const walk = (parent, tallies) => {
+    for (const b of inside.get(parent) ?? []) {
+      if (b.line < 1 || b.line > doc.lines) continue
+      const tally = tallies.find(t => t.body === b.id) ?? null
+      const run = pickedRun(doc, b, tally)
+      visit(b, tally, run)
+      if (run) walk(b.id, run.children)
+    }
+  }
+  walk(0, traced.runs)
+}
+
+// where the statements that ran end; what shows below it is kept until those statements run
+const ranTo = (doc, res) => res.results.reduce((end, r) => r.line >= 1 && r.line <= doc.lines ? doc.line(r.line).to : end, -1)
+
+// fresh values for the statements that ran (and the values inside them, from the picked runs);
+// older (stale) values below them are kept until those statements run again
+function valuesFor(state, res) {
   const doc = state.doc
   const ranges = []
-  let end = -1
-  for (const r of list) {
+  const end = ranTo(doc, res)
+  for (const r of res.results) {
     if (r.from < 1 || r.line < r.from || r.line > doc.lines) continue
-    const from = doc.line(r.from).from
-    end = doc.line(r.line).to
-    if (end > from) ranges.push(valueMark(r, false).range(from, end))
+    const from = doc.line(r.from).from, to = doc.line(r.line).to
+    if (to > from) ranges.push(valueMark(r, false).range(from, to))
   }
+  eachShown(doc, res.traced, (b, tally, run) => {
+    if (!run) return
+    const label = tally.count > 1 ? `run ${run.n} of ${tally.count}` : ""
+    for (const v of run.values) {
+      if (v.line < 1 || v.end < v.line || v.end > doc.lines) continue
+      const line = doc.line(v.line), from = line.from + Math.min(v.col, line.length), to = doc.line(v.end).to
+      if (to > from) ranges.push(valueMark({ status: "ok", value: v.value, id: v.id, open: v.open, trace: true, label }, false).range(from, to))
+    }
+  })
   state.field(results).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from, to)) })
   return Decoration.set(ranges, true)
+}
+
+// the run pickers, after the first line of each multiline body
+function runWidgetsFor(state, res) {
+  const doc = state.doc, ranges = []
+  eachShown(doc, res.traced, (b, tally, run) => {
+    if (b.inline) return
+    const widget = new RunsWidget(bodyKey(doc, b), tally ? tally.count : 0, run ? run.n : 0)
+    ranges.push(Decoration.widget({ widget, side: 1 }).range(doc.line(b.line).to))
+  })
+  const end = ranTo(doc, res)
+  state.field(runWidgets).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from)) })
+  return Decoration.set(ranges, true)
+}
+
+// the last answer of the server, and the document it was for
+let shown = null
+function showRuns() {
+  for (const b of document.querySelectorAll("#run-choice button")) b.classList.toggle("on", b.dataset.choice === runChoice)
+  if (!shown || shown.doc !== view.state.doc) return // edited since: the next run shows the pick
+  view.dispatch({ effects: [setResults.of(valuesFor(view.state, shown.res)), setRunWidgets.of(runWidgetsFor(view.state, shown.res))] })
+}
+for (const b of document.querySelectorAll("#run-choice button")) {
+  b.onmousedown = e => e.preventDefault()
+  b.onclick = () => { runChoice = b.dataset.choice; bodyChoices.clear(); showRuns() }
 }
 
 // ---- talking to the server ----
@@ -281,7 +442,8 @@ async function run(mode) {
   }
   if (seq !== latest || res.stale) return
   if (view.state.doc !== doc) return // edited meanwhile, a newer run is on its way
-  view.dispatch({ effects: setResults.of(valuesFor(view.state, res.results)) })
+  shown = { doc, res }
+  view.dispatch({ effects: [setResults.of(valuesFor(view.state, res)), setRunWidgets.of(runWidgetsFor(view.state, res))] })
   const ms = Math.round(performance.now() - started)
   statusEl.textContent = `${res.results.length} of ${res.total} statements, ${ms} ms`
 }
@@ -485,8 +647,9 @@ const overlays = ViewPlugin.fromClass(class {
       const s = statementAt(this.view.state, o.anchor)
       if (!s) { o.pinned ? this.close(o) : this.hideHover(); continue }
       o.anchor = s.from
-      const title = this.view.state.doc.lineAt(s.from).text.trim()
-      o.set(s.value.spec.result, s.value.spec.stale, title.length > 48 ? title.slice(0, 45) + "..." : title)
+      const text = this.view.state.doc.lineAt(s.from).text.trim(), label = s.value.spec.result.label
+      const title = text.length > 48 ? text.slice(0, 45) + "..." : text
+      o.set(s.value.spec.result, s.value.spec.stale, label ? `${title} \u00b7 ${label}` : title)
     }
   }
 
@@ -688,6 +851,7 @@ const view = new EditorView({
     syntaxHighlighting(hotelStyle),
     results,
     valueLines,
+    runWidgets,
     overlays,
     keymap.of([{ key: "Mod-s", run: () => { save(); return true } }]),
     EditorView.updateListener.of(u => {
@@ -700,6 +864,7 @@ const view = new EditorView({
 document.getElementById("restart").onclick = () => { clearTimeout(editTimer); clearTimeout(idleTimer); run("restart") }
 saveButton.onclick = save
 showFile()
+showRuns()
 view.focus()
 run("restart")
 </script>

@@ -45,3 +45,7 @@ test "circular":
     assert not a["foobar"]
     json.toString(a)
 
+
+test "strings with a dollar":
+    assert json.toString(["a \$x", [k="\$"]]) == "[\"a \$x\",{\"k\":\"\$\"}]"
+    assert json.parse(json.toString("cost: \$5")) == "cost: \$5"

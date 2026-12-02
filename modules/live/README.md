@@ -16,6 +16,23 @@ top-level statement next to it:
   resting briefly on a nearby statement switches to it; moving far or fast, scrolling, typing,
   clicking or Escape closes it, and the next one again needs the mouse to rest.
 
+Inside functions and blocks (loops, callbacks, `if` blocks, guards, `( )` scopes) every
+statement shows its value too, after its line, from one *run* of that body:
+
+- Each body keeps four runs: the first, second, second last and last. The header switch (**runs:
+  first · second · second last · last**, last by default) picks one for all bodies; the numbers after the first
+  line of a multiline body (`25× 1 2 … 24 25`) pick one for just that body. `not run` marks a
+  body that did not run.
+- A body inside another one shows what it did in the picked run of the outer one: in the first
+  call of `fib`, its `if n < 2: return n` block shows nothing when that call did not return
+  there. Its numbers then count its runs during that one outer run.
+- A function defined in one statement and called in the statements below it counts the runs of
+  all those statements, in order.
+- Not traced: the value of a statement with a block (a loop, `if`; the statements in the block
+  are), multiple assignment, guards used as a value (their branches are), and a call that ends a
+  function (it can return several values, which tracing would cut to one).
+- The overlay of a traced value says which run it is from (`· run 3 of 10`).
+
 ```bash
 tl --editor                 # edit a scratch file
 tl --editor script.tl       # edit (or create) script.tl
@@ -52,5 +69,12 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
 Known limitation: mutable values are not snapshotted yet. Re-running a statement that mutates
 something (`counts[w] += 1`) repeats the mutation on the same object; press Restart.
 
+Known limitation of tracing: values are kept as they are, not copied, so a mutable value
+(an `Array`, a `HashMap`) shows its contents at the end, not as it was in that run.
+
 Files: `server.tl` splits the script into statements, runs and caches them and serves the
 page; `index.html` is the CodeMirror 6 editor (loaded from esm.sh, pinned by an import map).
+For tracing, `server.tl` compiles each statement from its parse tree (`compiler.parse`) after
+rewriting every body to start with `.t = __enter(parent, body)` and to pass its statements
+through `__trace(.t, point, value)`; those are the natives `_trace_enter` and `_trace_value` in
+`vm/object.c` (with hotel versions in `server.tl` for a `tl` without them).

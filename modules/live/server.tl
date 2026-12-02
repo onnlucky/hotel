@@ -11,6 +11,9 @@
 # statement is cached; editing a statement re-runs it from the frame of the statement above.
 # Mutable values are not snapshotted yet, so re-running a statement that mutates something
 # (`m[k] += 1`) repeats that mutation; the Restart button runs everything fresh.
+#
+# Inside functions and blocks, the value of each statement is traced: for every body the first,
+# second, second last and last run are kept (see "tracing" below), and the page picks which shows.
 
 QUOTA = 5_000_000 # calls one statement may make before it is stopped
 DEPTH = 10_000    # how deep one statement may recurse
@@ -245,6 +248,226 @@ copy = req ->
     catch: e -> return {error=messageOf(e)}
     {text=t.value}
 
+# ---- tracing: the values inside functions and blocks ----
+# A statement is compiled from its parse tree after rewriting the body of every function, block,
+# guard and ( ) scope in it: the body starts with `.t = __enter(parent, body)`, and its statements
+# become `__trace(.t, point, statement)` (assignments trace their value, `return x` traces x).
+# __enter counts the runs of a body and keeps the first, second, second last and last run: the
+# values of its points and the runs of the bodies inside it, so a block inside a function shows
+# what it did in that call of the function. parent is the .t of the enclosing body, or __state.
+# Bodies and points are numbered across all statements; each statement keeps where its own are.
+
+var $traceId = 0
+newTraceId = -> $traceId += 1
+
+# statements whose value is not traced: definitions, guards, loops and other calls with a block
+# (the statements inside them are), multiple assignment (it would lose all but the first value)
+# and the control flow names
+NOT_TRACED = Set("break", "continue", "goto", "return")
+
+traceKind = stm ->
+    if not isObject(stm): return "whole"
+    t = stm?type
+    { t == "assign" }:
+        v = stm?value
+        if v == null: return null
+        # guards compile inline, they cannot be passed to __trace (their branches are traced)
+        if isObject(v) and (v?type == "function" or v?type == "block" or v?type == "class" or v?type == "guards"): return null
+        return "value"
+    { t == "multiassign" or t == "guards" or t == "function" or t == "block" or t == "class" }: return null
+    { t == "ref" and NOT_TRACED.has(stm.name) }: return null
+    { t == "assignop" }: return "after"
+    { t == "call" and stm.target?type == "ref" and NOT_TRACED.has(stm.target.name) }:
+        if stm.target.name == "return" and (stm?args or []).size == 1 and not stm.args[1]?n: return "return"
+        return null
+    { (t == "call" or t == "method" or t == "safemethod") and stm?block }: return null
+    {}: return "whole"
+
+# rewrite the parse tree of the statement text: returns the new tree, the bodies (id -> {line, col,
+# inline, parent}) and points (id -> {line, col, end}) it added; lines are 1-based in text, cols
+# 0-based, a point shows its value at the end of line `end`, parent is the enclosing body or 0
+instrument = text, ast ->
+    starts = Array.new([0]) # offset where each line starts
+    text.each: c, n -> if c == '\n': starts.add(n)
+    lineOf = pos ->
+        var $line = 1
+        while $line < starts.size and starts[$line + 1] <= pos: $line += 1
+        $line
+    bodies = HashMap.new
+    points = HashMap.new
+    var $parent = 0 # the body being rewritten
+
+    # first and last position in a statement, not looking inside the bodies it contains
+    span = stm ->
+        var $lo = null
+        var $hi = null
+        visit = t ->
+            { isList(t) }: t.each: x -> visit(x)
+            { isObject(t) }:
+                if isNumber(t?pos):
+                    if $lo == null or t.pos < $lo: $lo = t.pos
+                    if $hi == null or t.pos > $hi: $hi = t.pos
+                ty = t?type
+                if ty == "function" or ty == "block" or ty == "scope" or ty == "guards" or ty == "class": return
+                Object.each(t): k, v -> visit(v)
+            {}: null
+        visit(stm)
+        return $lo, $hi
+
+    ref = name, pos -> {type="ref", name=name, pos=pos}
+
+    var walk = null
+
+    # rewrite every field of t, but skip one
+    walkFields = t, skip ->
+        var $res = t
+        Object.each(t): k, v ->
+            if k != skip and (isList(v) or isObject(v)): $res = Object.set($res, k, walk(v))
+        $res
+
+    # a body that starts with `.t = __enter(parent, id)`, and traces its statements; statements in
+    # a guard often have no position (a plain string), they get the position of the guard
+    traceBody = body, pos, guard, function ->
+        if not isList(body) or body.size == 0 or not isNumber(pos): return walk(body)
+        id = newTraceId()
+        firstLine = (
+            lo, hi = span(body[1])
+            { lo != null }: lineOf(lo)
+            {           }: lineOf(pos)
+        )
+        bodies[id] = {line=lineOf(pos), col=pos - starts[lineOf(pos)], inline=firstLine == lineOf(pos), parent=$parent}
+        parent = { $parent > 0 }: ref(".t", pos)
+                 {             }: ref("__state", pos)
+        enter = {type="assign", to={type="local", name=".t", pos=pos},
+                 value={type="call", target=ref("__enter", pos), args=[{v=parent}, {v=id}], pos=pos}}
+        outer = $parent
+        $parent = id
+        traced = body.map(stm, n ->
+            # a function returns all values of a call at its end (`return 1, 2` in it); passed
+            # through __trace only the first would be left, so it is not traced
+            if function and n == body.size and isObject(stm) and (stm?type == "call" or stm?type == "method" or stm?type == "safemethod"):
+                if traceKind(stm) == "whole": return [walk(stm)]
+            traceStatement(stm, walk(stm), guard and pos)
+        ).flatten
+        $parent = outer
+        [enter] + traced
+
+    # the statement as a list of statements, usually just the one
+    traceStatement = stm, walked, fallback ->
+        kind = traceKind(stm)
+        if not kind: return [walked]
+        var lo, var hi = span(stm)
+        if lo == null:
+            if not fallback: return [walked]
+            lo = fallback; hi = fallback
+        id = newTraceId()
+        points[id] = {line=lineOf(lo), col=lo - starts[lineOf(lo)], end=lineOf(hi)}
+        wrap = v -> {type="call", target=ref("__trace", lo), args=[{v=ref(".t", lo)}, {v=id}, {v=v}], pos=lo}
+        { kind == "value"  }: [Object.set(walked, "value", wrap(walked.value))]
+        { kind == "return" }: [Object.set(walked, "args", [{v=wrap(walked.args[1].v)}])]
+        # `n += 1` leaves no value to pass on, so trace n after it
+        { kind == "after"  }: [walked, wrap(ref(stm.to, lo))]
+        {                  }: [wrap(walked)]
+
+    walk = t ->
+        if isList(t): return t.map(x -> walk(x))
+        if not isObject(t): return t
+        ty = t?type
+        { ty == "function" or ty == "block" or ty == "scope" }:
+            return Object.set(walkFields(t, "body"), "body", traceBody(t.body, t?pos, false, ty == "function"))
+        { ty == "guards" }:
+            guards = t.guards.map(g -> Object.set(walkFields(g, "body"), "body", traceBody(g.body, g?pos, true, false)))
+            return Object.set(t, "guards", guards)
+        {}: return walkFields(t, null)
+
+    # the statement itself is traced as a top-level statement, only what is inside it is rewritten
+    tree = Object.set(ast, "body", ast.body.map(stm -> walk(stm)))
+    return tree, bodies, points
+
+# TRACE_STATE is [null, runs]: runs a HashMap body -> runs of the statement running now, null
+# when not tracing; it is the parent of the bodies that are not inside another one
+TRACE_STATE = Array.new([null, null])
+
+# hotel versions of the natives _trace_enter and _trace_value (in vm/object.c, see there), for a
+# tl without them; the natives are much cheaper, these run for every call of every traced body
+traceEnter = parent, body ->
+    if not parent: return null
+    var children = parent[2]
+    if not children:
+        if not parent[1]: return null # the state, not tracing
+        children = HashMap.new
+        parent[2] = children
+    var runs = children[body]
+    if not runs: runs = Array.new([0, null, null, null, null]); children[body] = runs
+    count = runs[1] + 1
+    runs[1] = count
+    run = Array.new([HashMap.new, null])
+    if count == 1: runs[2] = run
+    if count == 2: runs[3] = run
+    runs[4] = runs[5]
+    runs[5] = run
+    run
+
+traceValue = run, point, v ->
+    if run:
+        { isDefined(v) }: run[1][point] = v
+        {              }: run[1][-point] = true # a HashMap does not keep undefined
+    v
+
+TRACE_ENV = { isDefined(_env.get("_trace_enter", undefined)) }:
+                {__state=TRACE_STATE, __enter=_env["_trace_enter"], __trace=_env["_trace_value"]}
+            {}: {__state=TRACE_STATE, __enter=traceEnter, __trace=traceValue}
+
+# globals of the script are those of String.eval: the boot environment (_env), else a module,
+# which evaluating its name loads; looked up once
+moduleCache = HashMap.new
+resolveModule = name ->
+    known = moduleCache.get(name, undefined)
+    if isDefined(known): return known
+    catch: e -> return undefined
+    v = name.eval
+    if isDefined(v): moduleCache[name] = v
+    v
+
+# if rewriting fails, run the statement without tracing
+tryInstrument = text, ast ->
+    catch: e ->
+        print "live: cannot trace this statement: $(messageOf(e))"
+        return ast, HashMap.new, HashMap.new
+    instrument(text, ast)
+
+# compile a statement with tracing, on top of frame prev: returns frame, bodies, points
+compileStatement = text, prev ->
+    ast = compiler.parse(text)
+    tree, bodies, points = tryInstrument(text, ast)
+    buf = compiler.compile(text, tree, buffer=true, link=prev)
+    frame = compiler.load(buf, name="<eval>", link=prev, TRACE_ENV, _env, resolveModule).frame(link=prev)
+    return frame, bodies, points
+
+# the runs a statement recorded (HashMap body -> runs), with previews:
+# [{body, count, runs=[{n, values=[{point, value, id, open}], children=<the same, for the bodies inside>}]}]
+# n is the run number: 1, 2, count - 1 and count
+summarize = all ->
+    if not all: return []
+    res = Array.new
+    all.each: body, runs ->
+        count = runs[1]
+        kept = Array.new
+        [1, 2, count - 1, count].each: n ->
+            if n < 1 or n > count or kept.find(k -> k.n == n): continue
+            run = { n == count     }: runs[5]
+                  { n == count - 1 }: runs[4]
+                  { n == 1         }: runs[2]
+                  {                }: runs[3]
+            shown = Array.new
+            run[1].each: key, x ->
+                v = { key < 0 }: undefined
+                    {         }: x
+                shown.add({point=key.abs, value=preview(v, 1), id=keep(v), open=isContainer(v)})
+            kept.add({n=n, values=shown.toList, children=summarize(run[2])})
+        res.add({body=body, count=count, runs=kept.toList})
+    res.toList
+
 # ---- running statements ----
 
 isLimit = msg -> msg == "Out of quota" or msg == "Out of recursion" or msg == "Out of C stack"
@@ -358,9 +581,11 @@ explainAssert = text, prev ->
         shown.add(v)
     "✗ " + shown.join(" ")
 
-# run one statement on top of the frame of the statement before it
-runStatement = statement, prev ->
+# run one statement on top of the frame of the statement before it; shape gets the bodies and
+# points of its code, runs what its run recorded (see traceEnter)
+evalStatement = statement, prev, runs, shape ->
     catch: e ->
+        TRACE_STATE[2] = null
         msg = messageOf(e)
         if isAssert(statement.text) and msg.startsWith("Assertion Failed"):
             explained = try(explainAssert(statement.text, prev), "✗ " + msg)
@@ -368,16 +593,32 @@ runStatement = statement, prev ->
         status = { isLimit(msg) }: "limit"
                  {              }: "error"
         return {source=statement.text, frame=prev, status=status, value=msg, id=null}
-    frame = statement.text.eval(frame=prev, {})
+    frame, bodies, points = compileStatement(statement.text, prev)
+    shape["bodies"] = bodies
+    shape["points"] = points
     t = Task.new(QUOTA, depth=DEPTH)
     $current = t
+    TRACE_STATE[2] = runs
     t.run(->
         v = frame.run
         [v, preview(v, 2)]
     )
     res = t.value
+    TRACE_STATE[2] = null
     if isAssert(statement.text): return {source=statement.text, frame=frame, status="pass", value="✓", id=null}
     {source=statement.text, frame=frame, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1])}
+
+runStatement = statement, prev ->
+    runs = HashMap.new
+    shape = HashMap.new
+    res = evalStatement(statement, prev, runs, shape)
+    TRACE_STATE[2] = null
+    # the values of the runs, also when the statement failed halfway
+    t = Task.new(QUOTA, depth=DEPTH)
+    $current = t
+    t.run(-> summarize(runs))
+    traces = try(t.value, [])
+    Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces})
 
 # results of statements run since the last restart, in order: {source, frame, status, value, id}
 cache = Array.new
@@ -433,7 +674,45 @@ run = req ->
     results = Array.new
     cache.each: res, n ->
         results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false})
-    {results=results.toList, total=statements.size}
+    {results=results.toList, total=statements.size, traced=traced(statements)}
+
+# what ran inside the statements that ran: {bodies, runs}. bodies are all functions, blocks,
+# guards and scopes in them: [{id, line, col, inline, parent}] (parent 0 when not inside another
+# one, lines are lines of the document). runs are those of the bodies not inside another one,
+# counted over all statements (a function defined in one statement runs in the statements below
+# it): [{body, count, runs=[{n, values=[{line, col, end, value, id, open}], children}]}]; children
+# are the runs of the bodies inside it, during that run, in the same form
+traced = statements ->
+    bodies = Array.new
+    points = HashMap.new
+    cache.each: res, n ->
+        at = statements[n].from - 1
+        res.bodies.each: id, b -> bodies.add({id=id, line=b.line + at, col=b.col, inline=b.inline, parent=b.parent})
+        res.points.each: id, p -> points[id] = {line=p.line + at, col=p.col, end=p.end + at}
+    place = run -> {n=run.n, values=run.values.map(v ->
+                        p = points[v.point]
+                        if not p: continue
+                        {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open}
+                    ), children=run.children.map(c -> {body=c.body, count=c.count, runs=c.runs.map(place)})}
+    counts = HashMap.new(default=0)
+    runs = HashMap.new: HashMap.new # body -> number -> run
+    order = Array.new
+    cache.each: res ->
+        res.traces.each: tr ->
+            if counts[tr.body] == 0: order.add(tr.body)
+            offset = counts[tr.body]
+            tr.runs.each: r -> runs[tr.body][offset + r.n] = r
+            counts[tr.body] += tr.count
+    top = order.map(body ->
+        count = counts[body]
+        kept = Array.new
+        [1, 2, count - 1, count].each: n ->
+            if n < 1 or kept.find(k -> k.n == n): continue
+            r = runs[body].get(n, null)
+            if r: kept.add(place(Object.set(r, {n=n})))
+        {body=body, count=count, runs=kept.toList}
+    )
+    {bodies=bodies.toList, runs=top.toList}
 
 # ---- the file being edited ----
 

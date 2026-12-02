@@ -4,5 +4,6 @@
 #include "tl.h"
 
 void array_init();
+tlArray* tlArraySet(tlArray* array, int i, tlHandle v);
 
 #endif

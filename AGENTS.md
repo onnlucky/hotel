@@ -53,7 +53,7 @@ make install             # installs to /usr/local (tl, lib/tl/*.tl, *.tlb, *.mod
 | `spec/*.tl` | Behaviour specs, the best reference for how built-ins behave |
 | `test/`, `test/noboot/` | More tests; `noboot` compares output against `.ref` files |
 | `graphics/` | `gtl`, cairo/cocoa graphics environment |
-| `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value; see `modules/live/README.md` |
+| `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value, and the values inside functions and blocks (first, second, second last or last run); see `modules/live/README.md` |
 
 Doc comments: `//.` in C, `#.` in hotel, e.g. `//. split(on): …` or
 `#. List.map([fn]): …`. `make doc` turns them into `doc.html`, and `make` turns them into
@@ -69,7 +69,8 @@ Doc comments: `//.` in C, `#.` in hotel, e.g. `//. split(on): …` or
 REPL introspection natives (in `vm/object.c`): `_names_of(value)` returns a HashMap
 name → `"field"|"method"|"static"` without calling anything; `_type_name(value)`
 returns `"String"`, `"List"`, a user class name, etc.; `_fields_of(obj)` returns a user
-object's fields as `[[name, value], …]`, without calling getters.
+object's fields as `[[name, value], …]`, without calling getters. `_trace_enter` and
+`_trace_value` record the runs of functions and blocks for the live editor's tracing.
 
 ## Language cheat sheet
 

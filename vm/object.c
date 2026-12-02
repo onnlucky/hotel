@@ -7,6 +7,8 @@
 
 #include "value.h"
 #include "set.h"
+#include "array.h"
+#include "hashmap.h"
 #include "args.h"
 #include "string.h"
 #include "list.h"
@@ -1103,6 +1105,61 @@ static tlHandle _type_name(tlTask* task, tlArgs* args) {
     return tlSTR(kind->name);
 }
 
+// _trace_enter(parent, body): the live editor calls this when the body of a traced function or
+// block starts. Returns the run that starts: an #Array [values, children], values a #HashMap of
+// point -> value (see _trace_value), children a #HashMap of body -> runs of the bodies inside it
+// (or null). parent is the run of the enclosing body, or the state: an #Array [null, children]
+// with children null when nothing is traced. runs is an #Array [count, first, second, second
+// last, last]. Natives, as they run for every call of every traced body.
+static tlHandle _trace_enter(tlTask* task, tlArgs* args) {
+    tlArray* parent = tlArrayCast(tlArgsGet(args, 0));
+    tlHandle body = tlArgsGet(args, 1);
+    if (!parent || !body || tlArraySize(parent) < 2) return tlNull;
+    tlHashMap* children = tlHashMapCast(tlArrayGet(parent, 1));
+    if (!children) {
+        if (!tlHashMapIs(tlArrayGet(parent, 0))) return tlNull; // the state, not tracing
+        children = tlHashMapNew();
+        tlArraySet(parent, 1, children);
+    }
+
+    tlArray* runs = tlArrayCast(tlHashMapGet(children, body));
+    if (!runs) {
+        runs = tlArrayNew();
+        tlArrayAdd(runs, tlINT(0));
+        for (int i = 0; i < 4; i++) tlArrayAdd(runs, tlNull);
+        tlHashMapSet(children, body, runs);
+    }
+    int count = tl_int(tlArrayGet(runs, 0)) + 1;
+    tlArraySet(runs, 0, tlINT(count));
+
+    // a new run every time: one that drops out of the last two can still be running (recursion)
+    tlArray* run = tlArrayNew();
+    tlArrayAdd(run, tlHashMapNew());
+    tlArrayAdd(run, tlNull);
+    if (count == 1) tlArraySet(runs, 1, run);
+    if (count == 2) tlArraySet(runs, 2, run);
+    tlArraySet(runs, 3, tlArrayGet(runs, 4));
+    tlArraySet(runs, 4, run);
+    return run;
+}
+
+// _trace_value(run, point, value): record value for point in run (from _trace_enter), and return
+// it; an undefined value is recorded as -point -> true, a #HashMap does not keep undefined
+static tlHandle _trace_value(tlTask* task, tlArgs* args) {
+    tlArray* run = tlArrayCast(tlArgsGet(args, 0));
+    tlHandle point = tlArgsGet(args, 1);
+    tlHandle v = tlArgsGet(args, 2);
+    tlHashMap* values = run && tlArraySize(run) > 0? tlHashMapCast(tlArrayGet(run, 0)) : null;
+    if (values && point && tlIntIs(point)) {
+        if (!v || tlUndefinedIs(v)) {
+            tlHashMapSet(values, tlINT(-tl_int(point)), tlTrue);
+        } else {
+            tlHashMapSet(values, point, v);
+        }
+    }
+    return tlOR_UNDEF(v);
+}
+
 void class_init_first() {
     INIT_KIND(tlClassKind);
     INIT_KIND(tlObjectKind);
@@ -1174,5 +1231,7 @@ void object_init() {
     tl_register_global("_names_of", tlNativeNew(_names_of, tlSYM("_names_of")));
     tl_register_global("_type_name", tlNativeNew(_type_name, tlSYM("_type_name")));
     tl_register_global("_fields_of", tlNativeNew(_fields_of, tlSYM("_fields_of")));
+    tl_register_global("_trace_enter", tlNativeNew(_trace_enter, tlSYM("_trace_enter")));
+    tl_register_global("_trace_value", tlNativeNew(_trace_value, tlSYM("_trace_value")));
 }
 

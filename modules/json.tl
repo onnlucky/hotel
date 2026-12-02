@@ -10,7 +10,7 @@ into_buf = buf, x, d, set ->
     { isBool(x)   }: buf.write(x.toString)
     { not x       }: buf.write("null")
     { isNumber(x) }: buf.write(x.toString)
-    { isString(x) }: buf.write("\""); buf.write(x.escape); buf.write("\"")
+    { isString(x) }: buf.write("\""); buf.write(x.escape(true)); buf.write("\"")
     { isList(x) or isArray(x) }:
         if isArray(x) and not set.add(x): buf.write("null"); return
         buf.write("[")
@@ -22,7 +22,7 @@ into_buf = buf, x, d, set ->
         buf.write("{")
         Object.each(x): k, v, n ->
             if n > 1: buf.write(",")
-            buf.write("\"", k.escape, "\"", ":")
+            buf.write("\"", k.escape(true), "\"", ":")
             into_buf(buf, v, d + 1, set)
         buf.write("}")
     { isMap(x) or isHashMap(x) }:
@@ -30,14 +30,14 @@ into_buf = buf, x, d, set ->
         buf.write("{")
         x.each: k, v, n ->
             if n > 1: buf.write(",")
-            buf.write("\"", k.escape, "\"", ":")
+            buf.write("\"", k.escape(true), "\"", ":")
             into_buf(buf, v, d + 1, set)
         buf.write("}")
     { isSet(x)    }:
         buf.write("{")
         x.each: k, n ->
             if n > 1: buf.write(",")
-            buf.write("\"", k.escape, "\"", ":true")
+            buf.write("\"", k.escape(true), "\"", ":true")
         buf.write("}")
     {             }: buf.write("null")
 

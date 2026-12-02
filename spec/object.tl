@@ -48,3 +48,25 @@ test "Object.del ignores falsy values":
     orig = {a=10,b=20,c=30,d=40,z=100,e=50}
     no_abcz = Object.del(orig, "a", "b", null, "c", [][1], false, "z") # [][1] returns undefined
     assert no_abcz == {d=40,e=50}
+
+# the live editor traces functions and blocks with these, see modules/live/server.tl
+test "_trace_enter keeps the first, second, second last and last run":
+    state = Array.new([null, null])
+    assert _trace_enter(state, 1) == null # not tracing
+    runs = HashMap.new
+    state[2] = runs
+    6.times: i ->
+        run = _trace_enter(state, 7)
+        assert _trace_value(run, 3, i * 10) == i * 10
+        inner = _trace_enter(run, 8)
+        _trace_value(inner, 4, i)
+    r = runs[7]
+    assert r[1] == 6
+    assert r[2][1][3] == 10 and r[3][1][3] == 20 and r[4][1][3] == 50 and r[5][1][3] == 60
+    assert r[5][2][8][1] == 1 and r[5][2][8][5][1][4] == 6
+
+test "_trace_value records undefined as -point":
+    run = Array.new([HashMap.new, null])
+    assert isUndefined(_trace_value(run, 5, [1][5])) # out of range: undefined
+    assert run[1][-5] == true
+    assert _trace_value(null, 5, 1) == 1
