@@ -125,10 +125,23 @@ test "guards as a value inside an expression":
     lazy = (&c -> c())
     assert lazy(({ x == 1 }: "one"
                  {        }: "other")) == "other"
-    noBranch = ->
-        catch: e -> return e.msg
-        [{ x == 1 }: "one"]
-    assert noBranch() == "no branch taken"
+
+test "guards without a branch taken give null":
+    x = 2
+    var ran = false
+    { x == 1 }: ran = true
+    assert not ran
+    v = { x == 1 }: "one"
+        { x == 3 }: "three"
+    assert v == null
+    l = [{ x == 1 }: "one"]
+    assert l.size == 1 and l[1] == null
+    f = (y ->
+        { y == 1 }: "one"
+    )
+    assert f(1) == "one" and f(2) == null
+    lazy = (&c -> c())
+    assert lazy(({ x == 1 }: "one")) == null
 
 test "op-assign on an index":
     m = HashMap.new

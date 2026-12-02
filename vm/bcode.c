@@ -1530,13 +1530,10 @@ again:;
             assert(tlTaskCurrentFrame(task) == (tlFrame*)frame);
             break;
         }
-        case OP_CERR: {
-            TL_THROW_NORETURN("no branch taken");
-            // TODO remove this duplication
-            if (calltop >= 0) frame->calls[calltop].at = arg; // mark as current
-            trace("pause attach: %s pc: %d", tl_str(frame), frame->pc);
-            return null;
-        }
+        case OP_CERR:
+            // the end of guards, only reached when no branch was taken: their value is null
+            v = tlNull;
+            break;
         case OP_SYSTEM: {
             // TODO make useful or remove ...
             at = pcreadsize(ops, &pc);

@@ -161,7 +161,7 @@ kind = { x == 1 }: "one"
        {        }: "many"         # `{}` is the else
 ```
 Guards also work inside parentheses or a list (`[{ x == 1 }: "one"]`), but not directly as a
-call argument. With no `{}` branch and nothing true they throw `"no branch taken"`.
+call argument. With no `{}` branch and nothing true their value is `null`.
 `if`, `and` and `or` are hotel functions taking blocks (`modules/init.tl`): an `if` costs about
 6 calls, guards about 2, which counts against a `Task.new(limit)` quota and in hot loops.
 
