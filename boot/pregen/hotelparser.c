@@ -2760,19 +2760,23 @@ static State r_vparen_1(Parser* _p, const int _start, int _rec, bool ignored) { 
  _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
  if (!_r.ok) { return parser_fail(_p, "vparen_1", _pos); }
  _pos = _r.pos;
+ _r = prim_pos(_p, _pos, ignored);
+ if (!_r.ok) { return parser_fail(_p, "vparen_1", _pos); }
+ tlHandle pos = _r.value;
+ _pos = _r.pos;
  _r = r_mexpr(_p, _pos, _start == _pos? _rec : 0, ignored);
  if (!_r.ok) { return parser_fail(_p, "vparen_1", _pos); }
  tlHandle e = _r.value;
  _pos = _r.pos;
- parser_commit(_p, _pos, "vparen_1", 3);
+ parser_commit(_p, _pos, "vparen_1", 4);
  _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
  if (!_r.ok) { return parser_fail(_p, "vparen_1", _pos); }
  _pos = _r.pos;
  _r = prim_text(_p, _pos, ")", true);
  if (!_r.ok) { return parser_fail(_p, "vparen_1", _pos); }
  _pos = _r.pos;
- parser_commit(_p, _pos, "vparen_1", 5);
- tlHandle _v = tlNull; if (!ignored) { _v = e; }
+ parser_commit(_p, _pos, "vparen_1", 6);
+ tlHandle _v = tlNull; if (!ignored) { _v = process_paren(e, pos); }
  return parser_pass(_p, "vparen_1", _start, state_ok(_pos, _v), 0);
 }
 static State r_vparen_2(Parser* _p, const int _start, int _rec, bool ignored) { // and

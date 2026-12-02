@@ -258,11 +258,12 @@ compile = (text, ast ->
             _, at = this.args.add(name)
             this.names[name] = {arg=true,{at,id}}
             return id
+        # return and goto leave the nearest function or ( ) scope, passing through blocks
         greturn = level, pos ->
-            if this.block: return this.parent.greturn(level + 1, pos)
+            if this.block and not this.returns: return this.parent.greturn(level + 1, pos)
             {type="return",scope=level, pos=pos}
         ggoto = level, pos ->
-            if this.block: return this.parent.ggoto(level + 1, pos)
+            if this.block and not this.returns: return this.parent.ggoto(level + 1, pos)
             {type="goto",scope=level, pos=pos}
         gbreak = level, pos, ls ->
             if this.block: return this.parent.gbreak(level + 1, pos, ls.add(level))
@@ -300,11 +301,14 @@ compile = (text, ast ->
             globals[name] = true
             return {type="global",{name,pos}}
     }
-    Scope = parent, block -> {
+    # block: args and this are those of the parent; returns: return ends this scope (a function,
+    # or a ( ) scope, which is a block otherwise)
+    Scope = parent, block, returns -> {
         class = ScopeClass
-        {parent, block}
+        {parent, block, returns}
         parentVisible = parent?locals.size or 0
         block = block or false
+        returns = returns or false
         names = HashMap.new
         open = HashMap.new
         locals = Array.new
@@ -323,7 +327,7 @@ compile = (text, ast ->
         [arg.name]
 
     lextop = scope, term, linkframe ->
-        scope = Scope(scope, term.type != "function")
+        scope = Scope(scope, term.type != "function", term.type == "scope")
         if isFrame(linkframe):
             var $at = 0
             loop:

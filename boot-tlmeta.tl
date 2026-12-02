@@ -40,12 +40,15 @@ parse = parser, text ->
 
 pNot = rule(in, parser ->
     trace(in, "pNot")
+    # the parser failing is the success of not
+    var failed = false
     out = (
         catch: e ->
-            if e?class == Input: trace(in, "pNot: OK: $(e)"); return in
+            if e?class == Input: trace(in, "pNot: OK: $(e)"); failed = true; return null
             throw e
         parser(in)
     )
+    if failed: return in
     trace(out, "pNot: Error")
     throw out
 )

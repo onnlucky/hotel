@@ -120,7 +120,7 @@ reserved: "else" !letter
 literal*: "true" | "false" | "null" | "undefined"
   opname: ("isa"|"not"|"and"|"or"|"xor") !letter
     ref*: pos=pos !opname !reserved name=name type=<ref>
-  vparen: "(".. e=mexpr ..")" -> e
+  vparen: "(".. pos=pos e=mexpr ..")" -> process_paren(e, pos)
         | "(".. pos=pos body=body ..")" type=<scope>
    value: class
         | object

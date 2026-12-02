@@ -48,14 +48,18 @@ pChar = in, nr, text ->
 
 pNot = in, nr, parser ->
     trace2(in, "pNot")
-    in = (
+    # the parser failing is the success of not
+    var failed = false
+    out = (
         catch: e ->
             if try(e.t) != "p": throw e
             if try(e.noreturn): throw e
-            return in, null
+            failed = true
+            return null
         parser(in)
     )
-    error(in, nr, "not")
+    if failed: return in, null
+    error(out, nr, "not")
 
 pAhead = in, nr, parser ->
     trace2(in, "pAhead")

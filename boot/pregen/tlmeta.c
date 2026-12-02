@@ -489,6 +489,36 @@ static tlHandle process_if(tlHandle cond, tlHandle block, tlHandle els, tlHandle
     }
     return tlObjectFrom("target", target, "args", args, "type", g_s_call, "block", block, null);
 }
+// does the expression return (or goto) from where it is, not from a function or scope inside it
+static bool has_return(tlHandle h) {
+    if (tlListIs(h)) {
+        tlList* list = tlListAs(h);
+        for (int i = 0, n = tlListSize(list); i < n; i++) {
+            if (has_return(tlListGet(list, i))) return true;
+        }
+        return false;
+    }
+    if (!tlObjectIs(h)) return false;
+    tlObject* o = tlObjectAs(h);
+    tlSym type = tlSymCast(tlObjectGet(o, tlSYM("type")));
+    if (type == tlSYM("function") || type == tlSYM("scope")) return false;
+    if (type == g_s_ref) {
+        tlSym name = tlSymCast(tlObjectGet(o, tlSYM("name")));
+        return name == tlSYM("return") || name == tlSYM("goto");
+    }
+    for (int i = 0, n = tlObjectSize(o); i < n; i++) {
+        if (has_return(tlObjectValueIter(o, i))) return true;
+    }
+    return false;
+}
+
+// `(e)` is just e, but when a return is in it, it must be a scope: return ends the ( ), like
+// it does with more statements in it
+static tlHandle process_paren(tlHandle e, tlHandle pos) {
+    if (!has_return(e)) return e;
+    return tlObjectFrom("pos", pos, "body", tlListFrom1(e), "type", tlSTR("scope"), null);
+}
+
 // `else if c: b` is the else of the enclosing if, it must be a block, like `else: b`; an else
 // that is the if call itself would be evaluated as an argument, before the enclosing if runs
 static tlHandle process_elif(tlHandle cond, tlHandle block, tlHandle els, tlHandle pos) {

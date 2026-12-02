@@ -140,7 +140,9 @@ xs.map(x -> x * 2)                # or pass a function
 10.times: print "hi"
 1.to(5): i -> print i
 ```
-`return` inside a block returns from the *enclosing function* (non-local return).
+`return` inside a block returns from the *enclosing function* (non-local return), or from the
+enclosing `( )` scope: `v = (catch: e -> return 0; risky())` gives 0 and the function goes on.
+So `v = (if x: return 1; 2)` is 1 or 2, while `if x: return 1` in a function body returns.
 `continue`/`break` work inside `each:`, `loop:`, `while` blocks.
 `goto f(x)` is a tail call (no stack growth).
 
