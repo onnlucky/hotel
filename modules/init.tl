@@ -270,6 +270,7 @@ _join = sep ->
 _addAll = ls -> ls.each(e -> this.add(e))
 
 #. String.split(on): return a #List with the #String broken up at every occurance of #on
+#. splitting on "" returns the characters, as strings: "abc".split("") == ["a", "b", "c"]
 #. [keepempty] option to keep empty results
 #. [trim] trim the results
 #. [limit] limit how many times to break up the string
@@ -279,7 +280,9 @@ _addAll = ls -> ls.each(e -> this.add(e))
 # TODO optimize both find and process, the conditions are static
 _split = on ->
     # TODO on should support a regex and default to breaking whitespace
-    on = on or " " # TODO Regex("\\s+")
+    # not `on or " "`: "" is falsy, but splitting on "" means splitting into characters
+    on = { isUndefined(on) or on == null }: " " # TODO Regex("\\s+")
+         {                              }: on
     empty = bool(args.has("keepempty"),  args["keepempty"], true)
     trim = args["trim"]
     limit = args["limit"]
@@ -300,7 +303,13 @@ _split = on ->
         res.add(s)
 
     if on == "":
-        process(this)
+        var $at = 1
+        while $at <= this.size:
+            if limit and res.size >= limit - 1:
+                process(this[$at:])
+                return res.toList
+            process(this[$at:$at])
+            $at += 1
         return res.toList
 
     loop = start ->

@@ -112,6 +112,12 @@ test "split":
 test "split regex":
     assert "foobar".split(Regex("[aeiou]+")) == ["f","b","r"]
 
+test "split into characters":
+    assert "test".split("") == ["t", "e", "s", "t"]
+    assert "".split("") == []
+    assert "abcd".split("", limit=2) == ["a", "bcd"]
+    assert "a b".split("") == ["a", " ", "b"]
+
 test "split empty":
     assert "".split("\n") == [""]
 
