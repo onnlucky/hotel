@@ -12,6 +12,7 @@ struct tlEnv {
     tlEnv* link;   // for repl and such, envs can be linked so mutable variables can be closed over
     tlObject* imports;
     tlList* names;
+    intptr_t epoch; // see journal.h
     tlHandle data[];
 };
 
@@ -30,6 +31,9 @@ tlEnv* tlEnvGetParentAt(tlEnv* env, int depth);
 tlHandle tlEnvSet_(tlEnv* env, int at, tlHandle value);
 tlHandle tlEnvGetVar(tlEnv* env, int at);
 tlHandle tlEnvSetVar_(tlEnv* env, int at, tlHandle value);
+// as tlEnvSet_ and tlEnvSetVar_, for stores into mutable variables: recorded in the journal of task
+tlHandle tlEnvStore(tlTask* task, tlEnv* env, int at, tlHandle value);
+tlHandle tlEnvStoreVar(tlTask* task, tlEnv* env, int at, tlHandle value);
 
 tlObject* tlEnvLocalObject(tlFrame* frame);
 

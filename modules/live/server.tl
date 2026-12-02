@@ -9,8 +9,9 @@
 # Every statement runs in its own Task with a quota and a recursion limit, so endless loops and
 # endless recursion are stopped and shown, instead of hanging the editor. The frame after each
 # statement is cached; editing a statement re-runs it from the frame of the statement above.
-# Mutable values are not snapshotted yet, so re-running a statement that mutates something
-# (`m[k] += 1`) repeats that mutation; the Restart button runs everything fresh.
+# Each statement's Task has an undo journal (vm/journal.c) that records the var slots, Arrays and
+# HashMaps it changes; before a statement runs again, the journals of it and the statements
+# below it are undone, newest first, so `m[k] += 1` does not count twice.
 #
 # Inside functions and blocks, the value of each statement is traced: for every body the first,
 # second, second last and last run are kept (see "tracing" below), and the page picks which shows.
@@ -451,6 +452,13 @@ TRACE_ENV = { isDefined(_env.get("_trace_enter", undefined)) }:
                 {__state=TRACE_STATE, __enter=_env["_trace_enter"], __trace=_env["_trace_value"]}
             {}: {__state=TRACE_STATE, __enter=traceEnter, __trace=traceValue}
 
+# undo journals: each statement records the var slots, Arrays and HashMaps it changes (see
+# runStatement); a tl without them restarts the script instead (see runUpTo)
+JOURNALS = isDefined(_env.get("_journal_new", undefined))
+newJournal = -> { JOURNALS }: _env["_journal_new"]()
+undo = res ->
+    if JOURNALS and res?journal: _env["_journal_undo"](res.journal)
+
 # globals of the script are those of String.eval: the boot environment (_env), else a module,
 # which evaluating its name loads; looked up once
 moduleCache = HashMap.new
@@ -604,10 +612,15 @@ splitExpression = text ->
 # `✗ 3 == 2`: the parts of a failing assert, each evaluated on top of the frame before it
 explainAssert = text, prev ->
     parts, ops = splitExpression(text.trim[7:])
-    t = Task.new(QUOTA, depth=DEPTH)
+    journal = newJournal()
+    t = Task.new(QUOTA, depth=DEPTH, journal=journal)
     $current = t
     t.run(-> parts.map(p -> try(preview(p.eval(frame=prev, {}).run, 1), "?")))
-    values = t.value
+    values = try(t.value, null)
+    # evaluating the parts may change things, put them back
+    undo({{ journal }})
+    if not values: throw "cannot explain"
+
     shown = Array.new
     values.each: v, n ->
         if n > 1: shown.add(ops[n - 1])
@@ -615,8 +628,8 @@ explainAssert = text, prev ->
     "✗ " + shown.join(" ")
 
 # run one statement on top of the frame of the statement before it; shape gets the bodies and
-# points of its code, runs what its run recorded (see traceEnter)
-evalStatement = statement, prev, runs, shape ->
+# points of its code, runs what its run recorded (see traceEnter), journal what it changed
+evalStatement = statement, prev, runs, shape, journal ->
     catch: e ->
         TRACE_STATE[2] = null
         msg = messageOf(e)
@@ -629,7 +642,7 @@ evalStatement = statement, prev, runs, shape ->
     frame, bodies, points = compileStatement(statement.text, prev)
     shape["bodies"] = bodies
     shape["points"] = points
-    t = Task.new(QUOTA, depth=DEPTH)
+    t = Task.new(QUOTA, depth=DEPTH, journal=journal)
     $current = t
     TRACE_STATE[2] = runs
     t.run(->
@@ -644,22 +657,27 @@ evalStatement = statement, prev, runs, shape ->
 runStatement = statement, prev ->
     runs = HashMap.new
     shape = HashMap.new
-    res = evalStatement(statement, prev, runs, shape)
+    journal = newJournal()
+    res = evalStatement(statement, prev, runs, shape, journal)
     TRACE_STATE[2] = null
-    # the values of the runs, also when the statement failed halfway
+    # the values of the runs, also when the statement failed halfway; not journaled, keep writes
+    # to handles, which undoing must not put back (previews never call code of the script)
     t = Task.new(QUOTA, depth=DEPTH)
     $current = t
     t.run(-> summarize(runs))
     traces = try(t.value, [])
-    Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces})
+    Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal})
 
-# results of statements run since the last restart, in order: {source, frame, status, value, id}
+# results of statements run since the last restart, in order: {source, frame, status, value, id,
+# journal}
 cache = Array.new
 var $ranTo = 0   # highest statement that ran on the cached frames
 var $version = 0 # bumped by each request, older requests stop when they see it changed
 var $busy = false
 
 restart = ->
+    # also put back what the script changed outside its own values (in modules, say)
+    while cache.size > 0: undo(cache.pop)
     cache.clear
     handles.clear
     $ranTo = 0
@@ -669,17 +687,21 @@ runUpTo = statements, target, version ->
     var $same = 0
     while $same < cache.size and $same < statements.size and cache[$same + 1].source == statements[$same + 1].text:
         $same += 1
-    while cache.size > $same: cache.pop
+    # put back what the statements that will run again changed, newest first
+    while cache.size > $same: undo(cache.pop)
 
-    # the frame we continue from was changed by statements that ran after it: start over
-    if target > $same and $ranTo > $same + 1:
+    # without journals, the frame we continue from was changed by statements that ran after it:
+    # start over
+    if not JOURNALS and target > $same and $ranTo > $same + 1:
         restart()
 
     while cache.size < target:
         prev = { cache.size > 0 }: cache[-1].frame
                {                }: true
         res = runStatement(statements[cache.size + 1], prev)
-        if version != $version: return false
+        if version != $version:
+            undo(res)
+            return false
         cache.add(res)
         $ranTo = max($ranTo, cache.size)
     true

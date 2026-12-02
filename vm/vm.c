@@ -41,6 +41,7 @@
 #include "var.h"
 #include "array.h"
 #include "hashmap.h"
+#include "journal.h"
 #include "controlflow.h"
 
 // extras
@@ -791,6 +792,7 @@ void tl_init() {
     var_init();
     array_init();
     hashmap_init();
+    journal_init();
     controlflow_init();
     mutable_init();
     vm_init();

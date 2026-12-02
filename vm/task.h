@@ -38,6 +38,7 @@ struct tlTask {
     long limit; // tasks can have a tick limit
     long maxdepth; // how deep function calls may recurse, 0 means unlimited
     long id; // task id
+    struct tlJournal* journal; // if set, changes to mutable values are recorded here (journal.h)
 };
 
 void tlTaskRun(tlTask* task);

@@ -8,6 +8,7 @@
 #include "value.h"
 #include "args.h"
 #include "bcode.h"
+#include "journal.h"
 
 static tlKind _tlEnvKind = { .name = "Env" };
 tlKind* tlEnvKind;
@@ -17,6 +18,7 @@ tlEnv* tlEnvNew(tlList* names, tlEnv* parent) {
     tlEnv* env = tlAlloc(tlEnvKind, sizeof(tlEnv) + sizeof(tlHandle) * tlListSize(names));
     env->names = names;
     env->parent = parent;
+    env->epoch = tlJournalEpochNow;
     return env;
 }
 
@@ -147,6 +149,52 @@ tlHandle tlEnvSetVar_(tlEnv* env, int at, tlHandle value) {
         env = env->link;
     }
     return prev->data[at] = value;
+}
+
+static void envRestore(tlJournalEntry* entry) {
+    tlEnv* env = tlEnvAs(entry->obj);
+    memcpy(env->data, entry->data, entry->a * sizeof(tlHandle));
+    env->epoch = entry->epoch;
+}
+
+// called before a mutable variable in env changes: if the task has a journal, keep a copy of
+// the slots of env in it
+static void envRecord(tlTask* task, tlEnv* env) {
+    intptr_t epoch = env->epoch;
+    tlJournal* journal = tlJournalFor(task, &env->epoch);
+    if (!journal) return;
+    int size = tlListSize(env->names);
+    tlHandle* copy = malloc(size * sizeof(tlHandle) + 1);
+    assert(copy);
+    memcpy(copy, env->data, size * sizeof(tlHandle));
+    tlJournalAdd(journal, envRestore, env, epoch, copy, size, 0);
+}
+
+// the env that holds mutable variable at, following links (see tlEnvSetVar_)
+static tlEnv* envVarTarget(tlEnv* env, int at) {
+    if (!env->link) return env;
+    tlEnv* prev = env;
+    env = env->link;
+    while (env && at < tlListSize(env->names)) {
+        prev = env;
+        env = env->link;
+    }
+    return prev;
+}
+
+tlHandle tlEnvStore(tlTask* task, tlEnv* env, int at, tlHandle value) {
+    assert(tlEnvIs(env));
+    assert(at >= 0 && at < tlListSize(env->names));
+    envRecord(task, env);
+    return env->data[at] = value;
+}
+
+tlHandle tlEnvStoreVar(tlTask* task, tlEnv* env, int at, tlHandle value) {
+    assert(tlEnvIs(env));
+    assert(at >= 0 && at < tlListSize(env->names));
+    env = envVarTarget(env, at);
+    envRecord(task, env);
+    return env->data[at] = value;
 }
 
 tlEnv* tlEnvGetParentAt(tlEnv* env, int depth) {

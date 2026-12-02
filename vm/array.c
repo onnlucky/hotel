@@ -7,6 +7,7 @@
 #include "array.h"
 
 #include "value.h"
+#include "journal.h"
 
 tlKind* tlArrayKind;
 
@@ -15,11 +16,37 @@ struct tlArray {
     intptr_t size;
     intptr_t alloc;
     tlHandle* data;
+    intptr_t epoch; // see journal.h
 };
 
 tlArray* tlArrayNew() {
     tlArray* array = tlAlloc(tlArrayKind, sizeof(tlArray));
+    array->epoch = tlJournalEpochNow;
     return array;
+}
+
+static void arrayRestore(tlJournalEntry* entry) {
+    tlArray* array = tlArrayAs(entry->obj);
+    array->data = entry->data;
+    array->size = entry->a;
+    array->alloc = entry->b;
+    array->epoch = entry->epoch;
+}
+
+// called before a native changes array: if the task has a journal, keep the current contents
+// in it, and let array continue on a copy
+static void arrayRecord(tlTask* task, tlArray* array) {
+    intptr_t epoch = array->epoch;
+    tlJournal* journal = tlJournalFor(task, &array->epoch);
+    if (!journal) return;
+    tlHandle* copy = null;
+    if (array->alloc) {
+        copy = malloc(array->alloc * sizeof(tlHandle));
+        assert(copy);
+        memcpy(copy, array->data, array->size * sizeof(tlHandle));
+    }
+    tlJournalAdd(journal, arrayRestore, array, epoch, array->data, array->size, array->alloc);
+    array->data = copy;
 }
 
 int tlArraySize(tlArray* array) {
@@ -165,6 +192,7 @@ tlHandle _array_size(tlTask* task, tlArgs* args) {
 //. clear: remove all elements from this array
 tlHandle _array_clear(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
+    arrayRecord(task, array);
     return tlArrayClear(array);
 }
 
@@ -189,6 +217,7 @@ static tlHandle _array_get(tlTask* task, tlArgs* args) {
 //. elements will be set to #null
 static tlHandle _array_set(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
+    arrayRecord(task, array);
     int at = at_offset_raw(tlArgsGet(args, 0));
     if (at < 0) at = at_offset(tlArgsGet(args, 0), tlArraySize(array));
     if (at < 0) TL_THROW("index must be >= 1");
@@ -198,6 +227,7 @@ static tlHandle _array_set(tlTask* task, tlArgs* args) {
 //. add(value): add a value at the end of the array, growing it by 1
 static tlHandle _array_add(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
+    arrayRecord(task, array);
     tlHandle v = tlNull;
     for (int i = 0; i < tlArgsSize(args); i++) {
         v = tlArgsGet(args, i);
@@ -209,6 +239,7 @@ static tlHandle _array_add(tlTask* task, tlArgs* args) {
 //. cat(*ls): add all contents of all lists or arrays to this array
 static tlHandle _array_cat(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
+    arrayRecord(task, array);
     for (int i = 0; i < tlArgsSize(args); i++) {
         tlHandle v = tlArgsGet(args, i);
         if (tlListIs(v)) {
@@ -227,12 +258,14 @@ static tlHandle _array_cat(tlTask* task, tlArgs* args) {
 //. pop: remove the last value of the array and return that
 static tlHandle _array_pop(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
+    arrayRecord(task, array);
     return tlOR_UNDEF(tlArrayPop(array));
 }
 
 //. reverse: change the order in the array, such that the first elements are the last elements
 static tlHandle _array_reverse(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
+    arrayRecord(task, array);
     int size = tlArraySize(array);
     for (int i = 0; i < size / 2; i++) {
         tlHandle tmp = array->data[i];
@@ -245,6 +278,7 @@ static tlHandle _array_reverse(tlTask* task, tlArgs* args) {
 //. insert(at, value): insert a value at a certain position, the element there and after will move by one spot
 static tlHandle _array_insert(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
+    arrayRecord(task, array);
     int at = at_offset_raw(tlArgsGet(args, 0));
     if (at < 0) at = at_offset(tlArgsGet(args, 0), tlArraySize(array));
     if (at < 0) TL_THROW("index must be >= 1");
@@ -254,6 +288,7 @@ static tlHandle _array_insert(tlTask* task, tlArgs* args) {
 //. remove(at): remove a value at a certain position, all elements after will move back by one spot
 static tlHandle _array_remove(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
+    arrayRecord(task, array);
     int at = at_offset(tlArgsGet(args, 0), tlArraySize(array));
     if (at < 0) TL_THROW("index must be >= 1");
     return tlOR_UNDEF(tlArrayRemove(array, at));
@@ -263,6 +298,7 @@ static tlHandle _array_remove(tlTask* task, tlArgs* args) {
 //. when no lists are given, the elements are simply removed
 static tlHandle _array_splice(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
+    arrayRecord(task, array);
     int from = at_offset_min(tlArgsGet(args, 0), tlArraySize(array));
     if (from < 0) TL_THROW("require an index from");
     int to = at_offset_max(tlArgsGet(args, 1), tlArraySize(array));

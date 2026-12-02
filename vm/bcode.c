@@ -1667,7 +1667,7 @@ again:;
         case OP_VSTORE: {
             at = pcreadsize(ops, &pc);
             assert(at >= 0 && at < bcode->locals);
-            tlEnvSetVar_(frame->locals, at, tlFirst(v));
+            tlEnvStoreVar(task, frame->locals, at, tlFirst(v));
             trace("vstore %d <- %s", at, tl_str(v));
             break;
         }
@@ -1675,7 +1675,7 @@ again:;
             int rat = pcreadsize(ops, &pc);
             tlHandle res = tlResultGet(v, rat);
             at = pcreadsize(ops, &pc);
-            tlEnvSetVar_(frame->locals, at, res);
+            tlEnvStoreVar(task, frame->locals, at, res);
             trace("rvstore %d <- %s (%d %s)", at, tl_str(res), rat, tl_str(v));
             break;
         }
@@ -1696,7 +1696,7 @@ again:;
             assert(depth >= 0 && at >= 0);
             tlEnv* parent = tlEnvGetParentAt(closure->env, depth);
             assert(parent);
-            tlEnvSetVar_(parent, at, v);
+            tlEnvStoreVar(task, parent, at, v);
             trace("env[%d][%d] <- %s", depth, at, tl_str(v));
             break;
         }
@@ -1708,7 +1708,7 @@ again:;
             assert(depth >= 0 && at >= 0);
             tlEnv* parent = tlEnvGetParentAt(closure->env, depth);
             assert(parent);
-            tlEnvSet_(parent, at, res);
+            tlEnvStore(task, parent, at, res);
             trace("env[%d][%d] <- %s (%d %s)", depth, at, tl_str(res), rat, tl_str(v));
             break;
         }

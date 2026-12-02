@@ -14,6 +14,7 @@
 
 #include "platform.h"
 #include "task.h"
+#include "journal.h"
 
 #include "value.h"
 #include "worker.h"
@@ -495,6 +496,7 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
 
     tlTask* ntask = tlTaskNew(tlTaskGetVm(task), task->locals);
     ntask->maxdepth = task->maxdepth;
+    ntask->journal = task->journal;
     tlTaskEval(ntask, v);
     tlTaskStart(ntask);
     return ntask;
@@ -506,6 +508,9 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
 //. [limit] how many calls the task may make before it throws "Out of quota", default unlimited
 //. [depth] how deep its function calls may recurse before it throws "Out of recursion",
 //. 0 is unlimited, default is the depth limit of the current task
+//. [journal] a journal from #_journal_new that records the changes the task makes to var slots,
+//. Arrays and HashMaps, so #_journal_undo can put them back; default is that of the current task,
+//. null records nothing
 //. > t = Task.new(100_000, depth=1000)
 //. > t.run: loop: 1 + 1
 //. > t.value  #. throws "Out of quota"
@@ -514,6 +519,13 @@ static tlHandle _Task_new_none(tlTask* task, tlArgs* args) {
     ntask->limit = tl_int_or(tlArgsGet(args, 0), -1) + 1; // 0 means disabled, 1 means at limit, so off by one ...
     ntask->maxdepth = tl_int_or(tlArgsGetNamed(args, tlSYM("depth")), task->maxdepth);
     if (ntask->maxdepth < 0) TL_THROW("depth must be >= 0");
+    ntask->journal = task->journal;
+    tlHandle journal = tlArgsGetNamed(args, tlSYM("journal"));
+    if (journal && !tlUndefinedIs(journal)) {
+        if (tlNullIs(journal)) ntask->journal = null;
+        else if (tlJournalIs(journal)) ntask->journal = tlJournalAs(journal);
+        else TL_THROW("journal must be a Journal or null");
+    }
     return ntask;
 }
 

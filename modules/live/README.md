@@ -84,8 +84,12 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
 - Scripts run with the directory of the file as working directory, so `io.File("input.txt")`
   finds files next to it. `print` output goes to the server's terminal.
 
-Known limitation: mutable values are not snapshotted yet. Re-running a statement that mutates
-something (`counts[w] += 1`) repeats the mutation on the same object; press Restart.
+Re-running a statement puts back what it changed first: each statement runs with an undo journal
+that records the `var` slots, `Array`s and `HashMap`s it changes, and before a statement runs
+again the journals of it and of the statements below it are undone, newest first. So editing
+`counts[w] += 1` or `total += 10` does not count twice, and editing a statement no longer reruns
+the script from the top. Not undone yet: `Buffer`s, mutable fields of objects (`this.count += 1`),
+`Var`, and anything outside the script (files, sockets, `print`); press Restart for those.
 
 Known limitation of tracing: values are kept as they are, not copied, so a mutable value
 (an `Array`, a `HashMap`) shows its contents at the end, not as it was in that run.
@@ -99,6 +103,9 @@ cursor, the globals and modules. `/docs` sends the doc index and the global name
 helpers for names, members and docs are in `modules/completion.tl`, shared with the repl.
 For completion, tracing also records the names each body defines, and keeps the values of
 parameters and of functions defined in a body in hidden points (not shown).
+Undo journals are `_journal_new`, `_journal_undo` and `Task.new(journal=j)`, in `vm/journal.c`:
+a mutable value carries the epoch it was created or last recorded in, and a task records a value
+(a copy of its contents) only the first time it changes it during a newer journal.
 For tracing, `server.tl` compiles each statement from its parse tree (`compiler.parse`) after
 rewriting every body to start with `.t = __enter(parent, body)` and to pass its statements
 through `__trace(.t, point, value)`; those are the natives `_trace_enter` and `_trace_value` in
