@@ -46,6 +46,7 @@ make install             # installs to /usr/local (tl, lib/tl/*.tl, *.tlb, *.mod
 | `modules/compiler.tl` | Compiler from parse tree to bytecode (written in hotel) |
 | `modules/io.tl`, `json.tl`, `http.tl`, `html.tl`, `log.tl`, … | Std modules, auto-loaded on first reference by name (`io.File(...)` just works) |
 | `modules/commandline.tl` | The interactive REPL: line editor, history (`~/.tlhistory`), tab completion, `/help` `/modules` `/doc` `/vars` `/quit` |
+| `modules/completion.tl` | Names, members (`membersOf`) and docs (`tldoc.txt`) for completion, shared by the REPL and the live editor |
 | `docindex.tl` | Builds `modules/tldoc.txt` (installed next to the modules) from the doc comments; the REPL reads it for `/doc` and completion |
 | `hotelparser/hotel.tlg` | **The grammar** (PEG, tlmeta). Source of truth for syntax |
 | `boot/`, `boot/pregen/` | Pre-generated parser C and compiled init/compiler, used to bootstrap without an installed `tl` |
@@ -53,7 +54,7 @@ make install             # installs to /usr/local (tl, lib/tl/*.tl, *.tlb, *.mod
 | `spec/*.tl` | Behaviour specs, the best reference for how built-ins behave |
 | `test/`, `test/noboot/` | More tests; `noboot` compares output against `.ref` files |
 | `graphics/` | `gtl`, cairo/cocoa graphics environment |
-| `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value, and the values inside functions and blocks (first, second, second last or last run); see `modules/live/README.md` |
+| `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value, and the values inside functions and blocks (first, second, second last or last run), and completes names, members and keys from the current values; see `modules/live/README.md` |
 
 Doc comments: `//.` in C, `#.` in hotel, e.g. `//. split(on): …` or
 `#. List.map([fn]): …`. `make doc` turns them into `doc.html`, and `make` turns them into

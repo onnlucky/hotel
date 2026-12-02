@@ -105,6 +105,19 @@
   .tok-comment { color: var(--cmt); font-style: italic; }
   .tok-definition { color: var(--def); }
   .tok-operator { color: var(--muted); }
+  /* completion: the list, and the docs next to it */
+  .cm-tooltip.cm-tooltip-autocomplete { background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+    box-shadow: 0 4px 16px rgb(0 0 0 / 0.12); }
+  .cm-tooltip.cm-tooltip-autocomplete > ul { font-family: ui-monospace, Menlo, monospace; font-size: 13px; max-height: 16em; }
+  .cm-tooltip.cm-tooltip-autocomplete > ul > li { padding: 1px 8px 1px 4px; }
+  .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--fg); }
+  .cm-completionDetail { color: var(--muted); font-style: normal; margin-left: 1.2em; }
+  .cm-completionMatchedText { text-decoration: none; font-weight: 600; }
+  .cm-tooltip.cm-completionInfo { background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+    padding: 6px 10px; max-width: 420px; font-size: 13px; }
+  .cm-doc-sig { font-family: ui-monospace, Menlo, monospace; margin-bottom: 4px; }
+  .cm-doc-text { white-space: pre-wrap; color: var(--muted); }
+  .cm-doc-value { font-family: ui-monospace, Menlo, monospace; color: var(--ok); margin-top: 4px; white-space: pre-wrap; }
 </style>
 </head>
 <body>
@@ -155,6 +168,7 @@ import { EditorView, ViewPlugin, Decoration, WidgetType, keymap } from "@codemir
 import { StateField, StateEffect, EditorSelection, Prec } from "@codemirror/state"
 import { StreamLanguage, syntaxHighlighting, HighlightStyle, indentUnit } from "@codemirror/language"
 import { indentMore, indentLess } from "@codemirror/commands"
+import { acceptCompletion } from "@codemirror/autocomplete"
 import { tags } from "@lezer/highlight"
 
 // ---- syntax highlighting: a small stream tokenizer for hotel ----
@@ -191,7 +205,7 @@ function token(stream, state) {
 const hotel = StreamLanguage.define({
   startState: () => ({ inString: false }),
   token,
-  languageData: { commentTokens: { line: "#" } },
+  languageData: { commentTokens: { line: "#" }, autocomplete: (...a) => hotelComplete(...a) },
 })
 const hotelStyle = HighlightStyle.define([
   { tag: tags.keyword, class: "tok-keyword" },
@@ -417,7 +431,7 @@ function valuesFor(state, res) {
     if (!run) return
     const label = tally.count > 1 ? `run ${run.n} of ${tally.count}` : ""
     for (const v of run.values) {
-      if (v.line < 1 || v.end < v.line || v.end > doc.lines) continue
+      if (v.hidden || v.line < 1 || v.end < v.line || v.end > doc.lines) continue
       const line = doc.line(v.line), from = line.from + Math.min(v.col, line.length), to = doc.line(v.end).to
       if (to > from) ranges.push(valueMark({ status: "ok", value: v.value, id: v.id, open: v.open, trace: true, label }, false).range(from, to))
     }
@@ -444,7 +458,8 @@ let shown = null
 function showRuns() {
   for (const b of document.querySelectorAll("#run-choice button")) b.classList.toggle("on", b.dataset.choice === runChoice)
   if (!shown || shown.doc !== view.state.doc) return // edited since: the next run shows the pick
-  view.dispatch({ effects: [setResults.of(valuesFor(view.state, shown.res)), setRunWidgets.of(runWidgetsFor(view.state, shown.res))] })
+  view.dispatch({ effects: [setResults.of(valuesFor(view.state, shown.res)), setRunWidgets.of(runWidgetsFor(view.state, shown.res)),
+    setScopes.of(scopesFor(view.state, shown.res))] })
 }
 for (const b of document.querySelectorAll("#run-choice button")) {
   b.onmousedown = e => e.preventDefault()
@@ -473,7 +488,8 @@ async function run(mode) {
   if (seq !== latest || res.stale) return
   if (view.state.doc !== doc) return // edited meanwhile, a newer run is on its way
   shown = { doc, res }
-  view.dispatch({ effects: [setResults.of(valuesFor(view.state, res)), setRunWidgets.of(runWidgetsFor(view.state, res))] })
+  view.dispatch({ effects: [setResults.of(valuesFor(view.state, res)), setRunWidgets.of(runWidgetsFor(view.state, res)),
+    setScopes.of(scopesFor(view.state, res))] })
   const ms = Math.round(performance.now() - started)
   statusEl.textContent = `${res.results.length} of ${res.total} statements, ${ms} ms`
 }
@@ -821,12 +837,220 @@ const overlays = ViewPlugin.fromClass(class {
   },
 })
 
+// ---- completion ----
+// Names (`Ha`), members (`m.`, `m["x"].`) and keys (`m["`) come from the server (/complete), which
+// looks at the values of the statements above the cursor without running any code. Inside a
+// function or block the page sends its locals: the names its bodies define above the cursor, with
+// their values from the run that shows (`scopes` keeps where those bodies and names are, through
+// edits). Docs (/docs) are loaded once and shown next to the list.
+
+// where the bodies of the last run are (their first character), and the names they define, with
+// the id of their value in the run that shows; not drawn, only kept in step with edits
+const setScopes = StateEffect.define()
+const scopes = StateField.define({
+  create: () => Decoration.none,
+  update(set, tr) {
+    set = set.map(tr.changes)
+    for (const e of tr.effects) if (e.is(setScopes)) set = e.value
+    return set
+  },
+})
+
+function scopesFor(state, res) {
+  const doc = state.doc, ranges = [], values = new Map() // body id -> name -> value id
+  eachShown(doc, res.traced, (b, tally, run) => {
+    if (!run) return
+    const named = new Map()
+    for (const v of [...run.values].sort((x, y) => x.line - y.line || x.col - y.col)) if (v.name) named.set(v.name, v.id)
+    values.set(b.id, named)
+  })
+  const at = (line, col) => {
+    if (line < 1 || line > doc.lines) return -1
+    const l = doc.line(line)
+    return Math.min(l.from + col, l.to)
+  }
+  for (const b of res.traced?.bodies ?? []) {
+    const from = at(b.line, b.col)
+    if (from < 0 || from >= doc.length) continue
+    ranges.push(Decoration.mark({ body: b.id }).range(from, from + 1))
+    for (const n of b.names ?? []) {
+      const p = at(n.line, n.col)
+      if (p < 0 || p >= doc.length) continue
+      ranges.push(Decoration.mark({ body: b.id, name: n.name, id: values.get(b.id)?.get(n.name) ?? null }).range(p, p + 1))
+    }
+  }
+  return Decoration.set(ranges, true)
+}
+
+// whether the body starting at `at` contains pos: on the same line, or every line up to pos is
+// indented deeper than the line the body starts on
+function encloses(doc, at, pos) {
+  const start = doc.lineAt(at), end = doc.lineAt(pos)
+  if (start.number === end.number) return true
+  const indent = t => /^\s*/.exec(t)[0].length, base = indent(start.text)
+  for (let n = start.number + 1; n <= end.number; n++) {
+    const text = n === end.number ? end.text.slice(0, pos - end.from) : doc.line(n).text
+    if (text.trim() === "") { if (n === end.number && text.length <= base) return false; continue }
+    if (indent(text) <= base) return false
+  }
+  return true
+}
+
+// the locals at pos, innermost first: [{name, id}]
+function localsAt(state, pos) {
+  const doc = state.doc, starts = new Map(), names = []
+  state.field(scopes).between(0, pos, (from, to, d) => {
+    const s = d.spec
+    if (s.name === undefined) starts.set(s.body, from)
+    else if (from < pos) names.push({ from, ...s })
+  })
+  const inside = new Set([...starts].filter(([id, at]) => at < pos && encloses(doc, at, pos)).map(([id]) => id))
+  const seen = new Set(), res = []
+  names.filter(n => inside.has(n.body))
+    .sort((a, b) => starts.get(b.body) - starts.get(a.body) || b.from - a.from)
+    .forEach(n => { if (!seen.has(n.name)) { seen.add(n.name); res.push({ name: n.name, id: n.id }) } })
+  return res
+}
+
+// what the text before the cursor (on its line) ends in: in a comment, or in a string (and where
+// that string starts)
+function lexical(text) {
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '"') {
+      const start = i
+      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === "\\") i++
+      if (i >= text.length) return { string: start }
+    } else if (ch === "'") i += text[i + 1] === "\\" ? 3 : 2
+    else if (ch === "#") {
+      if (text[i - 1] !== "(") return { comment: true }
+      const close = text.indexOf("#)", i + 1)
+      if (close < 0) return { comment: true }
+      i = close + 1
+    }
+  }
+  return {}
+}
+
+// the expression that ends at text[end]: `m`, `m["x"]`, `io.File("a").readString`, `(a + b)`
+function receiverBefore(text, end) {
+  let i = end
+  while (i > 0) {
+    const ch = text[i - 1]
+    if (/[\w$@.?]/.test(ch)) { i--; continue }
+    if (ch === ")" || ch === "]") {
+      let depth = 0, j = i - 1
+      for (; j >= 0; j--) {
+        const c = text[j]
+        if (c === '"') { j = text.lastIndexOf('"', j - 1); if (j < 0) return null }
+        else if (c === ")" || c === "]") depth++
+        else if ((c === "(" || c === "[") && --depth === 0) break
+      }
+      if (j < 0) return null
+      i = j
+      continue
+    }
+    if (ch === '"') { const j = text.lastIndexOf('"', i - 2); if (j < 0) return null; i = j; continue }
+    if (ch === "'") { const j = text.lastIndexOf("'", i - 2); if (j < 0) return null; i = j; continue }
+    break
+  }
+  const receiver = text.slice(i, end)
+  return /^[\w$@("'\[{]/.test(receiver) ? receiver : null
+}
+
+// the doc index and the options for global names, modules and keywords, loaded once
+let loading = null
+const loadDocs = () => loading ??= fetch("/docs").then(r => r.json()).catch(() => { loading = null; return { docs: {}, globals: [] } })
+
+let docsLoaded = {} // key -> [signature, text]
+let globalOptions = []
+function docInfo(doc, detail) {
+  return () => {
+    const d = doc ? docsLoaded[doc] : null
+    if (!d && !detail) return null
+    const box = el("div")
+    if (d) {
+      box.append(el("div", "cm-doc-sig", doc + d[0]))
+      if (d[1]) box.append(el("div", "cm-doc-text", d[1]))
+    }
+    if (detail) box.append(el("div", "cm-doc-value", detail))
+    return box
+  }
+}
+
+async function hotelComplete(ctx) {
+  const line = ctx.state.doc.lineAt(ctx.pos)
+  const before = line.text.slice(0, ctx.pos - line.from)
+  const where = lexical(before)
+  if (where.comment) return null
+  let req, from, validFor
+  const word = /[\w$@]*$/.exec(before)[0]
+  if (where.string !== undefined) {
+    // a key: m["ke
+    const q = where.string
+    if (before[q - 1] !== "[") return null
+    const receiver = receiverBefore(before, q - 1)
+    if (!receiver) return null
+    req = { kind: "key", receiver }
+    from = line.from + q + 1
+    validFor = /^[^"\\$]*$/
+  } else {
+    if (/^\d/.test(word)) return null // a number, like 1.5
+    from = ctx.pos - word.length
+    const head = before.slice(0, before.length - word.length)
+    if (/[^.]\.$|\?$/.test(head) || head === ".") {
+      const receiver = receiverBefore(head, head.length - 1)
+      if (!receiver) return null
+      if (/^[\d_]+$/.test(receiver) && !ctx.explicit) return null // 1. is usually a number being typed
+      req = { kind: "member", receiver }
+    } else {
+      if (!word && !ctx.explicit) return null
+      req = { kind: "name" }
+    }
+    // names starting with _ are internal: only listed once _ is typed
+    const hide = !word.startsWith("_")
+    validFor = text => /^[\w$@]*$/.test(text) && !(hide && text.startsWith("_"))
+    req.hide = hide
+  }
+  const abort = new AbortController()
+  ctx.addEventListener("abort", () => abort.abort())
+  let res
+  try {
+    const body = { ...req, source: ctx.state.doc.toString(), line: line.number, locals: localsAt(ctx.state, ctx.pos) }
+    let loaded
+    ;[res, loaded] = await Promise.all([
+      fetch("/complete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: abort.signal }).then(r => r.json()),
+      loadDocs(),
+    ])
+    docsLoaded = loaded.docs
+    globalOptions = loaded.globals
+  } catch (e) {
+    return null
+  }
+  if (ctx.aborted || !res.options) return null
+  // the script's names shadow the globals of the same name
+  const own = new Set(res.options.map(o => o.label))
+  const all = req.kind === "name" ? res.options.concat(globalOptions.filter(o => !own.has(o.label))) : res.options
+  const options = all
+    .filter(o => !(req.hide && o.label.startsWith("_")))
+    .map(o => {
+      const sig = o.doc && docsLoaded[o.doc] ? docsLoaded[o.doc][0] : ""
+      const option = { label: o.label, type: o.type, boost: o.boost, detail: o.detail ?? (sig || undefined) }
+      if (req.kind === "key") option.apply = o.label.replace(/[\\"$]/g, c => "\\" + c)
+      if (o.doc || o.detail) option.info = docInfo(o.doc, o.detail)
+      return option
+    })
+  if (options.length === 0) return null
+  return { from, options, validFor }
+}
+
 // ---- the editor ----
 
 // Tab inserts spaces up to the next multiple of 4 (or indents the selected lines), Shift-Tab
 // dedents; without this the browser moves focus out of the editor
 const INDENT = 4
 const tabKeys = Prec.high(keymap.of([
+  { key: "Tab", run: acceptCompletion }, // with the completion list open, Tab takes the selected one
   { key: "Tab", run: view => {
     if (view.state.selection.ranges.some(r => !r.empty)) return indentMore(view)
     view.dispatch(view.state.changeByRange(range => {
@@ -876,6 +1100,7 @@ const view = new EditorView({
   extensions: [
     basicSetup,
     tabKeys,
+    scopes,
     indentUnit.of(" ".repeat(INDENT)),
     hotel,
     syntaxHighlighting(hotelStyle),

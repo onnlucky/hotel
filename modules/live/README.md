@@ -33,6 +33,24 @@ statement shows its value too, after its line, from one *run* of that body:
   function (it can return several values, which tracing would cut to one).
 - The overlay of a traced value says which run it is from (`· run 3 of 10`).
 
+Completion suggests what can be typed at the cursor, from the values the script has right now:
+
+- Names: `Ha` offers `HashMap`, the names defined above the cursor (with their values) and, inside
+  a function or block, its parameters and the names it defines above the cursor (with their values
+  from the run that shows), then globals, modules and keywords. Names starting with `_` show once
+  you type `_`.
+- Members: `m.` lists what can follow the value of `m`, `m["x"].` what can follow the value under
+  `"x"`, `io.File("a").readString.split("\n")[1].` the methods of a string. Nothing is run to find
+  out: names, fields, indexes, `first`, `last`, `keys` and `values` are read from the values, and
+  for other methods the kind of value they give is known (`xs.filter(..)` is like `xs`,
+  `.split(..)` gives a list of strings, `Point(1, 2)` a Point). A key that is not there stands
+  for any of the values (`counts[k].`).
+- Keys: `m["` lists the keys of `m`.
+- Docs (from the doc comments, as the repl's `/doc`) show next to the list. Tab or Enter takes
+  the selected one, Ctrl-Space opens the list without typing.
+
+A block that has not run yet (one you are typing) has no values, so its parameters are not known.
+
 ```bash
 tl --editor                 # edit a scratch file
 tl --editor script.tl       # edit (or create) script.tl
@@ -74,6 +92,13 @@ Known limitation of tracing: values are kept as they are, not copied, so a mutab
 
 Files: `server.tl` splits the script into statements, runs and caches them and serves the
 page; `index.html` is the CodeMirror 6 editor (loaded from esm.sh, pinned by an import map).
+Completion: the page sends the receiver text (`m["x"]`) and the locals at the cursor (names with
+the ids of their traced values) to `/complete`; the server parses the receiver and walks the parse
+tree with `sample`, looking names up in the locals, the cached frame of the statements above the
+cursor, the globals and modules. `/docs` sends the doc index and the global names once. The
+helpers for names, members and docs are in `modules/completion.tl`, shared with the repl.
+For completion, tracing also records the names each body defines, and keeps the values of
+parameters and of functions defined in a body in hidden points (not shown).
 For tracing, `server.tl` compiles each statement from its parse tree (`compiler.parse`) after
 rewriting every body to start with `.t = __enter(parent, body)` and to pass its statements
 through `__trace(.t, point, value)`; those are the natives `_trace_enter` and `_trace_value` in

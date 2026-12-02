@@ -282,8 +282,12 @@ traceKind = stm ->
     {}: return "whole"
 
 # rewrite the parse tree of the statement text: returns the new tree, the bodies (id -> {line, col,
-# inline, parent}) and points (id -> {line, col, end}) it added; lines are 1-based in text, cols
-# 0-based, a point shows its value at the end of line `end`, parent is the enclosing body or 0
+# inline, parent, names}) and points (id -> {line, col, end, name, hidden}) it added; lines are
+# 1-based in text, cols 0-based, a point shows its value at the end of line `end`, parent is the
+# enclosing body or 0. names are the names a body defines ([{name, line, col}], its parameters
+# and assignments), for completion; a point that assigns a name has that name. Hidden points are
+# not shown, they only keep the value of a name: a parameter, or a function or class assigned
+# inside a body (its definition is not traced, so its value would be missing otherwise)
 instrument = text, ast ->
     starts = Array.new([0]) # offset where each line starts
     text.each: c, n -> if c == '\n': starts.add(n)
@@ -314,6 +318,24 @@ instrument = text, ast ->
 
     ref = name, pos -> {type="ref", name=name, pos=pos}
 
+    # a name the body being rewritten defines at pos
+    addName = name, pos ->
+        if $parent == 0 or not isString(name) or not isNumber(pos): return
+        bodies[$parent].names.add({name=name, line=lineOf(pos), col=pos - starts[lineOf(pos)]})
+
+    # `__trace(.t, id, name)`, keeping the value of a name in a hidden point
+    hiddenTrace = name, pos ->
+        id = newTraceId()
+        points[id] = {line=lineOf(pos), col=pos - starts[lineOf(pos)], end=lineOf(pos), name=name, hidden=true}
+        {type="call", target=ref("__trace", pos), args=[{v=ref(".t", pos)}, {v=id}, {v=ref(name, pos)}], pos=pos}
+
+    # the name an assignment defines: `x = ..` and `var x = ..`, not `o.x = ..` or `x += ..`
+    assignedName = stm ->
+        if not isObject(stm) or stm?type != "assign": return null
+        to = stm?to
+        if isObject(to) and (to?type == "local" or to?type == "newvar"): return to
+        null
+
     var walk = null
 
     # rewrite every field of t, but skip one
@@ -325,7 +347,7 @@ instrument = text, ast ->
 
     # a body that starts with `.t = __enter(parent, id)`, and traces its statements; statements in
     # a guard often have no position (a plain string), they get the position of the guard
-    traceBody = body, pos, guard, function ->
+    traceBody = body, pos, guard, function, params ->
         if not isList(body) or body.size == 0 or not isNumber(pos): return walk(body)
         id = newTraceId()
         firstLine = (
@@ -333,13 +355,19 @@ instrument = text, ast ->
             { lo != null }: lineOf(lo)
             {           }: lineOf(pos)
         )
-        bodies[id] = {line=lineOf(pos), col=pos - starts[lineOf(pos)], inline=firstLine == lineOf(pos), parent=$parent}
+        bodies[id] = {line=lineOf(pos), col=pos - starts[lineOf(pos)], inline=firstLine == lineOf(pos), parent=$parent, names=Array.new}
         parent = { $parent > 0 }: ref(".t", pos)
                  {             }: ref("__state", pos)
         enter = {type="assign", to={type="local", name=".t", pos=pos},
                  value={type="call", target=ref("__enter", pos), args=[{v=parent}, {v=id}], pos=pos}}
         outer = $parent
         $parent = id
+        # the parameters (not `this.x` fields), kept in hidden points
+        kept = Array.new
+        (params or []).each: p ->
+            if not isObject(p) or p?type == "field" or not isString(p?name) or not isNumber(p?pos): continue
+            addName(p.name, p.pos)
+            kept.add(hiddenTrace(p.name, p.pos))
         traced = body.map(stm, n ->
             # a function returns all values of a call at its end (`return 1, 2` in it); passed
             # through __trace only the first would be left, so it is not traced
@@ -348,18 +376,27 @@ instrument = text, ast ->
             traceStatement(stm, walk(stm), guard and pos)
         ).flatten
         $parent = outer
-        [enter] + traced
+        [enter] + kept.toList + traced
 
     # the statement as a list of statements, usually just the one
     traceStatement = stm, walked, fallback ->
         kind = traceKind(stm)
-        if not kind: return [walked]
+        to = assignedName(stm)
+        if to: addName(to.name, to?pos)
+        if isObject(stm) and stm?type == "multiassign":
+            (stm?multi or []).each: t -> if isObject(t) and (t?type == "local" or t?type == "newvar"): addName(t.name, t?pos)
+        if not kind:
+            # a function or class defined in the body: its value kept in a hidden point after it
+            if to and isNumber(to?pos) and stm?value != null: return [walked, hiddenTrace(to.name, to.pos)]
+            return [walked]
         var lo, var hi = span(stm)
         if lo == null:
             if not fallback: return [walked]
             lo = fallback; hi = fallback
         id = newTraceId()
-        points[id] = {line=lineOf(lo), col=lo - starts[lineOf(lo)], end=lineOf(hi)}
+        name = { to and kind == "value" }: to.name
+               {                       }: null
+        points[id] = {line=lineOf(lo), col=lo - starts[lineOf(lo)], end=lineOf(hi), name=name, hidden=false}
         wrap = v -> {type="call", target=ref("__trace", lo), args=[{v=ref(".t", lo)}, {v=id}, {v=v}], pos=lo}
         { kind == "value"  }: [Object.set(walked, "value", wrap(walked.value))]
         { kind == "return" }: [Object.set(walked, "args", [{v=wrap(walked.args[1].v)}])]
@@ -370,9 +407,9 @@ instrument = text, ast ->
         if not isObject(t): return t
         ty = t?type
         { ty == "function" or ty == "block" or ty == "scope" }:
-            return Object.set(walkFields(t, "body"), "body", traceBody(t.body, t?pos, false, ty == "function"))
+            return Object.set(walkFields(t, "body"), "body", traceBody(t.body, t?pos, false, ty == "function", t?as))
         { ty == "guards" }:
-            guards = t.guards.map(g -> Object.set(walkFields(g, "body"), "body", traceBody(g.body, g?pos, true, false)))
+            guards = t.guards.map(g -> Object.set(walkFields(g, "body"), "body", traceBody(g.body, g?pos, true, false, null)))
             return Object.set(t, "guards", guards)
         {}: return walkFields(t, null)
 
@@ -673,22 +710,26 @@ run = req ->
     {results=results.toList, total=statements.size, traced=traced(statements)}
 
 # what ran inside the statements that ran: {bodies, runs}. bodies are all functions, blocks,
-# guards and scopes in them: [{id, line, col, inline, parent}] (parent 0 when not inside another
-# one, lines are lines of the document). runs are those of the bodies not inside another one,
-# counted over all statements (a function defined in one statement runs in the statements below
-# it): [{body, count, runs=[{n, values=[{line, col, end, value, id, open}], children}]}]; children
-# are the runs of the bodies inside it, during that run, in the same form
+# guards and scopes in them: [{id, line, col, inline, parent, names=[{name, line, col}]}] (parent 0
+# when not inside another one, lines are lines of the document, names those the body defines). runs
+# are those of the bodies not inside another one, counted over all statements (a function defined in
+# one statement runs in the statements below it): [{body, count, runs=[{n, values=[{line, col, end,
+# value, id, open, name, hidden}], children}]}]; children are the runs of the bodies inside it,
+# during that run, in the same form; name is the name a value is assigned to, hidden values (of
+# parameters and of functions defined in a body) are only for completion, not shown
 traced = statements ->
     bodies = Array.new
     points = HashMap.new
     cache.each: res, n ->
         at = statements[n].from - 1
-        res.bodies.each: id, b -> bodies.add({id=id, line=b.line + at, col=b.col, inline=b.inline, parent=b.parent})
-        res.points.each: id, p -> points[id] = {line=p.line + at, col=p.col, end=p.end + at}
+        res.bodies.each: id, b ->
+            names = (b?names or []).map(x -> {name=x.name, line=x.line + at, col=x.col})
+            bodies.add({id=id, line=b.line + at, col=b.col, inline=b.inline, parent=b.parent, names=names.toList})
+        res.points.each: id, p -> points[id] = {line=p.line + at, col=p.col, end=p.end + at, name=p?name, hidden=p?hidden or false}
     place = run -> {n=run.n, values=run.values.map(v ->
                         p = points[v.point]
                         if not p: continue
-                        {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open}
+                        {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=p.name, hidden=p.hidden}
                     ), children=run.children.map(c -> {body=c.body, count=c.count, runs=c.runs.map(place)})}
     counts = HashMap.new(default=0)
     runs = HashMap.new: HashMap.new # body -> number -> run
@@ -709,6 +750,290 @@ traced = statements ->
         {body=body, count=count, runs=kept.toList}
     )
     {bodies=bodies.toList, runs=top.toList}
+
+# ---- completion ----
+# /complete answers what can be typed at the cursor: names (`Ha`), members (`m.`, `m["x"].`) or
+# keys (`m["`). It never runs the script's code: the receiver is parsed and walked by `sample`,
+# which only reads values (names, fields, indexes, first, last, keys, values) and knows what kind
+# of value other methods give (`xs.filter(..)` is like xs, `s.split(..)` a list of strings).
+# Names come from the locals the page sends (the function or block the cursor is in, from the run
+# it shows), then the frame of the statements above the cursor, then the globals and modules.
+
+COMPLETE_QUOTA = 200_000
+
+# what a method gives when it cannot be read: "same" is like the receiver (a list stays a list of
+# the same things), "item" is one of its items; otherwise a sample value of the type it gives
+GIVES = HashMap.new
+["filter", "sort", "reverse", "randomize", "slice", "toList", "toArray", "clone"].each: n -> GIVES[n] = "same"
+["random", "min", "max", "pop", "remove", "median", "reduce"].each: n -> GIVES[n] = "item"
+["map", "flatten", "keys", "values", "toList", "list"].each: n -> GIVES[n] = []
+["split", "lines", "chars"].each: n -> GIVES[n] = [""]
+["size", "sum", "count", "find", "mean", "indexOf", "abs", "floor", "ceil", "round", "hash", "sqrt", "time"].each: n -> GIVES[n] = 0
+["join", "toString", "trim", "upper", "lower", "replace", "readString", "repr", "escape", "unescape", "times"].each: n -> GIVES[n] = ""
+["has", "startsWith", "endsWith", "isEmpty", "exists"].each: n -> GIVES[n] = true
+["toMap"].each: n -> GIVES[n] = [a=1]
+["toObject"].each: n -> GIVES[n] = {a=1}
+["readBuffer", "toBuffer"].each: n -> GIVES[n] = Buffer.new
+
+# what calling a global function gives, by its name
+CALL_GIVES = HashMap.new
+["repr", "toString", "String", "strftime"].each: n -> CALL_GIVES[n] = ""
+["Number", "time", "random", "max", "min", "abs", "compare"].each: n -> CALL_GIVES[n] = 0
+CALL_GIVES["Set"] = Set()
+CALL_GIVES["Regex"] = Regex("x")
+
+# classes are none of the other kinds of value; repr only for what is left, it can be slow
+isClass = v ->
+    if isUndefined(v) or v == null or isObject(v) or isFunction(v) or isString(v) or isNumber(v): return false
+    if isList(v) or isArray(v) or isMap(v) or isHashMap(v) or isSet(v): return false
+    try(repr(v).startsWith("<Class@")) or false
+isMapLike = v -> isMap(v) or isHashMap(v)
+isListLike = v -> isList(v) or isArray(v)
+
+# a sample of what a receiver gives: {v, cls, base}, v the value (undefined when not known), cls
+# set when it is an instance of that class we have no value of, base the text docs are found under
+# (like "io.File"), or null
+known = v, base -> {v=v, cls=null, base=base or null}
+UNKNOWN = {v=undefined, cls=null, base=null}
+instanceOf = cls, base -> {v=undefined, cls=cls, base=base or null}
+
+# one item of a list, set or map, to stand for all of them
+anItem = v ->
+    if isListLike(v): return v.get(1, undefined)
+    if isMapLike(v): v.each: k, x -> return x
+    if isSet(v): v.each: x -> return x
+    undefined
+
+orNull = v ->
+    if isUndefined(v): return null
+    v
+
+# names in scope: locals (HashMap name -> value), the frame, the globals
+lookup = scope, name ->
+    if scope.locals.has(name): return known(scope.locals[name], null)
+    if scope.names.has(name): return known(scope.names[name], null)
+    g = _env.get(name, undefined)
+    if isDefined(g): return known(g, name)
+    m = resolveModule(name)
+    if isDefined(m): return known(m, name)
+    UNKNOWN
+
+# the value of a literal in the parse tree, or undefined
+literal = node ->
+    { isNumber(node) or isChar(node) }: node
+    { node == "true"      }: true
+    { node == "false"     }: false
+    { node == "null"      }: null
+    { isObject(node) and node?type == "string" }: node.data
+    { isObject(node) and node?type == "stringlist" }: ""
+    {                     }: undefined
+
+sample = node, scope ->
+    lit = literal(node)
+    if isDefined(lit): return known(lit, null)
+    if isString(node): return lookup(scope, node)
+    if not isObject(node): return UNKNOWN
+    ty = node?type
+    { ty == "ref" }: return lookup(scope, node.name)
+    { ty == "list" }: return known(node.data.map(x -> orNull(sample(x, scope).v)), null)
+    { ty == "map" or ty == "object" }:
+        m = HashMap.new
+        node.data.each: e -> if isString(e?n): m[e.n] = orNull(sample(e.v, scope).v)
+        { ty == "map" }: return known(m.toMap, null)
+        {             }: return known(m.toObject, null)
+    { ty == "method" or ty == "safemethod" }: return sampleMethod(node, scope)
+    { ty == "call" }: return sampleCall(node, scope)
+    { ty == "op" }:
+        l = sample(node.lhs, scope).v
+        { isNumber(l) }: return known(0, null)
+        { isString(l) }: return known("", null)
+        { isListLike(l) }: return known(l, null)
+        {}: return UNKNOWN
+    {}: return UNKNOWN
+
+# the value of field `name` of v without calling anything, or undefined
+fieldOf = v, name ->
+    { isObject(v) }:
+        if Object.has(v, name): return Object.get(v, name)
+        return undefined
+    {}:
+        _fields_of(v).each: kv -> if kv[1] == name: return kv[2]
+        return undefined
+
+sampleMethod = node, scope ->
+    r = sample(node.target, scope)
+    name = node.method
+    args = (node?args or []).filter(a -> not a?n)
+    v = r.v
+    gives = GIVES.get(name, undefined)
+    byName = ->
+        { gives == "same" and (isDefined(v) or r.cls) }: return r
+        { gives == "item" and isDefined(v) }: return known(anItem(v), null)
+        { isDefined(gives) and gives != "same" and gives != "item" }: return known(gives, null)
+        {}: return UNKNOWN
+    if isUndefined(v): return byName()
+    # a field (also of a module, like io.File)
+    f = fieldOf(v, name)
+    if isDefined(f):
+        base = { r.base and isObject(v) }: "$(r.base).$name"
+               {                       }: null
+        return known(f, base)
+    # indexing reads the value; a missing key or index stands for any of them
+    { name == "get" and args.size == 1 and (isListLike(v) or isMapLike(v) or isString(v)) }:
+        key = sample(args[1].v, scope).v
+        x = { isDefined(key) }: v.get(key, undefined)
+            {                }: undefined
+        if isDefined(x): return known(x, null)
+        if isString(v): return known(' ', null)
+        return known(anItem(v), null)
+    { name == "slice" and (isListLike(v) or isString(v)) }: return r
+    { name == "first" and isListLike(v) }: return known(v.get(1, undefined), null)
+    { name == "last" and isListLike(v)  }: return known(v.get(-1, undefined), null)
+    { (name == "keys" or name == "values") and isMapLike(v) }:
+        { name == "keys" }: return known(v.keys, null)
+        {                }: return known(v.values, null)
+    # a new instance of a class
+    { name == "new" and isClass(v) }: return instanceOf(v, r.base)
+    {}: return byName()
+
+sampleCall = node, scope ->
+    target = node.target
+    r = sample(target, scope)
+    v = r.v
+    # globals like repr and Number, unless the script redefined them
+    if isObject(target) and target?type == "ref" and isDefined(CALL_GIVES.get(target.name, undefined)):
+        if not scope.locals.has(target.name) and not scope.names.has(target.name): return known(CALL_GIVES[target.name], null)
+    { isClass(v) }: return instanceOf(v, r.base)
+    # objects used as classes, like io.File: an instance has the same methods
+    { isObject(v) and Object.has(v, "class") }: return known(v, r.base)
+    {}: return UNKNOWN
+
+# the names of the frame of the statements above the cursor: HashMap name -> value
+frameNames = source, line ->
+    names = HashMap.new
+    statements = statementsOf(source)
+    at = statementAt(statements, line)
+    # the statement the cursor is in, when it ran as it is now, or the one above it
+    entry = cache.get(at, null)
+    above = min(at - 1, cache.size)
+    usable = { entry and entry.source == statements.get(at, {text=null}).text }: entry
+             { above >= 1                                                     }: cache.get(above, null)
+             {                                                               }: null
+    if not usable or not isFrame(usable.frame): return names
+    frame = usable.frame
+    var $i = 0
+    while $i < frame.size:
+        $i += 1
+        v, name = frame.get($i)
+        if name: names[toString(name)] = v
+    names
+
+# a completion option for the page: label, type (for its icon), detail, doc (a key of /docs), boost
+kindOf = v ->
+    { isClass(v)                              }: "class"
+    { isFunction(v) or _type_name(v) == "Native" }: "function"
+    { isObject(v) and Object.has(v, "class")  }: "class"
+    { isObject(v) and Object.has(v, "call")   }: "class"
+    {                                         }: "variable"
+
+describeValue = v ->
+    if kindOf(v) != "variable": return null
+    preview(v, 1)
+
+option = label, type, detail, doc, boost ->
+    o = {label=label, type=type}
+    o = { detail }: Object.set(o, "detail", detail)
+        {        }: o
+    o = { doc }: Object.set(o, "doc", doc)
+        {     }: o
+    Object.set(o, "boost", boost or 0)
+
+nameOptions = scope ->
+    seen = HashMap.new
+    res = Array.new
+    add = name, type, detail, doc, boost ->
+        if seen.has(name) or not completion.isIdent(name): return
+        seen[name] = true
+        res.add(option(name, type, detail, doc, boost))
+    scope.order.each: name ->
+        v = scope.locals[name]
+        add(name, kindOf(v), describeValue(v), null, 3)
+    scope.names.each: name, v -> add(name, kindOf(v), describeValue(v), null, 2)
+    res.toList
+
+# the globals, modules and keywords, which do not change; made once, and sent once (by /docs)
+var $staticOptions = null
+staticOptions = ->
+    if $staticOptions: return $staticOptions
+    seen = HashMap.new
+    res = Array.new
+    add = name, type, detail, doc, boost ->
+        if seen.has(name): return
+        seen[name] = true
+        res.add(option(name, type, detail, doc, boost))
+    completion.globalNames().each: name -> add(name, kindOf(_env[name]), null, completion.findDoc([name]), 0)
+    completion.moduleNames().each: name -> add(name, "namespace", "module", completion.findDoc([name]), 0)
+    completion.keywords.each: name -> add(name, "keyword", null, null, -1)
+    $staticOptions = res.toList
+
+memberOptions = r ->
+    v = r.v
+    target = { r.cls }: r.cls
+             {      }: v
+    if isUndefined(target): return []
+    res = Array.new
+    completion.membersOf(target).each: name, kind ->
+        if name == "call" or name == "class": continue
+        # an instance of a class we have no value of has its methods and fields, not its statics
+        if r.cls and kind == "static": continue
+        doc = completion.findDoc(completion.docKeysFor(r.base or "?", target, name))
+        { kind == "field" and isDefined(v) }:
+            f = fieldOf(v, name)
+            type = { kindOf(f) == "variable" }: "property"
+                   {                         }: kindOf(f)
+            res.add(option(name, type, describeValue(f), doc, 1))
+        { kind == "field"  }: res.add(option(name, "property", null, doc, 1))
+        { kind == "static" }: res.add(option(name, "function", null, doc, 0))
+        {}: res.add(option(name, "method", null, doc, 0))
+    res.toList
+
+keyOptions = r ->
+    v = r.v
+    res = Array.new
+    add = k, x -> if isString(k) and res.size < CHILDREN: res.add(option(k, "property", preview(x, 0), null, 0))
+    { isMapLike(v) }: v.each: k, x -> add(k, x)
+    { isObject(v)  }: Object.each(v): k, x -> if k != "class": add(k, x)
+    {}: null
+    res.toList
+
+# req: {source, line, kind ("name", "member" or "key"), receiver (text), locals [{name, id}]}
+complete = req ->
+    t = Task.new(COMPLETE_QUOTA, depth=DEPTH)
+    t.run(->
+        locals = HashMap.new
+        order = Array.new
+        (req?locals or []).each: l ->
+            if not isString(l?name) or locals.has(l.name): continue
+            locals[l.name] = { l?id }: handles.get(l.id, undefined)
+                             {       }: undefined
+            order.add(l.name)
+        scope = {locals=locals, order=order, names=frameNames(req.source or "", req.line or 1)}
+        if req.kind == "name": return nameOptions(scope)
+        ast = compiler.parse(req.receiver)
+        r = { ast.body.size == 1 }: sample(ast.body[1], scope)
+            {                    }: UNKNOWN
+        if req.kind == "key": return keyOptions(r)
+        memberOptions(r)
+    )
+    catch: e -> return {options=[], error=messageOf(e)}
+    {options=t.value}
+
+# what the page loads once: the doc index (key -> [signature, text]) and the options for the
+# global names, modules and keywords (the names /complete gives are only those of the script)
+docIndex = ->
+    docs = HashMap.new
+    completion.docKeys().each: k -> docs[k] = [completion.docSig(k), completion.docText(k).join("\n")]
+    {docs=docs, globals=staticOptions()}
 
 # ---- the file being edited ----
 
@@ -779,6 +1104,8 @@ server.serve: conn ->
     { url == "/run"     }: req = conn.body; autosave(req); reply(conn, JSON, json.toString(run(req)))
     { url == "/inspect" }: reply(conn, JSON, json.toString(inspect(conn.body)))
     { url == "/copy"    }: reply(conn, JSON, json.toString(copy(conn.body)))
+    { url == "/complete" }: reply(conn, JSON, json.toString(complete(conn.body)))
+    { url == "/docs"    }: reply(conn, JSON, json.toString(docIndex()))
     { url == "/save"    }: reply(conn, JSON, json.toString(save(conn.body)))
     { url == "/saveas"  }: reply(conn, JSON, json.toString(saveAs(conn.body)))
     {                   }: conn.status = 404; reply(conn, "text/plain", "not found")
