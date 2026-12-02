@@ -1113,6 +1113,32 @@ tlHandle tlEval(tlTask* task, tlHandle v) {
     return v;
 }
 
+static bool is_store_op(uint8_t op) {
+    switch (op) {
+        case OP_STORE: case OP_RSTORE: case OP_VSTORE: case OP_VRSTORE: case OP_EVSTORE: case OP_EVRSTORE:
+            return true;
+    }
+    return false;
+}
+
+static int skip_pcalls(const uint8_t* ops, const int len, int pc);
+
+// a value can be followed by stores (`f(n += 1)`) or guard clauses (`[{ c }: 1]`) that consume it
+// first; a lazy argument includes those
+static int skip_value_consumers(const uint8_t* ops, const int len, int pc) {
+    while (pc < len) {
+        if (is_store_op(ops[pc])) {
+            pc++;
+            while (pc < len && (ops[pc] & 0xC0) != 0xC0) pc++; // upto the next OP
+        } else if (ops[pc] == OP_CCALL) {
+            pc = skip_pcalls(ops, len, pc);
+        } else {
+            break;
+        }
+    }
+    return pc;
+}
+
 static tlBLazy* create_lazy(const uint8_t* ops, const int len, int* ppc, tlArgs* args, tlEnv* locals) {
     // match CALLs with INVOKEs and wrap it for later execution
     // notice bytecode vs literals are such that OP_CALL cannot appear in literals
@@ -1122,7 +1148,7 @@ static tlBLazy* create_lazy(const uint8_t* ops, const int len, int* ppc, tlArgs*
     if ((ops[pc] & 0xE0) != 0xE0) { // not an OP_CALL
         pc++;
         while ((ops[pc] & 0xC0) != 0xC0) pc++; // upto the next OP
-        *ppc = pc;
+        *ppc = skip_value_consumers(ops, len, pc);
         // TODO if not mutable, [e]vstore, create a LazyData instead?
         return tlBLazyNew(args, locals, start);
     }
@@ -1133,7 +1159,7 @@ static tlBLazy* create_lazy(const uint8_t* ops, const int len, int* ppc, tlArgs*
         if (op == OP_INVOKE) {
             depth--;
             if (!depth) {
-                *ppc = pc;
+                *ppc = skip_value_consumers(ops, len, pc);
                 trace("%d", start);
                 return tlBLazyNew(args, locals, start);
             }
@@ -1557,8 +1583,7 @@ again:;
             tlEnv* parent = tlEnvGetParentAt(closure->env, depth);
             assert(parent);
             v = tlEnvGetVar(parent, at); // TODO only for/until OP_EVGET
-            assert(v);
-            if (!v) v = tlNull;
+            if (!v) v = tlNull; // never set, e.g. its statement threw
             trace("env[%d][%d] -> %s", depth, at, tl_str(v));
             break;
         }
@@ -1571,8 +1596,7 @@ again:;
             at = pcreadsize(ops, &pc);
             assert(at >= 0 && at < bcode->locals);
             v = tlEnvGetVar(frame->locals, at); // TODO only for/until OP_VGET
-            assert(v); // or throw? or undefined?
-            if (!v) v = tlNull;
+            if (!v) v = tlNull; // never set, e.g. its statement threw
             trace("local %d -> %s", at, tl_str(v));
             break;
         case OP_ARGS:
@@ -1665,7 +1689,7 @@ again:;
             tlEnv* parent = tlEnvGetParentAt(closure->env, depth);
             assert(parent);
             v = tlEnvGetVar(parent, at);
-            assert(v);
+            if (!v) v = tlNull; // never set, e.g. its statement threw
             trace("env[%d][%d] -> %s", depth, at, tl_str(v));
             break;
         }
@@ -1728,6 +1752,9 @@ resume:;
         }
     }
     assert(!frame->bcall);
+
+    // a store or guard clause consumes v first, only then is v an argument or the lazy result
+    if (pc < bcode->size && (is_store_op(ops[pc]) || ops[pc] == OP_CCALL)) goto again;
 
     if (!call) {
         if (frame->lazy) {

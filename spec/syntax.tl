@@ -52,6 +52,45 @@ test "op-assign on vars":
     y = (x += 40)
     assert y == 42 and x == 42
 
+test "op-assign is an expression with the new value":
+    var n = 0
+    f = (a -> a)
+    assert f(n += 1) == 1 and n == 1
+    pair = (a, b -> [a, b])
+    p = pair(n *= 10, n -= 3)
+    assert p[1] == 10 and p[2] == 7 and n == 7
+    l = [n += 1, n += 1]
+    assert l.size == 2 and l[1] == 8 and l[2] == 9
+    l2 = [(n -= 1), (n -= 1)]
+    assert l2.size == 2 and l2[2] == 7
+    assert f((n += 1)) == 8
+    assert repr(n += 2) == "10"
+
+test "op-assign in a lazy argument runs when evaluated":
+    var n = 1
+    twice = (&c -> [c(), c()])
+    never = (&c -> 0)
+    r = twice(n *= 2)
+    assert r[1] == 2 and r[2] == 4 and n == 4
+    assert never(n *= 2) == 0 and n == 4
+
+test "guards as a value inside an expression":
+    x = 2
+    assert repr([{ x == 2 }: "two"]) == "[\"two\"]"
+    assert repr([1, { x == 2 }: "two"]) == "[1,\"two\"]"
+    assert repr([{ x == 1 }: "one"
+                 {        }: "other"]) == "[\"other\"]"
+    assert repr(({ x == 1 }: "one"
+                 { x == 2 }: "two"
+                 {        }: "other")) == "\"two\""
+    lazy = (&c -> c())
+    assert lazy(({ x == 1 }: "one"
+                 {        }: "other")) == "other"
+    noBranch = ->
+        catch: e -> return e.msg
+        [{ x == 1 }: "one"]
+    assert noBranch() == "no branch taken"
+
 test "op-assign on an index":
     m = HashMap.new
     m["a"] += 1

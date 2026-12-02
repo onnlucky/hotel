@@ -41,6 +41,15 @@ test "frame.get undefined is all undefined":
     assert isUndefined(pos)
     assert isUndefined(foobar)
 
+test "reading a local whose assignment threw gives null":
+    f = "p = (throw \"no\")".eval(frame=true, {})
+    assert try(f.run, "threw") == "threw"
+    g = "p".eval(frame=f, {})
+    assert g.run == null
+    h = "q = (-> p)".eval(frame=f, {})
+    h.run
+    assert "q()".eval(frame=h, {}).run == null
+
 test "debugger":
     debugger = Debugger.new
     task = Task.new

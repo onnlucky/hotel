@@ -82,6 +82,7 @@ var n = 0                    # mutable variable (closures can mutate it)
 n += 1                       # op-assign: += -= *= /= //= %= **= <<= >>= etc.
 m[k] += 1                    # also on an index (HashMap, Array) and a mutable field `o.n += 1`;
                              # target and key are evaluated once, a missing slot counts as null
+f(n += 1)                    # op-assign is an expression: passes the new value (also `[n += 1]`)
 var $total = 0               # `$` is just a legal name char; convention for mutables
 a, b = f()                   # multiple return values: `return 1, 2`
 x, var y, z = f()            # mix new immutable/mutable bindings
@@ -157,6 +158,8 @@ kind = { x == 1 }: "one"
        { x == 2 }: "two"
        {        }: "many"         # `{}` is the else
 ```
+Guards also work inside parentheses or a list (`[{ x == 1 }: "one"]`), but not directly as a
+call argument. With no `{}` branch and nothing true they throw `"no branch taken"`.
 > **Gotcha:** `if … else if … else` chains are buggy: with three or more
 > branches the first branch is skipped (`f(1)` returns `"many"`), and as an expression
 > they return garbage. A plain `if: … else: …` (two branches) works. **Use guards

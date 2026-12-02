@@ -80,7 +80,9 @@ mapitems: i=(n=key ."="..@"a value" v=mexpr) is=(eov.. item)* -> prepend(is, i)
 
     list: pos=pos "[".. CI data=litems @"a closing ']'" .."]" type=<list>
         | pos=pos "["..@"a closing ']'" "]"                   type=<list>
-  litems: i=mexpr !"=" is=(eov.. mexpr)*          -> prepend(is, i)
+  litems: i=litem !"=" is=(eov.. litem)*          -> prepend(is, i)
+   litem: opassign
+        | mexpr
 
 // ---- FUNCTION DEFINITION ----
 
@@ -139,8 +141,10 @@ literal*: "true" | "false" | "null" | "undefined"
         | ""                                                                 -> tlListEmpty()
 mcallarg: v=mcall
    fnarg: v=mfunction n=<block>
-     arg: n=name ."="!"=".@"a value" v=mexpr
+     arg: v=opassign
+        | n=name ."="!"=".@"a value" v=mexpr
         | v=expr
+opassign: pos=pos to=intro .op=op "="!"=".. @"a value" value=expr type=<assignop>
   setarg: v=mexpr
     garg: v=expr
     sarg: v=expr?
