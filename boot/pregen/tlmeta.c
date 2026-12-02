@@ -489,6 +489,12 @@ static tlHandle process_if(tlHandle cond, tlHandle block, tlHandle els, tlHandle
     }
     return tlObjectFrom("target", target, "args", args, "type", g_s_call, "block", block, null);
 }
+// `else if c: b` is the else of the enclosing if, it must be a block, like `else: b`; an else
+// that is the if call itself would be evaluated as an argument, before the enclosing if runs
+static tlHandle process_elif(tlHandle cond, tlHandle block, tlHandle els, tlHandle pos) {
+    tlHandle elif = process_if(cond, block, els, pos);
+    return tlObjectFrom("pos", pos, "body", tlListFrom1(elif), "type", tlSTR("block"), null);
+}
 static tlHandle process_postif(tlHandle cond, tlHandle expr, tlHandle pos) {
     tlHandle target = tlObjectFrom("type", g_s_ref, "name", g_s_if, "pos", pos, null);
     tlList* args = tlListFrom2(tlObjectFrom("v", cond, null), tlObjectFrom("v", expr, null));

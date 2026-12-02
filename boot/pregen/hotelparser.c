@@ -1985,7 +1985,7 @@ static State r_elifexpr_1(Parser* _p, const int _start, int _rec, bool ignored) 
  if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
  tlHandle els = _r.value;
  _pos = _r.pos;
- tlHandle _v = tlNull; if (!ignored) { _v = process_if(c, b, els, pos); }
+ tlHandle _v = tlNull; if (!ignored) { _v = process_elif(c, b, els, pos); }
  return parser_pass(_p, "elifexpr_1", _start, state_ok(_pos, _v), 0);
 }
 static State r_elifexpr(Parser* _p, const int _start, int _rec, bool ignored) { // or

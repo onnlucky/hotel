@@ -40,6 +40,45 @@ test "negative operator works for many different expressions":
     # assert -(n->n)(42) == -42
 
 
+test "if else if chains take only the first true branch":
+    var ran = Array.new
+    kind = x ->
+        if x == 1:
+            ran.add("one")
+            return "one"
+        else if x == 2:
+            ran.add("two")
+            return "two"
+        else if x == 3:
+            ran.add("three")
+            return "three"
+        else:
+            ran.add("many")
+            return "many"
+    assert kind(1) == "one" and kind(2) == "two" and kind(3) == "three" and kind(4) == "many"
+    assert ran.toList.join(",") == "one,two,three,many"
+
+    value = x ->
+        v = if x == 1: "one"
+            else if x == 2: "two"
+            else: "many"
+        v
+    assert value(1) == "one" and value(2) == "two" and value(3) == "many"
+
+    noElse = x ->
+        var r = "none"
+        if x == 1: r = "one"
+        else if x == 2: r = "two"
+        r
+    assert noElse(1) == "one" and noElse(2) == "two" and noElse(3) == "none"
+
+    var seen = Array.new
+    [1, 2, 3, 4].each: x ->
+        if x == 1: continue
+        else if x == 4: break
+        else: seen.add(x)
+    assert seen.toList.join(",") == "2,3"
+
 test "op-assign on vars":
     var x
     x += 1

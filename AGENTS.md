@@ -147,6 +147,8 @@ xs.map(x -> x * 2)                # or pass a function
 ### Control flow
 ```hotel
 if x > 3: print "big"
+else if x > 1: print "medium"     # `else if` chains, also as a value: `v = if c: 1 else: 2`
+else: print "small"
 print "big" if x > 3              # postfix if / unless
 loop:                             # infinite loop, exit with break or return
     if done: break
@@ -160,10 +162,8 @@ kind = { x == 1 }: "one"
 ```
 Guards also work inside parentheses or a list (`[{ x == 1 }: "one"]`), but not directly as a
 call argument. With no `{}` branch and nothing true they throw `"no branch taken"`.
-> **Gotcha:** `if … else if … else` chains are buggy: with three or more
-> branches the first branch is skipped (`f(1)` returns `"many"`), and as an expression
-> they return garbage. A plain `if: … else: …` (two branches) works. **Use guards
-> for anything with more than two branches.**
+`if`, `and` and `or` are hotel functions taking blocks (`modules/init.tl`): an `if` costs about
+6 calls, guards about 2, which counts against a `Task.new(limit)` quota and in hot loops.
 
 ### Errors
 ```hotel

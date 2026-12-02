@@ -207,8 +207,7 @@ opassign: pos=pos to=intro .op=op "="!"=".. @"a value" value=expr type=<assignop
         | pos=pos "if". c=expr . b=block &eostm els=elifexpr               -> process_if(c, b, els, pos)
         | e=mexpr2 pos=pos."if". c=expr &eostm                             -> process_postif(c, e, pos)
         | e=mexpr2 pos=pos."unless". c=expr &eostm                         -> process_unless(c, e, pos)
-// TODO elif must become a block, because else becomes a blocks ...
-elifexpr: .."else". pos=pos "if". c=expr . b=block &eostm els=elifexpr     -> process_if(c, b, els, pos)
+elifexpr: .."else". pos=pos "if". c=expr . b=block &eostm els=elifexpr     -> process_elif(c, b, els, pos)
         | elsepxr
  elsepxr: .."else". b=block &eostm                                         -> b
         | !(.."else" !letter)
