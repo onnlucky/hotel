@@ -1,6 +1,9 @@
 CLANGUNWARN:=$(shell if cc 2>&1 | grep clang >/dev/null; then echo "-Qunused-arguments"; fi)
 CFLAGS:=-rdynamic -std=c99 -Wall -Wno-unused-function -Iinclude/ -Ilibmp/ -Iatomic_ops/src/ $(CLANGUNWARN) $(CFLAGS)
 LDFLAGS:=-lm -lpthread -ldl -lgc $(LDFLAGS)
+# homebrew on apple silicon (for gc.h / libgc)
+CFLAGS+=$(if $(wildcard /opt/homebrew),-I/opt/homebrew/include)
+LDFLAGS+=$(if $(wildcard /opt/homebrew),-L/opt/homebrew/lib)
 
 ifeq ($(BUILD),release)
 	CFLAGS+=-ggdb -O3
@@ -32,9 +35,13 @@ LIBMP:=libmp/libtommath.a
 TLG_MODULES=modules/sizzle.tl
 MODULES:=$(shell echo modules/*.tl) $(TLG_MODULES)
 BIN_MODULES:=$(MODULES:.tl=.tlb)
-C_MODULES=cmodules/zlib.mod cmodules/openssl.mod cmodules/audio.mod cmodules/sdl.mod
+#C_MODULES=cmodules/zlib.mod cmodules/openssl.mod cmodules/audio.mod cmodules/sdl.mod
 
-all: tl $(C_MODULES) $(TLG_MODULES) $(BIN_MODULES)
+all: tl $(C_MODULES) $(TLG_MODULES) $(BIN_MODULES) modules/tldoc.txt
+
+# doc index for the repl (/doc and completion), built from the //. and #. doc comments
+modules/tldoc.txt: docindex.tl vm/*.c modules/*.tl tl
+	TL_MODULE_PATH=./modules ./tl docindex.tl $@ vm/*.c modules/*.tl
 
 # these targets require a working language
 BOOTFILES:=boot/init.tlb.h boot/compiler.tlb.h boot/hotelparser.o boot/jsonparser.o boot/xmlparser.o
@@ -123,6 +130,7 @@ clean:
 	rm -rf tl *.o *.a *.so *.dylib tl.dSYM test/noboot/*.log
 	rm -f modules/sizzle.tl
 	rm -f modules/*.tlb
+	rm -f modules/tldoc.txt
 	rm -f tlmeta
 	rm -rf gcov*html vm/gcov*html *.gcda *.gcno vm/*.gcda vm/*.gcno boot/*.gcda boot/*.gcno
 	rm -f docgen.tl doc.html
@@ -146,7 +154,7 @@ BINDIR:=$(DESTDIR)$(PREFIX)/bin
 LIBDIR:=$(DESTDIR)$(PREFIX)/lib
 INCDIR:=$(DESTDIR)$(PREFIX)/include
 MODDIR:=$(DESTDIR)$(PREFIX)/lib/tl
-install: tl tlmeta $(TLG_MODULES) $(C_MODULES) $(BIN_MODULES)
+install: tl tlmeta $(TLG_MODULES) $(C_MODULES) $(BIN_MODULES) modules/tldoc.txt
 	mkdir -p $(BINDIR)
 	mkdir -p $(LIBDIR)
 	mkdir -p $(INCDIR)
@@ -156,6 +164,7 @@ install: tl tlmeta $(TLG_MODULES) $(C_MODULES) $(BIN_MODULES)
 	cp include/tl.h $(INCDIR)/tl.h
 	cp modules/*.tl $(MODDIR)/
 	cp modules/*.tlb $(MODDIR)/
+	cp modules/tldoc.txt $(MODDIR)/
 	cp cmodules/*.mod $(MODDIR)/
 	cp tlmeta $(BINDIR)/
 	cp tlmeta-base.tl $(MODDIR)/

@@ -25,6 +25,8 @@ while = &cond ->
         block()
 
 # TODO otherwise syntax is useful in object?(else=42)test
+#. try(expr, otherwise): evaluate #expr, if it throws, evaluate and return #otherwise (or null)
+#. > try(Number("x").abs, 0) == 0
 try = &test, &otherwise ->
     catch: return otherwise()
     if args.block: return args.block.call
@@ -356,6 +358,7 @@ _str = o ->
     if isList(o) or isArray(o): return o.flatten(true).map(_str).join
     return "$o"
 
+#. toString(value): a #String representation of #value, using its toString method if it has one
 toString = o ->
     s = o?toString
     if s: return s

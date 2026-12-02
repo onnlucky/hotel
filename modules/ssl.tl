@@ -1,3 +1,5 @@
+#. module: ssl/tls streams on top of sockets (requires openssl)
+
 # a stream interface writing through openssl, onto a lower level stream, like a socket
 
 Stream = {

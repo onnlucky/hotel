@@ -1,3 +1,5 @@
+#. module: parse and generate json: json.parse(text), json.toString(value)
+
 parse = s ->
     { isBuffer(s) }: return _json_parse(s.readString())
     {             }: return _json_parse(s.toString)

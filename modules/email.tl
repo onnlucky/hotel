@@ -1,3 +1,5 @@
+#. module: send email using the local sendmail
+
 addresses = as, opt ->
     { not as       }: []
     { isString(as) }: [opt, as]

@@ -1,3 +1,5 @@
+#. module: a simple append only persistent store backed by a file
+
 new = name ->
     fd = io.File(name).open(create=true)
     ids = HashMap.new

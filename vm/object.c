@@ -990,6 +990,101 @@ static tlHandle userobjectCmp(tlHandle _left, tlHandle _right) {
     return tlEqual;
 }
 
+// ---- introspection, used by the repl for completion ----
+
+static void names_add_object(tlHashMap* res, tlObject* object, tlHandle kind) {
+    if (!object) return;
+    for (int i = 0;; i++) {
+        tlHandle key = tlObjectKeyIter(object, i);
+        if (!key) break;
+        if (!tlHashMapGet(res, key)) tlHashMapSet(res, key, kind);
+    }
+}
+
+static void names_add_set(tlHashMap* res, tlSet* set, tlHandle kind) {
+    if (!set) return;
+    for (int i = 0, l = tlSetSize(set); i < l; i++) {
+        tlHandle key = tlSetGet(set, i);
+        if (key && !tlHashMapGet(res, key)) tlHashMapSet(res, key, kind);
+    }
+}
+
+static void names_add_class(tlHashMap* res, tlClass* cls, tlHandle kind, int depth) {
+    while (cls && depth < 32) {
+        if (cls->mixins) {
+            for (int i = 0, l = tlListSize(cls->mixins); i < l; i++) {
+                tlHandle m = tlListGet(cls->mixins, i);
+                if (tlClassIs(m)) names_add_class(res, tlClassAs(m), kind, depth + 1);
+                else if (tlObjectIs(m)) names_add_object(res, tlObjectAs(m), kind);
+            }
+        }
+        names_add_object(res, cls->methods, kind);
+        cls = cls->super;
+        depth++;
+    }
+}
+
+static void names_add_userclass(tlHashMap* res, tlUserClass* cls, bool statics, int depth) {
+    if (!cls || depth > 32) return;
+    names_add_object(res, cls->methods, tlSTR("method"));
+    names_add_set(res, cls->fields, tlSTR("field"));
+    if (statics) names_add_object(res, cls->classfields, tlSTR("static"));
+    for (int i = 0, l = cls->extends? tlListSize(cls->extends) : 0; i < l; i++) {
+        names_add_userclass(res, tlUserClassCast(tlListGet(cls->extends, i)), statics, depth + 1);
+    }
+}
+
+// _names_of(value): return a #HashMap of name -> kind ("field", "method", "static")
+// listing what can follow `value.`, without calling anything; used for repl completion
+static tlHandle _names_of(tlTask* task, tlArgs* args) {
+    tlHandle v = tlArgsGet(args, 0);
+    tlHashMap* res = tlHashMapNew();
+    if (!v) return res;
+
+    if (tlObjectIs(v)) {
+        tlObject* object = tlObjectAs(v);
+        names_add_object(res, object, tlSTR("field"));
+        tlObject* methods = tlObjectCast(tlObjectGet(object, s_class));
+        if (methods) names_add_object(res, methods, tlSTR("method"));
+        return res;
+    }
+    if (tlUserObjectIs(v)) {
+        names_add_userclass(res, tlUserObjectAs(v)->cls, false, 0);
+        return res;
+    }
+    if (tlUserClassIs(v)) {
+        names_add_userclass(res, tlUserClassAs(v), true, 0);
+        return res;
+    }
+    if (tlClassIs(v)) {
+        tlClass* cls = tlClassAs(v);
+        names_add_object(res, cls->statics, tlSTR("static"));
+        // also list instance methods, so `String.split` can be discovered and documented
+        names_add_class(res, cls, tlSTR("method"), 0);
+        return res;
+    }
+    tlKind* kind = tl_kind(v);
+    if (kind && kind->klass) {
+        names_add_object(res, kind->klass, tlSTR("method"));
+        tlObject* methods = tlObjectCast(tlObjectGet(kind->klass, s_class));
+        if (methods) names_add_object(res, methods, tlSTR("method"));
+    }
+    if (kind && kind->cls) names_add_class(res, kind->cls, tlSTR("method"), 0);
+    return res;
+}
+
+// _type_name(value): return the name of the type of value as a #String, like "String", "List" or a user class name
+static tlHandle _type_name(tlTask* task, tlArgs* args) {
+    tlHandle v = tlArgsGet(args, 0);
+    if (!v) return tlNull;
+    if (tlUserObjectIs(v)) return tlStringFromSym(tlUserObjectAs(v)->cls->name);
+    if (tlUserClassIs(v)) return tlStringFromSym(tlUserClassAs(v)->name);
+    if (tlClassIs(v)) return tlStringFromSym(tlClassAs(v)->name);
+    tlKind* kind = tl_kind(v);
+    if (!kind || !kind->name) return tlNull;
+    return tlSTR(kind->name);
+}
+
 void class_init_first() {
     INIT_KIND(tlClassKind);
     INIT_KIND(tlObjectKind);
@@ -1058,5 +1153,7 @@ void object_init() {
     tl_register_global("_super", tlNativeNew(_UserClass_super, tlSYM("_super")));
     tl_register_global("_isa", tlNativeNew(_UserClass_isa, tlSYM("_isa")));
     tl_register_global("isUserClass", tlNativeNew(_isUserClass, tlSYM("isUserClass")));
+    tl_register_global("_names_of", tlNativeNew(_names_of, tlSYM("_names_of")));
+    tl_register_global("_type_name", tlNativeNew(_type_name, tlSYM("_type_name")));
 }
 

@@ -173,9 +173,12 @@ Server = {
     }
 }
 
+#. object File: a file by name, io.File("input.txt").readString reads it all
+#. > lines = io.File("input.txt").readString.split("\n", keepempty=false)
 File = {
     call = name -> { name = name, class = this.class }
     class = {
+        #. read(buf?): read the whole file as a #Bin, or into #buf if given; returns null for an empty file
         read = buf ->
             reader = _File_open(this.name, _File_RDONLY).reader
             if buf:
@@ -189,11 +192,13 @@ File = {
                 if len == 0: return null
                 return buf.read
 
+        #. readString: read the whole file as a #String
         readString = ->
             buf = Buffer.new
             this.read(buf)
             return buf.readString
 
+        #. write(values*): replace the contents of the file with the values (Strings, Bins, Buffers, bytes)
         write = v ->
             writer = _File_open(this.name, _File_WRONLY+_File_TRUNC+_File_CREAT).writer
             if args.size == 1 and isBuffer(v):
@@ -203,6 +208,10 @@ File = {
             _with_lock(writer, buf):
                 return writeFull(writer, buf)
 
+        #. open: open the file as a #Stream for reading and writing
+        #. [create] create the file if it does not exist
+        #. [truncate] empty the file first
+        #. [readonly] open for reading only
         open = ->
             var $mode = 0
             if args.namesmap["truncate"]: $mode += _File_TRUNC
@@ -213,9 +222,11 @@ File = {
     }
 }
 
+#. object Dir: a directory by name
 Dir = {
     call = name -> { name = name, class = this.class }
     class = {
+        #. each([fn]): call the block or #fn with the name of every entry in the directory
         each = (fn ->
             block = (args.block) or fn
             if not block: throw "each expects a block or fn"
@@ -224,6 +235,7 @@ Dir = {
     }
 }
 
+#. object Path: a file system path, io.Path("x").exists, .isDir, .isFile, .size, .mtime, .each, .create, .delete
 Path = {
     call = name -> { name = name, class = this.class, _stat = _Var_new() }
     class = {

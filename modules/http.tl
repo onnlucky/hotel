@@ -1,3 +1,5 @@
+#. module: a small http client and server: http.get(url), http.post(url, body), http.listen(port)
+
 # hotel http library; this is a bit of a toy library
 
 MAX_HEADERS = 50 * 1024 + 1

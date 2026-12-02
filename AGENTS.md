@@ -1,0 +1,228 @@
+# AGENTS.md — working in the hotel repo
+
+Hotel is a dynamic, mostly-immutable, concurrent scripting language (author: Onne
+Gorter, ~2012–2015, revived for Advent of Code). This file is the cheat sheet for
+agents: how to build/run/test, where things live, and the language syntax with the
+gotchas that are not obvious from reading code.
+
+## Build, run, test
+
+```bash
+make                     # builds ./tl, C modules (cmodules/*.mod) and modules/*.tlb
+make tl                  # just the interpreter
+make test                # unit tests (vm/), test/noboot, spec/*.tl, test/*.tl
+./runspec.sh string      # run one spec file: spec/string.tl
+make install             # installs to /usr/local (tl, lib/tl/*.tl, *.tlb, *.mod)
+```
+
+- **Always run the in-repo build with the repo's modules**, otherwise `./tl` loads the
+  *installed* modules from `/usr/local/lib/tl`:
+  `TL_MODULE_PATH=./modules:./cmodules ./tl script.tl`
+- `tl` with no arguments starts the interactive REPL (`modules/commandline.tl`).
+- `tl file.tl a b` runs a script; `args` holds `["a","b"]`. If the script's last
+  expression has a value, it is printed (that is how AoC answers get shown).
+- Module loading prefers `name.tlb` (compiled) if it is not older than `name.tl`, else
+  compiles `name.tl`, else `dlopen`s `name.mod`. After editing a module either rebuild
+  (`make`) or just rely on the newer `.tl` being picked up.
+- macOS deps: `brew install bdw-gc` (required), `openssl`, `cairo`, `portaudio`
+  (optional; `NO_OPENSSL=1 NO_PORTAUDIO=1 NO_GRAPHICS=1` to skip).
+- `Makefile` and `vm/Makefile` add `/opt/homebrew/include` and `/lib` when that folder
+  exists (Apple Silicon Homebrew), so `gc.h` is found without extra flags.
+- Native modules (`cmodules/*.mod`) need their libraries; skip missing ones with e.g.
+  `make -C cmodules NO_PORTAUDIO=1 NO_SDL=1` (portaudio and sdl2 are not installed here).
+- The plain `tl` on `PATH` (`/usr/local/bin/tl`) uses the installed modules; changes to
+  the REPL or modules only show up there after `make install`.
+
+## Repo layout
+
+| Path | What |
+|---|---|
+| `vm/` | The C VM: values (`string.c`, `list.c`, `map.c`, `hashmap.c`, `array.c`, `number.c`, …), bytecode interpreter (`bcode.c`), tasks (`task.c`), io/event loop (`evio.c`), VM setup and global natives (`vm.c`), `tl.c` = `main()` |
+| `include/tl.h` | Public C API for natives (`tlArgs`, `TL_THROW`, `tlMETHODS`, …) |
+| `modules/init.tl` | Boot script: defines the std lib in hotel itself (`if`, `while`, `try`, `List.map/filter/sort/…`, `String.split`, `toString`, module resolution, `eval`) then runs the main script or the REPL |
+| `modules/compiler.tl` | Compiler from parse tree to bytecode (written in hotel) |
+| `modules/io.tl`, `json.tl`, `http.tl`, `html.tl`, `log.tl`, … | Std modules, auto-loaded on first reference by name (`io.File(...)` just works) |
+| `modules/commandline.tl` | The interactive REPL: line editor, history (`~/.tlhistory`), tab completion, `/help` `/modules` `/doc` `/vars` `/quit` |
+| `docindex.tl` | Builds `modules/tldoc.txt` (installed next to the modules) from the doc comments; the REPL reads it for `/doc` and completion |
+| `hotelparser/hotel.tlg` | **The grammar** (PEG, tlmeta). Source of truth for syntax |
+| `boot/`, `boot/pregen/` | Pre-generated parser C and compiled init/compiler, used to bootstrap without an installed `tl` |
+| `cmodules/` | Optional native modules: openssl, zlib, audio, sdl |
+| `spec/*.tl` | Behaviour specs, the best reference for how built-ins behave |
+| `test/`, `test/noboot/` | More tests; `noboot` compares output against `.ref` files |
+| `graphics/` | `gtl`, cairo/cocoa graphics environment |
+
+Doc comments: `//.` in C, `#.` in hotel, e.g. `//. split(on): …` or
+`#. List.map([fn]): …`. `make doc` turns them into `doc.html`, and `make` turns them into
+`modules/tldoc.txt` for the REPL. How `docindex.tl` names entries:
+- `//. object String: …` / `#. object File: …` sets the current object; following
+  `name(args): text` lines become `String.name` (in a module file: `io.File.name`).
+- `#. module: one line description` describes a module file (shown by `/modules`).
+- In hotel files an *unindented* `#. name(...)` is a module-level function (`try`,
+  `io.run`); indented ones are methods of the current object.
+- `#. List.map(...)` with a dot is always taken literally.
+- Lines starting with `[opt]` document options, `>` lines are examples.
+
+REPL introspection natives (in `vm/object.c`): `_names_of(value)` returns a HashMap
+name → `"field"|"method"|"static"` without calling anything; `_type_name(value)`
+returns `"String"`, `"List"`, a user class name, etc.
+
+## Language cheat sheet
+
+### Basics
+```hotel
+# line comment;   (# inline comment #);   ### multi-line comment ###
+x = 42                       # immutable binding
+var n = 0                    # mutable variable (closures can mutate it)
+n += 1                       # op-assign: += -= *= /= etc. only on vars
+var $total = 0               # `$` is just a legal name char; convention for mutables
+a, b = f()                   # multiple return values: `return 1, 2`
+x, var y, z = f()            # mix new immutable/mutable bindings
+```
+Indentation is significant (like Python); `;` separates statements on one line.
+
+### Values
+```hotel
+42  1_000_000  0xff  0b101  3.14  -1      # Number (ints are bignums when needed)
+"text $name $(expr + 1)"                  # String; interpolation with $name / $(expr)
+'a'                                       # Char  ("abc"[1] == 'a')
+true false null undefined
+[1, 2, 3]                                 # List (immutable)
+[a=1, b=2]                                # Map (immutable, ordered keys)
+{x=1, y=2}                                # Object (immutable value object; o.x)
+{{ x, y }}                                # shorthand for {x=x, y=y}
+Array.new  HashMap.new  Set(1,2,3)  Buffer.new  Regex("[0-9]+")  # mutable / misc
+```
+- **Indexing is 1-based.** `list[1]` is the first, `list[-1]` the last.
+- **Slices are inclusive**: `"hello"[2:4] == "ell"`, `xs[2:]`, `xs[:-2]` (drop last).
+- Out-of-range index returns `undefined` (not an error).
+- `null` and `undefined` are falsy; `null` behaves like `0`, `""`, `[]` in arithmetic.
+
+### Operators
+`+ - * / // /. % ** << >> >>> & | ^ ~` · `== != < <= > >=` · `and or xor not` · `isa`
+
+- `7 / 2 == 3.5`, `7 // 2 == 3` (integer div), `/.` float div, `**` power.
+- Integer `/ 0`, `// 0`, `% 0` throw.
+- `"a" + "b"` concatenates, but `"x" + 1` and `"ab" * 3` throw: use interpolation
+  `"x$n"` or `"ab".times(3)`.
+- `o?name` — safe call: `null`/missing instead of throwing.
+- `compare(a, b)` gives -1/0/1 total ordering.
+
+### Functions and calls
+```hotel
+add = a, b -> a + b               # one-line function
+sq = (x -> x * x)                 # parenthesise when inside expressions
+f = x, y ->                       # multi-line body: indent
+                                  # (a one-line `f = x -> a; b` swallows `; b` into the body)
+    z = x + y
+    z * 2                         # last expression is the return value
+f(1, 2);  f 1, 2                  # parens optional for a simple statement call
+f(y=2, 1)                         # named arguments, any order
+lazy = &cond -> cond()            # lazy arg: passed as a thunk
+d = (x(=10) -> x)                 # default value (no space before `(`); `x(@Number)` annotates a type
+args, args[2:], args["name"], args.block   # inside any function: all args, rest, named, block
+                                  # (`*rest` parses but is NOT implemented; use args[2:])
+obj.method                        # NO parens needed: this *calls* method
+obj.method(1)
+```
+**Blocks** — a trailing `:` passes a block (available as `args.block`):
+```hotel
+[1,2,3].each: x -> print x
+xs.map(x -> x * 2)                # or pass a function
+10.times: print "hi"
+1.to(5): i -> print i
+```
+`return` inside a block returns from the *enclosing function* (non-local return).
+`continue`/`break` work inside `each:`, `loop:`, `while` blocks.
+`goto f(x)` is a tail call (no stack growth).
+
+### Control flow
+```hotel
+if x > 3: print "big"
+print "big" if x > 3              # postfix if / unless
+loop:                             # infinite loop, exit with break or return
+    if done: break
+while n < 10:
+    n += 1
+
+# guards: the idiomatic multi-way conditional, also usable as an expression
+kind = { x == 1 }: "one"
+       { x == 2 }: "two"
+       {        }: "many"         # `{}` is the else
+```
+> **Gotcha:** `if … else if … else` chains are buggy: with three or more
+> branches the first branch is skipped (`f(1)` returns `"many"`), and as an expression
+> they return garbage. A plain `if: … else: …` (two branches) works. **Use guards
+> for anything with more than two branches.**
+
+### Errors
+```hotel
+throw "message";  Error("msg").throw
+catch: e -> print "failed: $e"    # handler for the REST of the current scope
+v = try(risky(), "fallback")      # value or fallback on error
+assert x > 0, "message"
+```
+
+### Objects and classes
+```hotel
+p = {x=1, y=2};  p.x                   # value object
+Object.keys(p)  Object.set(p, {x=5})   # helpers; objects are immutable
+
+Point = { this.x, this.y ->            # class: ctor args `this.x` become fields
+    len = -> (this.x ** 2 + this.y ** 2) ** 0.5
+    class square = n -> Point(n, n)    # static (evaluated at definition: Point
+}                                      # itself is only bound afterwards)
+p = Point(3, 4);  p.len;  p isa Point
+Sub = { -> extend Point; len = -> super.len * 2 }
+Counter = { -> var count = 0; inc = -> this.count += 1 }   # mutable field
+```
+A class body may only contain definitions: `{ this.x -> 1 }` fails to compile with an
+obscure `'type' is not a property of '1'` error from the compiler.
+
+### Concurrency
+```hotel
+t = !slowCompute()        # run in a new task, returns a Task
+t.value                   # wait for its result
+bg = !( ...block... )     # background block
+Task.yield
+```
+
+### Modules
+Referencing an unknown global name `foo` loads module `foo` from the module path.
+A module file's last expression is its export, usually `{{ parse, toString }}`.
+
+| Module | Exports |
+|---|---|
+| `io` | `File`, `Dir`, `Path`, `Socket`, `stdin/stdout/stderr`, `shell`, `run`, `getenv`, `chdir`, `mkdir`, `wait` |
+| `json` | `parse`, `toString`, `toBuffer`, `toBin` |
+| `http` | `get`, `post`, `send`, `listen`, `Server`, `WebSocket` |
+| `html` | `parse`, `escape`, `unescape` |
+| `log` | `log.info(...)`, `log.error(...)`, levels |
+| others | `dom`, `sizzle` (CSS selectors), `Persist`, `ssl`, `email`, `couchdb`, `repl` |
+
+### Built-ins worth knowing
+- Output: `print a, b` (space separated). **`print` of a List/Map shows
+  `<List@0x…>`; use `repr(x)` or `toString(x)`** to see contents.
+- Type checks: `isNumber isString isList isArray isMap isObject isFunction isDefined isUndefined`.
+- `Number("42")` parses (returns `null` on failure). `String(x)`, `repr(x)`, `toString(x)`.
+- Lists: `size each map filter reduce(initial=…) find sum min max mean median sort sort((a,b -> a > b)) join flatten random randomize slice`. `HashMap`/`Map`: `keys values each map has get set`.
+- `Array.new` is the mutable list: `add`, `remove(at)`, `toList`, `clear`, `cat`.
+- Strings: `size split(on, trim=true, keepempty=false) find replace upper lower trim startsWith endsWith reverse each map times`; `"x".eval` evaluates code.
+- `Regex` is **POSIX ERE** — no `\d`/`\w`; use `[0-9]`, `[a-z]`. `Regex("([0-9]+)").match(s)[1]`, `.find(s)`.
+
+### Typical AoC script
+```hotel
+lines = io.File("input.txt").readString.split("\n", keepempty=false)
+counts = HashMap.new
+lines.each: l ->
+    counts[l] = (counts[l] or 0) + 1
+counts.map(k, v -> [v, k]).sort[-3:].map(e -> e[1]).sum   # printed as the answer
+```
+
+## Conventions for changes
+- C natives: `static tlHandle _name(tlTask* task, tlArgs* args)`, register via
+  `tlMETHODS(...)`/`tl_register_global`; throw with `TL_THROW("...")`. Add a `//.` doc line.
+- Hotel std lib additions usually go in `modules/init.tl` via `_install_method(Class, "name", fn)`.
+- Add or extend a `spec/*.tl` test (`test "name": assert …`) for behaviour changes; run it
+  with `./runspec.sh <name>`.
+- Changing `modules/init.tl` or `modules/compiler.tl` only takes effect after
+  regenerating the boot files (`make pregen`, needs a working `tl`) and rebuilding `tl`.

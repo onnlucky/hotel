@@ -22,3 +22,4 @@ hotelparser/*parser.c
 vm/*_test
 modules/*.h
 modules/sizzle.tl
+modules/tldoc.txt

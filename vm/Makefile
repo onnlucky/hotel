@@ -1,6 +1,9 @@
 CLANGUNWARN:=$(shell if cc 2>&1 | grep clang >/dev/null; then echo "-Qunused-arguments"; fi)
 CFLAGS:=-rdynamic -std=c99 -Wall -Wno-unused-function -I../include/ -I../libmp/ -I../atomic_ops/src/ $(CLANGUNWARN) $(CFLAGS)
 LDFLAGS:=-lm -lpthread -ldl -lgc $(LDFLAGS)
+# homebrew on apple silicon (for gc.h / libgc)
+CFLAGS+=$(if $(wildcard /opt/homebrew),-I/opt/homebrew/include)
+LDFLAGS+=$(if $(wildcard /opt/homebrew),-L/opt/homebrew/lib)
 
 PREFIX?=/usr/local
 CFLAGS+=-DTL_PREFIX_RAW=$(PREFIX)

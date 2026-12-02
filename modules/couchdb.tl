@@ -1,3 +1,5 @@
+#. module: a simple couchdb client
+
 # a simple couchdb implementation
 # ```
 # db = couchdb.open("dbname", "localhost", 5984)

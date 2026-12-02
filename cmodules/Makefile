@@ -11,8 +11,8 @@ else
 LINK=-dynamiclib -flat_namespace -undefined suppress
 SDL_CFLAGS:=
 SDL_LDFLAGS:=-lsdl2
-OPENSSL_CFLAGS:=-I/usr/local/opt/openssl/include
-OPENSSL_LDFLAGS:=-L/usr/local/opt/openssl/lib
+OPENSSL_CFLAGS:=-I$(shell brew --prefix openssl)/include
+OPENSSL_LDFLAGS:=-L$(shell brew --prefix openssl)/lib
 endif
 
 ifeq ($(BUILD),release)

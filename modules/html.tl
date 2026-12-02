@@ -1,3 +1,5 @@
+#. module: parse html into a dom: html.parse(text).find("p"); html.escape(text)
+
 selfclosing = Set("link","meta","!doctype")
 nonnesting = Set("p","td","tr","a","img","hr","li")
 htmlelement = Set("!doctype","a","p","div","meta","link","html","head","title","body","b","i","li","ol","ul","img","h1","h2","h3","h4","h5")

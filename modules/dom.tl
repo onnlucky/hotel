@@ -1,3 +1,5 @@
+#. module: a DOM like tree of named nodes and text nodes, used by html
+
 # a DOM like api with named nodes and anonymous text nodes
 # TODO add a Document too, for some meta stuff like doctype and such
 

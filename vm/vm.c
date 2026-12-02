@@ -1027,6 +1027,11 @@ void tlVmRun(tlVm* vm, tlTask* task) {
 }
 
 // TODO tl_str is for debugging, and this should all be done in language
+//. print(values*): print values separated by a space, followed by a newline
+//. [sep=" "] separator between values
+//. [begin=""] text before the values
+//. [end="\n"] text after the values
+//. lists and maps print as <List@...>, use repr(value) to see their contents
 static tlHandle _print(tlTask* task, tlArgs* args) {
     const char* sep = " ";
     tlHandle v = tlArgsGetNamed(args, tlSYM("sep"));
