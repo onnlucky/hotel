@@ -29,7 +29,7 @@ statement shows its value too, after its line, from one *run* of that body:
 - A function defined in one statement and called in the statements below it counts the runs of
   all those statements, in order.
 - Not traced: the value of a statement with a block (a loop, `if`; the statements in the block
-  are), multiple assignment, guards used as a value (their branches are), and a call that ends a
+  are), multiple assignment, a guard statement (its branches are), and a call that ends a
   function (it can return several values, which tracing would cut to one).
 - The overlay of a traced value says which run it is from (`· run 3 of 10`).
 

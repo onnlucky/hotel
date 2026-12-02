@@ -271,12 +271,10 @@ traceKind = stm ->
     { t == "assign" }:
         v = stm?value
         if v == null: return null
-        # guards compile inline, they cannot be passed to __trace (their branches are traced)
-        if isObject(v) and (v?type == "function" or v?type == "block" or v?type == "class" or v?type == "guards"): return null
+        if isObject(v) and (v?type == "function" or v?type == "block" or v?type == "class"): return null
         return "value"
     { t == "multiassign" or t == "guards" or t == "function" or t == "block" or t == "class" }: return null
     { t == "ref" and NOT_TRACED.has(stm.name) }: return null
-    { t == "assignop" }: return "after"
     { t == "call" and stm.target?type == "ref" and NOT_TRACED.has(stm.target.name) }:
         if stm.target.name == "return" and (stm?args or []).size == 1 and not stm.args[1]?n: return "return"
         return null
@@ -365,8 +363,6 @@ instrument = text, ast ->
         wrap = v -> {type="call", target=ref("__trace", lo), args=[{v=ref(".t", lo)}, {v=id}, {v=v}], pos=lo}
         { kind == "value"  }: [Object.set(walked, "value", wrap(walked.value))]
         { kind == "return" }: [Object.set(walked, "args", [{v=wrap(walked.args[1].v)}])]
-        # `n += 1` leaves no value to pass on, so trace n after it
-        { kind == "after"  }: [walked, wrap(ref(stm.to, lo))]
         {                  }: [wrap(walked)]
 
     walk = t ->
