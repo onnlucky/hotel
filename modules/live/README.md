@@ -89,7 +89,20 @@ that records the `var` slots, `Array`s and `HashMap`s it changes, and before a s
 again the journals of it and of the statements below it are undone, newest first. So editing
 `counts[w] += 1` or `total += 10` does not count twice, and editing a statement no longer reruns
 the script from the top. Not undone yet: `Buffer`s, mutable fields of objects (`this.count += 1`),
-`Var`, and anything outside the script (files, sockets, `print`); press Restart for those.
+and `Var`; press Restart for those.
+
+Outside effects are done once and replayed: reading a file, a directory or a socket, running a
+command (`io.run`, `io.shell`), an http request, `getenv`, the time. When a statement runs again,
+it gets the results (or errors) of the first time back instead of doing it again, so editing a
+statement does not re-read an input that changed meanwhile, and does not write, send or run
+anything twice. Random numbers are drawn the same again. A statement that reads further than
+before (a new statement calling a function that reads the next line of a stream) reads for real,
+on with the same stream. Statements whose values come from replayed io get a `⟲` in the gutter,
+those that drew random numbers again a `⚄` (hover for what), and the Restart button stands out
+(`cached io`, `cached random`): Restart reads, runs and draws everything fresh. Effects are told
+apart by what they do and on what (`["File.readString", name]`, `["readLine", stream]`) and how
+many times that was done before; wrap your own with `io.effect(key, -> work)`. `print` is not
+replayed, it prints again.
 
 Known limitation of tracing: values are kept as they are, not copied, so a mutable value
 (an `Array`, a `HashMap`) shows its contents at the end, not as it was in that run.
@@ -106,6 +119,13 @@ parameters and of functions defined in a body in hidden points (not shown).
 Undo journals are `_journal_new`, `_journal_undo` and `Task.new(journal=j)`, in `vm/journal.c`:
 a mutable value carries the epoch it was created or last recorded in, and a task records a value
 (a copy of its contents) only the first time it changes it during a newer journal.
+Replaying effects is a tape (`_tape_new`, `Task.new(tape=t)`, `vm/journal.c`): results are kept
+by key, and how many of each key were used is a HashMap recorded in the statement's journal, so
+undoing a statement rewinds the tape to before it. `io.effect` in `modules/io.tl` wraps the io
+operations; `time()` and `localtime()` use the tape in C, and `random` keeps its state in the
+journal. `_journal_stats(j)` tells the server what a statement replayed, for the gutter marks.
+The module caches (`_modules` of init.tl, the server's own) are `_journal_exempt`: undoing the
+statement that first used a module does not unload it.
 For tracing, `server.tl` compiles each statement from its parse tree (`compiler.parse`) after
 rewriting every body to start with `.t = __enter(parent, body)` and to pass its statements
 through `__trace(.t, point, value)`; those are the natives `_trace_enter` and `_trace_value` in

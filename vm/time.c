@@ -6,6 +6,7 @@
 #include "time.h"
 
 #include "value.h"
+#include "journal.h"
 
 static tlSym _s_sec;
 static tlSym _s_min;
@@ -55,15 +56,25 @@ static void object_to_tm(tlObject* from, struct tm* tm) {
     tm->tm_gmtoff = tl_int(tlObjectGet(from, _s_gmtoff));
 }
 
+// the current time in seconds; an outside effect, so recorded and replayed when the task has a tape
+static double now(tlTask* task) {
+    tlHandle key = tlSYM("time");
+    tlHandle hit = tlTapeGet(task, key);
+    if (hit && hit != tlTrue && tlListIs(hit)) return tl_double(tlListGet(tlListAs(hit), 0));
+    struct timeval tv;
+    gettimeofday(&tv, null);
+    double seconds = (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
+    if (!hit) tlTapePut(task, key, tlListFrom1(tlFLOAT(seconds)));
+    return seconds;
+}
+
 //. localtime([timestamp]): returns an object which has fields like hour/min/sec representing the timestamp interpreted as the computers local timezone. If no timestamp is given, it uses current time. Also see unix manual "man 3 ctime".
 static tlHandle _localtime(tlTask* task, tlArgs* args) {
     time_t time;
     if (tlArgsSize(args) > 0) {
         time = tl_double(tlArgsGet(args, 0));
     } else {
-        struct timeval tv;
-        gettimeofday(&tv, null);
-        time = tv.tv_sec;
+        time = now(task);
     }
     struct tm tm;
     localtime_r(&time, &tm);
@@ -76,9 +87,7 @@ static tlHandle _gmtime(tlTask* task, tlArgs* args) {
     if (tlArgsSize(args) > 0) {
         time = tl_double(tlArgsGet(args, 0));
     } else {
-        struct timeval tv;
-        gettimeofday(&tv, null);
-        time = tv.tv_sec;
+        time = now(task);
     }
     struct tm tm;
     gmtime_r(&time, &tm);
@@ -87,12 +96,7 @@ static tlHandle _gmtime(tlTask* task, tlArgs* args) {
 
 //. time([object]): returns a timestamp (float) from a time object (see #locatime()), if no such object is given, it will return the current time with microsecond precision (as localtime). A timestamp is the number of seconds since 1970. See unix manual "man 2 time".
 static tlHandle _time(tlTask* task, tlArgs* args) {
-    if (tlArgsSize(args) == 0) {
-        struct timeval tv;
-        gettimeofday(&tv, null);
-        double seconds = (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
-        return tlFLOAT(seconds);
-    }
+    if (tlArgsSize(args) == 0) return tlFLOAT(now(task));
 
     tlObject* from = tlObjectCast(tlArgsGet(args, 0));
     if (!from) TL_THROW("expect a map");

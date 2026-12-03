@@ -14,6 +14,7 @@
 #include "task.h"
 
 TL_REF_TYPE(tlJournal);
+TL_REF_TYPE(tlTape);
 
 typedef struct tlJournalEntry tlJournalEntry;
 typedef void (*tlJournalRestore)(tlJournalEntry* entry);
@@ -33,7 +34,29 @@ struct tlJournal {
     intptr_t size;
     intptr_t alloc;
     tlJournalEntry* entries;
+    // what the tasks of this journal did that depends on the outside (see tlTape)
+    intptr_t replayed; // effects that returned a recorded result
+    intptr_t live;     // effects that were done for real (and recorded)
+    intptr_t random;   // random numbers drawn
 };
+
+// A tape records the results of outside effects (reading files, sockets, time), so doing the
+// same effect again replays the result instead. An effect is a key (what is done, on what) and
+// its occurrence: the 3rd read of a line from the same stream is the 3rd occurrence of that key.
+// The results are kept for good; how many occurrences of each key were used is a HashMap that is
+// recorded in the journal of the task, so undoing a journal rewinds the tape to before it.
+struct tlTape {
+    tlHead head;
+    tlHashMap* recorded; // key -> Array of results ([value] or [null, error])
+    tlHashMap* used;     // key -> occurrences used so far
+};
+
+tlTape* tlTapeNew();
+// before doing effect key: returns the recorded result to replay, or tlTrue to do the effect without
+// recording it (no tape, or inside another recorded effect), or null to do it and then pass the result
+// to tlTapePut
+tlHandle tlTapeGet(tlTask* task, tlHandle key);
+void tlTapePut(tlTask* task, tlHandle key, tlHandle result);
 
 // the epoch newly created mutable values get, the epoch of the newest journal
 extern intptr_t tlJournalEpochNow;

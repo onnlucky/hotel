@@ -75,6 +75,10 @@ object's fields as `[[name, value], …]`, without calling getters. `_trace_ente
 Undo journals (`vm/journal.c`): `j = _journal_new()`, `Task.new(journal=j)` (inherited by tasks it
 starts), `_journal_undo(j)`; they record `var` slots, `Array`s and `HashMap`s the first time a task
 changes them, so the live editor can put values back before re-running a statement.
+Tapes (`_tape_new`, `Task.new(tape=t)`) record outside effects so a re-run replays them:
+`io.effect(key, -> work)` in `modules/io.tl` wraps file, dir, stream, socket, command and http
+operations; `time()`/`localtime()` use the tape, `random` keeps its state in the journal
+(`_random_seed(n)` reseeds). `_journal_exempt(v)` keeps an Array/HashMap out of all journals.
 
 ## Language cheat sheet
 

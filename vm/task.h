@@ -39,6 +39,8 @@ struct tlTask {
     long maxdepth; // how deep function calls may recurse, 0 means unlimited
     long id; // task id
     struct tlJournal* journal; // if set, changes to mutable values are recorded here (journal.h)
+    struct tlTape* tape; // if set, outside effects are recorded here, and replayed (journal.h)
+    int taping; // inside a recorded effect, effects inside it are not recorded themselves
 };
 
 void tlTaskRun(tlTask* task);

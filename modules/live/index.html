@@ -96,6 +96,14 @@
   /* codemirror ends a line that ends in a widget with a <br>, which would push a value drawn
      after the line onto a line of its own */
   .cm-line > .runs + br { display: none; }
+  /* statements whose values come from io replayed from an earlier run, or from random numbers
+     drawn as in an earlier run; Restart then reads and draws fresh, so it stands out */
+  .cm-cached-gutter .cm-gutterElement { padding: 0 3px; }
+  .cached-mark { color: var(--limit); cursor: help; font-size: 12px; }
+  #restart { white-space: nowrap; }
+  #restart.cached { border-color: var(--limit); color: var(--limit); font-weight: 600;
+    background: color-mix(in srgb, var(--limit) 12%, var(--panel)); }
+  #restart .restart-why { font-weight: normal; font-size: 12px; margin-left: 6px; }
   .run-choice { display: flex; align-items: center; gap: 2px; color: var(--muted); font-size: 13px; }
   .run-choice span { margin-right: 4px; }
   .run-choice button { padding: 2px 8px; font-size: 12px; white-space: nowrap; }
@@ -132,7 +140,7 @@
     <button data-choice="secondLast">second last</button>
     <button data-choice="last">last</button>
   </span>
-  <button id="restart" title="run the whole script from scratch">Restart</button>
+  <button id="restart" title="run the whole script from scratch, reading files and drawing random numbers fresh">Restart<span class="restart-why"></span></button>
   <button id="save" title="save (Cmd/Ctrl-S)">Save</button>
 </header>
 <main>
@@ -164,8 +172,8 @@
 </script>
 <script type="module">
 import { basicSetup } from "codemirror"
-import { EditorView, ViewPlugin, Decoration, WidgetType, keymap } from "@codemirror/view"
-import { StateField, StateEffect, EditorSelection, Prec } from "@codemirror/state"
+import { EditorView, ViewPlugin, Decoration, WidgetType, keymap, gutter, GutterMarker } from "@codemirror/view"
+import { StateField, StateEffect, EditorSelection, Prec, RangeSet } from "@codemirror/state"
 import { StreamLanguage, syntaxHighlighting, HighlightStyle, indentUnit } from "@codemirror/language"
 import { indentMore, indentLess } from "@codemirror/commands"
 import { acceptCompletion } from "@codemirror/autocomplete"
@@ -466,6 +474,54 @@ for (const b of document.querySelectorAll("#run-choice button")) {
   b.onclick = () => { runChoice = b.dataset.choice; bodyChoices.clear(); showRuns() }
 }
 
+// ---- cached io: what a statement's values depend on from earlier runs ----
+// The server does outside effects (reading files, sockets, running commands, the time) once and
+// replays them when a statement runs again, and draws the same random numbers again. A mark in the
+// gutter says so for a statement, and the Restart button stands out: it reads and draws fresh.
+class CachedMarker extends GutterMarker {
+  constructor(effects) { super(); this.effects = effects }
+  eq(other) { return other.effects.replayed === this.effects.replayed && other.effects.random === this.effects.random }
+  toDOM() {
+    const e = this.effects, el = document.createElement("span"), why = []
+    el.className = "cached-mark"
+    el.textContent = e.replayed ? "\u27f2" : "\u2684"
+    if (e.replayed) why.push(`${e.replayed === 1 ? "1 read or command" : `${e.replayed} reads or commands`} replayed from an earlier run, not done again`)
+    if (e.random) why.push("random numbers drawn as in an earlier run")
+    el.title = why.join("; ") + ". Restart reads and draws fresh."
+    return el
+  }
+}
+const setCached = StateEffect.define()
+const cachedMarks = StateField.define({
+  create: () => RangeSet.empty,
+  update(marks, tr) {
+    marks = marks.map(tr.changes)
+    for (const e of tr.effects) if (e.is(setCached)) marks = e.value
+    return marks
+  },
+})
+const cachedGutter = gutter({ class: "cm-cached-gutter", markers: v => v.state.field(cachedMarks) })
+
+// marks for the statements that ran; those below them are kept until they run again
+function cachedFor(state, res) {
+  const doc = state.doc, ranges = [], end = ranTo(doc, res)
+  for (const r of res.results) {
+    if (!r.effects || r.from < 1 || r.from > doc.lines) continue
+    ranges.push(new CachedMarker(r.effects).range(doc.line(r.from).from))
+  }
+  state.field(cachedMarks).between(end + 1, doc.length, (from, to, m) => { if (from > end) ranges.push(m.range(from)) })
+  return RangeSet.of(ranges, true)
+}
+
+// the Restart button stands out while values depend on replayed io or repeated random numbers
+const restartEl = document.getElementById("restart")
+function showCached() {
+  let io = 0, random = 0
+  view.state.field(cachedMarks).between(0, view.state.doc.length, (from, to, m) => { io += m.effects.replayed; random += m.effects.random })
+  restartEl.classList.toggle("cached", io > 0 || random > 0)
+  restartEl.querySelector(".restart-why").textContent = io && random ? "cached io, random" : io ? "cached io" : random ? "cached random" : ""
+}
+
 // ---- talking to the server ----
 const statusEl = document.getElementById("status")
 const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
@@ -489,7 +545,8 @@ async function run(mode) {
   if (view.state.doc !== doc) return // edited meanwhile, a newer run is on its way
   shown = { doc, res }
   view.dispatch({ effects: [setResults.of(valuesFor(view.state, res)), setRunWidgets.of(runWidgetsFor(view.state, res)),
-    setScopes.of(scopesFor(view.state, res))] })
+    setScopes.of(scopesFor(view.state, res)), setCached.of(cachedFor(view.state, res))] })
+  showCached()
   const ms = Math.round(performance.now() - started)
   statusEl.textContent = `${res.results.length} of ${res.total} statements, ${ms} ms`
 }
@@ -1106,6 +1163,8 @@ const view = new EditorView({
     syntaxHighlighting(hotelStyle),
     results,
     valueLines,
+    cachedMarks,
+    cachedGutter,
     runWidgets,
     overlays,
     keymap.of([{ key: "Mod-s", run: () => { save(); return true } }]),

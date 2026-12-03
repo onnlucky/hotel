@@ -471,15 +471,52 @@ static tlHandle _sqrt(tlTask* task, tlArgs* args) {
     TL_THROW("'sqrt' not implemented for: %s", tl_str(a));
 }
 
+// the state of random numbers (xorshift64*); recorded in journals like a mutable value, so undoing
+// a journal also draws the same random numbers again
+static struct { uint64_t s; intptr_t epoch; } rng = { 88172645463325252ULL, 0 };
+
+static void rngSeed(uint64_t seed) {
+    rng.s = seed? seed : 88172645463325252ULL;
+}
+
+static void rngRestore(tlJournalEntry* entry) {
+    rng.s = (uint64_t)entry->a;
+    rng.epoch = entry->epoch;
+}
+
+static uint64_t rngNext(tlTask* task) {
+    intptr_t epoch = rng.epoch;
+    tlJournal* journal = tlJournalFor(task, &rng.epoch);
+    if (journal) tlJournalAdd(journal, rngRestore, null, epoch, null, (intptr_t)rng.s, 0);
+    if (task && task->journal) task->journal->random += 1;
+    rng.s ^= rng.s >> 12;
+    rng.s ^= rng.s << 25;
+    rng.s ^= rng.s >> 27;
+    return rng.s * 2685821657736338717ULL;
+}
+
 //. random(n):
 //. return number between 0 upto n (including 0, but not including n)
 static tlHandle _random(tlTask* task, tlArgs* args) {
     // TODO fix this when we have floating point ...
     int upto = tl_int_or(tlArgsGet(args, 0), 0x3FFFFFFF);
     if (upto <= 0) return tlINT(0);
-    int res = random() % upto;
+    int res = (int)((rngNext(task) >> 16) % (uint64_t)upto);
     trace("RND: %d", res);
     return tlINT(res);
+}
+
+//. _random_seed(n?): start random numbers from seed n, or from the time if no n is given
+static tlHandle _random_seed(tlTask* task, tlArgs* args) {
+    tlHandle n = tlArgsGet(args, 0);
+    if (n && tlIntIs(n)) {
+        rngSeed((uint64_t)tl_int(n));
+    } else {
+        struct timeval tv;
+        gettimeofday(&tv, null);
+        rngSeed(((uint64_t)tv.tv_sec << 20) ^ (uint64_t)tv.tv_usec ^ ((uint64_t)getpid() << 40));
+    }
+    return tlNull;
 }
 static tlHandle _sin(tlTask* task, tlArgs* args) {
     double in = tl_double(tlArgsGet(args, 0));
@@ -816,6 +853,7 @@ void xmlparser_init();
 
 tlVm* tlVmNew(tlSym procname, tlArgs* args) {
     srandom(time(0));
+    rngSeed(((uint64_t)time(0) << 20) ^ ((uint64_t)getpid() << 40) ^ (uint64_t)clock());
     tlVm* vm = tlAlloc(tlVmKind, sizeof(tlVm));
     vm->waiter = tlWorkerNew(vm);
     vm->globals = tlObjectEmpty();
@@ -962,6 +1000,7 @@ static const tlNativeCbs __vm_natives[] = {
     { "pow", _pow },
 
     { "random", _random },
+    { "_random_seed", _random_seed },
 
     { "sqrt", _sqrt },
     { "sin", _sin },

@@ -497,6 +497,7 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
     tlTask* ntask = tlTaskNew(tlTaskGetVm(task), task->locals);
     ntask->maxdepth = task->maxdepth;
     ntask->journal = task->journal;
+    ntask->tape = task->tape;
     tlTaskEval(ntask, v);
     tlTaskStart(ntask);
     return ntask;
@@ -511,6 +512,8 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
 //. [journal] a journal from #_journal_new that records the changes the task makes to var slots,
 //. Arrays and HashMaps, so #_journal_undo can put them back; default is that of the current task,
 //. null records nothing
+//. [tape] a tape from #_tape_new that records outside effects (io, time), to replay them when the
+//. task does them again (see #io.effect); default is that of the current task, null records nothing
 //. > t = Task.new(100_000, depth=1000)
 //. > t.run: loop: 1 + 1
 //. > t.value  #. throws "Out of quota"
@@ -525,6 +528,13 @@ static tlHandle _Task_new_none(tlTask* task, tlArgs* args) {
         if (tlNullIs(journal)) ntask->journal = null;
         else if (tlJournalIs(journal)) ntask->journal = tlJournalAs(journal);
         else TL_THROW("journal must be a Journal or null");
+    }
+    ntask->tape = task->tape;
+    tlHandle tape = tlArgsGetNamed(args, tlSYM("tape"));
+    if (tape && !tlUndefinedIs(tape)) {
+        if (tlNullIs(tape)) ntask->tape = null;
+        else if (tlTapeIs(tape)) ntask->tape = tlTapeAs(tape);
+        else TL_THROW("tape must be a Tape or null");
     }
     return ntask;
 }

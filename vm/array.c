@@ -25,6 +25,10 @@ tlArray* tlArrayNew() {
     return array;
 }
 
+void tlArrayJournalExempt(tlArray* array) {
+    array->epoch = INTPTR_MAX;
+}
+
 static void arrayRestore(tlJournalEntry* entry) {
     tlArray* array = tlArrayAs(entry->obj);
     array->data = entry->data;

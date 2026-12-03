@@ -134,3 +134,122 @@ test "without a journal, or with journal=null, nothing is recorded":
     t.value
     assert xs.size == 1
     assert _journal_size(j) == 0
+
+test "an exempt value is never recorded":
+    m = _journal_exempt(HashMap.new)
+    xs = _journal_exempt(Array.new)
+    j = _journal_new()
+    inJournal(j, -> m["a"] = 1; xs.add(1))
+    assert _journal_size(j) == 0
+    _journal_undo(j)
+    assert m["a"] == 1 and xs.size == 1
+
+# ---- tapes: outside effects done once, replayed after an undo ----
+
+FILE = "/tmp/tl-spec-tape-$(io.pid).txt"
+
+# run block like the live editor runs a statement: with a fresh journal, on the tape
+statement = tape, block ->
+    j = _journal_new()
+    t = Task.new(journal=j, tape=tape)
+    t.run(block)
+    catch: e -> return "error: $(e?msg or e)", j
+    return t.value, j
+
+test "a file read is replayed after an undo, also when the file changed":
+    io.File(FILE).write("one")
+    tape = _tape_new()
+    v1, j1 = statement(tape, -> io.File(FILE).readString)
+    assert v1 == "one"
+    assert _journal_stats(j1).live == 1
+    _journal_undo(j1)
+    io.File(FILE).write("two")
+    v2, j2 = statement(tape, -> io.File(FILE).readString)
+    assert v2 == "one"
+    assert _journal_stats(j2).replayed == 1 and _journal_stats(j2).live == 0
+    # without the undo it is a new read
+    v3, j3 = statement(tape, -> io.File(FILE).readString)
+    assert v3 == "two"
+
+test "without a tape a read is done for real":
+    io.File(FILE).write("one")
+    v1, j1 = statement(null, -> io.File(FILE).readString)
+    io.File(FILE).write("two")
+    _journal_undo(j1)
+    v2, j2 = statement(null, -> io.File(FILE).readString)
+    assert v1 == "one" and v2 == "two"
+
+test "stream reads replay as far as they were read, then read on":
+    io.File(FILE).write("a\nb\nc\nd\n")
+    tape = _tape_new()
+    s = io.File(FILE).open(readonly=true)
+    v1, j1 = statement(tape, -> [s.readLine, s.readLine])
+    assert v1 == ["a", "b"]
+    _journal_undo(j1)
+    v2, j2 = statement(tape, -> [s.readLine, s.readLine, s.readLine])
+    assert v2 == ["a", "b", "c"]
+    assert _journal_stats(j2).replayed == 2 and _journal_stats(j2).live == 1
+    v3, j3 = statement(tape, -> s.readLine)
+    assert v3 == "d"
+    s.close
+
+test "an error is replayed":
+    io.Path(FILE).unlink
+    tape = _tape_new()
+    v1, j1 = statement(tape, -> io.File(FILE).readString)
+    assert v1.startsWith("error:")
+    _journal_undo(j1)
+    io.File(FILE).write("there now")
+    v2, j2 = statement(tape, -> io.File(FILE).readString)
+    assert v2 == v1
+
+test "a write is done once, a different write is done again":
+    tape = _tape_new()
+    v1, j1 = statement(tape, -> io.File(FILE).write("mine"))
+    _journal_undo(j1)
+    io.File(FILE).write("theirs")
+    v2, j2 = statement(tape, -> io.File(FILE).write("mine"))
+    assert io.File(FILE).readString == "theirs"
+    assert v2 == v1
+    _journal_undo(j2)
+    v3, j3 = statement(tape, -> io.File(FILE).write("other"))
+    assert io.File(FILE).readString == "other"
+
+test "commands run once":
+    tape = _tape_new()
+    v1, j1 = statement(tape, -> io.shell("echo $$RANDOM$$RANDOM"))
+    _journal_undo(j1)
+    v2, j2 = statement(tape, -> io.shell("echo $$RANDOM$$RANDOM"))
+    assert v1 == v2
+    assert _journal_stats(j2).replayed == 1
+
+test "random numbers and time are the same after an undo":
+    tape = _tape_new()
+    v1, j1 = statement(tape, -> [random(1000_000), random(1000_000), [5, 6, 7, 8].randomize, time()])
+    assert _journal_stats(j1).random >= 5
+    _journal_undo(j1)
+    v2, j2 = statement(tape, -> [random(1000_000), random(1000_000), [5, 6, 7, 8].randomize, time()])
+    assert repr(v1) == repr(v2)
+    v3, j3 = statement(tape, -> [random(1000_000), random(1000_000), time()])
+    assert repr(v3) != repr(v2[:2] + [v2[4]])
+
+test "io.effect records anything":
+    tape = _tape_new()
+    v1, j1 = statement(tape, -> io.effect(["mine", 1], -> "result"))
+    _journal_undo(j1)
+    v2, j2 = statement(tape, -> io.effect(["mine", 1], -> "other"))
+    assert v1 == "result" and v2 == "result"
+    assert _journal_stats(j2).replayed == 1
+
+test "effects inside an effect are not recorded themselves":
+    io.File(FILE).write("inner")
+    tape = _tape_new()
+    v1, j1 = statement(tape, -> io.effect(["outer"], -> io.File(FILE).readString))
+    assert v1 == "inner" and _journal_stats(j1).live == 1
+    # so reading the file in a later statement is its first read
+    io.File(FILE).write("later")
+    v2, j2 = statement(tape, -> io.File(FILE).readString)
+    assert v2 == "later"
+
+test "cleanup":
+    io.Path(FILE).unlink

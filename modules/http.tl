@@ -243,8 +243,19 @@ openstream = url ->
         return ssl.Stream.new(io.Socket.open(url.host, url.port or 443))
     return io.Socket.open(url.host, url.port or 80)
 
-# TODO take back the stream after body is done ...
+#. send(method, url, body?): do a http request, returns the body and the response
+#. [userAgent] [contentType] [accept] headers to send; [stream] return the body as a stream
+#. a request is an outside effect (see #io.effect): the live editor does it once and replays it
 send = method, url, body ->
+    opts = [userAgent=args["userAgent"], contentType=args["contentType"], accept=args["accept"], stream=args["stream"]]
+    res = io.effect(["http", method, url, body, opts.values], ->
+        b, r = _send(method, url, body, userAgent=opts["userAgent"], contentType=opts["contentType"], accept=opts["accept"], stream=opts["stream"])
+        [b, r]
+    )
+    return res[1], res[2]
+
+# TODO take back the stream after body is done ...
+_send = method, url, body ->
     url = httpparser.url(url)
     conn = openstream(url)
     conn.buffer

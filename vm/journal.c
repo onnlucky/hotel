@@ -7,9 +7,13 @@
 
 #include "value.h"
 #include "task.h"
+#include "hashmap.h"
+#include "array.h"
 
 static tlKind _tlJournalKind = { .name = "Journal" };
 tlKind* tlJournalKind;
+static tlKind _tlTapeKind = { .name = "Tape" };
+tlKind* tlTapeKind;
 
 intptr_t tlJournalEpochNow = 0;
 
@@ -41,6 +45,100 @@ int tlJournalUndo(tlJournal* journal) {
     return count;
 }
 
+tlTape* tlTapeNew() {
+    tlTape* tape = tlAlloc(tlTapeKind, sizeof(tlTape));
+    tape->recorded = tlHashMapNew();
+    tape->used = tlHashMapNew();
+    return tape;
+}
+
+tlHandle tlTapeGet(tlTask* task, tlHandle key) {
+    tlTape* tape = task->tape;
+    if (!tape || task->taping) return tlTrue;
+    if (!tlRefIs(key) && !tlIntIs(key) && !tlSymIs(key)) return tlTrue;
+    if (!tl_kind(key)->hash) return tlTrue;
+
+    // the used counts are rewound by undoing the journal
+    tlHashMapRecord(task, tape->used);
+    int n = tl_int_or(tlHashMapGet(tape->used, key), 0);
+    tlHashMapSet(tape->used, key, tlINT(n + 1));
+
+    tlJournal* journal = task->journal;
+    tlArray* results = tlArrayCast(tlHashMapGet(tape->recorded, key));
+    if (results && n < tlArraySize(results)) {
+        if (journal) journal->replayed += 1;
+        return tlArrayGet(results, n);
+    }
+    if (journal) journal->live += 1;
+    task->taping += 1;
+    return null;
+}
+
+void tlTapePut(tlTask* task, tlHandle key, tlHandle result) {
+    tlTape* tape = task->tape;
+    if (task->taping > 0) task->taping -= 1;
+    if (!tape) return;
+    // the results are kept for good, not part of any journal
+    tlArray* results = tlArrayCast(tlHashMapGet(tape->recorded, key));
+    if (!results) {
+        results = tlArrayNew();
+        tlHashMapSet(tape->recorded, key, results);
+    }
+    tlArrayAdd(results, result);
+}
+
+//. _tape_new(): a new tape, give it to a task with Task.new(tape=t) to record and replay the outside
+//. effects the task does (see #io.effect)
+static tlHandle _tape_new(tlTask* task, tlArgs* args) {
+    return tlTapeNew();
+}
+
+//. _tape_get(key): before doing effect key: the recorded result to replay ([value] or [null, error]),
+//. true to just do it (no tape, or inside another recorded effect), or undefined to do it and pass
+//. the result to #_tape_put
+static tlHandle _tape_get(tlTask* task, tlArgs* args) {
+    tlHandle res = tlTapeGet(task, tlArgsGet(args, 0));
+    return tlOR_UNDEF(res);
+}
+
+//. _tape_put(key, result): record the result of an effect, after #_tape_get returned undefined
+static tlHandle _tape_put(tlTask* task, tlArgs* args) {
+    tlHandle key = tlArgsGet(args, 0);
+    tlHandle result = tlArgsGet(args, 1);
+    if (!key || !result) TL_THROW("expected a key and a result");
+    tlTapePut(task, key, result);
+    return result;
+}
+
+//. _journal_exempt(value): never record changes to value (an Array or HashMap) in a journal, for
+//. state that is not the script's, like the cache of loaded modules; returns value
+static tlHandle _journal_exempt(tlTask* task, tlArgs* args) {
+    tlHandle v = tlArgsGet(args, 0);
+    if (tlArrayIs(v)) tlArrayJournalExempt(tlArrayAs(v));
+    else if (tlHashMapIs(v)) tlHashMapJournalExempt(tlHashMapAs(v));
+    else TL_THROW("expected an Array or HashMap");
+    return v;
+}
+
+static intptr_t uniqueCounter = 0;
+
+//. _unique(): a number that was not returned before; to tell objects apart in effect keys
+static tlHandle _unique(tlTask* task, tlArgs* args) {
+    return tlINT(++uniqueCounter);
+}
+
+//. _journal_stats(journal): what the tasks of journal did that depends on the outside:
+//. {replayed, live, random}: effects replayed from the tape, effects done for real, random numbers
+static tlHandle _journal_stats(tlTask* task, tlArgs* args) {
+    tlJournal* journal = tlJournalCast(tlArgsGet(args, 0));
+    if (!journal) TL_THROW("expected a Journal");
+    tlObject* res = tlObjectEmpty();
+    res = tlObjectSet(res, tlSYM("replayed"), tlINT(journal->replayed));
+    res = tlObjectSet(res, tlSYM("live"), tlINT(journal->live));
+    res = tlObjectSet(res, tlSYM("random"), tlINT(journal->random));
+    return res;
+}
+
 //. _journal_new(): a new undo journal; give it to a task with Task.new(journal=j), and the
 //. task (and the tasks it starts) records the var slots, Arrays and HashMaps it changes
 static tlHandle _journal_new(tlTask* task, tlArgs* args) {
@@ -66,10 +164,17 @@ static const tlNativeCbs __journal_natives[] = {
     { "_journal_new", _journal_new },
     { "_journal_undo", _journal_undo },
     { "_journal_size", _journal_size },
+    { "_journal_stats", _journal_stats },
+    { "_tape_new", _tape_new },
+    { "_tape_get", _tape_get },
+    { "_tape_put", _tape_put },
+    { "_unique", _unique },
+    { "_journal_exempt", _journal_exempt },
     { 0, 0 }
 };
 
 void journal_init() {
     tl_register_natives(__journal_natives);
     INIT_KIND(tlJournalKind);
+    INIT_KIND(tlTapeKind);
 }

@@ -25,6 +25,34 @@ ioloop = ->
                 ))
         if _io_block(_io_queue): break
 
+# ---- outside effects, recorded and replayed ----
+
+# a part of an effect key: values that tell effects apart, anything else by how it prints
+keyOf = v ->
+    if v == null or isString(v) or isNumber(v) or isBin(v) or v == true or v == false: return v
+    if isList(v): return v.map(keyOf)
+    repr(v)
+
+#. effect(key, work): do an outside effect (read a file, a socket, run a command) by calling work;
+#. a task with a tape (the live editor runs each statement with one) records the result, and when
+#. it does the same effect again (the same key, as many times as before) it gets the recorded
+#. result, or error, back without doing it again. Effects inside work are not recorded themselves.
+#. Returns one value.
+#. > page = io.effect(["fetch", url], -> http.get(url))
+effect = key, work ->
+    key = keyOf(key)
+    hit = _tape_get(key)
+    if hit == true: return work()
+    if isDefined(hit):
+        if hit.size > 1: throw hit[2]
+        return hit[1]
+    catch: e ->
+        _tape_put(key, [null, e])
+        throw e
+    v = work()
+    _tape_put(key, [v])
+    v
+
 # reader/writer utils
 readSome = reader, buf ->
     loop:
@@ -52,7 +80,7 @@ writeFull = writer, buf ->
 #. object Stream: represents input and output of bytes, behaves much like a buffer
 Stream = {
     # TODO optimize the read/write buffer usage
-    new = file -> { file = file, class = this.class, rbuf = Buffer.new, wbuf = Buffer.new, _buffering = Var.new(false) }
+    new = file -> { file = file, class = this.class, rbuf = Buffer.new, wbuf = Buffer.new, _buffering = Var.new(false), id = _unique() }
     class = {
         port = -> this.file.peer_port
         ip = -> this.file.peer_ip
@@ -76,14 +104,38 @@ Stream = {
                 this.wbuf.write(val)
                 return writeFull(writer, this.wbuf)
 
-        readClosed = ->
+        # reading and writing are outside effects: recorded and replayed (see effect)
+        readClosed = -> effect(["readClosed", this.id], -> this._readClosed)
+        size = -> effect(["size", this.id], -> this._size)
+        readByte = -> effect(["readByte", this.id], -> this._readByte)
+        readString = len -> effect(["readString", this.id, len], -> this._readString(len))
+        readLine = -> effect(["readLine", this.id], -> this._readLine)
+        read = len -> effect(["read", this.id, len], -> this._read(len))
+        readInto = buf ->
+            assert isBuffer buf
+            res = effect(["readInto", this.id], ->
+                into = Buffer.new
+                len = this._readInto(into)
+                [into.read, len]
+            )
+            if res[1]: buf.write(res[1])
+            return res[2]
+        find = what, from, upto -> effect(["find", this.id, what, from, upto], -> this._find(what, from, upto))
+        flush = -> effect(["flush", this.id], -> this._flush)
+        write = v ->
+            values = args[1:]
+            effect(["write", this.id, values], -> this._write_(values))
+        writeclose = -> effect(["writeclose", this.id], -> this._writeclose)
+        close = -> effect(["close", this.id], -> this._close)
+
+        _readClosed = ->
             return this.rbuf.size == 0 and this.file.reader.isClosed
-        size = ->
+        _size = ->
             return this.rbuf.size
-        readByte = ->
+        _readByte = ->
             if this.rbuf.size == 0: this._readSome
             return this.rbuf.readByte
-        readString = len ->
+        _readString = len ->
             if len:
                 while this.rbuf.size < len: this._readSome
                 return this.rbuf.readString(len)
@@ -92,27 +144,26 @@ Stream = {
         #. readLine: reads or waits until a newline character '\n' is seen, returns a String including the newline
         #. also returns a string at end of stream, possibly without a '\n'
         #. returns null if stream cannot be read, or is passed end
-        readLine = ->
-            len = this.find("\n")
+        _readLine = ->
+            len = this._find("\n")
             if not len:
                 if this.rbuf.size == 0: return null
                 return this.rbuf.readString
             res = this.rbuf.readString(len - 1)
-            this.readByte
+            this._readByte
             return res
-        read = len ->
+        _read = len ->
             if len:
                 assert len >= 0 and len <= 1000_000_000
                 while this.rbuf.size < len: this._readSome
                 return this.rbuf.read(len)
             this._readFull
             return this.rbuf.read
-        readInto = buf ->
-            assert isBuffer buf
+        _readInto = buf ->
             if this.rbuf.size > 0:
                 return buf.write(this.rbuf)
             this._readSome(buf)
-        find = what, from, upto ->
+        _find = what, from, upto ->
             loop:
                 r = this.rbuf.find(what, from, upto)
                 if r: return r
@@ -126,21 +177,21 @@ Stream = {
         #. flush: actually write the buffered bytes, see {buffer} returns the number of bytes written
         #. after calling {flush} to continue buffering {buffer} will have to be called again
         #. calling flush without previously calling {buffer} is harmless and will always return 0 as no bytes will be written
-        flush = ->
+        _flush = ->
             this._buffering.set(false)
             this._write(null)
         #. write: many of Buffer, String, Binary, or byte (any number) or lists of those; nulls are ignored
         #. returns bytes written, unless {buffer} has been called, will return null
-        write = v ->
-            if this._buffering.get: this.wbuf.write(args); return null
-            if args.size == 1 and isBuffer(v): return this._write(v)
-            this._write(args)
-        writeclose = ->
-            this.flush
+        _write_ = values ->
+            if this._buffering.get: this.wbuf.write(values); return null
+            if values.size == 1 and isBuffer(values[1]): return this._write(values[1])
+            this._write(values)
+        _writeclose = ->
+            this._flush
             if this.file.isClosed: return
             writer = this.file.writer
             _with_lock(writer): writer.close
-        close = ->
+        _close = ->
             if this.file.isClosed: return
             _io.close(this.file)
     }
@@ -151,7 +202,8 @@ Server = {
     class = {
         port = -> this.file.port
         ip = -> this.file.ip
-        accept = (->
+        accept = (-> effect(["accept", this.file], -> this._accept))
+        _accept = (->
             reader = this.file.reader
             _with_lock(reader):
                 loop:
@@ -180,12 +232,13 @@ File = {
     class = {
         #. read(buf?): read the whole file as a #Bin, or into #buf if given; returns null for an empty file
         read = buf ->
+            bin = effect(["File.read", this.name], -> this._read)
+            if not buf: return bin
+            if not bin: return null
+            buf.write(bin)
+            return buf
+        _read = ->
             reader = _File_open(this.name, _File_RDONLY).reader
-            if buf:
-                _with_lock(reader, buf):
-                    len = readFull(reader, buf)
-                    if len == 0: return null
-                    return buf
             buf = Buffer.new
             _with_lock(reader, buf):
                 len = readFull(reader, buf)
@@ -193,18 +246,23 @@ File = {
                 return buf.read
 
         #. readString: read the whole file as a #String
-        readString = ->
+        readString = -> effect(["File.readString", this.name], ->
             buf = Buffer.new
-            this.read(buf)
-            return buf.readString
+            reader = _File_open(this.name, _File_RDONLY).reader
+            _with_lock(reader, buf): readFull(reader, buf)
+            buf.readString
+        )
 
         #. write(values*): replace the contents of the file with the values (Strings, Bins, Buffers, bytes)
         write = v ->
+            values = args[1:]
+            effect(["File.write", this.name, values], -> this._write(values))
+        _write = values ->
             writer = _File_open(this.name, _File_WRONLY+_File_TRUNC+_File_CREAT).writer
-            if args.size == 1 and isBuffer(v):
-                _with_lock(writer, v):
-                    return writeFull(writer, v)
-            buf = Buffer.new(args)
+            if values.size == 1 and isBuffer(values[1]):
+                _with_lock(writer, values[1]):
+                    return writeFull(writer, values[1])
+            buf = Buffer.new(values)
             _with_lock(writer, buf):
                 return writeFull(writer, buf)
 
@@ -218,9 +276,17 @@ File = {
             if args.namesmap["create"]: $mode += _File_CREAT
             if not args.namesmap["readonly"]: $mode += _File_RDWR
             if args.namesmap["readonly"]: $mode += _File_RDONLY
-            Stream.new(_File_open(this.name, $mode))
+            mode = $mode
+            effect(["File.open", this.name, mode], -> Stream.new(_File_open(this.name, mode)))
     }
 }
+
+# the names in a directory, an outside effect
+dirNames = name -> effect(["Dir.names", name], ->
+    names = Array.new
+    _Dir_open(name).each(block=(n -> names.add(n)))
+    names.toList
+)
 
 #. object Dir: a directory by name
 Dir = {
@@ -230,7 +296,7 @@ Dir = {
         each = (fn ->
             block = (args.block) or fn
             if not block: throw "each expects a block or fn"
-            _Dir_open(this.name).each(block=block)
+            dirNames(this.name).each(block)
         )
     }
 }
@@ -240,13 +306,13 @@ Path = {
     call = name -> { name = name, class = this.class, _stat = _Var_new() }
     class = {
         stat = (->
-            if not _var_get(this._stat): _var_set(this._stat, _Path_stat(this.name))
+            if not _var_get(this._stat): _var_set(this._stat, effect(["Path.stat", this.name], -> _Path_stat(this.name)))
             _var_get(this._stat)
         )
         each = (fn ->
             block = (args.block) or fn
             if not block: throw "each expects a block or fn"
-            _Dir_open(this.name).each(block=block)
+            dirNames(this.name).each(block)
         )
         exists = -> this.stat.ino != 0
         mtime = -> this.stat.mtime
@@ -257,9 +323,9 @@ Path = {
         isLink = -> this.stat.mode & _Stat_IFMT == _Stat_IFLNK
         asFile = -> File(this.name)
         asDir =  -> Dir(this.name)
-        create = -> _io_mkdir(this.name)
-        delete = -> _io_rmdir(this.name)
-        unlink = -> _io_unlink(this.name)
+        create = -> effect(["mkdir", this.name], -> _io_mkdir(this.name))
+        delete = -> effect(["rmdir", this.name], -> _io_rmdir(this.name))
+        unlink = -> effect(["unlink", this.name], -> _io_unlink(this.name))
     }
 }
 
@@ -268,7 +334,7 @@ UdpSocket = {
     class = {
         port = -> this.file.port
         ip = -> this.file.ip
-        send = ip, port, buf -> _Socket_sendto(this.file, ip, port, buf)
+        send = ip, port, buf -> effect(["udp.send", this.file, ip, port, buf], -> _Socket_sendto(this.file, ip, port, buf))
         receive = (buf ->
             buf = buf or Buffer.new
             reader = this.file.reader
@@ -284,25 +350,32 @@ UdpSocket = {
 #. object Socket: communicate over network or ipc
 Socket = {
     #. open(address, port): connect over tcp/ip
-    open = address, port ->
+    open = address, port -> effect(["Socket.open", address, port], ->
         ip = _Socket_resolve(address)
         Stream.new(_Socket_connect(ip, port))
+    )
     #. listen(port?): listen on tcp/ip port, if no port is given, one is assigned
     listen = port ->
-        Server.new(_ServerSocket_listen(port, host=args.get("host", "::")))
+        host = args.get("host", "::")
+        effect(["Socket.listen", port, host], -> Server.new(_ServerSocket_listen(port, host=host)))
     #. unix(name): connect to a unix domain socket (a special file, e.g. /dev/log)
     unix = name, dgram ->
-        Stream.new(_Socket_connect_unix(name, dgram))
+        effect(["Socket.unix", name, dgram], -> Stream.new(_Socket_connect_unix(name, dgram)))
     #. udp(port, broadcast=false): open a udp/ip socket, can be send or received from
     udp = port, broadcast ->
-        UdpSocket.new(_Socket_udp(port, broadcast, host=args.get("host", "::")))
+        host = args.get("host", "::")
+        effect(["Socket.udp", port, broadcast, host], -> UdpSocket.new(_Socket_udp(port, broadcast, host=host)))
 }
 
 _run = arglist, env, check, dir ->
-    # no stdin, no stdin, no stderr, joined stdin/stderr
-    child = _io.launch(dir, arglist, false, true, false, true, env, false)
-    output = Stream.new(child.out).readString
-    r = child.wait
+    res = effect(["run", arglist, env, dir], ->
+        # no stdin, no stdin, no stderr, joined stdin/stderr
+        child = _io.launch(dir, arglist, false, true, false, true, env, false)
+        output = Stream.new(child.out)._readString
+        [output, child.wait]
+    )
+    output = res[1]
+    r = res[2]
     if r != 0 and check: Error("'$(arglist[1])' exit: $r", output=output).throw
     return output, r
 
@@ -333,7 +406,7 @@ shell = cmd ->
 wait = s -> _io.wait(s)
 
 Terminal = {
-    new = file -> { file = file, class = this.class, rbuf = Buffer.new, wbuf = Buffer.new, _buffering = Var.new(false) }
+    new = file -> { file = file, class = this.class, rbuf = Buffer.new, wbuf = Buffer.new, _buffering = Var.new(false), id = _unique() }
     class = {
         class = Stream.class
 
@@ -360,11 +433,11 @@ stdout = Stream.new(_File_from(1))
 stderr = Stream.new(_File_from(2))
 
 return {
-    pid = _io_getpid
+    pid = (-> effect(["pid"], -> _io_getpid()))
     chdir = _io_chdir
-    mkdir = _io_mkdir
-    readlink = _io_readlink
-    getenv = _io_getenv
+    mkdir = (name -> effect(["mkdir", name], -> _io_mkdir(name)))
+    readlink = (name, otherwise -> effect(["readlink", name, otherwise], -> _io_readlink(name, otherwise)))
+    getenv = (name -> effect(["getenv", name], -> _io_getenv(name)))
     procname = _io_procname
 
     {
@@ -377,6 +450,7 @@ return {
 
         run
         shell
+        effect
 
         wait
         ioloop

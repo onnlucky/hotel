@@ -48,6 +48,10 @@ tlHashMap* tlHashMapNew() {
     return map;
 }
 
+void tlHashMapJournalExempt(tlHashMap* map) {
+    map->epoch = INTPTR_MAX;
+}
+
 static void hashmapRestore(tlJournalEntry* entry) {
     tlHashMap* map = tlHashMapAs(entry->obj);
     map->map = entry->data;
@@ -56,7 +60,7 @@ static void hashmapRestore(tlJournalEntry* entry) {
 
 // called before a native changes map: if the task has a journal, keep the current entries in
 // it, and let map continue on a copy
-static void hashmapRecord(tlTask* task, tlHashMap* map) {
+void tlHashMapRecord(tlTask* task, tlHashMap* map) {
     intptr_t epoch = map->epoch;
     tlJournal* journal = tlJournalFor(task, &map->epoch);
     if (!journal) return;
@@ -172,7 +176,7 @@ static tlHandle _HashMap_new(tlTask* task, tlArgs* args) {
 //. setAll: set many keys at once, takes in a any amount of #Objects #Maps or #HashMaps
 static tlHandle _hashmap_setAll(tlTask* task, tlArgs* args) {
     TL_TARGET(tlHashMap, hash);
-    hashmapRecord(task, hash);
+    tlHashMapRecord(task, hash);
     return addAllToMap(hash, task, args);
 }
 
@@ -185,7 +189,7 @@ static tlHandle _hashmap_size(tlTask* task, tlArgs* args) {
 //. clear: clear all entries from this hashmap
 static tlHandle _hashmap_clear(tlTask* task, tlArgs* args) {
     tlHashMap* map = tlHashMapAs(tlArgsTarget(args));
-    hashmapRecord(task, map);
+    tlHashMapRecord(task, map);
     return tlHashMapClear(map);
 }
 
@@ -202,7 +206,7 @@ static tlHandle resumeHashMapDefault(tlTask* task, tlFrame* _frame, tlHandle val
     tlTaskPopFrame(task, _frame);
     value = tlFirst(value);
     if (!value || tlUndefinedIs(value)) value = tlNull;
-    hashmapRecord(task, frame->map);
+    tlHashMapRecord(task, frame->map);
     tlHashMapSet(frame->map, frame->key, value);
     return value;
 }
@@ -245,7 +249,7 @@ static tlHandle _hashmap_set(tlTask* task, tlArgs* args) {
     tlHandle val = tlArgsGet(args, 1);
 
     trace("%s = %s", tl_str(key), tl_str(val));
-    hashmapRecord(task, map);
+    tlHashMapRecord(task, map);
     tlHashMapSet(map, key, val);
     return val?val:tlNull;
 }
@@ -271,7 +275,7 @@ static tlHandle _hashmap_del(tlTask* task, tlArgs* args) {
     if (!key) TL_THROW("expected a key");
     if (!tl_kind(key)->hash) TL_THROW("expected a hashable key");
 
-    hashmapRecord(task, map);
+    tlHashMapRecord(task, map);
     tlHandle val = lhashmap_putif(map->map, key, null, LHASHMAP_IGNORE);
     trace("%s == %s", tl_str(key), tl_str(val));
     return tlOR_UNDEF(val);

@@ -459,9 +459,37 @@ newJournal = -> { JOURNALS }: _env["_journal_new"]()
 undo = res ->
     if JOURNALS and res?journal: _env["_journal_undo"](res.journal)
 
+# outside effects (files, sockets, commands, time; see io.effect) are recorded on a tape, and a
+# statement that runs again replays them instead of doing them again; random numbers are drawn
+# again the same, as undoing a journal rewinds them. Restart starts a new tape, so it reads and
+# draws fresh. The page marks statements whose values come from replayed io or random numbers.
+TAPES = isDefined(_env.get("_tape_new", undefined))
+var $tape = { TAPES }: _env["_tape_new"]()
+newTape = ->
+    if not TAPES: return
+    $tape = _env["_tape_new"]()
+    _env["_random_seed"]()
+# what a statement's values depend on from earlier runs: {replayed, random} or null; replayed
+# effects, and random numbers when the statement ran before (since a restart), as they then are
+# the numbers that earlier run drew
+effectsOf = journal, rerun ->
+    if not TAPES or not journal: return null
+    e = _env["_journal_stats"](journal)
+    random = { rerun }: e.random
+             {       }: 0
+    if e.replayed == 0 and random == 0: return null
+    {replayed=e.replayed, random=random}
+
+# loaded modules are not the script's to undo: undoing the statement that first used a module
+# must not unload it
+if JOURNALS:
+    modules = _env.get("_modules", undefined)
+    if isDefined(modules): _env["_journal_exempt"](modules)
+
 # globals of the script are those of String.eval: the boot environment (_env), else a module,
 # which evaluating its name loads; looked up once
 moduleCache = HashMap.new
+if JOURNALS: _env["_journal_exempt"](moduleCache)
 resolveModule = name ->
     known = moduleCache.get(name, undefined)
     if isDefined(known): return known
@@ -613,7 +641,7 @@ splitExpression = text ->
 explainAssert = text, prev ->
     parts, ops = splitExpression(text.trim[7:])
     journal = newJournal()
-    t = Task.new(QUOTA, depth=DEPTH, journal=journal)
+    t = Task.new(QUOTA, depth=DEPTH, journal=journal, tape=$tape)
     $current = t
     t.run(-> parts.map(p -> try(preview(p.eval(frame=prev, {}).run, 1), "?")))
     values = try(t.value, null)
@@ -642,7 +670,7 @@ evalStatement = statement, prev, runs, shape, journal ->
     frame, bodies, points = compileStatement(statement.text, prev)
     shape["bodies"] = bodies
     shape["points"] = points
-    t = Task.new(QUOTA, depth=DEPTH, journal=journal)
+    t = Task.new(QUOTA, depth=DEPTH, journal=journal, tape=$tape)
     $current = t
     TRACE_STATE[2] = runs
     t.run(->
@@ -654,7 +682,7 @@ evalStatement = statement, prev, runs, shape, journal ->
     if isAssert(statement.text): return {source=statement.text, frame=frame, status="pass", value="✓", id=null}
     {source=statement.text, frame=frame, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1])}
 
-runStatement = statement, prev ->
+runStatement = statement, prev, rerun ->
     runs = HashMap.new
     shape = HashMap.new
     journal = newJournal()
@@ -666,7 +694,7 @@ runStatement = statement, prev ->
     $current = t
     t.run(-> summarize(runs))
     traces = try(t.value, [])
-    Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal})
+    Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun)})
 
 # results of statements run since the last restart, in order: {source, frame, status, value, id,
 # journal}
@@ -678,6 +706,8 @@ var $busy = false
 restart = ->
     # also put back what the script changed outside its own values (in modules, say)
     while cache.size > 0: undo(cache.pop)
+    # and read, run and draw random numbers for real again
+    newTape()
     cache.clear
     handles.clear
     $ranTo = 0
@@ -698,7 +728,7 @@ runUpTo = statements, target, version ->
     while cache.size < target:
         prev = { cache.size > 0 }: cache[-1].frame
                {                }: true
-        res = runStatement(statements[cache.size + 1], prev)
+        res = runStatement(statements[cache.size + 1], prev, cache.size + 1 <= $ranTo)
         if version != $version:
             undo(res)
             return false
@@ -728,7 +758,7 @@ run = req ->
 
     results = Array.new
     cache.each: res, n ->
-        results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false})
+        results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null})
     {results=results.toList, total=statements.size, traced=traced(statements)}
 
 # what ran inside the statements that ran: {bodies, runs}. bodies are all functions, blocks,
