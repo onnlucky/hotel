@@ -17,6 +17,11 @@ tlNative* tlNativeNew(tlNativeCb native, tlSym name) {
     fn->name = name;
     return fn;
 }
+tlNative* tlNativeNewLazy(tlNativeCb native, tlSym name, unsigned lazy) {
+    tlNative* fn = tlNativeNew(native, name);
+    fn->lazy = lazy;
+    return fn;
+}
 tlSym tlNativeName(tlNative* fn) {
     assert(tlNativeIs(fn));
     return tlSymAs(fn->name);

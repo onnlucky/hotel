@@ -13,6 +13,7 @@ make tl                  # just the interpreter
 make test                # unit tests (vm/), test/noboot, spec/*.tl, test/*.tl
 ./runspec.sh string      # run one spec file: spec/string.tl
 make install             # installs to /usr/local (tl, lib/tl/*.tl, *.tlb, *.mod)
+./tl bench/controlflow.tl  # benchmarks control flow, calls and sorting
 ```
 
 - Module path: `TL_MODULE_PATH` (`:` separated) if set; otherwise a `tl` with `modules/`
@@ -172,8 +173,10 @@ kind = { x == 1 }: "one"
 ```
 Guards also work inside parentheses or a list (`[{ x == 1 }: "one"]`), but not directly as a
 call argument. With no `{}` branch and nothing true their value is `null`.
-`if`, `and` and `or` are hotel functions taking blocks (`modules/init.tl`): an `if` costs about
-6 calls, guards about 2, which counts against a `Task.new(limit)` quota and in hot loops.
+`if`, `and`, `or` and `while` are ordinary functions taking lazy arguments and blocks, but native
+(`vm/controlflow.c`, `tlNativeNewLazy`): an `if` costs 2 calls (itself and its block), guards about
+2, which counts against a `Task.new(limit)` quota. Their hotel versions are in
+`test/controlflow-hotel.tl`; `./tl bench/controlflow.tl` benchmarks them against the natives.
 
 ### Errors
 ```hotel

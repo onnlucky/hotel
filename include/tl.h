@@ -415,6 +415,13 @@ tlString* tltoString(tlHandle v);
 typedef tlHandle(*tlNativeCb)(tlTask*, tlArgs*);
 tlNative* tlNATIVE(tlNativeCb cb, const char* name);
 tlNative* tlNativeNew(tlNativeCb cb, tlSym name);
+// a native whose positional arguments are lazy: bit n set means argument n (0 based) is not
+// evaluated by the caller but passed as a thunk, like a hotel `&arg`; use tlForce to evaluate one
+tlNative* tlNativeNewLazy(tlNativeCb cb, tlSym name, unsigned lazy);
+// evaluate a lazy argument (or return a plain value as is), may return null when suspending
+tlHandle tlForce(tlTask* task, tlHandle v);
+// call a block or function without arguments, or evaluate a lazy argument, a plain value is returned
+tlHandle tlCallBlock(tlTask* task, tlHandle v);
 
 // bulk create native functions and globals (don't overuse these)
 typedef struct { const char* name; tlNativeCb cb; } tlNativeCbs;

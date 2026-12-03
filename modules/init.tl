@@ -5,18 +5,8 @@
 
 catch: e -> print "init exception: $(e.toString)"
 
-# TODO use args["block", else=t]
-if = cond, &t, &f -> bool(cond, args.get("block", t), args.get("else", f))()
-
-_or = left, &right ->
-    if not left: return right()
-    return left
-_install_global("or", _or)
-
-_and = left, &right ->
-    if left: return right()
-    return left
-_install_global("and", _and)
+# `if`, `and`, `or` and `while` are natives with lazy arguments (vm/controlflow.c), the hotel
+# versions they replaced are in test/controlflow-hotel.tl, which shows they still work
 
 # the compiler turns `x[k] op= v` into `_setindexop(x, k, <op>, v)`: x and k are evaluated once,
 # a missing slot (undefined) counts as null like an unset var, so `counts[k] += 1` just works
@@ -26,12 +16,6 @@ _setindexop = target, key, op, value ->
     target.set(key, new)
     new
 _install_global("_setindexop", _setindexop)
-
-while = &cond ->
-    block = args.block; if not block: throw "while expects a block"
-    loop:
-        if not cond(): break
-        block()
 
 # TODO otherwise syntax is useful in object?(else=42)test
 #. try(expr, otherwise): evaluate #expr, if it throws, evaluate and return #otherwise (or null)

@@ -7,6 +7,7 @@ struct tlNative {
     tlHead head;
     tlNativeCb native;
     tlSym name;
+    unsigned lazy; // bit n set: positional argument n is passed unevaluated, see tlNativeNewLazy
 };
 tlNative* tlNativeNew(tlNativeCb native, tlSym name);
 tlSym tlNativeName(tlNative* fn);

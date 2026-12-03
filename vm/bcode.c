@@ -18,6 +18,7 @@
 #include "vm.h"
 #include "map.h"
 #include "stack.h"
+#include "native.h"
 
 #include "../llib/lhashmap.h"
 
@@ -241,6 +242,21 @@ static bool isNameInCall(tlBCode* code, tlList* names, int arg) {
 static bool tlBCallIsLazy(tlArgs* call, int arg) {
     arg -= 2; // 0 == target; 1 == fn; 2 == arg[0]
     if (arg < 0 || !call || arg >= tlArgsRawSizeInline(call)) return false;
+    if (tlNativeIs(call->fn)) {
+        unsigned lazy = tlNativeAs(call->fn)->lazy;
+        if (!lazy) return false;
+        // only positional arguments can be lazy, find out which positional argument this is
+        tlList* names = tlArgsNamesInline(call);
+        if (names) {
+            if (tlSymIs(tlListGet(names, arg))) return false;
+            int unnamed = 0;
+            for (int a = 0; a < arg; a++) {
+                if (!tlSymIs(tlListGet(names, a))) unnamed++;
+            }
+            arg = unnamed;
+        }
+        return arg < 32 && (lazy & (1u << arg));
+    }
     if (!tlBClosureIs(call->fn)) return false;
 
     tlBCode* code = tlBClosureAs(call->fn)->code;
@@ -1105,6 +1121,21 @@ tlHandle tlInvoke(tlTask* task, tlArgs* call) {
         }
     }
     TL_THROW("'%s' not callable", tl_str(fn));
+}
+
+tlHandle tlForce(tlTask* task, tlHandle v) {
+    if (!v) return tlNull;
+    if (tlBLazyIs(v)) return eval_lazy(task, tlBLazyAs(v));
+    if (tlBLazyDataIs(v)) return tlBLazyDataAs(v)->data;
+    return v;
+}
+
+tlHandle tlCallBlock(tlTask* task, tlHandle v) {
+    if (!v) return tlNull;
+    if (tlBLazyIs(v)) return eval_lazy(task, tlBLazyAs(v));
+    if (tlBLazyDataIs(v)) return tlBLazyDataAs(v)->data;
+    if (tlBClosureIs(v) || tlNativeIs(v) || tlCallableIs(v)) return tlInvoke(task, tlCallFrom(v, null));
+    return v;
 }
 
 tlHandle tlEval(tlTask* task, tlHandle v) {
