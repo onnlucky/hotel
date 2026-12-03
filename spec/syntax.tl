@@ -193,3 +193,51 @@ test "setting a field of an immutable object has a clear error":
     assert errorOf(p.x = 2).startsWith("cannot set a field of")
     assert errorOf(p.x += 1).startsWith("cannot set a field of")
     assert p.x == 1
+
+test "postfix if and unless work on a plain name":
+    took = 3
+    v = took if took < 10
+    assert v == 3
+    w = took if took > 10
+    assert w == null
+    u = took unless took > 10
+    assert u == 3
+    f = x -> x if x > 0
+    assert f(2) == 2
+    assert f(-2) == null
+    # a call without parentheses still takes its arguments, before the postfix if
+    g = x -> x * 2
+    y = g 4 if true
+    assert y == 8
+    var n = 0
+    n += 1 if true
+    assert n == 1
+
+test "a line starting with an operator only continues the expression above when indented deeper":
+    find = xs, x ->
+        var at = 0
+        while at < xs.size:
+            at += 1
+            if xs[at] == x: return at
+        -1
+    assert find([5, 6, 7], 7) == 3
+    assert find([5, 6, 7], 8) == -1
+    same = ->
+        x = 1
+        -1
+    assert same() == -1
+    after_call = ->
+        g = x -> x
+        g 1
+        -1
+    assert after_call() == -1
+    # indented deeper, it continues the arguments of a call
+    deeper = ->
+        return 1
+            - 4
+    assert deeper() == -3
+    f = x -> x
+    assert f(1
+        + 2) == 3
+    assert f(true
+        and false) == false

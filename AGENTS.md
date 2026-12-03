@@ -96,7 +96,9 @@ var $total = 0               # `$` is just a legal name char; convention for mut
 a, b = f()                   # multiple return values: `return 1, 2`
 x, var y, z = f()            # mix new immutable/mutable bindings
 ```
-Indentation is significant (like Python); `;` separates statements on one line.
+Indentation is significant (like Python); `;` separates statements on one line. A line that
+starts with an operator continues the expression above only when indented deeper than its block
+(`return x` then a line `-1` are two statements).
 
 ### Values
 ```hotel
