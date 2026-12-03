@@ -15,10 +15,13 @@ OPENSSL_CFLAGS:=-I$(shell brew --prefix openssl)/include
 OPENSSL_LDFLAGS:=-L$(shell brew --prefix openssl)/lib
 endif
 
-ifeq ($(BUILD),release)
+# optimized by default; BUILD=debug for -O0 (easier stepping in a debugger), BUILD=release for -O3
+ifeq ($(BUILD),debug)
+	CFLAGS+=-ggdb -O0
+else ifeq ($(BUILD),release)
 	CFLAGS+=-O3
 else
-	CFLAGS+=-ggdb -O0
+	CFLAGS+=-ggdb -O2
 endif
 # doesn't work with coverage tool
 ifeq ($(GCOV),1)

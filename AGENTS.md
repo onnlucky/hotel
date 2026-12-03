@@ -13,6 +13,7 @@ make tl                  # just the interpreter
 make test                # unit tests (vm/), test/noboot, spec/*.tl, test/*.tl
 ./runspec.sh string      # run one spec file: spec/string.tl
 make install             # installs to /usr/local (tl, lib/tl/*.tl, *.tlb, *.mod)
+make BUILD=debug         # -O0 for stepping in a debugger; the default is -O2, BUILD=release is -O3
 ./tl bench/controlflow.tl  # benchmarks control flow, calls and sorting
 ```
 
@@ -29,11 +30,13 @@ make install             # installs to /usr/local (tl, lib/tl/*.tl, *.tlb, *.mod
   compiles `name.tl`, else `dlopen`s `name.mod`. After editing a module either rebuild
   (`make`) or just rely on the newer `.tl` being picked up.
 - macOS deps: `brew install bdw-gc` (required), `openssl`, `cairo`, `portaudio`
-  (optional; `NO_OPENSSL=1 NO_PORTAUDIO=1 NO_GRAPHICS=1` to skip).
+  (optional; `NO_OPENSSL=1 NO_PORTAUDIO=1 NO_CAIRO=1` to skip).
 - `Makefile` and `vm/Makefile` add `/opt/homebrew/include` and `/lib` when that folder
   exists (Apple Silicon Homebrew), so `gc.h` is found without extra flags.
 - Native modules (`cmodules/*.mod`) need their libraries; skip missing ones with e.g.
-  `make -C cmodules NO_PORTAUDIO=1 NO_SDL=1` (portaudio and sdl2 are not installed here).
+  `make -C cmodules NO_PORTAUDIO=1 NO_SDL=1 NO_CAIRO=1` (portaudio, sdl2 and cairo are not installed
+  here). `make clean` removes them too. Changing `BUILD` needs a `make clean`: objects do not depend
+  on the compiler flags.
 - The plain `tl` on `PATH` (`/usr/local/bin/tl`) uses the installed modules; changes to
   the REPL or modules only show up there after `make install`.
 

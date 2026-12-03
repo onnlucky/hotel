@@ -7,10 +7,13 @@ GTKFLAGS:=-ldl $(shell pkg-config --cflags --libs gtk+-3.0)
 CFLAGS+=$(GTKFLAGS)
 endif
 
-ifeq ($(BUILD),release)
+# optimized by default; BUILD=debug for -O0 (easier stepping in a debugger), BUILD=release for -O3
+ifeq ($(BUILD),debug)
+	CFLAGS+=-ggdb -O0
+else ifeq ($(BUILD),release)
 	CFLAGS+=-O3
 else
-	CFLAGS+=-ggdb -O
+	CFLAGS+=-ggdb -O2
 endif
 
 run: gtl

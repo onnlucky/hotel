@@ -5,10 +5,13 @@ LDFLAGS:=-lm -lpthread -ldl -lgc $(LDFLAGS)
 CFLAGS+=$(if $(wildcard /opt/homebrew),-I/opt/homebrew/include)
 LDFLAGS+=$(if $(wildcard /opt/homebrew),-L/opt/homebrew/lib)
 
-ifeq ($(BUILD),release)
+# optimized by default; BUILD=debug for -O0 (easier stepping in a debugger), BUILD=release for -O3
+ifeq ($(BUILD),debug)
+	CFLAGS+=-ggdb -O0
+else ifeq ($(BUILD),release)
 	CFLAGS+=-ggdb -O3
 else
-	CFLAGS+=-ggdb -O0
+	CFLAGS+=-ggdb -O2
 endif
 ifeq ($(GCOV),1)
 	CFLAGS+=-fprofile-arcs -ftest-coverage
