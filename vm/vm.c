@@ -779,6 +779,9 @@ void tl_init() {
 #endif
     GC_set_free_space_divisor(1); // default is 3; space vs collections, lower is more space
     GC_init();
+    // start with a larger heap, hotel allocates a lot and a small heap collects often while it
+    // grows; GC_INITIAL_HEAP_SIZE=<bytes> overrides it
+    if (!getenv("GC_INITIAL_HEAP_SIZE")) GC_expand_hp(128 * 1024 * 1024);
 #endif
     signal(SIGSEGV, tlbacktrace_fatal);
     signal(SIGBUS, tlbacktrace_fatal);
