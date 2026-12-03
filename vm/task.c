@@ -122,9 +122,9 @@ static void taskRun(tlTask* task);
 
 void tlTaskRun(tlTask* task) {
     // record where on the C stack this task started, see stack.c
-    char* saved = tlStackEnterRun();
+    tlStackRun saved = tlStackEnterRun(task);
     taskRun(task);
-    tlStackLeaveRun(saved);
+    tlStackLeaveRun(task, saved);
 }
 
 static void taskRun(tlTask* task) {

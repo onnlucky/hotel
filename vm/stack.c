@@ -22,9 +22,10 @@
 // below this much use, unwinding does not help, the stack is full from elsewhere
 #define MIN_PROGRESS (8 * 1024)
 
+// Thread locals are only read when a task starts running, or when the stack gets deep: on macOS
+// reading a __thread variable is a function call (_tlv_get_addr), too slow for every invoke.
 static __thread char* stack_low;  // lowest usable address of this thread's C stack
 static __thread ptrdiff_t budget; // how much a task may use before unwinding
-static __thread char* run_base;   // C stack position where the current task started running
 
 static void stackInit() {
     char here;
@@ -53,22 +54,29 @@ static void stackInit() {
     if (budget > MAX_BUDGET) budget = MAX_BUDGET;
 }
 
-char* tlStackEnterRun() {
+tlStackRun tlStackEnterRun(tlTask* task) {
     char here;
-    char* saved = run_base;
-    run_base = &here;
+    if (!stack_low) stackInit();
+    tlStackRun saved = { task->stackbase, task->stacklimit };
+    uintptr_t base = (uintptr_t)&here;
+    uintptr_t unwind = base - budget;                   // used more than the budget
+    uintptr_t full = (uintptr_t)stack_low + RESERVE;    // too little stack left
+    task->stackbase = base;
+    task->stacklimit = unwind > full? unwind : full;
     return saved;
 }
 
-void tlStackLeaveRun(char* saved) {
-    run_base = saved;
+void tlStackLeaveRun(tlTask* task, tlStackRun saved) {
+    task->stackbase = saved.base;
+    task->stacklimit = saved.limit;
 }
 
-tlStackState tlStackCheck() {
+// below task->stacklimit, or not inside tlTaskRun: work out the state
+tlStackState tlStackCheckSlow(tlTask* task) {
     char here;
     if (!stack_low) stackInit();
     char* at = &here;
-    ptrdiff_t used = run_base? run_base - at : 0;
+    ptrdiff_t used = task->stackbase? (ptrdiff_t)(task->stackbase - (uintptr_t)at) : 0;
     ptrdiff_t left = at - stack_low;
     if (left < RESERVE) return used > MIN_PROGRESS? TL_STACK_UNWIND : TL_STACK_FULL;
     if (used > budget) return TL_STACK_UNWIND;

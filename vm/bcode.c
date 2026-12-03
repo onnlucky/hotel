@@ -1045,7 +1045,7 @@ tlHandle tlInvoke(tlTask* task, tlArgs* call) {
     assert(!tlTaskHasError(task));
     // calls nest on the C stack, when that grows too deep, unwind it; all frames are on the
     // heap already, tlTaskRun will resume us with a fresh C stack (see stack.c)
-    tlStackState stack = tlStackCheck();
+    tlStackState stack = tlStackCheck(task);
     if (stack) {
         if (stack == TL_STACK_FULL) TL_THROW("Out of C stack");
         tlTaskPushResume(task, afterYieldQuota, call);
