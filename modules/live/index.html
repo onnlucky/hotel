@@ -9,14 +9,14 @@
     --bg: #fbfaf7; --fg: #24292f; --muted: #6e7781; --line: #e4e1da; --panel: #f3f1ec;
     --ok: #1a7f37; --err: #cf222e; --limit: #bc4c00; --accent: #0969da;
     --kw: #8250df; --str: #0a3069; --num: #0550ae; --cmt: #8c959f; --def: #953800;
-    --trace: #5a7fa8;
+    --trace: #5a7fa8; --out: #0b7a75;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #16181c; --fg: #e6edf3; --muted: #8b949e; --line: #2d333b; --panel: #1e2228;
       --ok: #3fb950; --err: #f85149; --limit: #db6d28; --accent: #58a6ff;
       --kw: #d2a8ff; --str: #a5d6ff; --num: #79c0ff; --cmt: #6e7681; --def: #ffa657;
-      --trace: #7d9cc0;
+      --trace: #7d9cc0; --out: #56d4c9;
     }
   }
   * { box-sizing: border-box; }
@@ -43,6 +43,16 @@
     border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
   .overlay.pinned .overlay-head { cursor: move; }
   .overlay-title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .overlay-hint { font: 11px -apple-system, BlinkMacSystemFont, sans-serif; color: var(--muted); opacity: 0.8; white-space: nowrap; }
+  .overlay-hint[hidden] { display: none; }
+  /* what an overlay shows: the hovered one (or a pinned one the mouse is on) highlighted, pinned
+     ones underlined */
+  .cm-ref { background: color-mix(in srgb, var(--accent) 16%, transparent); border-radius: 2px;
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
+  .cm-ref-pin { text-decoration: underline dotted color-mix(in srgb, var(--accent) 70%, transparent);
+    text-underline-offset: 3px; }
+  /* with Cmd down the mouse goes through the hover overlay, to hover the lines below it */
+  .overlay.passthrough { pointer-events: none; }
   .overlay-button { padding: 0 8px; font-size: 12px; line-height: 18px; }
   .overlay-more { padding: 0 4px; margin-left: -6px; }
   .overlay-button[hidden] { display: none; }
@@ -82,7 +92,21 @@
   .cm-line.live-pass::after, .cm-line.live-fail::after { content: attr(data-value); font-style: normal; }
   .cm-line.live-pass::after { color: var(--ok); }
   .cm-line.live-fail::after { color: var(--err); }
+  /* what a print printed: as output, not as a value */
+  .cm-line.live-print::after { content: "\203a\00a0\00a0" attr(data-value); color: var(--out); font-style: normal; }
+  .cm-line.live-print.live-unrun::after { content: "\203a\00a0\00a0" attr(data-value); color: var(--muted); font-style: italic; }
   .cm-line.live-stale::after { opacity: 0.4; }
+  /* the overlay of a print: all output of the script, one line per call of print */
+  .print-log { margin-left: -14px; white-space: pre; }
+  .print-line { padding: 0 4px; border-radius: 3px; color: var(--muted); }
+  .print-line.site { color: var(--fg); background: color-mix(in srgb, var(--out) 12%, transparent); }
+  .print-line.current { background: color-mix(in srgb, var(--out) 28%, transparent); }
+  .print-more { color: var(--muted); font-style: italic; padding: 0 4px; }
+  .print-line.jump { cursor: pointer; }
+  .print-line.jump:hover { outline: 1px solid color-mix(in srgb, var(--out) 45%, transparent); }
+  .cm-line.live-flash { background: color-mix(in srgb, var(--out) 22%, transparent); transition: background 0.3s; }
+  /* a variable that has no value in the run that shows */
+  .row.unrun > .val { color: var(--muted); font-style: italic; }
   /* values inside functions and blocks, from the run picked for that body */
   .cm-line.live-trace::after { color: var(--trace); }
   .runs { margin-left: 1.5em; font: 11px/1 -apple-system, BlinkMacSystemFont, sans-serif;
@@ -303,18 +327,23 @@ const results = StateField.define({
 
 // a line decoration (class + data-value) on the line where a value shows; CSS draws the text.
 // One value per line: a statement's own value wins over traced ones, the outermost traced one
-// (starting first) over those inside it
+// (starting first) over those inside it; but what a print inside it printed wins over a statement
+// that has no value, or shows what it printed last (`xs.each: x -> print x`): that one is from the
+// picked run
+const rankOf = (r, printed) => r.unrun ? 3 : r.trace ? 1 : printed && r.status === "ok" && (r.print || r.value === "null") ? 2 : 0
 const valueLines = EditorView.decorations.compute([results, "doc"], state => {
-  const doc = state.doc, traced = new Set(), lines = new Map()
+  const doc = state.doc, traced = new Set(), printed = new Set(), lines = new Map()
   state.field(results).between(0, doc.length, (from, to, v) => {
-    if (v.spec.result.trace) traced.add(doc.lineAt(to).number)
+    if (!v.spec.result.trace) return
+    traced.add(doc.lineAt(to).number)
+    if (v.spec.result.print && !v.spec.result.unrun) printed.add(doc.lineAt(to).number)
   })
   state.field(results).between(0, doc.length, (from, to, v) => {
     const r = v.spec.result, p = placement(state, from, to, r, traced)
     if (!p) return
-    const line = doc.lineAt(p.at).from, rank = r.trace ? 1 : 0, had = lines.get(line)
+    const line = doc.lineAt(p.at).from, rank = rankOf(r, printed.has(doc.lineAt(p.at).number)), had = lines.get(line)
     if (had && (had.rank < rank || (had.rank === rank && had.from <= from))) return
-    const status = r.trace ? "trace" : r.status
+    const status = (r.trace ? "trace" : r.status) + (r.print ? " live-print" : "") + (r.unrun ? " live-unrun" : "")
     const cls = `live-${p.kind} live-${status}${v.spec.stale ? " live-stale" : ""}`
     lines.set(line, { rank, from, deco: Decoration.line({ class: cls, attributes: { "data-value": r.value ?? "" } }).range(line) })
   })
@@ -330,15 +359,34 @@ function statementAt(state, pos) {
   return found
 }
 
+// the innermost statement around line: starting before it and ending at or after it
+function statementAround(state, line) {
+  let found = null
+  state.field(results).between(line.from, line.to, (from, to, value) => {
+    if (from < line.from && to >= line.to && (!found || from > found.from || (from === found.from && to < found.to))) found = { from, to, value }
+  })
+  return found
+}
+
+// whether line is in a function or block that starts at or after `from` (and before line)
+function inBody(state, from, line) {
+  const at = line.from + /^\s*/.exec(line.text)[0].length
+  let found = false
+  state.field(scopes).between(from, line.from, (start, to, d) => {
+    if (!found && d.spec.name === undefined && start >= from && start < line.from && encloses(state.doc, start, at)) found = true
+  })
+  return found
+}
+
 // ---- runs: which run of a function or block shows its values ----
 // The server keeps the first, second, second last and last run of every body (a function, block,
 // guard or ( ) scope). The header picks one for all of them, the numbers after a multiline body's
 // first line pick one for that body.
 let runChoice = "last"
-const bodyChoices = new Map() // body key -> choice, overriding runChoice
+const bodyChoices = new Map() // body key -> choice, overriding runChoice; a choice is a name or {n}
 const CHOICES = [["first", "first"], ["second", "second"], ["secondLast", "second last"], ["last", "last"]]
 const runNumber = (choice, count) =>
-  Math.min(count, Math.max(1, { first: 1, second: 2, secondLast: count - 1, last: count }[choice]))
+  Math.min(count, Math.max(1, typeof choice === "object" ? choice.n : { first: 1, second: 2, secondLast: count - 1, last: count }[choice]))
 const bodyKey = (doc, b) => `${doc.line(b.line).text.trim()}@${b.col}`
 const bodyChoice = (doc, b) => bodyChoices.get(bodyKey(doc, b)) ?? runChoice
 
@@ -363,11 +411,17 @@ class RunsWidget extends WidgetType {
     wrap.append(el("span", "runs-count", this.count ? `${this.count}×` : "not run"))
     if (this.count < 2) return wrap
     let prev = 0
-    for (const [choice, n] of runOptions(this.count)) {
+    const options = runOptions(this.count)
+    // a run picked by number (from the print log) shows between the others
+    if (this.selected && !options.some(o => o[1] === this.selected)) {
+      options.push([{ n: this.selected }, this.selected])
+      options.sort((a, b) => a[1] - b[1])
+    }
+    for (const [choice, n] of options) {
       if (n > prev + 1) wrap.append(el("span", "runs-gap", "…"))
       prev = n
       const b = el("button", n === this.selected ? "on" : "", String(n))
-      b.title = `show the ${CHOICES.find(c => c[0] === choice)[1]} run`
+      b.title = typeof choice === "object" ? `show run ${n}` : `show the ${CHOICES.find(c => c[0] === choice)[1]} run`
       b.onmousedown = e => { e.preventDefault(); e.stopPropagation() }
       b.onclick = () => { bodyChoices.set(this.key, choice); showRuns() }
       wrap.append(b)
@@ -435,15 +489,27 @@ function valuesFor(state, res) {
     const from = doc.line(r.from).from, to = doc.line(r.line).to
     if (to > from) ranges.push(valueMark(r, false).range(from, to))
   }
+  const printing = new Set() // print sites that show what they printed
+  for (const r of res.results) if (r.print) printing.add(r.print.site)
   eachShown(doc, res.traced, (b, tally, run) => {
     if (!run) return
     const label = tally.count > 1 ? `run ${run.n} of ${tally.count}` : ""
     for (const v of run.values) {
       if (v.hidden || v.line < 1 || v.end < v.line || v.end > doc.lines) continue
       const line = doc.line(v.line), from = line.from + Math.min(v.col, line.length), to = doc.line(v.end).to
-      if (to > from) ranges.push(valueMark({ status: "ok", value: v.value, id: v.id, open: v.open, trace: true, label }, false).range(from, to))
+      if (v.print) printing.add(v.print.site)
+      if (to > from) ranges.push(valueMark({ status: "ok", value: v.value, id: v.id, open: v.open, trace: true, label, print: v.print ?? null }, false).range(from, to))
     }
   })
+  // a print that ran, but not in the run that shows (inside an `if`, say): it says how often it
+  // printed, and opens the print log at its first line
+  for (const p of res.traced?.prints ?? []) {
+    if (printing.has(p.site) || p.line < 1 || p.end < p.line || p.end > doc.lines) continue
+    const line = doc.line(p.line), from = line.from + Math.min(p.col, line.length), to = doc.line(p.end).to
+    const value = `printed ${p.count}\u00d7, not in this run`
+    const print = { site: p.site, seq: p.first, current: false }
+    if (to > from) ranges.push(valueMark({ status: "ok", value, trace: true, unrun: true, label: `printed ${p.count}\u00d7`, print }, false).range(from, to))
+  }
   state.field(results).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from, to)) })
   return Decoration.set(ranges, true)
 }
@@ -472,6 +538,49 @@ function showRuns() {
 for (const b of document.querySelectorAll("#run-choice button")) {
   b.onmousedown = e => e.preventDefault()
   b.onclick = () => { runChoice = b.dataset.choice; bodyChoices.clear(); showRuns() }
+}
+
+// what the overlays show, marked in the code (the overlays plugin sets them)
+const setRefs = StateEffect.define()
+const refs = StateField.define({
+  create: () => Decoration.none,
+  update(d, tr) {
+    d = d.map(tr.changes)
+    for (const e of tr.effects) if (e.is(setRefs)) d = e.value
+    return d
+  },
+  provide: f => EditorView.decorations.from(f),
+})
+
+// show the run a line of the print log was printed in: pick that run of the body the print is in,
+// and of every body around it; then bring the print into view and flash it
+const setFlash = StateEffect.define()
+const flashed = StateField.define({
+  create: () => Decoration.none,
+  update(d, tr) {
+    d = d.map(tr.changes)
+    for (const e of tr.effects) if (e.is(setFlash)) d = e.value
+    return d
+  },
+  provide: f => EditorView.decorations.from(f),
+})
+let flashTimer = null
+function showPrintRun(l) {
+  if (!shown || shown.doc !== view.state.doc) return
+  const doc = view.state.doc, bodies = new Map(shown.res.traced.bodies.map(b => [b.id, b]))
+  for (const [id, n] of l.path) {
+    const b = bodies.get(id)
+    if (b && b.line >= 1 && b.line <= doc.lines) bodyChoices.set(bodyKey(doc, b), { n })
+  }
+  showRuns()
+  const site = (shown.res.traced.prints ?? []).find(p => p.site === l.site)
+  if (!site || site.line < 1 || site.line > doc.lines) return
+  const line = doc.line(site.line), effects = [setFlash.of(Decoration.set([Decoration.line({ class: "live-flash" }).range(line.from)]))]
+  const c = view.coordsAtPos(line.from), box = view.scrollDOM.getBoundingClientRect()
+  if (!c || c.top < box.top || c.bottom > box.bottom) effects.push(EditorView.scrollIntoView(line.from, { y: "center" }))
+  view.dispatch({ effects })
+  clearTimeout(flashTimer)
+  flashTimer = setTimeout(() => view.dispatch({ effects: setFlash.of(Decoration.none) }), 1500)
 }
 
 // ---- cached io: what a statement's values depend on from earlier runs ----
@@ -544,6 +653,7 @@ async function run(mode) {
   if (seq !== latest || res.stale) return
   if (view.state.doc !== doc) return // edited meanwhile, a newer run is on its way
   shown = { doc, res }
+  valueCache.clear()
   view.dispatch({ effects: [setResults.of(valuesFor(view.state, res)), setRunWidgets.of(runWidgetsFor(view.state, res)),
     setScopes.of(scopesFor(view.state, res)), setCached.of(cachedFor(view.state, res))] })
   showCached()
@@ -561,10 +671,12 @@ function scheduleRuns() {
 }
 
 // ---- value overlays ----
-// Resting the mouse on a statement (its code or its value) opens an overlay with the value as a
-// tree, to copy it (as text, hotel code or json) or pin it. Pinning keeps it open: it stays attached
-// to its statement while editing and scrolling, follows the value when the statement reruns
-// and keeps what was expanded. Pinned overlays can be dragged by their header.
+// Resting the mouse on a statement (its code or its value) or a variable opens an overlay with the
+// value as a tree, next to the mouse (below the line, so it does not cover what is hovered), to
+// copy it (as text, hotel code or json) or pin it. With Cmd (Ctrl) down it opens at once and follows
+// the mouse. Moving into it keeps it open; any click in it pins it. Pinned, it stays attached to its
+// statement while editing and scrolling, follows the value when the statement reruns and keeps
+// what was expanded; it can be dragged by its header and has a close button.
 
 async function copyText(text) {
   try { return await navigator.clipboard.writeText(text) } catch (e) {}
@@ -592,8 +704,12 @@ class ValueOverlay {
     this.anchor = -1             // start of the statement, mapped through edits
     this.result = null
     this.expanded = new Set([""]) // paths of open nodes, the root is open by default
-    this.dx = 0; this.dy = 0     // where it was dragged to, relative to its statement
+    this.dx = 0; this.dy = 0     // where it is, relative to where its anchor is drawn
+    this.place = null            // to be put next to the mouse: {x, top, bottom} of the hovered line
     this.renders = 0
+    this.variable = null         // the name, for the value of a variable (anchor is where it starts)
+    this.traced = false          // shows a value from inside a function or block
+    this.line = false            // a line without a value of its own (anchor is its first non-space)
 
     this.dom = el("div", "overlay")
     const head = el("div", "overlay-head")
@@ -612,26 +728,32 @@ class ValueOverlay {
       item.onclick = () => { this.menu.hidden = true; this.copy(format) }
       this.menu.append(item)
     }
-    this.pinButton = el("button", "overlay-button")
-    this.pinButton.onclick = () => this.pinned ? manager.close(this) : manager.pin(this)
-    head.append(this.title, this.copyButton, this.moreButton, this.pinButton)
-    for (const b of [this.copyButton, this.moreButton, this.pinButton, ...this.menu.children]) {
+    this.hint = el("span", "overlay-hint", "click to pin")
+    this.closeButton = el("button", "overlay-button", "\u00d7")
+    this.closeButton.title = "close"
+    this.closeButton.onclick = () => manager.close(this)
+    head.append(this.title, this.hint, this.copyButton, this.moreButton, this.closeButton)
+    for (const b of [this.copyButton, this.moreButton, this.closeButton, ...this.menu.children]) {
       b.onmousedown = e => e.preventDefault() // keep focus (and scroll) in the editor
     }
     this.body = el("div", "overlay-body")
     this.body.onclick = () => { this.menu.hidden = true }
     this.dom.append(head, this.menu, this.body)
+    // any click pins it (before what the click does, so the header can be dragged right away)
+    this.dom.addEventListener("mousedown", () => { if (!this.pinned) manager.pin(this) }, true)
     this.dom.onmousedown = e => e.stopPropagation() // keep the editor from starting a selection
-    this.dom.onmouseenter = () => manager.keepHover(this)
-    this.dom.onmouseleave = () => { if (this === manager.hover) manager.leaveHover() }
+    this.dom.onmouseenter = () => { manager.keepHover(this); manager.setActive(this) }
+    this.dom.onmouseleave = () => { manager.setActive(null); if (this === manager.hover) manager.leaveHover() }
     head.onmousedown = e => this.drag(e)
     this.updateHead()
   }
 
+  key() { return `${this.variable ? "v" : this.line ? "l" : "s"}:${this.anchor}` }
+
   updateHead() {
     this.dom.classList.toggle("pinned", this.pinned)
-    this.pinButton.textContent = this.pinned ? "×" : "pin"
-    this.pinButton.title = this.pinned ? "close" : "keep this open"
+    this.closeButton.hidden = !this.pinned
+    this.hint.hidden = this.pinned
   }
 
   set(result, stale, title) {
@@ -644,12 +766,48 @@ class ValueOverlay {
 
   render() {
     const r = this.result, render = ++this.renders
-    this.moreButton.hidden = !r.id // errors and asserts only have their text
+    this.moreButton.hidden = !r.id || !!r.print // errors and asserts only have their text
+    this.copyButton.title = r.print ? "copy all output" : "copy the value"
+    if (r.print) return this.renderPrints(r.print, render)
     this.body.replaceChildren(this.node(null, r.value ?? "", r.open ? r.id : null, "", r.status, render))
+  }
+
+  // what print printed: all output of the script, a line per call of print in the order they ran;
+  // the lines of this print are highlighted, the one it shows (from the picked run) the most
+  async renderPrints(print, render) {
+    this.printed = null
+    const res = await post("/prints", { seq: print.seq })
+    if (render !== this.renders) return // the value changed meanwhile
+    this.printed = res
+    const log = el("div", "print-log")
+    const more = n => el("div", "print-more", `… ${n} line${n === 1 ? "" : "s"}`)
+    if (res.before) log.append(more(res.before))
+    let current = null
+    for (const l of res.lines) {
+      if (l.gap) { log.append(more(l.gap)); continue }
+      const line = el("div", "print-line", l.text === "" ? " " : l.text)
+      if (l.site !== null && l.site === print.site) line.classList.add("site")
+      if (l.seq === print.seq) { if (print.current !== false) line.classList.add("current"); current = line }
+      if (l.kept && l.path?.length) {
+        line.classList.add("jump")
+        line.title = "show the run that printed this"
+        line.onclick = () => showPrintRun(l)
+      }
+      log.append(line)
+    }
+    if (res.after) log.append(more(res.after))
+    this.body.replaceChildren(log)
+    this.manager.measure()
+    // show the current line, with some lines of context above it
+    if (current) this.body.scrollTop = Math.max(0, current.offsetTop - this.body.offsetTop - this.body.clientHeight / 3)
   }
 
   async copy(format) {
     const r = this.result
+    if (r.print && this.printed) {
+      await copyText(this.printed.lines.filter(l => !l.gap).map(l => l.text + "\n").join(""))
+      return this.flash("copied")
+    }
     let text = r.value ?? ""
     if (r.id) {
       const res = await post("/copy", { id: r.id, format })
@@ -706,19 +864,123 @@ class ValueOverlay {
   }
 }
 
-// Hover intent: an overlay only opens once the mouse rests on a statement. Cold (no overlay
-// open recently) that takes a while; warm (one is open, or just closed) resting briefly on a
-// nearby statement switches to it. Moving far or fast, scrolling, typing, clicking or Escape
-// closes the overlay and goes cold again, so nothing opens until the mouse rests again.
+// ---- variables: resting the mouse on a name shows its value ----
+// Inside a function or block, from the run that shows (its locals and parameters); at the top, from
+// the statements above. A pinned one follows the run as it is switched, and says when that run has
+// no value for it.
+const NOT_IN_RUN = { status: "unrun", value: "not in this run" }
+// a line in a function or block that is not traced (a statement with a block, the call that ends
+// a function, a guard, a multiple assignment)
+const NO_VALUE = { status: "unrun", value: "no value of its own" }
+const LOADING = { status: "", value: "\u2026" }
+const WORD = /[\w$]/
+
+// the end (after the closing bracket) of the ( or [ at i, or -1
+function closing(text, i) {
+  for (let depth = 0; i < text.length; i++) {
+    const c = text[i]
+    if (c === '"') { i = text.indexOf('"', i + 1); if (i < 0) return -1 }
+    else if (c === "(" || c === "[") depth++
+    else if ((c === ")" || c === "]") && --depth === 0) return i + 1
+  }
+  return -1
+}
+
+// the name or member at pos, not in a string or comment: {from, to, at, end, name, text, root,
+// member}. A name is a variable (text is the name); a name after . or ? is a member of what is
+// before it (`l.size`, `m["x"].keys`, with the arguments of a call: `xs.filter(x -> x > 1)`), text
+// the whole expression from..to. at..end is the hovered name, root the name the expression starts
+// with (or null for `"abc".size`). A member followed by a block (`xs.each: ...`) is not one.
+function exprAt(state, pos) {
+  const line = state.doc.lineAt(pos), text = line.text
+  let a = pos - line.from, b = a
+  while (a > 0 && WORD.test(text[a - 1])) a--
+  while (b < text.length && WORD.test(text[b])) b++
+  if (a === b) return null
+  const name = text.slice(a, b)
+  if (!/^[$A-Za-z_]/.test(name) || keywords.has(name) || atoms.has(name)) return null
+  const lex = lexical(text.slice(0, a))
+  if (lex.comment || lex.string !== undefined) return null
+  const at = line.from + a, end = line.from + b
+  if (text[a - 1] !== "." && text[a - 1] !== "?") return { from: at, to: end, at, end, name, text: name, root: name, member: false }
+  const receiver = receiverBefore(text, a - 1)
+  if (!receiver) return null
+  let stop = b
+  if (text[b] === "(" || text[b] === "[") { stop = closing(text, b); if (stop < 0) return null }
+  if (/^\s*:/.test(text.slice(stop))) return null
+  const start = a - 1 - receiver.length
+  return { from: line.from + start, to: line.from + stop, at, end, name, text: text.slice(start, stop),
+    root: /^[$A-Za-z_][\w$]*/.exec(receiver)?.[0] ?? null, member: true }
+}
+
+// what the mouse at pos can show the value of: an exprAt with {local} (the root is a local of the
+// functions and blocks around it) or {top} (a name the script defines at the top); a member also has
+// the locals at it, and may start with a literal or a bracket instead of a name
+function variableAt(state, pos) {
+  const e = exprAt(state, pos)
+  if (!e) return null
+  const locals = localsAt(state, e.member ? e.from + 1 : e.to)
+  const local = e.root && locals.find(l => l.name === e.root)
+  if (local) return { ...e, local, locals }
+  if (e.root && shown?.res.names?.includes(e.root)) return { ...e, top: true, locals }
+  if (e.member && (!e.root || /^[\["'(0-9]/.test(e.text))) return { ...e, locals }
+  return null
+}
+
+// values asked from the server, by key; cleared by every answer of /run (values may have changed)
+const valueCache = new Map()
+function fetchValue(key, url, req) {
+  const had = valueCache.get(key)
+  if (had) return had
+  valueCache.set(key, LOADING)
+  post(url, req).then(r => {
+    valueCache.set(key, r.found ? { status: r.status ?? "ok", value: r.value, id: r.id, open: r.open } : { status: "unrun", value: "not defined here" })
+    view.plugin(overlays)?.refresh()
+  }, () => valueCache.delete(key))
+  return LOADING
+}
+
+// what the overlay of variable or member o shows now: {result, label, from, to, title}, or null when
+// it is gone. Its anchor is where the hovered name starts
+function variableResult(state, o) {
+  const v = variableAt(state, o.anchor)
+  if (!v || v.at !== o.anchor || v.name !== o.variable) return null
+  const label = v.local?.label ?? ""
+  const title = v.text.length > 48 ? v.text.slice(0, 45) + "..." : v.text
+  const found = result => ({ result, label, from: v.from, to: v.to, title })
+  if (v.local && !v.local.id) return found(NOT_IN_RUN)
+  const line = state.doc.lineAt(v.from).number
+  if (!v.member) {
+    if (v.local) return found(fetchValue(`id:${v.local.id}`, "/value", { id: v.local.id }))
+    return found(fetchValue(`top:${line}:${v.name}`, "/value", { name: v.name, line, source: state.doc.toString() }))
+  }
+  const locals = v.locals.filter(l => l.id).map(l => ({ name: l.name, id: l.id }))
+  const key = `eval:${line}:${v.text}:${locals.map(l => `${l.name}=${l.id}`).join(",")}`
+  return found(fetchValue(key, "/eval", { text: v.text, line, source: state.doc.toString(), locals }))
+}
+
+// Hover intent: an overlay only opens once the mouse rests on a statement or variable: briefly on
+// an element (a variable or member), longer on a statement of one line, longest on one of more
+// lines (moving over code to get to a name does not open the statements on the way). Once one
+// opened the hover is warm: resting very briefly opens the next one, also after one closed, until
+// Escape (or typing), a click outside an overlay, scrolling, or moving far away makes it cold again.
+// An overlay closes shortly after the mouse leaves what it shows, unless the mouse moves into it. With Cmd (Ctrl on other systems) down there is no waiting: it opens at once
+// and follows the mouse while that stays on what it shows (or close to it on the same line); leaving
+// the line closes it, and the next thing hovered opens at once. The mouse goes through it then, so
+// moving down hovers the lines below it. Scrolling, typing, clicking or Escape closes it.
 const HOVER = {
   rest: 6,      // px the mouse may drift and still count as resting
-  cold: 700,    // ms of rest before an overlay opens
-  warm: 200,    // ms of rest to switch to another statement while an overlay is open
-  warmFor: 800, // ms after an overlay closed that switching stays quick
-  far: 160,     // px from where the overlay opened that closes it
-  fast: 1.2,    // px/ms (measured over ~40ms) that closes it
-  leave: 300,   // ms grace when the mouse leaves, e.g. to move into the overlay
+  // ms of rest before an overlay opens, by what is hovered: cold, and warm (once one opened)
+  cold: { element: 300, line: 650, multi: 1100 },
+  warm: { element: 50, line: 90, multi: 150 },
+  far: 300,     // px from where hovering last happened that makes it cold
+  leave: 250,   // ms grace when the mouse leaves what it shows, e.g. to move into the overlay
+  gap: 4,       // px between the hovered line and the overlay
+  stick: 14,    // px the mouse may move off what it shows, on its line, with Cmd, and keep the overlay
 }
+const MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform)
+const MOD_KEY = MAC ? "Meta" : "Control"
+const isMod = e => MAC ? e.metaKey : e.ctrlKey
 
 const overlays = ViewPlugin.fromClass(class {
   constructor(view) {
@@ -727,13 +989,39 @@ const overlays = ViewPlugin.fromClass(class {
     this.hover = null
     this.restTimer = this.hideTimer = null
     this.restPoint = null  // where the mouse started resting
-    this.speedFrom = null  // earlier mouse position, to measure speed
-    this.openedAt = null   // where the mouse was when the hover overlay opened
-    this.warmUntil = 0
+    this.mouse = null      // where the mouse is over the editor (not over an overlay), or null
+    this.lastHit = null    // where the mouse last was on what the overlay shows, with Cmd down
+    this.mod = false       // Cmd (Ctrl) is down
+    this.active = null     // the pinned overlay the mouse is on
+    this.refsShown = ""    // the marks of what the overlays show, as last set
+    this.warm = false      // an overlay opened since the hover went cold
+    this.warmAt = null     // where hovering last happened, while warm
     this.onScroll = () => this.cancelHover()
-    this.onKey = e => { if (!["Shift", "Control", "Alt", "Meta"].includes(e.key)) this.cancelHover() }
+    // a click outside the overlays makes the hover cold (clicks in the editor do too, see below)
+    this.onWindowDown = e => { if (!e.target.closest?.(".overlay")) this.cancelHover() }
+    window.addEventListener("mousedown", this.onWindowDown, { capture: true })
+    this.onKey = e => {
+      if (e.key === MOD_KEY) { this.setMod(true); if (this.mouse) this.follow(this.mouse); return }
+      if (!["Shift", "Control", "Alt", "Meta"].includes(e.key)) this.cancelHover()
+    }
+    this.onKeyUp = e => { if (e.key === MOD_KEY) this.setMod(false) }
+    this.onBlur = () => this.setMod(false)
+    // with Cmd down the hover overlay closes whenever the mouse is in it, however it got there (a
+    // fast move skips the pixels between, and may land outside the text); before the editor sees
+    // the move, so it then opens what is under the mouse
+    this.onWindowMove = e => {
+      if (!this.hover || !isMod(e)) return
+      const r = this.hover.dom.getBoundingClientRect()
+      if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+        this.hideHover()
+        this.lastHit = null
+      }
+    }
+    window.addEventListener("mousemove", this.onWindowMove, { capture: true, passive: true })
     view.scrollDOM.addEventListener("scroll", this.onScroll, { passive: true })
     window.addEventListener("keydown", this.onKey)
+    window.addEventListener("keyup", this.onKeyUp)
+    window.addEventListener("blur", this.onBlur)
   }
 
   all() { return this.hover ? [...this.pins, this.hover] : this.pins }
@@ -746,14 +1034,61 @@ const overlays = ViewPlugin.fromClass(class {
 
   // attach every overlay to the current value of its statement; drop those whose statement is gone
   sync() {
+    const state = this.view.state
     for (const o of this.all()) {
-      const s = statementAt(this.view.state, o.anchor)
-      if (!s) { o.pinned ? this.close(o) : this.hideHover(); continue }
-      o.anchor = s.from
-      const text = this.view.state.doc.lineAt(s.from).text.trim(), label = s.value.spec.result.label
+      if (o.variable) {
+        const v = variableResult(state, o)
+        if (!v) { o.pinned ? this.close(o) : this.hideHover(); continue }
+        o.range = [v.from, v.to]
+        o.set(v.result, false, v.label ? `${v.title} \u00b7 ${v.label}` : v.title)
+        continue
+      }
+      const text = state.doc.lineAt(o.anchor).text.trim()
       const title = text.length > 48 ? text.slice(0, 45) + "..." : text
+      if (o.line) {
+        if (!text) { o.pinned ? this.close(o) : this.hideHover(); continue }
+        o.range = [o.anchor, state.doc.lineAt(o.anchor).to]
+        o.set(NO_VALUE, false, title)
+        continue
+      }
+      const s = statementAt(state, o.anchor)
+      if (!s) { o.pinned ? this.close(o) : this.hideHover(); continue }
+      const own = s.from === o.anchor && s.value.spec.result.trace
+      if (own) o.traced = true
+      // a value from inside a function or block that the run that shows does not have
+      if (o.traced && !own) { o.range = [o.anchor, state.doc.lineAt(o.anchor).to]; o.set(NOT_IN_RUN, false, title); continue }
+      o.anchor = s.from
+      o.range = [s.from, s.to]
+      const label = s.value.spec.result.label
       o.set(s.value.spec.result, s.value.spec.stale, label ? `${title} \u00b7 ${label}` : title)
     }
+    this.showRefs()
+  }
+
+  refresh() { this.sync(); this.measure() }
+
+  setActive(o) {
+    this.active = o
+    this.showRefs()
+  }
+
+  // mark in the code what each overlay shows: the hover one (and the pinned one the mouse is on)
+  // highlighted, the other pinned ones underlined. Set by a transaction of its own, after this one
+  showRefs() {
+    const doc = this.view.state.doc, marks = []
+    for (const o of this.all()) {
+      if (!o.range || !o.dom.isConnected) continue
+      const from = Math.max(0, Math.min(o.range[0], doc.length)), to = Math.max(from, Math.min(o.range[1], doc.length))
+      if (to > from) marks.push({ from, to, cls: o === this.hover || o === this.active ? "cm-ref" : "cm-ref-pin" })
+    }
+    marks.sort((a, b) => a.from - b.from || a.to - b.to)
+    const sig = marks.map(m => `${m.from}-${m.to}-${m.cls}`).join(",")
+    if (sig === this.refsShown) return
+    this.refsShown = sig
+    queueMicrotask(() => {
+      if (this.refsShown !== sig) return
+      this.view.dispatch({ effects: setRefs.of(Decoration.set(marks.map(m => Decoration.mark({ class: m.cls }).range(m.from, m.to)), true)) })
+    })
   }
 
   add(o, anchor) {
@@ -763,22 +1098,35 @@ const overlays = ViewPlugin.fromClass(class {
     this.measure()
   }
 
-  // next to the end of the statement's last line, or below it when there is no room
+  // put o next to mouse point p: below the line p is on (measure does it)
+  placeAt(o, p) {
+    const top = this.view.documentTop, block = this.view.lineBlockAtHeight(p.y - top)
+    o.place = { x: p.x, top: block.top + top, bottom: block.bottom + top }
+  }
+
+  // every overlay at its offset (dx, dy) from where its anchor is drawn, so it moves along with
+  // the text; one that is placed next to the mouse gets its offset from there: below the hovered
+  // line (above it when there is no room below), starting a little left of the mouse
   measure() {
     this.view.requestMeasure({
       key: this,
       read: view => {
         const scroller = view.scrollDOM, box = scroller.getBoundingClientRect()
-        const contentLeft = view.contentDOM.getBoundingClientRect().left - box.left + scroller.scrollLeft
+        const toX = cx => cx - box.left + scroller.scrollLeft, toY = cy => cy - box.top + scroller.scrollTop
+        const contentLeft = toX(view.contentDOM.getBoundingClientRect().left)
         return this.all().map(o => {
-          const s = statementAt(view.state, o.anchor)
-          const c = s && view.coordsAtPos(view.state.doc.lineAt(s.to).to, 1)
-          if (!c) return null
-          let x = c.right - box.left + scroller.scrollLeft + 24
-          let y = c.top - box.top + scroller.scrollTop - 3
-          const maxX = scroller.scrollLeft + scroller.clientWidth - o.dom.offsetWidth - 8
-          if (x > maxX) { x = Math.max(contentLeft + 32, maxX); y = c.bottom - box.top + scroller.scrollTop + 2 }
-          return { o, x: x + o.dx, y: y + o.dy }
+          const a = o.anchor >= 0 && o.anchor <= view.state.doc.length && view.coordsAtPos(o.anchor, 1)
+          if (!a) return null
+          const ax = toX(a.left), ay = toY(a.top)
+          if (o.place) {
+            const w = o.dom.offsetWidth, h = o.dom.offsetHeight, p = o.place
+            let y = toY(p.bottom) + HOVER.gap
+            if (p.bottom + HOVER.gap + h > box.bottom - 4 && p.top - HOVER.gap - h >= box.top) y = toY(p.top) - HOVER.gap - h
+            const x = Math.max(contentLeft, Math.min(toX(p.x) - 16, scroller.scrollLeft + scroller.clientWidth - w - 8))
+            o.dx = x - ax; o.dy = y - ay
+            o.place = null
+          }
+          return { o, x: ax + o.dx, y: ay + o.dy }
         })
       },
       write: positions => {
@@ -793,97 +1141,222 @@ const overlays = ViewPlugin.fromClass(class {
     })
   }
 
+  // Cmd down: the hover overlay lets the mouse through (it only shows); up: it can be moved into
+  setMod(on) {
+    this.mod = on
+    this.hover?.dom.classList.toggle("passthrough", on)
+  }
+
   pin(o) {
-    if (o === this.hover) this.hover = null
+    if (o === this.hover) { this.hover = null; clearTimeout(this.hideTimer); this.hideTimer = null }
+    o.dom.classList.remove("passthrough")
     o.pinned = true
     o.updateHead()
     this.pins.push(o)
     this.measure()
+    this.showRefs()
   }
 
   close(o) {
     o.dom.remove()
     this.pins = this.pins.filter(p => p !== o)
+    if (this.active === o) this.active = null
+    this.showRefs()
   }
 
-  // the statement under point p, or -1: hovering its code or its value (also a value drawn on
-  // the empty line below it) opens its overlay
+  // what is under point p: {key, anchor, variable, line, kind}, or null.
+  // - On a name with a value: that variable or member (an element).
+  // - On a line (its code, or the value drawn after it, or within a space of either): the
+  //   statement that line starts. Inside a function or block a line without a value of its own (a
+  //   statement with a block, the call that ends a function) still is that line, never the
+  //   function around it. A continuation line of a multiline statement is that statement.
+  // - Further away (the indent, an empty line, far right of the line): the statement around the
+  //   line, as the whole function or block. An empty line showing the value of the statement above
+  //   it (`↳ 42`) is that statement.
   hoverTarget(p) {
     const pos = this.view.posAtCoords(p, false)
-    if (pos === null) return -1
-    const state = this.view.state, line = state.doc.lineAt(pos)
-    let s = statementAt(state, pos)
-    if (!s && line.number > 1 && line.text.trim() === "") {
-      const above = statementAt(state, state.doc.line(line.number - 1).to)
-      const p = above && placement(state, above.from, above.to, above.value.spec.result)
-      if (p && p.kind === "below") s = above
+    if (pos === null) return null
+    const state = this.view.state, doc = state.doc, line = doc.lineAt(pos)
+    const v = variableAt(state, pos)
+    if (v) {
+      const a = this.view.coordsAtPos(v.at, 1), b = this.view.coordsAtPos(v.end, -1)
+      if (a && b && p.x >= a.left - 1 && p.x <= b.right + 1 && p.y >= a.top && p.y <= a.bottom) {
+        return this.unpinned({ key: `v:${v.at}`, anchor: v.at, variable: v.name, kind: "element" })
+      }
     }
-    if (!s) return -1
-    return this.pins.some(o => o.anchor === s.from) ? -1 : s.from
+    const statement = s => s && this.unpinned({ key: `s:${s.from}`, anchor: s.from, variable: null,
+      kind: doc.lineAt(s.from).number === doc.lineAt(s.to).number ? "line" : "multi" })
+    const span = this.lineSpan(line)
+    if (!span) {
+      // an empty line: the value of the statement above drawn on it, or the statement around it
+      if (line.number > 1) {
+        const above = statementAt(state, doc.line(line.number - 1).to)
+        const pl = above && placement(state, above.from, above.to, above.value.spec.result)
+        if (pl && pl.kind === "below" && p.x <= this.belowRight(line)) return statement(above)
+      }
+      return statement(statementAround(state, line))
+    }
+    const sp = this.view.defaultCharacterWidth
+    if (p.x < span.left - sp || p.x > span.right + sp) return statement(statementAround(state, line))
+    // on the line: the statement it starts (the innermost one under the mouse, else the first)
+    const s = statementAt(state, pos)
+    if (s && s.from >= line.from) return statement(s)
+    let first = null
+    state.field(results).between(line.from, line.to, (from, to, value) => {
+      if (from >= line.from && from <= line.to && (!first || from < first.from || (from === first.from && to > first.to))) first = { from, to, value }
+    })
+    if (first) return statement(first)
+    const around = statementAround(state, line)
+    if (around && !inBody(state, around.from, line)) return statement(around) // a continuation line
+    const at = line.from + /^\s*/.exec(line.text)[0].length
+    return this.unpinned({ key: `l:${at}`, anchor: at, variable: null, line: true, kind: "line" })
+  }
+  unpinned(target) { return this.pins.some(o => o.key() === target.key) ? null : target }
+
+  // where line is drawn, from its first non-space to the end of what shows after it (its value, the
+  // run pickers): {left, right}; null for an empty line
+  lineSpan(line) {
+    const indent = /^\s*/.exec(line.text)[0].length
+    if (indent === line.text.length) return null
+    const a = this.view.coordsAtPos(line.from + indent, 1), b = this.view.coordsAtPos(line.to, -1)
+    if (!a || !b) return null
+    let right = b.right
+    const dom = this.lineDom(line)
+    if (dom) {
+      const r = document.createRange()
+      r.selectNodeContents(dom)
+      right = Math.max(right, r.getBoundingClientRect().right)
+      // the value after it is drawn by CSS (::after), so not measurable: about this wide
+      if (dom.classList.contains("live-end")) {
+        const em = parseFloat(getComputedStyle(dom).fontSize) || 13
+        right += 2.5 * em + ((dom.dataset.value ?? "").length + 3) * this.view.defaultCharacterWidth
+      }
+    }
+    return { left: a.left, right }
+  }
+  // the right of the value drawn on an empty line below a statement (`↳ 42`)
+  belowRight(line) {
+    const dom = this.lineDom(line)
+    if (!dom) return -Infinity
+    return dom.getBoundingClientRect().left + 6 + ((dom.dataset.value ?? "").length + 4) * this.view.defaultCharacterWidth
+  }
+  lineDom(line) {
+    const { node } = this.view.domAtPos(line.from)
+    return (node.nodeType === 3 ? node.parentElement : node)?.closest?.(".cm-line") ?? null
   }
 
   mouseMoved(e) {
-    const now = performance.now(), p = { x: e.clientX, y: e.clientY, t: now }
-    if (this.hover) {
-      if (!this.speedFrom || now - this.speedFrom.t > 40) {
-        const fast = this.speedFrom && now - this.speedFrom.t < 200 &&
-          Math.hypot(p.x - this.speedFrom.x, p.y - this.speedFrom.y) / (now - this.speedFrom.t) > HOVER.fast
-        this.speedFrom = p
-        if (fast) return this.cancelHover()
-      }
-      if (Math.hypot(p.x - this.openedAt.x, p.y - this.openedAt.y) > HOVER.far) return this.cancelHover()
-      if (this.hoverTarget(p) === this.hover.anchor) clearTimeout(this.hideTimer)
+    // over an overlay nothing else opens; over the hover overlay it stays open, over a pinned one
+    // it closes as when leaving what it shows
+    if (e.target.closest?.(".overlay")) {
+      this.mouse = null
+      clearTimeout(this.restTimer)
+      this.restPoint = null
+      if (this.hover && this.hover.dom.contains(e.target)) { this.clearHide(); this.warmAt = { x: e.clientX, y: e.clientY } }
+      else this.scheduleHide()
+      return
     }
+    const p = { x: e.clientX, y: e.clientY }
+    this.mouse = p
+    if (isMod(e) !== this.mod) this.setMod(isMod(e))
+    if (this.mod) return this.follow(p)
+    const target = this.hoverTarget(p)
+    if (this.hover) {
+      if (target?.key === this.hover.key()) { this.clearHide(); this.warmAt = p }
+      else this.scheduleHide()
+    }
+    if (this.warm && this.warmAt && Math.hypot(p.x - this.warmAt.x, p.y - this.warmAt.y) > HOVER.far) this.warm = false
     if (this.restPoint && Math.hypot(p.x - this.restPoint.x, p.y - this.restPoint.y) <= HOVER.rest) return
-    // moved: wait for the mouse to come to rest here
+    // moved: wait for the mouse to come to rest here, as long as what is under it asks
     this.restPoint = p
     clearTimeout(this.restTimer)
-    const warm = this.hover || now < this.warmUntil
-    this.restTimer = setTimeout(() => this.rested(p), warm ? HOVER.warm : HOVER.cold)
+    if (!target) return
+    const wait = (this.warm ? HOVER.warm : HOVER.cold)[target.kind]
+    this.restTimer = setTimeout(() => this.rested(p), wait)
   }
 
   rested(p) {
     const target = this.hoverTarget(p)
-    if (target === (this.hover ? this.hover.anchor : -1)) return
+    if ((target?.key ?? null) === (this.hover ? this.hover.key() : null)) return
     this.hideHover()
-    if (target < 0) return
+    if (target) this.open(target, p)
+  }
+
+  // with Cmd down: show what is under p at once, and move its overlay along with the mouse; a little
+  // off it on the same line (not onto a variable) the overlay stays, off the line it goes
+  follow(p) {
+    clearTimeout(this.restTimer)
+    this.restPoint = null
+    const target = this.hoverTarget(p)
+    if (target && this.hover && target.key === this.hover.key()) {
+      this.clearHide()
+      this.lastHit = p
+      this.placeAt(this.hover, p)
+      return this.measure()
+    }
+    const lineOf = q => this.view.lineBlockAtHeight(q.y - this.view.documentTop).from
+    const near = this.hover && this.lastHit && Math.abs(p.x - this.lastHit.x) <= HOVER.stick && lineOf(p) === lineOf(this.lastHit)
+    if (near && !target?.variable) return
+    this.hideHover()
+    if (!target) return
+    this.open(target, p)
+    this.lastHit = p
+  }
+
+  open(target, p) {
     this.hover = new ValueOverlay(this, false)
-    this.openedAt = p
-    this.speedFrom = null
-    this.add(this.hover, target)
+    this.hover.variable = target.variable
+    this.hover.line = !!target.line
+    this.hover.dom.classList.toggle("passthrough", this.mod)
+    this.placeAt(this.hover, p)
+    this.add(this.hover, target.anchor)
+    this.warm = true
+    this.warmAt = p
   }
 
   keepHover(o) {
     if (o !== this.hover) return
-    clearTimeout(this.hideTimer)
+    this.clearHide()
     clearTimeout(this.restTimer)
   }
   leaveHover() {
     clearTimeout(this.restTimer)
     this.restPoint = null
-    if (!this.hover) return
+    this.mouse = null
+    this.scheduleHide()
+  }
+  // the hover overlay closes shortly, unless the mouse comes back to it (or what it shows)
+  scheduleHide() {
+    if (!this.hover || this.hideTimer) return
+    this.hideTimer = setTimeout(() => { this.hideTimer = null; this.hideHover() }, HOVER.leave)
+  }
+  clearHide() {
     clearTimeout(this.hideTimer)
-    this.hideTimer = setTimeout(() => this.hideHover(), HOVER.leave)
+    this.hideTimer = null
   }
   hideHover() {
-    clearTimeout(this.hideTimer)
+    this.clearHide()
     if (!this.hover) return
     this.hover.dom.remove()
     this.hover = null
-    this.warmUntil = performance.now() + HOVER.warmFor
+    this.showRefs()
   }
   // close the hover overlay and go cold: the next one needs the mouse to rest a while again
   cancelHover() {
     clearTimeout(this.restTimer)
     this.restPoint = null
     this.hideHover()
-    this.warmUntil = 0
+    this.warm = false
   }
 
   destroy() {
     for (const o of this.all()) o.dom.remove()
     this.view.scrollDOM.removeEventListener("scroll", this.onScroll)
     window.removeEventListener("keydown", this.onKey)
+    window.removeEventListener("keyup", this.onKeyUp)
+    window.removeEventListener("blur", this.onBlur)
+    window.removeEventListener("mousemove", this.onWindowMove, { capture: true })
+    window.removeEventListener("mousedown", this.onWindowDown, { capture: true })
   }
 }, {
   eventHandlers: {
@@ -915,8 +1388,10 @@ const scopes = StateField.define({
 
 function scopesFor(state, res) {
   const doc = state.doc, ranges = [], values = new Map() // body id -> name -> value id
+  const labels = new Map() // body id -> which run shows
   eachShown(doc, res.traced, (b, tally, run) => {
     if (!run) return
+    labels.set(b.id, tally.count > 1 ? `run ${run.n} of ${tally.count}` : "")
     const named = new Map()
     for (const v of [...run.values].sort((x, y) => x.line - y.line || x.col - y.col)) if (v.name) named.set(v.name, v.id)
     values.set(b.id, named)
@@ -933,7 +1408,7 @@ function scopesFor(state, res) {
     for (const n of b.names ?? []) {
       const p = at(n.line, n.col)
       if (p < 0 || p >= doc.length) continue
-      ranges.push(Decoration.mark({ body: b.id, name: n.name, id: values.get(b.id)?.get(n.name) ?? null }).range(p, p + 1))
+      ranges.push(Decoration.mark({ body: b.id, name: n.name, id: values.get(b.id)?.get(n.name) ?? null, label: labels.get(b.id) ?? null }).range(p, p + 1))
     }
   }
   return Decoration.set(ranges, true)
@@ -953,7 +1428,8 @@ function encloses(doc, at, pos) {
   return true
 }
 
-// the locals at pos, innermost first: [{name, id}]
+// the locals at pos, innermost first: [{name, id, label}]; id is null when the body defining it did
+// not run in the run that shows (label is null then)
 function localsAt(state, pos) {
   const doc = state.doc, starts = new Map(), names = []
   state.field(scopes).between(0, pos, (from, to, d) => {
@@ -965,7 +1441,7 @@ function localsAt(state, pos) {
   const seen = new Set(), res = []
   names.filter(n => inside.has(n.body))
     .sort((a, b) => starts.get(b.body) - starts.get(a.body) || b.from - a.from)
-    .forEach(n => { if (!seen.has(n.name)) { seen.add(n.name); res.push({ name: n.name, id: n.id }) } })
+    .forEach(n => { if (!seen.has(n.name)) { seen.add(n.name); res.push({ name: n.name, id: n.id, label: n.label }) } })
   return res
 }
 
@@ -1163,6 +1639,8 @@ const view = new EditorView({
     syntaxHighlighting(hotelStyle),
     results,
     valueLines,
+    flashed,
+    refs,
     cachedMarks,
     cachedGutter,
     runWidgets,

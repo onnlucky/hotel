@@ -1106,11 +1106,13 @@ static tlHandle _type_name(tlTask* task, tlArgs* args) {
 }
 
 // _trace_enter(parent, body): the live editor calls this when the body of a traced function or
-// block starts. Returns the run that starts: an #Array [values, children], values a #HashMap of
-// point -> value (see _trace_value), children a #HashMap of body -> runs of the bodies inside it
-// (or null). parent is the run of the enclosing body, or the state: an #Array [null, children]
-// with children null when nothing is traced. runs is an #Array [count, first, second, second
-// last, last]. Natives, as they run for every call of every traced body.
+// block starts. Returns the run that starts: an #Array [values, children, n, parent, body, runs],
+// values a #HashMap of point -> value (see _trace_value), children a #HashMap of body -> runs of
+// the bodies inside it (or null), n its number in runs, parent the run it is in (null at the top),
+// runs where it is counted. parent is the run of the enclosing body, or the state: an #Array
+// [null, children] with children null when nothing is traced. runs is an #Array [count, first,
+// second, second last, last, kept], kept null or a #HashMap n -> run of other runs the live editor
+// keeps (those that printed). Natives, as they run for every call of every traced body.
 static tlHandle _trace_enter(tlTask* task, tlArgs* args) {
     tlArray* parent = tlArrayCast(tlArgsGet(args, 0));
     tlHandle body = tlArgsGet(args, 1);
@@ -1126,7 +1128,7 @@ static tlHandle _trace_enter(tlTask* task, tlArgs* args) {
     if (!runs) {
         runs = tlArrayNew();
         tlArrayAdd(runs, tlINT(0));
-        for (int i = 0; i < 4; i++) tlArrayAdd(runs, tlNull);
+        for (int i = 0; i < 5; i++) tlArrayAdd(runs, tlNull);
         tlHashMapSet(children, body, runs);
     }
     int count = tl_int(tlArrayGet(runs, 0)) + 1;
@@ -1136,6 +1138,10 @@ static tlHandle _trace_enter(tlTask* task, tlArgs* args) {
     tlArray* run = tlArrayNew();
     tlArrayAdd(run, tlHashMapNew());
     tlArrayAdd(run, tlNull);
+    tlArrayAdd(run, tlINT(count));
+    tlArrayAdd(run, tlHashMapIs(tlArrayGet(parent, 0))? parent : tlNull);
+    tlArrayAdd(run, body);
+    tlArrayAdd(run, runs);
     if (count == 1) tlArraySet(runs, 1, run);
     if (count == 2) tlArraySet(runs, 2, run);
     tlArraySet(runs, 3, tlArrayGet(runs, 4));

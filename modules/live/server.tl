@@ -263,8 +263,31 @@ newTraceId = -> $traceId += 1
 
 # statements whose value is not traced: definitions, guards, loops and other calls with a block
 # (the statements inside them are), multiple assignment (it would lose all but the first value)
-# and the control flow names
-NOT_TRACED = Set("break", "continue", "goto", "return")
+# and the control flow names; and print, which shows what it printed instead (see printing)
+NOT_TRACED = Set("break", "continue", "goto", "return", "print")
+
+# a call of the global print: `print x` or `print(x)`
+isPrintCall = t -> isObject(t) and t?type == "call" and isObject(t?target) and t.target?type == "ref" and t.target?name == "print"
+
+# whether the statement defines a name of its own called print (a parameter, an assignment), so
+# its print calls are not those of the global print
+definesPrint = t ->
+    { isList(t) }: t.each: x -> if definesPrint(x): return true
+    { isObject(t) }:
+        if t?name == "print" and t?type != "ref": return true
+        Object.each(t): k, v -> if (isList(v) or isObject(v)) and definesPrint(v): return true
+    {}: null
+    false
+
+# whether frame has a name (a statement above defined it)
+frameHas = frame, name ->
+    if not isFrame(frame): return false
+    var $i = 0
+    while $i < frame.size:
+        $i += 1
+        v, n = frame.get($i)
+        if n and toString(n) == name: return true
+    false
 
 traceKind = stm ->
     if not isObject(stm): return "whole"
@@ -283,13 +306,18 @@ traceKind = stm ->
     {}: return "whole"
 
 # rewrite the parse tree of the statement text: returns the new tree, the bodies (id -> {line, col,
-# inline, parent, names}) and points (id -> {line, col, end, name, hidden}) it added; lines are
+# inline, parent, names}) and points (id -> {line, col, end, name, hidden, print}) it added, and the
+# print site of the statement itself (when it ends in a print call, or null); lines are
 # 1-based in text, cols 0-based, a point shows its value at the end of line `end`, parent is the
 # enclosing body or 0. names are the names a body defines ([{name, line, col}], its parameters
 # and assignments), for completion; a point that assigns a name has that name. Hidden points are
 # not shown, they only keep the value of a name: a parameter, or a function or class assigned
-# inside a body (its definition is not traced, so its value would be missing otherwise)
-instrument = text, ast ->
+# inside a body (its definition is not traced, so its value would be missing otherwise).
+# Print calls become `__print(.t, site, ...)` (see printing), the site a print point, unless
+# print is a name of the script (prev is the frame of the statements above)
+instrument = text, ast, prev ->
+    rewritePrint = not frameHas(prev, "print") and not definesPrint(ast)
+    var $statementSite = null
     starts = Array.new([0]) # offset where each line starts
     text.each: c, n -> if c == '\n': starts.add(n)
     lineOf = pos ->
@@ -403,6 +431,17 @@ instrument = text, ast ->
         { kind == "return" }: [Object.set(walked, "args", [{v=wrap(walked.args[1].v)}])]
         {                  }: [wrap(walked)]
 
+    # `print a, b` as `__print(.t, site, a, b)`: it logs what it prints, and traces it at its site
+    printCall = t, walked ->
+        pos = t.target?pos
+        if not isNumber(pos): return walked
+        lo, hi = span(t)
+        id = newTraceId()
+        points[id] = {line=lineOf(pos), col=pos - starts[lineOf(pos)], end=lineOf(hi or pos), name=null, hidden=false, print=true}
+        run = { $parent > 0 }: ref(".t", pos)
+              {             }: "null"
+        Object.set(walked, {target=ref("__print", pos), args=[{v=run}, {v=id}] + (walked?args or [])})
+
     walk = t ->
         if isList(t): return t.map(x -> walk(x))
         if not isObject(t): return t
@@ -412,11 +451,17 @@ instrument = text, ast ->
         { ty == "guards" }:
             guards = t.guards.map(g -> Object.set(walkFields(g, "body"), "body", traceBody(g.body, g?pos, true, false, null)))
             return Object.set(t, "guards", guards)
+        { rewritePrint and isPrintCall(t) }: return printCall(t, walkFields(t, null))
         {}: return walkFields(t, null)
 
     # the statement itself is traced as a top-level statement, only what is inside it is rewritten
     tree = Object.set(ast, "body", ast.body.map(stm -> walk(stm)))
-    return tree, bodies, points
+    # a statement that ends in a print shows what that printed
+    last = tree.body.get(-1, null)
+    if rewritePrint and isPrintCall(ast.body.get(-1, null)) and isObject(last):
+        site = last.args.get(2, null)?v
+        if isNumber(site): $statementSite = site
+    return tree, bodies, points, $statementSite
 
 # TRACE_STATE is [null, runs]: runs a HashMap body -> runs of the statement running now, null
 # when not tracing; it is the parent of the bodies that are not inside another one
@@ -432,10 +477,12 @@ traceEnter = parent, body ->
         children = HashMap.new
         parent[2] = children
     var runs = children[body]
-    if not runs: runs = Array.new([0, null, null, null, null]); children[body] = runs
+    if not runs: runs = Array.new([0, null, null, null, null, null]); children[body] = runs
     count = runs[1] + 1
     runs[1] = count
-    run = Array.new([HashMap.new, null])
+    up = { isHashMap(parent[1]) }: parent
+         {                      }: null
+    run = Array.new([HashMap.new, null, count, up, body, runs])
     if count == 1: runs[2] = run
     if count == 2: runs[3] = run
     runs[4] = runs[5]
@@ -448,9 +495,9 @@ traceValue = run, point, v ->
         {              }: run[1][-point] = true # a HashMap does not keep undefined
     v
 
-TRACE_ENV = { isDefined(_env.get("_trace_enter", undefined)) }:
-                {__state=TRACE_STATE, __enter=_env["_trace_enter"], __trace=_env["_trace_value"]}
-            {}: {__state=TRACE_STATE, __enter=traceEnter, __trace=traceValue}
+TRACE_NATIVE = isDefined(_env.get("_trace_enter", undefined))
+traceValueFn = { TRACE_NATIVE }: _env["_trace_value"]
+               {              }: traceValue
 
 # undo journals: each statement records the var slots, Arrays and HashMaps it changes (see
 # runStatement); a tl without them restarts the script instead (see runUpTo)
@@ -486,6 +533,104 @@ if JOURNALS:
     modules = _env.get("_modules", undefined)
     if isDefined(modules): _env["_journal_exempt"](modules)
 
+# ---- printing: what the script prints is kept, not written to the terminal ----
+# Each statement keeps what it printed, in order: a log of entries {seq, site, text}, one per call
+# of print; seq numbers all entries in the order they were printed, site is the print point of the
+# call (null for print passed as a value, `xs.each(print)`). Inside a function or block the entry
+# is also the traced value of its site, so the site shows what it printed in the picked run.
+# All logs, in the order of the statements, are the output of the script (/prints).
+PRINT_HEAD = 5_000 # a statement keeps the first and last this many lines of what it printed
+PRINT_SHOW = 2_000 # lines /prints sends, around the one asked for
+# [log of the statement running now or null, last seq]; not journaled, undoing a statement
+# drops its log instead
+PRINTING = Array.new([null, 0])
+
+# sites: site -> [calls, first seq, last seq], of all calls, also those not kept
+newPrintLog = ->
+    log = {head=Array.new, tail=Array.new([Array.new]), dropped=Array.new([0]), sites=HashMap.new}
+    if JOURNALS:
+        exempt = _env["_journal_exempt"]
+        exempt(log.head); exempt(log.tail); exempt(log.dropped); exempt(log.tail[1]); exempt(log.sites)
+    log
+
+addPrint = log, entry ->
+    if entry.site:
+        had = log.sites.get(entry.site, null)
+        log.sites[entry.site] = { had }: [had[1] + 1, had[2], entry.seq]
+                                {     }: [1, entry.seq, entry.seq]
+    if log.head.size < PRINT_HEAD: return log.head.add(entry)
+    tail = log.tail[1]
+    tail.add(entry)
+    # keep the last PRINT_HEAD; dropping half a full tail at once keeps adding cheap
+    if tail.size >= PRINT_HEAD * 2:
+        rest = Array.new(tail.toList[PRINT_HEAD + 1:])
+        if JOURNALS: _env["_journal_exempt"](rest)
+        log.tail[1] = rest
+        log.dropped[1] += PRINT_HEAD
+
+# the entries of a log: [entries, how many were dropped between the head and the tail]
+printsOf = log ->
+    if not log: return [], 0
+    return log.head.toList + log.tail[1].toList, log.dropped[1]
+
+# what print writes: its values as text, between sep, after begin, and end; like the native print,
+# named options that are null or false write nothing
+printText = values, named ->
+    textOf = (v, default -> { isUndefined(v) }: default
+                            { v            }: "$v"
+                            {              }: "")
+    sep = textOf(named["sep"], " ")
+    textOf(named["begin"], "") + values.map(v -> "$v").join(sep) + textOf(named["end"], "\n")
+
+# print values; run is the traced run of the body the call is in, site its print point (or null),
+# named the args of the call (for sep, begin and end)
+printed = run, site, values, named ->
+    text = printText(values, named)
+    log = PRINTING[1]
+    # outside the run of a statement (a task it started, still running): the terminal
+    if not log: return print(text, end="")
+    PRINTING[2] += 1
+    # one entry is one call, the trailing newline (of end) is not part of it
+    line = { text.endsWith("\n") }: text[:-2]
+           {                     }: text
+    path, kept = keepRuns(run)
+    entry = {seq=PRINTING[2], site=site, text=line, path=path, kept=kept}
+    addPrint(log, entry)
+    if run and site: traceValueFn(run, site, entry)
+    null
+
+# the runs a print ran in, so the page can show that run: keeps the run and the runs it is in
+# (besides the first, second, second last and last, see summarize). Returns the path, [[body, n]]
+# from the top (n of a top body counts in this statement), and if all of it is kept
+PRINT_RUNS = 200 # runs that printed kept per body (and per run of the body it is in)
+keepRuns = run ->
+    path = Array.new
+    var $kept = true
+    var $r = run
+    while $r and isArray($r) and $r.size >= 6:
+        r = $r
+        path.add([r[5], r[3]])
+        runs = r[6]
+        if not runs[6]: runs[6] = HashMap.new
+        { runs[6].has(r[3]) }: null
+        { runs[6].size < PRINT_RUNS }: runs[6][r[3]] = r
+        {}: $kept = false
+        $r = r[4]
+    return path.toList.reverse, $kept and path.size > 0
+
+# a printed line as a value is shown: on one line, clipped
+printPreview = text -> clip(text.replace("\n", "⏎"))
+
+# print in the script: `__print(run, site, values..., sep=, begin=, end=)`, run null at the top level
+scriptPrint = run, site -> printed(run, site, args.slice(3), args)
+
+# print passed as a value, not called by name
+valuePrint = -> printed(null, null, args.slice, args)
+
+TRACE_ENV = { TRACE_NATIVE }: {__state=TRACE_STATE, __enter=_env["_trace_enter"], __trace=traceValueFn,
+                               __print=scriptPrint, print=valuePrint}
+            {}: {__state=TRACE_STATE, __enter=traceEnter, __trace=traceValueFn, __print=scriptPrint, print=valuePrint}
+
 # globals of the script are those of String.eval: the boot environment (_env), else a module,
 # which evaluating its name loads; looked up once
 moduleCache = HashMap.new
@@ -499,19 +644,20 @@ resolveModule = name ->
     v
 
 # if rewriting fails, run the statement without tracing
-tryInstrument = text, ast ->
+tryInstrument = text, ast, prev ->
     catch: e ->
         print "live: cannot trace this statement: $(messageOf(e))"
-        return ast, HashMap.new, HashMap.new
-    instrument(text, ast)
+        return ast, HashMap.new, HashMap.new, null
+    instrument(text, ast, prev)
 
-# compile a statement with tracing, on top of frame prev: returns frame, bodies, points
+# compile a statement with tracing, on top of frame prev: returns frame, bodies, points, and the
+# print site of the statement itself (see instrument)
 compileStatement = text, prev ->
     ast = compiler.parse(text)
-    tree, bodies, points = tryInstrument(text, ast)
+    tree, bodies, points, site = tryInstrument(text, ast, prev)
     buf = compiler.compile(text, tree, buffer=true, link=prev)
     frame = compiler.load(buf, name="<eval>", link=prev, TRACE_ENV, _env, resolveModule).frame(link=prev)
-    return frame, bodies, points
+    return frame, bodies, points, site
 
 # the runs a statement recorded (HashMap body -> runs), with previews:
 # [{body, count, runs=[{n, values=[{point, value, id, open}], children=<the same, for the bodies inside>}]}]
@@ -522,12 +668,18 @@ summarize = all ->
     all.each: body, runs ->
         count = runs[1]
         kept = Array.new
-        [1, 2, count - 1, count].each: n ->
+        printed = runs.get(6, null) # runs kept as they printed
+        wanted = [1, 2, count - 1, count] + ({ printed }: printed.keys.sort
+                                             {         }: [])
+        wanted.each: n ->
             if n < 1 or n > count or kept.find(k -> k.n == n): continue
-            run = { n == count     }: runs[5]
+            run = { printed and printed.has(n) }: printed[n]
+                  { n == count     }: runs[5]
                   { n == count - 1 }: runs[4]
                   { n == 1         }: runs[2]
-                  {                }: runs[3]
+                  { n == 2         }: runs[3]
+                  {                }: null
+            if not run: continue
             shown = Array.new
             run[1].each: key, x ->
                 v = { key < 0 }: undefined
@@ -667,9 +819,10 @@ evalStatement = statement, prev, runs, shape, journal ->
         status = { isLimit(msg) }: "limit"
                  {              }: "error"
         return {source=statement.text, frame=prev, status=status, value=msg, id=null}
-    frame, bodies, points = compileStatement(statement.text, prev)
+    frame, bodies, points, site = compileStatement(statement.text, prev)
     shape["bodies"] = bodies
     shape["points"] = points
+    if site: shape["site"] = site
     t = Task.new(QUOTA, depth=DEPTH, journal=journal, tape=$tape)
     $current = t
     TRACE_STATE[2] = runs
@@ -685,8 +838,11 @@ evalStatement = statement, prev, runs, shape, journal ->
 runStatement = statement, prev, rerun ->
     runs = HashMap.new
     shape = HashMap.new
+    log = newPrintLog()
     journal = newJournal()
+    PRINTING[1] = log
     res = evalStatement(statement, prev, runs, shape, journal)
+    PRINTING[1] = null
     TRACE_STATE[2] = null
     # the values of the runs, also when the statement failed halfway; not journaled, keep writes
     # to handles, which undoing must not put back (previews never call code of the script)
@@ -694,7 +850,18 @@ runStatement = statement, prev, rerun ->
     $current = t
     t.run(-> summarize(runs))
     traces = try(t.value, [])
-    Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun)})
+    res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun), prints=log})
+    # a statement that ends in a print shows what that printed last; one that has no value (null)
+    # what it printed last
+    if res.status != "ok": return res
+    site = shape.get("site", null)
+    entries, dropped = printsOf(log)
+    var $last = null
+    { site }: entries.each: e -> if e.site == site: $last = e
+    { res.value == "null" and entries.size > 0 }: $last = entries[-1]
+    {}: null
+    if not $last: return res
+    Object.set(res, {value=printPreview($last.text), id=keep($last.text), open=false, print={site=$last.site, seq=$last.seq}})
 
 # results of statements run since the last restart, in order: {source, frame, status, value, id,
 # journal}
@@ -758,10 +925,28 @@ run = req ->
 
     results = Array.new
     cache.each: res, n ->
-        results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null})
-    {results=results.toList, total=statements.size, traced=traced(statements)}
+        results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null})
+    {results=results.toList, total=statements.size, traced=traced(statements), names=topNames()}
 
-# what ran inside the statements that ran: {bodies, runs}. bodies are all functions, blocks,
+# the print sites that ran, so each can open the print log, also when the run that shows did not
+# print there: [{site, line, col, end, count, first, last}], first and last the seq of its first
+# and last line, summed over all statements (a function defined above prints in those below)
+printSites = cache, points ->
+    calls = HashMap.new
+    cache.each: res ->
+        sites = res?prints?sites
+        if not sites: continue
+        sites.each: site, c ->
+            had = calls.get(site, null)
+            calls[site] = { had }: [had[1] + c[1], had[2], c[3]]
+                          {     }: c
+    res = Array.new
+    calls.each: site, c ->
+        p = points.get(site, null)
+        if p and p.print: res.add({site=site, line=p.line, col=p.col, end=p.end, count=c[1], first=c[2], last=c[3]})
+    res.toList
+
+# what ran inside the statements that ran: {bodies, runs, prints}, prints as printSites. bodies are all functions, blocks,
 # guards and scopes in them: [{id, line, col, inline, parent, names=[{name, line, col}]}] (parent 0
 # when not inside another one, lines are lines of the document, names those the body defines). runs
 # are those of the bodies not inside another one, counted over all statements (a function defined in
@@ -777,11 +962,16 @@ traced = statements ->
         res.bodies.each: id, b ->
             names = (b?names or []).map(x -> {name=x.name, line=x.line + at, col=x.col})
             bodies.add({id=id, line=b.line + at, col=b.col, inline=b.inline, parent=b.parent, names=names.toList})
-        res.points.each: id, p -> points[id] = {line=p.line + at, col=p.col, end=p.end + at, name=p?name, hidden=p?hidden or false}
+        res.points.each: id, p -> points[id] = {line=p.line + at, col=p.col, end=p.end + at, name=p?name, hidden=p?hidden or false, print=p?print or false}
     place = run -> {n=run.n, values=run.values.map(v ->
                         p = points[v.point]
                         if not p: continue
-                        {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=p.name, hidden=p.hidden}
+                        # a print site shows what it printed in this run (its value is the entry)
+                        e = { p.print }: handles.get(v.id, null)
+                            {         }: null
+                        { e and isObject(e) and isString(e?text) }:
+                            {line=p.line, col=p.col, end=p.end, value=printPreview(e.text), id=keep(e.text), open=false, name=null, hidden=false, print={site=e.site, seq=e.seq}}
+                        {}: {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=p.name, hidden=p.hidden}
                     ), children=run.children.map(c -> {body=c.body, count=c.count, runs=c.runs.map(place)})}
     counts = HashMap.new(default=0)
     runs = HashMap.new: HashMap.new # body -> number -> run
@@ -795,13 +985,38 @@ traced = statements ->
     top = order.map(body ->
         count = counts[body]
         kept = Array.new
-        [1, 2, count - 1, count].each: n ->
-            if n < 1 or kept.find(k -> k.n == n): continue
-            r = runs[body].get(n, null)
-            if r: kept.add(place(Object.set(r, {n=n})))
+        runs[body].keys.sort.each: n ->
+            r = runs[body][n]
+            kept.add(place(Object.set(r, {n=n})))
         {body=body, count=count, runs=kept.toList}
     )
-    {bodies=bodies.toList, runs=top.toList}
+    {bodies=bodies.toList, runs=top.toList, prints=printSites(cache, points)}
+
+# what the statements that ran printed, in order, as lines {seq, site, text}; where a statement
+# printed too much to keep, a line {gap} says how many are left out. req: {seq}, the line to show:
+# when there are too many lines, those around it. Returns {lines, before, after}, before and after
+# the number of lines not sent
+printLog = req ->
+    lines = Array.new
+    var $at = 0
+    # a top body counts its runs over all statements (see traced): a path starts in this statement
+    counts = HashMap.new(default=0)
+    cache.each: res ->
+        entries, dropped = printsOf(res?prints)
+        entries.each: e, n ->
+            if n == PRINT_HEAD + 1 and dropped > 0: lines.add({gap=dropped})
+            if e.seq == req?seq: $at = lines.size + 1
+            path = (e?path or []).map(step, i ->
+                { i == 1 }: [step[1], step[2] + counts[step[1]]]
+                {        }: step)
+            lines.add({seq=e.seq, site=e.site, text=e.text, path=path, kept=e?kept or false})
+        res.traces.each: tr -> counts[tr.body] += tr.count
+    if lines.size <= PRINT_SHOW: return {lines=lines.toList, before=0, after=0}
+    center = { $at > 0 }: $at
+             {         }: lines.size
+    from = max(1, min(center - PRINT_SHOW // 2, lines.size - PRINT_SHOW + 1))
+    to = from + PRINT_SHOW - 1
+    {lines=lines.toList[from:to], before=from - 1, after=lines.size - to}
 
 # ---- completion ----
 # /complete answers what can be typed at the cursor: names (`Ha`), members (`m.`, `m["x"].`) or
@@ -960,19 +1175,24 @@ sampleCall = node, scope ->
     { isObject(v) and Object.has(v, "class") }: return known(v, r.base)
     {}: return UNKNOWN
 
-# the names of the frame of the statements above the cursor: HashMap name -> value
-frameNames = source, line ->
-    names = HashMap.new
+# the frame of the statements above the cursor: the statement the cursor is in, when it ran as it
+# is now, or the one above it; or null
+frameAt = source, line ->
     statements = statementsOf(source)
     at = statementAt(statements, line)
-    # the statement the cursor is in, when it ran as it is now, or the one above it
     entry = cache.get(at, null)
     above = min(at - 1, cache.size)
     usable = { entry and entry.source == statements.get(at, {text=null}).text }: entry
              { above >= 1                                                     }: cache.get(above, null)
              {                                                               }: null
-    if not usable or not isFrame(usable.frame): return names
-    frame = usable.frame
+    if not usable or not isFrame(usable.frame): return null
+    usable.frame
+
+# the names of the frame of the statements above the cursor: HashMap name -> value
+frameNames = source, line ->
+    names = HashMap.new
+    frame = frameAt(source, line)
+    if not frame: return names
     var $i = 0
     while $i < frame.size:
         $i += 1
@@ -1080,6 +1300,70 @@ complete = req ->
     catch: e -> return {options=[], error=messageOf(e)}
     {options=t.value}
 
+# the value of a variable, for hovering it: req {id} a value traced in a run (a local of a function
+# or block), or {name, source, line} a name of the statements above line. Returns {found, value,
+# id, open}
+valueOf = req ->
+    t = Task.new(COMPLETE_QUOTA, depth=DEPTH)
+    t.run(->
+        v = { req?id }: handles.get(req.id, undefined)
+            {       }: frameNames(req.source or "", req.line or 1).get(req?name or "", undefined)
+        if isUndefined(v) and not req?id: return {found=false}
+        {found=true, value=preview(v, 1), id=keep(v), open=isContainer(v)}
+    )
+    catch: e -> return {found=false, error=messageOf(e)}
+    t.value
+
+# the value of an expression the mouse is on (`l.size`, `m["x"].keys`), for hovering it: req {text,
+# source, line, locals [{name, id}]}. Names are the locals (traced values of the run that shows), then
+# those of the statements above line. It runs like a failing assert is explained: with a quota, an
+# undo journal that puts back what it changed, and the tape, so io is replayed; print prints nothing.
+# Returns {found, value, id, open, status}
+evalHover = req ->
+    while $busy: Task.yield
+    $busy = true
+    catch: e -> $busy = false; return {found=true, status="error", value=messageOf(e)}
+    locals = HashMap.new
+    (req?locals or []).each: l ->
+        if not isString(l?name) or not l?id or locals.has(l.name): continue
+        v = handles.get(l.id, undefined)
+        if isDefined(v): locals[l.name] = v
+    names = frameNames(req.source or "", req.line or 1)
+    quiet = (-> null)
+    env = name ->
+        { locals.has(name) }: locals[name]
+        { names.has(name)  }: names[name]
+        { name == "print"  }: quiet
+        {                  }: undefined
+    journal = newJournal()
+    t = Task.new(COMPLETE_QUOTA, depth=DEPTH, journal=journal, tape=$tape)
+    t.run(->
+        v = (req.text or "").eval(env)
+        [v, preview(v, 1)]
+    )
+    res = try(t.value, null)
+    err = { res }: null
+          {     }: (catch: e -> return messageOf(e); t.value)
+    undo({{ journal }})
+    $busy = false
+    if err:
+        status = { isLimit(err) }: "limit"
+                 {              }: "error"
+        return {found=true, status=status, value=err}
+    {found=true, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1])}
+
+# the names the script defines at the top, those of the frame of the last statement that ran
+topNames = ->
+    if cache.size == 0 or not isFrame(cache[-1].frame): return []
+    frame = cache[-1].frame
+    names = Array.new
+    var $i = 0
+    while $i < frame.size:
+        $i += 1
+        v, name = frame.get($i)
+        if name: names.add(toString(name))
+    names.toList
+
 # what the page loads once: the doc index (key -> [signature, text]) and the options for the
 # global names, modules and keywords (the names /complete gives are only those of the script)
 docIndex = ->
@@ -1154,8 +1438,11 @@ server.serve: conn ->
     { url == "/"        }: reply(conn, "text/html; charset=utf-8", io.File("$here/index.html").readString)
     { url == "/source"  }: reply(conn, JSON, json.toString(Object.set(fileInfo(), {source=source()})))
     { url == "/run"     }: req = conn.body; autosave(req); reply(conn, JSON, json.toString(run(req)))
+    { url == "/prints"  }: reply(conn, JSON, json.toString(printLog(conn.body)))
     { url == "/inspect" }: reply(conn, JSON, json.toString(inspect(conn.body)))
     { url == "/copy"    }: reply(conn, JSON, json.toString(copy(conn.body)))
+    { url == "/eval"    }: reply(conn, JSON, json.toString(evalHover(conn.body)))
+    { url == "/value"   }: reply(conn, JSON, json.toString(valueOf(conn.body)))
     { url == "/complete" }: reply(conn, JSON, json.toString(complete(conn.body)))
     { url == "/docs"    }: reply(conn, JSON, json.toString(docIndex()))
     { url == "/save"    }: reply(conn, JSON, json.toString(save(conn.body)))

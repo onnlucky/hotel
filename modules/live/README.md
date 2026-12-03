@@ -11,10 +11,23 @@ top-level statement next to it:
   `assert a == b and c == d` shows `✗ true and false`;
 - after the statement (`→ 5`) for errors, short expressions that are not an assignment
   (`p.len`), and multiline assignments ending in a closing `)`, `]` or `}`;
-- otherwise only in the overlay. Resting the mouse on any statement (its code or its value)
-  for 0.7s opens its overlay. While one is open,
-  resting briefly on a nearby statement switches to it; moving far or fast, scrolling, typing,
-  clicking or Escape closes it, and the next one again needs the mouse to rest.
+- otherwise only in the overlay. Resting the mouse on a variable or member (0.3s), a statement
+  on one line (0.65s, its code or its value) or a multiline statement (1.1s) opens its overlay,
+  right below the line under the mouse. Once one has opened, the others open almost at once
+  (0.05s, 0.09s, 0.15s), also after it closed, until Escape (or typing), a click outside an
+  overlay, scrolling or moving the mouse far away (300px) closes it and ends that. Moving the mouse off what it shows
+  closes it shortly after, unless the mouse moves into the overlay.
+- What the mouse is on: a variable or member; else, on a line's code or the value after it (or
+  within a space of them), the statement that line starts; a line inside a function or block
+  without a value of its own (a statement with a block, the call that ends a function) still is
+  just that line (`no value of its own`). In the indent, on an empty line or further right of a
+  line it is the function, block or multiline statement around it.
+- With Cmd (Ctrl on other systems) down there is no waiting: what is under the mouse opens at
+  once, and the overlay follows the mouse while it stays on what it shows (or close to it, on the
+  same line); leaving the line or moving onto something else opens what is there. While Cmd is
+  down the overlay closes whenever the mouse is in it (also after a fast move), so moving down
+  hovers the lines below it. To pin a value: Cmd-hover it, let go of Cmd, move into the
+  overlay and click anywhere in it.
 
 Inside functions and blocks (loops, callbacks, `if` blocks, guards, `( )` scopes) every
 statement shows its value too, after its line, from one *run* of that body:
@@ -31,7 +44,18 @@ statement shows its value too, after its line, from one *run* of that body:
 - Not traced: the value of a statement with a block (a loop, `if`; the statements in the block
   are), multiple assignment, a guard statement (its branches are), and a call that ends a
   function (it can return several values, which tracing would cut to one).
-- The overlay of a traced value says which run it is from (`· run 3 of 10`).
+- The overlay of a traced value says which run it is from (`· run 3 of 10`). Pinned, it follows the
+  run that is picked, and says `not in this run` when that run has no value for it.
+- Resting the mouse on a name shows the value of that variable: a parameter or local of the
+  functions and blocks around it from the run that shows (`n · run 3 of 25`), else a name the script
+  defines at the top. On a member it shows the value of the expression up to it: `size` in `l.size`
+  shows `l.size`, `keys` in `m["x"].keys` shows `m["x"].keys`, `filter` in `xs.filter(x -> x > 1)`
+  that call. That is run (with a quota) on the values of the run that shows, the way a failing
+  assert is explained: what it changes is put back, io is replayed and `print` prints nothing.
+  Not for a member with a block after it (`xs.each: ...`).
+- What an overlay shows is marked in the code: highlighted for the hover overlay (and for a pinned
+  one while the mouse is on it), underlined for pinned ones. Pin it to watch it while switching runs; `not in this run` when the body that
+  defines it did not run in the picked run.
 
 Completion suggests what can be typed at the cursor, from the values the script has right now:
 
@@ -76,13 +100,30 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   selections only see your code, and they stay put while the cursor moves.
 - Overlays show the value as a tree you can drill into. **copy** copies the value as text
   (strings as they are, anything else as hotel code); the ▾ next to it copies it as hotel code
-  or as JSON. Pin an overlay to keep it open: it stays
+  or as JSON. Any click in an overlay pins it (`click to pin` in its header): it stays
   attached to its statement while you edit and scroll, follows the value when the statement
-  reruns, and keeps what you expanded. Drag it by its header; close it with ×.
+  reruns, and keeps what you expanded. Drag it by its header; close it with ×, which only
+  pinned overlays have.
 - Restart runs the whole script from scratch. Tab indents to the next multiple of 4 spaces (or
   indents the selected lines), Shift-Tab dedents.
 - Scripts run with the directory of the file as working directory, so `io.File("input.txt")`
-  finds files next to it. `print` output goes to the server's terminal.
+  finds files next to it.
+
+`print` output is kept, not written to the terminal. A print shows what it printed as its value
+(`› hello 42`): a top-level `print` (and a statement without a value that printed, like
+`xs.each(print)`) what it printed last, a print inside a function or block what it printed in the
+run that shows, also on the line of a one-line block (`xs.each: x -> print x`). A print that ran,
+but not in the run that shows (inside an `if`, or in a block that did not run then), says
+`printed 3×, not in this run`, so every print that ran can open the print log. Its overlay shows
+all output of the script, a line per call of print in the order they ran, with the lines of that
+print highlighted and the one it shows the most; **copy** copies all of it. Clicking a line printed
+inside a function or block shows the run that printed it: it picks that run of the body the print is
+in and of every body around it (the run pickers show its number, `1 2 … 8 … 24 25`), and flashes the
+print. Besides the first, second, second last and last run, the runs that printed are kept for this,
+up to 200 per body (lines from runs past that are not clickable). A statement that prints
+a lot keeps its first and last 5000 lines (`… 10000 lines` between them). A statement that runs
+again drops what it printed before. Prints from a task a statement started that runs on after it
+go to the terminal.
 
 Re-running a statement puts back what it changed first: each statement runs with an undo journal
 that records the `var` slots, `Array`s and `HashMap`s it changes, and before a statement runs
@@ -102,7 +143,7 @@ those that drew random numbers again a `⚄` (hover for what), and the Restart b
 (`cached io`, `cached random`): Restart reads, runs and draws everything fresh. Effects are told
 apart by what they do and on what (`["File.readString", name]`, `["readLine", stream]`) and how
 many times that was done before; wrap your own with `io.effect(key, -> work)`. `print` is not
-replayed, it prints again.
+replayed: a statement that runs again prints again, its earlier output is dropped.
 
 Known limitation of tracing: values are kept as they are, not copied, so a mutable value
 (an `Array`, a `HashMap`) shows its contents at the end, not as it was in that run.
@@ -126,6 +167,15 @@ operations; `time()` and `localtime()` use the tape in C, and `random` keeps its
 journal. `_journal_stats(j)` tells the server what a statement replayed, for the gutter marks.
 The module caches (`_modules` of init.tl, the server's own) are `_journal_exempt`: undoing the
 statement that first used a module does not unload it.
+Printing: `instrument` rewrites `print a, b` to `__print(.t, site, a, b)`, the site a point of
+its own (unless the script names something `print`); `__print` adds `{seq, site, text}` to the log of
+the statement running (`PRINTING`) and traces the entry at its site; the log also counts the calls
+of each site, which `traced` sends as `prints` for the sites that ran. A run (from `_trace_enter`) is
+`[values, children, n, parent, body, runs]`; a print walks up from its run to record the path of
+`[body, n]` to it (`keepRuns`), and keeps those runs in `runs[6]` (n -> run), which `summarize` sends
+as well. `/value` gives the value of a variable for hovering it, `/eval` the value of a member
+expression (`evalHover`). `print` used as a value is
+`valuePrint`, logged without a site. `/prints` sends the logs of the statements, in order.
 For tracing, `server.tl` compiles each statement from its parse tree (`compiler.parse`) after
 rewriting every body to start with `.t = __enter(parent, body)` and to pass its statements
 through `__trace(.t, point, value)`; those are the natives `_trace_enter` and `_trace_value` in
