@@ -112,6 +112,9 @@
   .runs { margin-left: 1.5em; font: 11px/1 -apple-system, BlinkMacSystemFont, sans-serif;
     color: var(--muted); white-space: nowrap; user-select: none; cursor: default; }
   .runs-count { margin-right: 3px; }
+  /* the parameters of the run that shows, after its run pickers, as much as fits */
+  .runs-args { margin-left: 1.2em; font: italic 12px/1 ui-monospace, Menlo, monospace; color: var(--trace); }
+  .runs-args .arg-name { color: var(--muted); }
   .runs button { font: inherit; padding: 1px 5px; margin: 0 1px; border-radius: 4px; line-height: 1;
     border: 1px solid transparent; background: none; color: var(--muted); }
   .runs button:hover { border-color: var(--line); }
@@ -255,6 +258,8 @@ const hotelStyle = HighlightStyle.define([
 // while the mouse is over the statement (see value overlays below). A multiline statement whose
 // last line shows a value from inside it (a loop body) shows its own after its first line.
 // Values inside functions and blocks (traced) show after the line their statement ends on.
+// An assignment of a passive value (a literal, a name, a function: nothing called, no operator)
+// shows nothing, only when hovered.
 const SHORT_LINE = 40
 const isAssignment = text => /^\s*[^=(:>"']*?[^=!<>]=(?!=)/.test(text)
 const isClosing = text => /^[)\]}]+$/.test(text.trim())
@@ -262,6 +267,7 @@ const isClosing = text => /^[)\]}]+$/.test(text.trim())
 function placement(state, from, to, result, traced) {
   const doc = state.doc
   const first = doc.lineAt(from), last = doc.lineAt(to)
+  if (result.passive && (result.trace || result.status === "ok")) return null
   if (result.trace) return { at: last.to, kind: "end" }
   const assignment = isAssignment(first.text), multiline = first.number !== last.number
   const endAt = multiline && traced && traced.has(last.number) ? first.to : last.to
@@ -325,13 +331,81 @@ const results = StateField.define({
   },
 })
 
+// how much room there is for what is drawn after a line: {width} from where the text of a line
+// starts to the right edge of the editor, {char} the width of a character, {em} of the font size.
+// Measured by measureRoom, null until then
+const setRoom = StateEffect.define()
+const room = StateField.define({
+  create: () => null,
+  update(r, tr) {
+    for (const e of tr.effects) if (e.is(setRoom)) r = e.value
+    return r
+  },
+})
+// (the scroller is watched too: with lines wider than it, codemirror sees no change when it resizes;
+// a new room also refits the parameters after the run pickers, see fitArgs)
+const measureRoom = ViewPlugin.fromClass(class {
+  constructor(view) {
+    this.view = view
+    this.resized = new ResizeObserver(() => this.schedule())
+    this.resized.observe(view.scrollDOM)
+    this.schedule()
+  }
+  destroy() { this.resized.disconnect() }
+  update(u) { if (u.geometryChanged) this.schedule() }
+  schedule() {
+    this.view.requestMeasure({
+      key: this,
+      read: view => {
+        const line = view.contentDOM.querySelector(".cm-line")
+        if (!line) return null
+        const scroller = view.scrollDOM, box = scroller.getBoundingClientRect()
+        const left = line.getBoundingClientRect().left + (parseFloat(getComputedStyle(line).paddingLeft) || 0) - box.left + scroller.scrollLeft
+        return { width: Math.floor(scroller.clientWidth - left), char: view.defaultCharacterWidth, em: parseFloat(getComputedStyle(line).fontSize) || 13 }
+      },
+      write: (r, view) => {
+        const had = view.state.field(room)
+        if (!r || (had && had.width === r.width && had.char === r.char && had.em === r.em)) return
+        // not while the view measures: right after
+        setTimeout(() => view.dispatch({ effects: setRoom.of(r) }))
+      },
+    })
+  }
+})
+
+// the values a return returned or a body or statement ends in (when it is several, or a return),
+// `1, [2, 3]`, in at most room characters. A value that does not
+// fit shows as much as fits, at least 3 characters, and an ellipsis; when not even that fits, the
+// values before it end in `, …`, or `…`, or give up their last characters to an ellipsis: what
+// shows always says when there is more
+function fitValues(values, room) {
+  const full = values.join(", ")
+  if (full.length <= room) return full
+  let out = ""
+  for (let i = 0; i < values.length; i++) {
+    const sep = i ? ", " : "", v = values[i]
+    if (out.length + sep.length + v.length <= room) { out += sep + v; continue }
+    const fits = room - out.length - sep.length - 1
+    if (fits >= 3) return out + sep + v.slice(0, fits) + "\u2026"
+    if (i && out.length + 3 <= room) return out + ", \u2026"
+    if (out.length + 1 <= room) return out + "\u2026"
+    return out.slice(0, Math.max(0, room - 1)) + "\u2026"
+  }
+  return out
+}
+// the characters left for a value drawn after line (`→  ` and the margin before it taken off)
+function roomAfter(r, line) {
+  if (!r) return Infinity
+  return Math.floor((r.width - 2.5 * r.em) / r.char) - 1 - line.text.length - 3
+}
+
 // a line decoration (class + data-value) on the line where a value shows; CSS draws the text.
 // One value per line: a statement's own value wins over traced ones, the outermost traced one
 // (starting first) over those inside it; but what a print inside it printed wins over a statement
 // that has no value, or shows what it printed last (`xs.each: x -> print x`): that one is from the
 // picked run
 const rankOf = (r, printed) => r.unrun ? 3 : r.trace ? 1 : printed && r.status === "ok" && (r.print || r.value === "null") ? 2 : 0
-const valueLines = EditorView.decorations.compute([results, "doc"], state => {
+const valueLines = EditorView.decorations.compute([results, "doc", room], state => {
   const doc = state.doc, traced = new Set(), printed = new Set(), lines = new Map()
   state.field(results).between(0, doc.length, (from, to, v) => {
     if (!v.spec.result.trace) return
@@ -345,7 +419,8 @@ const valueLines = EditorView.decorations.compute([results, "doc"], state => {
     if (had && (had.rank < rank || (had.rank === rank && had.from <= from))) return
     const status = (r.trace ? "trace" : r.status) + (r.print ? " live-print" : "") + (r.unrun ? " live-unrun" : "")
     const cls = `live-${p.kind} live-${status}${v.spec.stale ? " live-stale" : ""}`
-    lines.set(line, { rank, from, deco: Decoration.line({ class: cls, attributes: { "data-value": r.value ?? "" } }).range(line) })
+    const value = r.values && p.kind === "end" ? fitValues(r.values, roomAfter(state.field(room), doc.lineAt(p.at))) : r.value ?? ""
+    lines.set(line, { rank, from, deco: Decoration.line({ class: cls, attributes: { "data-value": value } }).range(line) })
   })
   return Decoration.set([...lines.values()].map(l => l.deco), true)
 })
@@ -402,14 +477,19 @@ function runOptions(count) {
   return res
 }
 
+// args are the parameters of the run that shows, [{name, value}], drawn after the numbers as far as
+// there is room (see fitArgs)
 class RunsWidget extends WidgetType {
-  constructor(key, count, selected) { super(); this.key = key; this.count = count; this.selected = selected }
-  eq(o) { return o.key === this.key && o.count === this.count && o.selected === this.selected }
+  constructor(key, count, selected, args) { super(); this.key = key; this.count = count; this.selected = selected; this.args = args }
+  eq(o) {
+    return o.key === this.key && o.count === this.count && o.selected === this.selected &&
+      o.args.length === this.args.length && o.args.every((a, i) => a.name === this.args[i].name && a.value === this.args[i].value)
+  }
   toDOM() {
     const wrap = el("span", "runs")
     wrap.title = this.count ? `ran ${this.count} time${this.count === 1 ? "" : "s"}; showing run ${this.selected}` : "did not run"
     wrap.append(el("span", "runs-count", this.count ? `${this.count}×` : "not run"))
-    if (this.count < 2) return wrap
+    if (this.count < 2) return this.withArgs(wrap)
     let prev = 0
     const options = runOptions(this.count)
     // a run picked by number (from the print log) shows between the others
@@ -426,10 +506,81 @@ class RunsWidget extends WidgetType {
       b.onclick = () => { bodyChoices.set(this.key, choice); showRuns() }
       wrap.append(b)
     }
+    return this.withArgs(wrap)
+  }
+  withArgs(wrap) {
+    if (!this.args.length) return wrap
+    const args = el("span", "runs-args")
+    args.argList = this.args
+    args.title = this.args.map(a => `${a.name} = ${a.value}`).join("\n")
+    wrap.append(args)
     return wrap
   }
   ignoreEvent() { return true }
 }
+
+// `name = value, ...` in at most room characters: an argument shows when all of its value fits, or
+// at least 3 characters of it and an ellipsis (then nothing after it). As [[name, value]]
+function argsText(args, room) {
+  const parts = []
+  let used = 0
+  for (const a of args) {
+    const sep = parts.length ? 2 : 0, head = a.name.length + 3
+    if (used + sep + head + a.value.length <= room) {
+      parts.push([a.name, a.value])
+      used += sep + head + a.value.length
+      continue
+    }
+    const fits = room - used - sep - head - 1
+    if (fits >= 3) parts.push([a.name, a.value.slice(0, fits) + "\u2026"])
+    break
+  }
+  return parts
+}
+
+// fill in the parameters after the run pickers, in the room left before the right edge of the
+// editor (and the value drawn after the line, if any)
+let argCharWidth = null
+const fitArgs = ViewPlugin.fromClass(class {
+  constructor(view) { this.view = view; this.schedule() }
+  update(u) { if (u.docChanged || u.viewportChanged || u.geometryChanged || u.transactions.some(t => t.effects.length)) this.schedule() }
+  schedule() {
+    this.view.requestMeasure({
+      key: this,
+      read: view => {
+        const spans = [...view.contentDOM.querySelectorAll(".runs-args")]
+        if (!spans.length) return []
+        if (argCharWidth === null) {
+          const c = document.createElement("canvas").getContext("2d")
+          c.font = getComputedStyle(spans[0]).font
+          argCharWidth = c.measureText("0000000000").width / 10 || 7
+        }
+        const box = view.scrollDOM.getBoundingClientRect(), right = box.left + view.scrollDOM.clientWidth - view.defaultCharacterWidth
+        return spans.map(span => {
+          let end = right
+          const line = span.closest(".cm-line")
+          if (line?.classList.contains("live-end")) {
+            const em = parseFloat(getComputedStyle(line).fontSize) || 13
+            end -= 2.5 * em + ((line.dataset.value ?? "").length + 3) * view.defaultCharacterWidth
+          }
+          return { span, room: Math.floor((end - span.getBoundingClientRect().left) / argCharWidth) }
+        })
+      },
+      write: fits => {
+        for (const { span, room } of fits) {
+          const parts = argsText(span.argList, room), key = JSON.stringify(parts)
+          if (span.dataset.shown === key) continue
+          span.dataset.shown = key
+          span.replaceChildren()
+          parts.forEach(([name, value], i) => {
+            if (i) span.append(", ")
+            span.append(el("span", "arg-name", `${name} = `), value)
+          })
+        }
+      },
+    })
+  }
+})
 
 const setRunWidgets = StateEffect.define()
 const runWidgets = StateField.define({
@@ -498,7 +649,8 @@ function valuesFor(state, res) {
       if (v.hidden || v.line < 1 || v.end < v.line || v.end > doc.lines) continue
       const line = doc.line(v.line), from = line.from + Math.min(v.col, line.length), to = doc.line(v.end).to
       if (v.print) printing.add(v.print.site)
-      if (to > from) ranges.push(valueMark({ status: "ok", value: v.value, id: v.id, open: v.open, trace: true, label, print: v.print ?? null }, false).range(from, to))
+      if (to > from) ranges.push(valueMark({ status: "ok", value: v.value, id: v.id, open: v.open, trace: true, label, print: v.print ?? null, passive: v.passive,
+        values: v.values ?? null }, false).range(from, to))
     }
   })
   // a print that ran, but not in the run that shows (inside an `if`, say): it says how often it
@@ -519,7 +671,8 @@ function runWidgetsFor(state, res) {
   const doc = state.doc, ranges = []
   eachShown(doc, res.traced, (b, tally, run) => {
     if (b.inline) return
-    const widget = new RunsWidget(bodyKey(doc, b), tally ? tally.count : 0, run ? run.n : 0)
+    const args = run ? run.values.filter(v => v.param).sort((x, y) => x.line - y.line || x.col - y.col).map(v => ({ name: v.name, value: v.value })) : []
+    const widget = new RunsWidget(bodyKey(doc, b), tally ? tally.count : 0, run ? run.n : 0, args)
     ranges.push(Decoration.widget({ widget, side: 1 }).range(doc.line(b.line).to))
   })
   const end = ranTo(doc, res)
@@ -1614,7 +1767,50 @@ const tabKeys = Prec.high(keymap.of([
 // the file being edited; without one this is the scratch file (kept by the server as you
 // type), which "Save as" turns into a real file
 const loaded = await fetch("/source").then(r => r.json())
-let file = loaded.file || null, dirty = false
+let file = loaded.file || null, dirty = false, path = loaded.path
+
+// what is typed is also kept in the browser, under `tleditor:<absolute path>` with the time it was
+// kept under `tleditor:<absolute path>:time`, to get it back after closing without saving; opening
+// a file that differs from what the browser kept for it offers to restore that. A minute after
+// starting, what was kept more than a month ago is removed
+const KEPT = "tleditor:", KEPT_DAYS = 30
+const keptKey = p => KEPT + p
+function keep() {
+  try {
+    localStorage.setItem(keptKey(path), view.state.doc.toString())
+    localStorage.setItem(keptKey(path) + ":time", new Date().toISOString())
+  } catch (e) { /* storage full or off: only the file keeps it */ }
+}
+let keepTimer = null
+const keepSoon = () => { clearTimeout(keepTimer); keepTimer = setTimeout(keep, 300) }
+function pruneKept() {
+  const old = Date.now() - KEPT_DAYS * 24 * 3600 * 1000
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(KEPT) || key.endsWith(":time")) continue
+    const at = Date.parse(localStorage.getItem(key + ":time"))
+    if (!(at >= old)) { localStorage.removeItem(key); localStorage.removeItem(key + ":time") }
+  }
+}
+function offerKept() {
+  const kept = localStorage.getItem(keptKey(path))
+  if (kept === null || kept === view.state.doc.toString()) return
+  const at = new Date(localStorage.getItem(keptKey(path) + ":time") ?? 0)
+  if (!confirm(`This browser kept other text for ${file ?? "the scratch file"}, from ${at.toLocaleString()}` +
+    `, that is not in the file. Restore it? (Cancel keeps the file as it is, and forgets that text)`)) {
+    localStorage.removeItem(keptKey(path)); localStorage.removeItem(keptKey(path) + ":time")
+    return
+  }
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: kept } })
+}
+
+// closing or reloading the page with unsaved changes to a file asks first (the scratch file is
+// saved as you type). Browsers only allow their own question here: leave (discard) or stay (to save)
+window.addEventListener("beforeunload", e => {
+  if (!file || !dirty) return
+  keep()
+  e.preventDefault()
+  e.returnValue = ""
+})
 const fileEl = document.getElementById("file"), saveButton = document.getElementById("save")
 function showFile() {
   fileEl.textContent = (file ?? "scratch") + (file && dirty ? " \u2022" : "")
@@ -1626,7 +1822,7 @@ function showFile() {
 async function save() {
   if (!file) return saveAs()
   const res = await post("/save", { source: view.state.doc.toString() })
-  if (res.saved) { dirty = false; showFile() }
+  if (res.saved) { dirty = false; showFile(); keep() }
   statusEl.textContent = res.error ?? `saved ${res.saved}`
 }
 
@@ -1639,7 +1835,7 @@ async function saveAs() {
     if (!confirm(`${res.exists} already exists. Replace it?`)) return
     res = await post("/saveas", { name, source, overwrite: true })
   }
-  if (res.saved) { file = res.file; dirty = false; showFile() }
+  if (res.saved) { file = res.file; path = res.path; dirty = false; showFile(); keep() }
   statusEl.textContent = res.error ?? `saved ${res.saved}`
 }
 const view = new EditorView({
@@ -1653,17 +1849,21 @@ const view = new EditorView({
     hotel,
     syntaxHighlighting(hotelStyle),
     results,
+    room,
+    measureRoom,
     valueLines,
     flashed,
     refs,
     cachedMarks,
     cachedGutter,
     runWidgets,
+    fitArgs,
     overlays,
     keymap.of([{ key: "Mod-s", run: () => { save(); return true } }]),
     EditorView.updateListener.of(u => {
       if (!u.docChanged) return
       if (!dirty) { dirty = true; showFile() }
+      keepSoon()
       scheduleRuns()
     }),
   ],
@@ -1671,9 +1871,11 @@ const view = new EditorView({
 document.getElementById("restart").onclick = () => { clearTimeout(editTimer); clearTimeout(idleTimer); run("restart") }
 saveButton.onclick = save
 showFile()
+offerKept()
 showRuns()
 view.focus()
 run("restart")
+setTimeout(pruneKept, 60 * 1000)
 </script>
 </body>
 </html>

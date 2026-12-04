@@ -11,6 +11,10 @@ top-level statement next to it:
   `assert a == b and c == d` shows `✗ true and false`;
 - after the statement (`→ 5`) for errors, short expressions that are not an assignment
   (`p.len`), and multiline assignments ending in a closing `)`, `]` or `}`;
+- nothing for an assignment of a value written out as it is: a literal, a name, a list, map or
+  object of those, or a function, block or class (passive until called). `x = 40`, `xs = [1, 2]`
+  and `f = n -> ...` show nothing, `y = x + 2` and `p = Point(3, 4)` do. Inside functions and
+  blocks too (`k = 7`); hovering still shows the value;
 - otherwise only in the overlay. Resting the mouse on a variable or member (0.3s), a statement
   on one line (0.65s, its code or its value) or a multiline statement (1.1s) opens its overlay,
   right below the line under the mouse. Once one has opened, the others open almost at once
@@ -36,14 +40,25 @@ statement shows its value too, after its line, from one *run* of that body:
   first · second · second last · last**, last by default) picks one for all bodies; the numbers after the first
   line of a multiline body (`25× 1 2 … 24 25`) pick one for just that body. `not run` marks a
   body that did not run.
+- After the numbers, the parameters of the run that shows: `25× 1 2 … 24 25  n = 24, acc = [1, 2…`,
+  as many as fit before the right edge of the editor (and the value after the line). A parameter
+  shows when all of its value fits, or at least 3 characters of it and an ellipsis; the ones after
+  a cut one do not show. Resting on them lists them all.
 - A body inside another one shows what it did in the picked run of the outer one: in the first
   call of `fib`, its `if n < 2: return n` block shows nothing when that call did not return
   there. Its numbers then count its runs during that one outer run.
 - A function defined in one statement and called in the statements below it counts the runs of
   all those statements, in order.
 - Not traced: the value of a statement with a block (a loop, `if`; the statements in the block
-  are), multiple assignment, a guard statement (its branches are), and a call that ends a
-  function (it can return several values, which tracing would cut to one).
+  are), multiple assignment and a guard statement (its branches are).
+- The value a function or block ends in is what it returns, so all of its values show: a body
+  ending in `divmod(a, b)` shows `→ 3, 2`, as does a top-level statement `divmod(17, 5)`, fitted
+  like the values of a `return` (below).
+- A `return` shows the values it returned, separated by commas (`return a // b, a % b` shows
+  `→ 3, 2`; hovering shows them as a list), fitted to the room before the right edge of the editor:
+  a value that does not fit shows as much as fits (at least 3 characters) and an ellipsis; when not
+  even that fits the values before it end in `, …`, or `…`, or give their last characters to an
+  ellipsis, so there is always a mark that more was returned.
 - The overlay of a traced value says which run it is from (`· run 3 of 10`). Pinned, it follows the
   run that is picked, and says `not in this run` when that run has no value for it.
 - Resting the mouse on a name shows the value of that variable: a parameter or local of the
@@ -91,6 +106,12 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   time. "Save as" saves it under a name (relative to where tl was started) and from then on
   edits that file. With a file, the header shows its name (with a dot when unsaved) and Save
   (Cmd/Ctrl-S) writes it.
+- Closing or reloading the page with unsaved changes to a file asks first. Browsers only allow
+  their own question there ("Leave site?"): leave discards, stay keeps the page open to save.
+- What you type is also kept in the browser's localStorage, under `tleditor:<absolute path>`, with
+  when it was kept under `tleditor:<absolute path>:time`. Opening a file whose text differs from
+  what the browser kept for it asks to restore that text; Cancel keeps the file and forgets it.
+  A minute after the page opens, what was kept more than a month (30 days) ago is removed.
 - Typing reruns the statement you are editing (after 150ms), and after a second of idle all
   statements below it. Values that are out of date are dimmed until they are recomputed.
 - Editing a statement above ones that already ran restarts the script and runs up to it.
@@ -179,4 +200,8 @@ expression (`evalHover`). `print` used as a value is
 For tracing, `server.tl` compiles each statement from its parse tree (`compiler.parse`) after
 rewriting every body to start with `.t = __enter(parent, body)` and to pass its statements
 through `__trace(.t, point, value)`; those are the natives `_trace_enter` and `_trace_value` in
-`vm/object.c` (with hotel versions in `server.tl` for a `tl` without them).
+`vm/object.c` (with hotel versions in `server.tl` for a `tl` without them). The statement a body
+or a top-level statement ends in goes through `__traceAll(.t, point, value)` instead, the native
+`_trace_all`: its value is a lazy argument, so it sees all values of a call (a `Result`), keeps
+them as a list (with `-point -> count`) and returns them all. Without it the call that ends a
+function is not traced. A `return a, b` traces each value at a point of its own.

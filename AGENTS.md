@@ -75,7 +75,9 @@ REPL introspection natives (in `vm/object.c`): `_names_of(value)` returns a Hash
 name → `"field"|"method"|"static"` without calling anything; `_type_name(value)`
 returns `"String"`, `"List"`, a user class name, etc.; `_fields_of(obj)` returns a user
 object's fields as `[[name, value], …]`, without calling getters. `_trace_enter` and
-`_trace_value` record the runs of functions and blocks for the live editor's tracing.
+`_trace_value` record the runs of functions and blocks for the live editor's tracing;
+`_trace_all(run, point, value)` takes `value` lazily, so it records and passes on all values of a
+call that returns several (multiple values only survive as a tail result, not as an argument).
 Undo journals (`vm/journal.c`): `j = _journal_new()`, `Task.new(journal=j)` (inherited by tasks it
 starts), `_journal_undo(j)`; they record `var` slots, `Array`s and `HashMap`s the first time a task
 changes them, so the live editor can put values back before re-running a statement.

@@ -80,6 +80,12 @@ tlHandle tlResultGet(tlHandle v, int at) {
     return tlNull;
 }
 
+// how many values v is: those of a #Result, else 1
+int tlResultSize(tlHandle v) {
+    if (!tlResultIs(v)) return 1;
+    return (int)tlResultAs(v)->size;
+}
+
 // return the first value from a list of results, or just the value passed in
 tlHandle tlFirst(tlHandle v) {
     if (!v) return v;

@@ -9,6 +9,7 @@ extern tlString* _t_native;
 
 tlResult* tlResultFromArgs(tlArgs* args);
 tlResult* tlResultFromArgsSkipOne(tlArgs* args);
+int tlResultSize(tlHandle v);
 
 tlHandle _call(tlTask* task, tlArgs* args);
 

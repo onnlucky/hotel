@@ -300,19 +300,37 @@ traceKind = stm ->
     { t == "multiassign" or t == "guards" or t == "function" or t == "block" or t == "class" }: return null
     { t == "ref" and NOT_TRACED.has(stm.name) }: return null
     { t == "call" and stm.target?type == "ref" and NOT_TRACED.has(stm.target.name) }:
-        if stm.target.name == "return" and (stm?args or []).size == 1 and not stm.args[1]?n: return "return"
+        if stm.target.name == "return" and (stm?args or []).size >= 1 and not stm.args.find(a -> a?n): return "return"
         return null
     { (t == "call" or t == "method" or t == "safemethod") and stm?block }: return null
     {}: return "whole"
 
+# whether the value of an assignment is written out as it is: a literal, a name, a list, map or
+# object of those, or a function, block or class (passive until called). Such an assignment shows
+# no value of its own, only when hovered; one that calls something or has an operator does
+passiveValue = t ->
+    { isList(t) }: t.each: x -> if not passiveValue(x): return false
+    { isObject(t) }:
+        ty = t?type
+        { ty == "string" or ty == "ref" or ty == "function" or ty == "block" or ty == "class" }: return true
+        { not ty or ty == "list" or ty == "map" or ty == "object" }: # an entry of a map has no type
+            Object.each(t): k, v -> if not passiveValue(v): return false
+        {}: return false
+    {}: null
+    true
+
+# whether a statement is an assignment of a passive value (see passiveValue)
+passiveAssign = stm -> isObject(stm) and stm?type == "assign" and stm?value != null and passiveValue(stm.value)
+
 # rewrite the parse tree of the statement text: returns the new tree, the bodies (id -> {line, col,
-# inline, parent, names}) and points (id -> {line, col, end, name, hidden, print}) it added, and the
+# inline, parent, names}) and points (id -> {line, col, end, name, hidden, param, passive, print}) it added, and the
 # print site of the statement itself (when it ends in a print call, or null); lines are
 # 1-based in text, cols 0-based, a point shows its value at the end of line `end`, parent is the
 # enclosing body or 0. names are the names a body defines ([{name, line, col}], its parameters
 # and assignments), for completion; a point that assigns a name has that name. Hidden points are
 # not shown, they only keep the value of a name: a parameter, or a function or class assigned
-# inside a body (its definition is not traced, so its value would be missing otherwise).
+# inside a body (its definition is not traced, so its value would be missing otherwise); those of
+# parameters are marked param. A passive point is an assignment of a passive value (passiveAssign).
 # Print calls become `__print(.t, site, ...)` (see printing), the site a print point, unless
 # print is a name of the script (prev is the frame of the statements above)
 instrument = text, ast, prev ->
@@ -353,9 +371,9 @@ instrument = text, ast, prev ->
         bodies[$parent].names.add({name=name, line=lineOf(pos), col=pos - starts[lineOf(pos)]})
 
     # `__trace(.t, id, name)`, keeping the value of a name in a hidden point
-    hiddenTrace = name, pos ->
+    hiddenTrace = name, pos, param ->
         id = newTraceId()
-        points[id] = {line=lineOf(pos), col=pos - starts[lineOf(pos)], end=lineOf(pos), name=name, hidden=true}
+        points[id] = {line=lineOf(pos), col=pos - starts[lineOf(pos)], end=lineOf(pos), name=name, hidden=true, param=param or false}
         {type="call", target=ref("__trace", pos), args=[{v=ref(".t", pos)}, {v=id}, {v=ref(name, pos)}], pos=pos}
 
     # the name an assignment defines: `x = ..` and `var x = ..`, not `o.x = ..` or `x += ..`
@@ -396,19 +414,22 @@ instrument = text, ast, prev ->
         (params or []).each: p ->
             if not isObject(p) or p?type == "field" or not isString(p?name) or not isNumber(p?pos): continue
             addName(p.name, p.pos)
-            kept.add(hiddenTrace(p.name, p.pos))
+            kept.add(hiddenTrace(p.name, p.pos, true))
         traced = body.map(stm, n ->
-            # a function returns all values of a call at its end (`return 1, 2` in it); passed
-            # through __trace only the first would be left, so it is not traced
-            if function and n == body.size and isObject(stm) and (stm?type == "call" or stm?type == "method" or stm?type == "safemethod"):
-                if traceKind(stm) == "whole": return [walk(stm)]
-            traceStatement(stm, walk(stm), guard and pos)
+            # the value a body ends in is what it returns, maybe several values (a call of a
+            # function that does `return 1, 2`): traced with __traceAll, which keeps them all.
+            # Without it (a tl without the native) the call that ends a function is not traced,
+            # through __trace only its first value would be left
+            last = n == body.size and traceKind(stm) == "whole"
+            if last and not TRACE_ALL and function and isObject(stm) and (stm?type == "call" or stm?type == "method" or stm?type == "safemethod"):
+                return [walk(stm)]
+            traceStatement(stm, walk(stm), guard and pos, last and TRACE_ALL)
         ).flatten
         $parent = outer
         [enter] + kept.toList + traced
 
     # the statement as a list of statements, usually just the one
-    traceStatement = stm, walked, fallback ->
+    traceStatement = stm, walked, fallback, all ->
         kind = traceKind(stm)
         to = assignedName(stm)
         if to: addName(to.name, to?pos)
@@ -425,11 +446,27 @@ instrument = text, ast, prev ->
         id = newTraceId()
         name = { to and kind == "value" }: to.name
                {                       }: null
-        points[id] = {line=lineOf(lo), col=lo - starts[lineOf(lo)], end=lineOf(hi), name=name, hidden=false}
-        wrap = v -> {type="call", target=ref("__trace", lo), args=[{v=ref(".t", lo)}, {v=id}, {v=v}], pos=lo}
-        { kind == "value"  }: [Object.set(walked, "value", wrap(walked.value))]
-        { kind == "return" }: [Object.set(walked, "args", [{v=wrap(walked.args[1].v)}])]
-        {                  }: [wrap(walked)]
+        line = lineOf(lo); col = lo - starts[lineOf(lo)]; end = lineOf(hi)
+        points[id] = {line=line, col=col, end=end, name=name, hidden=false, passive=kind == "value" and passiveAssign(stm)}
+        wrap = v, at -> {type="call", target=ref("__trace", lo), args=[{v=ref(".t", lo)}, {v=at}, {v=v}], pos=lo}
+        if kind == "return":
+            # every value returned is traced: the first at the point of the return, the others at
+            # hidden points of their own (retOf the return, index the place of the value), which
+            # `traced` puts together
+            n = walked.args.size
+            points[id] = Object.set(points[id], {ret=n})
+            return [Object.set(walked, "args", walked.args.map(a, i ->
+                at = { i == 1 }: id
+                     {        }: (
+                         extra = newTraceId()
+                         points[extra] = {line=line, col=col, end=end, name=null, hidden=true, retOf=id, index=i}
+                         extra
+                     )
+                {v=wrap(a.v, at)}
+            ))]
+        { kind == "value"  }: [Object.set(walked, "value", wrap(walked.value, id))]
+        { all              }: [{type="call", target=ref("__traceAll", lo), args=[{v=ref(".t", lo)}, {v=id}, {v=walked}], pos=lo}]
+        {                  }: [wrap(walked, id)]
 
     # `print a, b` as `__print(.t, site, a, b)`: it logs what it prints, and traces it at its site
     printCall = t, walked ->
@@ -454,8 +491,13 @@ instrument = text, ast, prev ->
         { rewritePrint and isPrintCall(t) }: return printCall(t, walkFields(t, null))
         {}: return walkFields(t, null)
 
-    # the statement itself is traced as a top-level statement, only what is inside it is rewritten
-    tree = Object.set(ast, "body", ast.body.map(stm -> walk(stm)))
+    # the statement itself is traced as a top-level statement, only what is inside it is rewritten;
+    # but a statement that ends in a value keeps all its values in TRACE_TOP (see evalStatement)
+    tree = Object.set(ast, "body", ast.body.map(stm, n ->
+        walked = walk(stm)
+        if n < ast.body.size or not TRACE_ALL or traceKind(stm) != "whole" or (rewritePrint and isPrintCall(stm)): return walked
+        {type="call", target=ref("__traceAll", 0), args=[{v=ref("__top", 0)}, {v=1}, {v=walked}], pos=0}
+    ))
     # a statement that ends in a print shows what that printed
     last = tree.body.get(-1, null)
     if rewritePrint and isPrintCall(ast.body.get(-1, null)) and isObject(last):
@@ -496,6 +538,10 @@ traceValue = run, point, v ->
     v
 
 TRACE_NATIVE = isDefined(_env.get("_trace_enter", undefined))
+# _trace_all keeps all values of the value a body ends in (`f()` returning `1, 2`), see instrument
+TRACE_ALL = isDefined(_env.get("_trace_all", undefined))
+# the run (see traceEnter) the value of the top-level statement running is kept in, at point 1
+TRACE_TOP = Array.new([HashMap.new])
 traceValueFn = { TRACE_NATIVE }: _env["_trace_value"]
                {              }: traceValue
 
@@ -627,7 +673,9 @@ scriptPrint = run, site -> printed(run, site, args.slice(3), args)
 # print passed as a value, not called by name
 valuePrint = -> printed(null, null, args.slice, args)
 
-TRACE_ENV = { TRACE_NATIVE }: {__state=TRACE_STATE, __enter=_env["_trace_enter"], __trace=traceValueFn,
+TRACE_ENV = { TRACE_ALL    }: {__state=TRACE_STATE, __enter=_env["_trace_enter"], __trace=traceValueFn,
+                               __traceAll=_env["_trace_all"], __top=TRACE_TOP, __print=scriptPrint, print=valuePrint}
+            { TRACE_NATIVE }: {__state=TRACE_STATE, __enter=_env["_trace_enter"], __trace=traceValueFn,
                                __print=scriptPrint, print=valuePrint}
             {}: {__state=TRACE_STATE, __enter=traceEnter, __trace=traceValueFn, __print=scriptPrint, print=valuePrint}
 
@@ -650,14 +698,14 @@ tryInstrument = text, ast, prev ->
         return ast, HashMap.new, HashMap.new, null
     instrument(text, ast, prev)
 
-# compile a statement with tracing, on top of frame prev: returns frame, bodies, points, and the
-# print site of the statement itself (see instrument)
+# compile a statement with tracing, on top of frame prev: returns frame, bodies, points, the
+# print site of the statement itself (see instrument), and whether it is a passive assignment
 compileStatement = text, prev ->
     ast = compiler.parse(text)
     tree, bodies, points, site = tryInstrument(text, ast, prev)
     buf = compiler.compile(text, tree, buffer=true, link=prev)
     frame = compiler.load(buf, name="<eval>", link=prev, TRACE_ENV, _env, resolveModule).frame(link=prev)
-    return frame, bodies, points, site
+    return frame, bodies, points, site, ast.body.size == 1 and passiveAssign(ast.body[1])
 
 # the runs a statement recorded (HashMap body -> runs), with previews:
 # [{body, count, runs=[{n, values=[{point, value, id, open}], children=<the same, for the bodies inside>}]}]
@@ -682,9 +730,14 @@ summarize = all ->
             if not run: continue
             shown = Array.new
             run[1].each: key, x ->
+                # several values are kept as a list, with -point -> how many (see _trace_all)
+                if key < 0 and isNumber(x): continue
                 v = { key < 0 }: undefined
                     {         }: x
-                shown.add({point=key.abs, value=preview(v, 1), id=keep(v), open=isContainer(v)})
+                { key > 0 and isNumber(run[1].get(-key, null)) }:
+                    previews = x.map(e -> preview(e, 1))
+                    shown.add({point=key, value=previews.join(", "), values=previews, id=keep(x), open=true})
+                {}: shown.add({point=key.abs, value=preview(v, 1), id=keep(v), open=isContainer(v)})
             kept.add({n=n, values=shown.toList, children=summarize(run[2])})
         res.add({body=body, count=count, runs=kept.toList})
     res.toList
@@ -819,20 +872,29 @@ evalStatement = statement, prev, runs, shape, journal ->
         status = { isLimit(msg) }: "limit"
                  {              }: "error"
         return {source=statement.text, frame=prev, status=status, value=msg, id=null}
-    frame, bodies, points, site = compileStatement(statement.text, prev)
+    frame, bodies, points, site, passive = compileStatement(statement.text, prev)
     shape["bodies"] = bodies
     shape["points"] = points
     if site: shape["site"] = site
+    if passive: shape["passive"] = true
     t = Task.new(QUOTA, depth=DEPTH, journal=journal, tape=$tape)
     $current = t
     TRACE_STATE[2] = runs
+    top = HashMap.new
+    TRACE_TOP[1] = top
     t.run(->
         v = frame.run
         [v, preview(v, 2)]
     )
     res = t.value
     TRACE_STATE[2] = null
+    TRACE_TOP[1] = HashMap.new
     if isAssert(statement.text): return {source=statement.text, frame=frame, status="pass", value="✓", id=null}
+    # a statement that ends in several values (a call of a function that returns `1, 2`) shows them all
+    if isNumber(top.get(-1, null)) and isList(top.get(1, null)):
+        all = top[1]
+        previews = all.map(e -> preview(e, 1))
+        return {source=statement.text, frame=frame, status="ok", value=previews.join(", "), values=previews, id=keep(all), open=true}
     {source=statement.text, frame=frame, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1])}
 
 runStatement = statement, prev, rerun ->
@@ -850,7 +912,7 @@ runStatement = statement, prev, rerun ->
     $current = t
     t.run(-> summarize(runs))
     traces = try(t.value, [])
-    res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun), prints=log})
+    res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun), prints=log, passive=shape.get("passive", false)})
     # a statement that ends in a print shows what that printed last; one that has no value (null)
     # what it printed last
     if res.status != "ok": return res
@@ -925,7 +987,7 @@ run = req ->
 
     results = Array.new
     cache.each: res, n ->
-        results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null})
+        results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null})
     {results=results.toList, total=statements.size, traced=traced(statements), names=topNames()}
 
 # the print sites that ran, so each can open the print log, also when the run that shows did not
@@ -951,9 +1013,10 @@ printSites = cache, points ->
 # when not inside another one, lines are lines of the document, names those the body defines). runs
 # are those of the bodies not inside another one, counted over all statements (a function defined in
 # one statement runs in the statements below it): [{body, count, runs=[{n, values=[{line, col, end,
-# value, id, open, name, hidden}], children}]}]; children are the runs of the bodies inside it,
-# during that run, in the same form; name is the name a value is assigned to, hidden values (of
-# parameters and of functions defined in a body) are only for completion, not shown
+# value, id, open, name, hidden, param, passive}], children}]}]; children are the runs of the bodies
+# inside it, during that run, in the same form; name is the name a value is assigned to, hidden
+# values (of parameters, marked param, and of functions defined in a body) are not shown after their
+# line (the parameters show after the run pickers), passive ones only on hover
 traced = statements ->
     bodies = Array.new
     points = HashMap.new
@@ -962,16 +1025,35 @@ traced = statements ->
         res.bodies.each: id, b ->
             names = (b?names or []).map(x -> {name=x.name, line=x.line + at, col=x.col})
             bodies.add({id=id, line=b.line + at, col=b.col, inline=b.inline, parent=b.parent, names=names.toList})
-        res.points.each: id, p -> points[id] = {line=p.line + at, col=p.col, end=p.end + at, name=p?name, hidden=p?hidden or false, print=p?print or false}
-    place = run -> {n=run.n, values=run.values.map(v ->
+        res.points.each: id, p -> points[id] = {line=p.line + at, col=p.col, end=p.end + at, name=p?name, hidden=p?hidden or false, param=p?param or false, passive=p?passive or false, print=p?print or false, ret=p?ret or null, retOf=p?retOf or null, index=p?index or null}
+    # a return shows all values it returned, previews in values; its value (to hover) is the list
+    # of them when there are several
+    placeReturn = p, v, more ->
+        all = Array.new([v])
+        var $i = 1
+        while $i < p.ret:
+            $i += 1
+            all.add((more and more.get($i, null)) or null)
+        previews = all.map(x -> (x and x.value) or "undefined").toList
+        if p.ret == 1: return {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=null, hidden=false, ret=true, values=previews}
+        list = all.map(x -> x and handles.get(x.id, null)).toList
+        {line=p.line, col=p.col, end=p.end, value=previews.join(", "), id=keep(list), open=true, name=null, hidden=false, ret=true, values=previews}
+    place = run ->
+        # the later values of each return, by the point of the return and their index
+        more = HashMap.new: HashMap.new
+        run.values.each: v ->
+            p = points.get(v.point, null)
+            if p and p.retOf: more[p.retOf][p.index] = v
+        {n=run.n, values=run.values.map(v ->
                         p = points[v.point]
-                        if not p: continue
+                        if not p or p.retOf: continue
                         # a print site shows what it printed in this run (its value is the entry)
                         e = { p.print }: handles.get(v.id, null)
                             {         }: null
+                        { p.ret }: placeReturn(p, v, more.get(v.point, null))
                         { e and isObject(e) and isString(e?text) }:
                             {line=p.line, col=p.col, end=p.end, value=printPreview(e.text), id=keep(e.text), open=false, name=null, hidden=false, print={site=e.site, seq=e.seq}}
-                        {}: {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=p.name, hidden=p.hidden}
+                        {}: {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=p.name, hidden=p.hidden, param=p.param, passive=p.passive, values=v?values or null}
                     ), children=run.children.map(c -> {body=c.body, count=c.count, runs=c.runs.map(place)})}
     counts = HashMap.new(default=0)
     runs = HashMap.new: HashMap.new # body -> number -> run
@@ -1390,7 +1472,8 @@ source = ->
     if not exists(f): return ""
     io.File(f).readString
 
-fileInfo = -> {file=($file and shown($file)) or null, scratch=not $file, cwd=cwd}
+# file as the user reads it, path absolute (the scratch file's when there is no file)
+fileInfo = -> {file=($file and shown($file)) or null, path=$file or SCRATCH, scratch=not $file, cwd=cwd}
 
 save = req ->
     if not $file: return {error="this is the scratch file, use Save as"}
@@ -1405,7 +1488,7 @@ saveAs = req ->
     if exists(target) and not req?overwrite: return {exists=shown(target)}
     io.File(target).write(req.source)
     $file = target
-    {saved=shown(target), file=shown(target), scratch=false}
+    {saved=shown(target), file=shown(target), path=target, scratch=false}
 
 # the scratch file keeps what was typed, it is saved on every run
 autosave = req ->

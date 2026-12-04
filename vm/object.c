@@ -13,6 +13,9 @@
 #include "string.h"
 #include "list.h"
 #include "bcode.h"
+#include "eval.h"
+#include "task.h"
+#include "frame.h"
 
 tlKind* tlClassKind;
 
@@ -1149,21 +1152,67 @@ static tlHandle _trace_enter(tlTask* task, tlArgs* args) {
     return run;
 }
 
-// _trace_value(run, point, value): record value for point in run (from _trace_enter), and return
-// it; an undefined value is recorded as -point -> true, a #HashMap does not keep undefined
+// record value v for point in run (from _trace_enter): an undefined value as -point -> true, a
+// #HashMap does not keep undefined; several values (a #Result) as a #List of them, with -point ->
+// how many there are
+static void traceRecord(tlArray* run, tlHandle point, tlHandle v) {
+    tlHashMap* values = run && tlArraySize(run) > 0? tlHashMapCast(tlArrayGet(run, 0)) : null;
+    if (!values || !point || !tlIntIs(point)) return;
+    if (v && tlResultIs(v) && tlResultSize(v) != 1) {
+        int size = tlResultSize(v);
+        tlList* list = tlListNew(size);
+        for (int i = 0; i < size; i++) tlListSet_(list, i, tlOR_UNDEF(tlResultGet(v, i)));
+        tlHashMapSet(values, point, list);
+        tlHashMapSet(values, tlINT(-tl_int(point)), tlINT(size));
+        return;
+    }
+    v = tlFirst(v);
+    if (!v || tlUndefinedIs(v)) {
+        tlHashMapSet(values, tlINT(-tl_int(point)), tlTrue);
+    } else {
+        tlHashMapSet(values, point, v);
+    }
+}
+
+// _trace_value(run, point, value): record value for point in run (see traceRecord), and return it
 static tlHandle _trace_value(tlTask* task, tlArgs* args) {
+    tlHandle v = tlArgsGet(args, 2);
+    traceRecord(tlArrayCast(tlArgsGet(args, 0)), tlArgsGet(args, 1), v);
+    return tlOR_UNDEF(v);
+}
+
+// _trace_all(run, point, value): as _trace_value, but value is lazy: it records and returns all
+// values it has (`f()` returning `1, 2`), for the value a body ends in, which it returns. When
+// evaluating value does not finish right away (it waits, or the stack unwinds), a frame records it
+// once it does
+typedef struct TraceAllFrame {
+    tlFrame frame;
+    tlArray* run;
+    tlHandle point;
+} TraceAllFrame;
+
+static tlHandle resumeTraceAll(tlTask* task, tlFrame* _frame, tlHandle value, tlHandle error) {
+    if (!value) return null;
+    TraceAllFrame* frame = (TraceAllFrame*)_frame;
+    traceRecord(frame->run, frame->point, value);
+    tlTaskPopFrame(task, _frame);
+    return value;
+}
+
+static tlHandle _trace_all(tlTask* task, tlArgs* args) {
     tlArray* run = tlArrayCast(tlArgsGet(args, 0));
     tlHandle point = tlArgsGet(args, 1);
-    tlHandle v = tlArgsGet(args, 2);
-    tlHashMap* values = run && tlArraySize(run) > 0? tlHashMapCast(tlArrayGet(run, 0)) : null;
-    if (values && point && tlIntIs(point)) {
-        if (!v || tlUndefinedIs(v)) {
-            tlHashMapSet(values, tlINT(-tl_int(point)), tlTrue);
-        } else {
-            tlHashMapSet(values, point, v);
-        }
-    }
-    return tlOR_UNDEF(v);
+    tlHandle lazy = tlArgsGet(args, 2);
+    if (!run) return tlCallBlock(task, lazy);
+    TraceAllFrame* frame = tlFrameAlloc(resumeTraceAll, sizeof(TraceAllFrame));
+    frame->run = run;
+    frame->point = point;
+    tlTaskPushFrame(task, (tlFrame*)frame);
+    tlHandle res = tlCallBlock(task, lazy);
+    if (!res) return null;
+    tlTaskPopFrame(task, (tlFrame*)frame);
+    traceRecord(run, point, res);
+    return res;
 }
 
 void class_init_first() {
@@ -1239,5 +1288,6 @@ void object_init() {
     tl_register_global("_fields_of", tlNativeNew(_fields_of, tlSYM("_fields_of")));
     tl_register_global("_trace_enter", tlNativeNew(_trace_enter, tlSYM("_trace_enter")));
     tl_register_global("_trace_value", tlNativeNew(_trace_value, tlSYM("_trace_value")));
+    tl_register_global("_trace_all", tlNativeNewLazy(_trace_all, tlSYM("_trace_all"), 0x4)); // value
 }
 
