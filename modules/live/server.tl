@@ -16,7 +16,7 @@
 # Inside functions and blocks, the value of each statement is traced: for every body the first
 # three and the last three runs are kept (see "tracing" below), and the page picks which shows.
 
-QUOTA = 5_000_000 # calls one statement may make before it is stopped
+QUOTA = 15_000_000 # calls one statement may make before it is stopped
 DEPTH = 10_000    # how deep one statement may recurse
 PREVIEW = 100     # max characters of a value preview
 CHILDREN = 500    # max children listed when inspecting a value
