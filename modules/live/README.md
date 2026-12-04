@@ -36,11 +36,11 @@ top-level statement next to it:
 Inside functions and blocks (loops, callbacks, `if` blocks, guards, `( )` scopes) every
 statement shows its value too, after its line, from one *run* of that body:
 
-- Each body keeps four runs: the first, second, second last and last. The header switch (**runs:
+- Each body keeps six runs: the first three and the last three. The header switch (**runs:
   first · second · second last · last**, last by default) picks one for all bodies; the numbers after the first
-  line of a multiline body (`25× 1 2 … 24 25`) pick one for just that body. `not run` marks a
+  line of a multiline body (`25× 1 2 3 … 23 24 25`) pick one for just that body. `not run` marks a
   body that did not run.
-- After the numbers, the parameters of the run that shows: `25× 1 2 … 24 25  n = 24, acc = [1, 2…`,
+- After the numbers, the parameters of the run that shows: `25× 1 2 3 … 23 24 25  n = 24, acc = [1, 2…`,
   as many as fit before the right edge of the editor (and the value after the line). A parameter
   shows when all of its value fits, or at least 3 characters of it and an ellipsis; the ones after
   a cut one do not show. Resting on them lists them all.
@@ -140,11 +140,40 @@ all output of the script, a line per call of print in the order they ran, with t
 print highlighted and the one it shows the most; **copy** copies all of it. Clicking a line printed
 inside a function or block shows the run that printed it: it picks that run of the body the print is
 in and of every body around it (the run pickers show its number, `1 2 … 8 … 24 25`), and flashes the
-print. Besides the first, second, second last and last run, the runs that printed are kept for this,
+print. Besides the first three and the last three runs, the runs that printed are kept for this,
 up to 200 per body (lines from runs past that are not clickable). A statement that prints
 a lot keeps its first and last 5000 lines (`… 10000 lines` between them). A statement that runs
 again drops what it printed before. Prints from a task a statement started that runs on after it
 go to the terminal.
+
+A statement that fails shows its error after it, underlined: clicking it stops at that error and
+shows what led to it.
+
+- A bar above the editor shows the error and the frames of its stack, from the statement (1) to
+  where it threw (the highest number); frames in modules (`_map (<init>:70)`) show between them
+  but cannot be picked. Hovering a frame lists its locals.
+- The gutter numbers the frames on their lines (a recursive function has several on one line:
+  `3 4 5`, with many only the first, the picked one and the last), and the call each frame was at
+  is underlined; the picked frame is highlighted. Clicking a number (or a frame in the bar) picks
+  it; it starts at the frame where it threw.
+- Every function and block on the stack shows the run that was going on in the frames up to the
+  picked one (`run 3` after its first line, instead of the run pickers), and the bodies those runs
+  are in show the runs around them.
+- Every other function and block shows its last run that is part of the error: that started
+  inside the run of the outermost frame in a function or block, and before the picked frame made
+  its call (the loops a function went through before it threw, a function it called earlier).
+  Its run pickers offer the runs of it that were kept and are part of the error. Picking a frame
+  further out goes back further: a function called from the picked frame shows its previous call.
+  Functions and blocks with no such run do not show, nor do the statements below the one that
+  failed. Only kept runs can show (the first three, the last three and those that printed),
+  so a frame further out can show an earlier run than the last one before its call.
+- Hovering a name in a frame shows the value it had when it threw (a `var` too).
+- The statements below are undone, so the Arrays, HashMaps and `var`s the script changes are as
+  they were when it threw, and the tasks of all statements are paused (`!` tasks stop where they
+  next run). Escape, the × in the bar or editing goes back: the tasks run on, the statements below
+  run again (their io replayed).
+- `Out of quota` stops where the endless loop was; a thrown value that is not an Error
+  (`throw "too long"`) has its stack as well.
 
 Re-running a statement puts back what it changed first: each statement runs with an undo journal
 that records the `var` slots, `Array`s and `HashMap`s it changes, and before a statement runs
@@ -192,11 +221,23 @@ Printing: `instrument` rewrites `print a, b` to `__print(.t, site, a, b)`, the s
 its own (unless the script names something `print`); `__print` adds `{seq, site, text}` to the log of
 the statement running (`PRINTING`) and traces the entry at its site; the log also counts the calls
 of each site, which `traced` sends as `prints` for the sites that ran. A run (from `_trace_enter`) is
-`[values, children, n, parent, body, runs]`; a print walks up from its run to record the path of
-`[body, n]` to it (`keepRuns`), and keeps those runs in `runs[6]` (n -> run), which `summarize` sends
+`[values, children, n, parent, body, runs, seq]`, seq numbering all runs in the order they started
+(`_trace_seq()` is the last one); a print walks up from its run to record the path of
+`[body, n]` to it (`keepRuns`), and keeps those runs in `runs[8]` (n -> run), which `summarize` sends
 as well. `/value` gives the value of a variable for hovering it, `/eval` the value of a member
 expression (`evalHover`). `print` used as a value is
 `valuePrint`, logged without a site. `/prints` sends the logs of the statements, in order.
+Errors: each statement is compiled as a module of its own, `<live:N>`, so a frame tells which
+statement it is in. `Task.errorStack` of the statement's task is the stack of where it threw (for any
+value thrown); `StackTrace.frame(n)` gives each frame's file, line, offset (where the call it was at
+starts) and locals. `errorFrames` keeps the frames in the script, takes the run of a traced body
+from its local `.t` and keeps it (and the runs around it) with `keepRuns`; `stackFor` sends them as
+`stack` of a failed result: lines, columns, the path of runs (as a print's), the locals, and the
+span of runs of each frame (`seq` of its run, `until` the seq of the run it called), which the page
+uses to pick the runs of the bodies not on the stack. `/run`
+with mode `error` undoes the statements below the one on `line` and pauses the journals of all
+statements (`_journal_pause`, `vm/journal.c`: a task of a paused journal is parked where it would
+next run); any other run resumes them first.
 For tracing, `server.tl` compiles each statement from its parse tree (`compiler.parse`) after
 rewriting every body to start with `.t = __enter(parent, body)` and to pass its statements
 through `__trace(.t, point, value)`; those are the natives `_trace_enter` and `_trace_value` in

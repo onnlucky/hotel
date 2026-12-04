@@ -31,6 +31,9 @@ struct tlTask {
     // TODO remove these in favor a some flags
     tlTaskState state; // state it is currently in
     bool hasError;
+    tlHandle errorValue; // the last value thrown, and errorStack its #StackTrace (see tlTaskError)
+    tlHandle errorStack;
+    tlHandle caughtHandler; // the handler that caught the last error (see tlTaskError)
     bool read; // check if the task.value has been seen, if not, we log a message
     bool background; // if running will it hold off exit? like unix daemon processes
     void* data;

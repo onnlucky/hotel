@@ -160,7 +160,50 @@ static tlHandle _journal_size(tlTask* task, tlArgs* args) {
     return tlINT(journal->size);
 }
 
+// A paused journal stops its tasks where they would next run (when they start, resume after
+// waiting, or take their turn after running a while); its tasks are those the task it was given to
+// started. Only for a vm with one worker: parked is not shared safely between threads.
+bool tlJournalParks(tlTask* task) {
+    tlJournal* journal = task->journal;
+    if (!journal || !journal->paused) return false;
+    if (!journal->parked) journal->parked = tlArrayNew();
+    tlArrayAdd(journal->parked, task);
+    tlTaskWaitFor(task, null);
+    return true;
+}
+
+//. _journal_pause(journal): stop the tasks of journal (those the task it was given to started)
+//. where they next run, until #_journal_resume
+static tlHandle _journal_pause(tlTask* task, tlArgs* args) {
+    tlJournal* journal = tlJournalCast(tlArgsGet(args, 0));
+    if (!journal) TL_THROW("expected a Journal");
+    journal->paused = 1;
+    return tlNull;
+}
+
+//. _journal_resume(journal): let the tasks of journal run on; returns how many were stopped
+static tlHandle _journal_resume(tlTask* task, tlArgs* args) {
+    tlJournal* journal = tlJournalCast(tlArgsGet(args, 0));
+    if (!journal) TL_THROW("expected a Journal");
+    journal->paused = 0;
+    tlArray* parked = journal->parked;
+    journal->parked = null;
+    int n = parked? tlArraySize(parked) : 0;
+    for (int i = 0; i < n; i++) tlTaskReady(tlTaskAs(tlArrayGet(parked, i)));
+    return tlINT(n);
+}
+
+//. _journal_parked(journal): how many tasks of journal are stopped now
+static tlHandle _journal_parked(tlTask* task, tlArgs* args) {
+    tlJournal* journal = tlJournalCast(tlArgsGet(args, 0));
+    if (!journal) TL_THROW("expected a Journal");
+    return tlINT(journal->parked? tlArraySize(journal->parked) : 0);
+}
+
 static const tlNativeCbs __journal_natives[] = {
+    { "_journal_pause", _journal_pause },
+    { "_journal_resume", _journal_resume },
+    { "_journal_parked", _journal_parked },
     { "_journal_new", _journal_new },
     { "_journal_undo", _journal_undo },
     { "_journal_size", _journal_size },

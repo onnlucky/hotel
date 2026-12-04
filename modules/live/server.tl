@@ -13,8 +13,8 @@
 # HashMaps it changes; before a statement runs again, the journals of it and the statements
 # below it are undone, newest first, so `m[k] += 1` does not count twice.
 #
-# Inside functions and blocks, the value of each statement is traced: for every body the first,
-# second, second last and last run are kept (see "tracing" below), and the page picks which shows.
+# Inside functions and blocks, the value of each statement is traced: for every body the first
+# three and the last three runs are kept (see "tracing" below), and the page picks which shows.
 
 QUOTA = 5_000_000 # calls one statement may make before it is stopped
 DEPTH = 10_000    # how deep one statement may recurse
@@ -253,7 +253,7 @@ copy = req ->
 # A statement is compiled from its parse tree after rewriting the body of every function, block,
 # guard and ( ) scope in it: the body starts with `.t = __enter(parent, body)`, and its statements
 # become `__trace(.t, point, statement)` (assignments trace their value, `return x` traces x).
-# __enter counts the runs of a body and keeps the first, second, second last and last run: the
+# __enter counts the runs of a body and keeps the first three and the last three runs: the
 # values of its points and the runs of the bodies inside it, so a block inside a function shows
 # what it did in that call of the function. parent is the .t of the enclosing body, or __state.
 # Bodies and points are numbered across all statements; each statement keeps where its own are.
@@ -509,8 +509,10 @@ instrument = text, ast, prev ->
 # when not tracing; it is the parent of the bodies that are not inside another one
 TRACE_STATE = Array.new([null, null])
 
-# hotel versions of the natives _trace_enter and _trace_value (in vm/object.c, see there), for a
-# tl without them; the natives are much cheaper, these run for every call of every traced body
+# hotel versions of the natives _trace_enter, _trace_value and _trace_seq (in vm/object.c, see
+# there), for a tl without them; the natives are much cheaper, these run for every call of every
+# traced body
+var $traceSeq = 0
 traceEnter = parent, body ->
     if not parent: return null
     var children = parent[2]
@@ -519,16 +521,17 @@ traceEnter = parent, body ->
         children = HashMap.new
         parent[2] = children
     var runs = children[body]
-    if not runs: runs = Array.new([0, null, null, null, null, null]); children[body] = runs
+    if not runs: runs = Array.new([0, null, null, null, null, null, null, null]); children[body] = runs
     count = runs[1] + 1
     runs[1] = count
     up = { isHashMap(parent[1]) }: parent
          {                      }: null
-    run = Array.new([HashMap.new, null, count, up, body, runs])
-    if count == 1: runs[2] = run
-    if count == 2: runs[3] = run
-    runs[4] = runs[5]
-    runs[5] = run
+    $traceSeq += 1
+    run = Array.new([HashMap.new, null, count, up, body, runs, $traceSeq])
+    if count <= 3: runs[count + 1] = run
+    runs[5] = runs[6]
+    runs[6] = runs[7]
+    runs[7] = run
     run
 
 traceValue = run, point, v ->
@@ -542,6 +545,8 @@ TRACE_NATIVE = isDefined(_env.get("_trace_enter", undefined))
 TRACE_ALL = isDefined(_env.get("_trace_all", undefined))
 # the run (see traceEnter) the value of the top-level statement running is kept in, at point 1
 TRACE_TOP = Array.new([HashMap.new])
+traceSeqFn = { TRACE_NATIVE }: _env["_trace_seq"]
+             {              }: (-> $traceSeq)
 traceValueFn = { TRACE_NATIVE }: _env["_trace_value"]
                {              }: traceValue
 
@@ -646,10 +651,11 @@ printed = run, site, values, named ->
     null
 
 # the runs a print ran in, so the page can show that run: keeps the run and the runs it is in
-# (besides the first, second, second last and last, see summarize). Returns the path, [[body, n]]
+# (besides the first three and last three, see summarize). Returns the path, [[body, n]]
 # from the top (n of a top body counts in this statement), and if all of it is kept
 PRINT_RUNS = 200 # runs that printed kept per body (and per run of the body it is in)
-keepRuns = run ->
+# (all = true keeps them past that, for the frames of an error)
+keepRuns = run, all ->
     path = Array.new
     var $kept = true
     var $r = run
@@ -657,9 +663,9 @@ keepRuns = run ->
         r = $r
         path.add([r[5], r[3]])
         runs = r[6]
-        if not runs[6]: runs[6] = HashMap.new
-        { runs[6].has(r[3]) }: null
-        { runs[6].size < PRINT_RUNS }: runs[6][r[3]] = r
+        if not runs[8]: runs[8] = HashMap.new
+        { runs[8].has(r[3]) }: null
+        { all or runs[8].size < PRINT_RUNS }: runs[8][r[3]] = r
         {}: $kept = false
         $r = r[4]
     return path.toList.reverse, $kept and path.size > 0
@@ -699,33 +705,38 @@ tryInstrument = text, ast, prev ->
     instrument(text, ast, prev)
 
 # compile a statement with tracing, on top of frame prev: returns frame, bodies, points, the
-# print site of the statement itself (see instrument), and whether it is a passive assignment
+# print site of the statement itself (see instrument), whether it is a passive assignment, and the
+# name of its module: each compiled statement is a module of its own, `<live:N>`, so the frames of
+# an error tell which statement they are in (see errorFrames)
+var $moduleId = 0
 compileStatement = text, prev ->
     ast = compiler.parse(text)
     tree, bodies, points, site = tryInstrument(text, ast, prev)
     buf = compiler.compile(text, tree, buffer=true, link=prev)
-    frame = compiler.load(buf, name="<eval>", link=prev, TRACE_ENV, _env, resolveModule).frame(link=prev)
-    return frame, bodies, points, site, ast.body.size == 1 and passiveAssign(ast.body[1])
+    $moduleId += 1
+    module = "<live:$($moduleId)>"
+    frame = compiler.load(buf, name=module, link=prev, TRACE_ENV, _env, resolveModule).frame(link=prev)
+    return frame, bodies, points, site, ast.body.size == 1 and passiveAssign(ast.body[1]), module
 
 # the runs a statement recorded (HashMap body -> runs), with previews:
 # [{body, count, runs=[{n, values=[{point, value, id, open}], children=<the same, for the bodies inside>}]}]
-# n is the run number: 1, 2, count - 1 and count
+# n is the run number: 1, 2, 3, count - 2, count - 1 and count, and those kept besides (keepRuns)
 summarize = all ->
     if not all: return []
     res = Array.new
     all.each: body, runs ->
         count = runs[1]
         kept = Array.new
-        printed = runs.get(6, null) # runs kept as they printed
-        wanted = [1, 2, count - 1, count] + ({ printed }: printed.keys.sort
+        printed = runs.get(8, null) # runs kept as they printed (or are on the stack of an error)
+        wanted = [1, 2, 3, count - 2, count - 1, count] + ({ printed }: printed.keys.sort
                                              {         }: [])
         wanted.each: n ->
             if n < 1 or n > count or kept.find(k -> k.n == n): continue
             run = { printed and printed.has(n) }: printed[n]
-                  { n == count     }: runs[5]
-                  { n == count - 1 }: runs[4]
-                  { n == 1         }: runs[2]
-                  { n == 2         }: runs[3]
+                  { n == count     }: runs[7]
+                  { n == count - 1 }: runs[6]
+                  { n == count - 2 }: runs[5]
+                  { n <= 3         }: runs[n + 1]
                   {                }: null
             if not run: continue
             shown = Array.new
@@ -738,13 +749,117 @@ summarize = all ->
                     previews = x.map(e -> preview(e, 1))
                     shown.add({point=key, value=previews.join(", "), values=previews, id=keep(x), open=true})
                 {}: shown.add({point=key.abs, value=preview(v, 1), id=keep(v), open=isContainer(v)})
-            kept.add({n=n, values=shown.toList, children=summarize(run[2])})
+            kept.add({n=n, seq=run.get(7, null), values=shown.toList, children=summarize(run[2])})
         res.add({body=body, count=count, runs=kept.toList})
     res.toList
 
 # ---- running statements ----
 
 isLimit = msg -> msg == "Out of quota" or msg == "Out of recursion" or msg == "Out of C stack"
+
+# ---- the frames of an error ----
+# A statement that fails keeps the stack of where it threw (Task.errorStack of its task, for any
+# value thrown): each frame with its locals as they were then, and the call it was at. The frames
+# of traced functions and blocks have their run in local `.t`, the run that was going on when it
+# threw; keepRuns keeps those runs (and the runs around them), so the page can show them.
+# Returns [{file, function, line, offset, locals, run, path, until}] from where it threw down to the
+# statement itself, or [{gap}] for frames left out of a deep stack; frames that are not in a
+# statement of the script (in a module, init.tl) have no run. Frames of the server itself (below the
+# statement) and of natives are left out, as are frames that repeat the run of the one above them,
+# and the frame of a call whose lazy argument (`while` its condition) the frame above evaluates.
+# until is what had happened when the frame made its call: runs that started before run number
+# until (see _trace_seq), the run of the frame above it; for the frame that threw, all runs so far.
+isLive = file -> isString(file) and file.startsWith("<live:")
+NEWLINE = "\n"[1]
+errorFrames = stack ->
+    if not stack: return null
+    frames = Array.new
+    var $i = 0
+    var $last = 0 # the last frame in a statement, those below it are the server's
+    var $lazy = false
+    while $i < stack.size:
+        $i += 1
+        f = stack.frame($i)
+        if f.file == "..." and f.function == "frames omitted":
+            frames.add({gap=f.line})
+            continue
+        if not f.file or f.file == "": continue
+        # the frame of the call a lazy argument (frame above) is of: that one has the better place
+        if $lazy: $lazy = false; continue
+        $lazy = f.lazy
+        locals = f.locals
+        run = locals and locals.get(".t", null)
+        run2 = { isArray(run) and run.size >= 6 }: run
+               {                                }: null
+        before = frames.get(-1, null)
+        if run2 and before and before?run == run2: continue
+        path = { run2 }: keepRuns(run2, true)
+               {      }: []
+        frames.add({file=f.file, function=f.function, line=f.line, offset=f.offset, locals=locals, run=run2, path=path})
+        if isLive(f.file): $last = frames.size
+    if $last == 0: return null
+    var $deeper = traceSeqFn() + 1
+    frames.toList[:$last].map(f ->
+        if f?gap: return f
+        until = $deeper
+        if f.run: $deeper = f.run.get(7, $deeper)
+        Object.set(f, {until=until})
+    ).toList
+
+# the line (1 is the first) and column (0 is the first) of offset in text
+lineCol = text, offset ->
+    before = text[:offset]
+    var $line = 1
+    var $col = offset
+    before.each: c, n ->
+        if c == NEWLINE: $line += 1; $col = offset - n
+    return $line, $col
+
+# what the page gets of the frames of statement n (see errorFrames): [{n, line, col, file, function,
+# body, path, locals}], numbered from the outermost frame in the script (1) to where it threw (the
+# highest); frames outside the script (in a module) get no number and no line, a gap {gap}. path is
+# [[body, n]] the runs to show, n counted over all statements as the runs are (see traced); locals
+# [{name, value, id, open}] the locals of the frame when it threw; seq the number of the frame's run
+# and until that of the run it called (see errorFrames): the runs that are part of the error at
+# this frame started from the seq of the outermost frame up to until
+stackFor = statements, n ->
+    res = cache.get(n, null)
+    frames = res and res?crash
+    if not frames: return null
+    counts = HashMap.new(default=0)
+    cache.each: r, i ->
+        if i >= n: break
+        r.traces.each: tr -> counts[tr.body] += tr.count
+    modules = HashMap.new
+    cache.each: r, i -> if r?module: modules[r.module] = i
+    out = Array.new
+    frames.each: f ->
+        if f?gap: out.add({gap=f.gap}); continue
+        at = modules.get(f.file, null)
+        if not at or not isNumber(f.offset):
+            out.add({file=f.file, function=f.function, fline=f.line, inFile=false})
+            continue
+        st = statements[at]
+        line, col = lineCol(st.text, f.offset)
+        path = f.path.map(step, i ->
+            { i == 1 }: [step[1], step[2] + counts[step[1]]]
+            {        }: step).toList
+        locals = Array.new
+        (f.locals or HashMap.new).each: name, v ->
+            if "$name".startsWith("."): continue
+            locals.add({name="$name", value=preview(v, 1), id=keep(v), open=isContainer(v)})
+        body = { f.run }: f.run[5]
+               {       }: null
+        seq = { f.run }: f.run.get(7, null)
+              {       }: null
+        out.add({line=st.from + line - 1, col=col, function=f.function, body=body, path=path, locals=locals.toList, inFile=true, seq=seq, until=f.until})
+    # number the frames in the script from the outermost
+    var $k = 0
+    out.toList.reverse.map(f ->
+        if not f?inFile: return f
+        $k += 1
+        Object.set(f, {n=$k})
+    ).toList.reverse
 
 messageOf = e ->
     if isString(e): return e
@@ -871,13 +986,17 @@ evalStatement = statement, prev, runs, shape, journal ->
             return {source=statement.text, frame=prev, status="fail", value=explained, id=null}
         status = { isLimit(msg) }: "limit"
                  {              }: "error"
-        return {source=statement.text, frame=prev, status=status, value=msg, id=null}
-    frame, bodies, points, site, passive = compileStatement(statement.text, prev)
+        task = shape.get("task", null)
+        crash = task and try(errorFrames(task.errorStack), null)
+        return {source=statement.text, frame=prev, status=status, value=msg, id=null, crash=crash}
+    frame, bodies, points, site, passive, module = compileStatement(statement.text, prev)
     shape["bodies"] = bodies
     shape["points"] = points
+    shape["module"] = module
     if site: shape["site"] = site
     if passive: shape["passive"] = true
     t = Task.new(QUOTA, depth=DEPTH, journal=journal, tape=$tape)
+    shape["task"] = t
     $current = t
     TRACE_STATE[2] = runs
     top = HashMap.new
@@ -912,7 +1031,7 @@ runStatement = statement, prev, rerun ->
     $current = t
     t.run(-> summarize(runs))
     traces = try(t.value, [])
-    res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun), prints=log, passive=shape.get("passive", false)})
+    res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun), prints=log, passive=shape.get("passive", false), module=shape.get("module", null)})
     # a statement that ends in a print shows what that printed last; one that has no value (null)
     # what it printed last
     if res.status != "ok": return res
@@ -965,12 +1084,25 @@ runUpTo = statements, target, version ->
         $ranTo = max($ranTo, cache.size)
     true
 
+# Stopping at an error (mode "error"): the statements below the one that failed are undone, so the
+# values the script changes are as they were when it threw, and the tasks of all statements are
+# paused (see _journal_pause); the next run of another mode resumes them, and runs those below again
+# (io replayed from the tape).
+PAUSED = Array.new
+pauseAll = ->
+    if not JOURNALS or not isDefined(_env.get("_journal_pause", undefined)): return
+    cache.each: r ->
+        if r?journal: _env["_journal_pause"](r.journal); PAUSED.add(r.journal)
+resumeAll = ->
+    while PAUSED.size > 0: _env["_journal_resume"](PAUSED.pop)
+
 # req: {source, line, mode}; mode "edit" runs up to the statement on line, "all" runs
-# everything, "restart" runs everything from scratch
+# everything, "restart" runs everything from scratch, "error" stops at the statement on line (see
+# pauseAll)
 run = req ->
     statements = statementsOf(req.source or "")
-    target = { req?mode == "edit" }: statementAt(statements, req.line)
-             {                    }: statements.size
+    target = { req?mode == "edit" or req?mode == "error" }: statementAt(statements, req.line)
+             {                                         }: statements.size
 
     $version += 1
     version = $version
@@ -980,14 +1112,20 @@ run = req ->
 
     $busy = true
     catch: e -> $busy = false; throw e
+    resumeAll()
     if req?mode == "restart": restart()
     done = runUpTo(statements, target, version)
+    if done and req?mode == "error":
+        while cache.size > target: undo(cache.pop)
+        pauseAll()
     $busy = false
     if not done: return {stale=true}
 
     results = Array.new
     cache.each: res, n ->
-        results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null})
+        stack = { res.status == "error" or res.status == "limit" }: try(stackFor(statements, n), null)
+                {                                                }: null
+        results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=stack})
     {results=results.toList, total=statements.size, traced=traced(statements), names=topNames()}
 
 # the print sites that ran, so each can open the print log, also when the run that shows did not
@@ -1044,7 +1182,7 @@ traced = statements ->
         run.values.each: v ->
             p = points.get(v.point, null)
             if p and p.retOf: more[p.retOf][p.index] = v
-        {n=run.n, values=run.values.map(v ->
+        {n=run.n, seq=run?seq or null, values=run.values.map(v ->
                         p = points[v.point]
                         if not p or p.retOf: continue
                         # a print site shows what it printed in this run (its value is the entry)

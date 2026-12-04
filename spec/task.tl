@@ -63,3 +63,63 @@ test "stacktraces of very deep stacks are shortened":
     assert trace.size < 100
     file, fn, line = trace.get(51)
     assert file == "..."
+
+# the stack of where a task threw, for any value thrown (Task.errorStack), with the frames
+failed = work ->
+    # a function written as the argument (`failed(-> f())`) comes as the block
+    run = work or args.block
+    t = Task.new(100_000)
+    t.run(-> run())
+    try(t.value)
+    t
+
+test "errorStack of a thrown value that is not an Error":
+    inner = n ->
+        k = n * 10
+        throw "boom $n"
+    t = failed(-> inner(3))
+    s = t.errorStack
+    assert s and s.size >= 1
+    assert s.frame(1).locals["k"] == 30
+    assert isNumber(s.frame(1).offset)
+
+test "errorStack of an Error is its stack":
+    t = failed(-> Error("bad").throw)
+    assert t.errorStack and t.errorStack.size >= 1
+
+test "a value thrown again in the handler that caught it keeps where it was first thrown":
+    deep = ->
+        inDeep = 1
+        throw "deep"
+    again = ->
+        catch: e -> throw e
+        deep()
+    s = failed(again).errorStack
+    assert s.frame(1).locals["inDeep"] == 1
+
+test "the same value thrown again outside a handler gets a new stack":
+    one = ->
+        inOne = 1
+        throw "same"
+    two = ->
+        inTwo = 2
+        throw "same"
+    t = failed(->
+        try(one())
+        two()
+    )
+    assert t.errorStack.frame(1).locals["inTwo"] == 2
+
+test "waiting for a task that failed keeps its stack":
+    inner = ->
+        inInner = 1
+        throw "inside"
+    t = !inner()
+    w = failed(-> t.value)
+    assert w.errorStack.frame(1).locals["inInner"] == 1
+
+test "break and continue do not make a stack":
+    t = Task.new
+    t.run(-> [1, 2, 3].each: x -> if x == 2: break)
+    t.value
+    assert t.errorStack == null

@@ -134,6 +134,28 @@
   .run-choice { display: flex; align-items: center; gap: 2px; color: var(--muted); font-size: 13px; }
   .run-choice span { margin-right: 4px; }
   .run-choice button { padding: 2px 8px; font-size: 12px; white-space: nowrap; }
+  /* stopped at an error: the frames of its stack, numbered in the gutter from the outermost (1) to
+     where it threw, the call each one was at marked in the code, and a bar to pick one */
+  .cm-line.live-stack::after { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+  .cm-frames-gutter .cm-gutterElement { padding: 0 2px; }
+  .frame-marks { display: inline-flex; gap: 1px; font: 11px/1.6 -apple-system, BlinkMacSystemFont, sans-serif; }
+  .frame-mark { font: inherit; padding: 0 4px; border-radius: 8px; line-height: 15px; min-width: 16px;
+    border: 1px solid color-mix(in srgb, var(--err) 35%, transparent); background: none; color: var(--err); }
+  .frame-mark.on { background: var(--err); color: var(--bg); border-color: var(--err); }
+  .frame-gap { color: var(--muted); }
+  .live-frame { text-decoration: underline wavy color-mix(in srgb, var(--err) 45%, transparent); text-underline-offset: 3px; }
+  .live-frame-on { background: color-mix(in srgb, var(--err) 14%, transparent); border-radius: 2px;
+    text-decoration: underline wavy var(--err); text-underline-offset: 3px; }
+  .cm-line.live-frame-line { background: color-mix(in srgb, var(--err) 6%, transparent); }
+  #stopbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px 16px;
+    border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--err) 7%, var(--bg)); font-size: 13px; }
+  #stopbar[hidden] { display: none; }
+  #stopbar .stop-msg { color: var(--err); font-family: ui-monospace, Menlo, monospace; margin-right: 8px; }
+  #stopbar .stop-frame { padding: 1px 8px; font-size: 12px; font-family: ui-monospace, Menlo, monospace; }
+  #stopbar .stop-frame.on { color: var(--bg); background: var(--err); border-color: var(--err); }
+  #stopbar .stop-outside { color: var(--muted); font: 12px ui-monospace, Menlo, monospace; }
+  #stopbar .stop-sep { color: var(--muted); }
+  #stopbar .stop-hint { color: var(--muted); font-size: 12px; margin-left: auto; }
   .tok-keyword { color: var(--kw); }
   .tok-string { color: var(--str); }
   .tok-number, .tok-atom { color: var(--num); }
@@ -170,6 +192,7 @@
   <button id="restart" title="run the whole script from scratch, reading files and drawing random numbers fresh">Restart<span class="restart-why"></span></button>
   <button id="save" title="save (Cmd/Ctrl-S)">Save</button>
 </header>
+<div id="stopbar" hidden></div>
 <main>
   <div id="editor"></div>
 </main>
@@ -418,9 +441,12 @@ const valueLines = EditorView.decorations.compute([results, "doc", room], state 
     const line = doc.lineAt(p.at).from, rank = rankOf(r, printed.has(doc.lineAt(p.at).number)), had = lines.get(line)
     if (had && (had.rank < rank || (had.rank === rank && had.from <= from))) return
     const status = (r.trace ? "trace" : r.status) + (r.print ? " live-print" : "") + (r.unrun ? " live-unrun" : "")
-    const cls = `live-${p.kind} live-${status}${v.spec.stale ? " live-stale" : ""}`
+    const stack = r.stack?.length && !v.spec.stale && !stopped
+    const cls = `live-${p.kind} live-${status}${v.spec.stale ? " live-stale" : ""}${stack ? " live-stack" : ""}`
     const value = r.values && p.kind === "end" ? fitValues(r.values, roomAfter(state.field(room), doc.lineAt(p.at))) : r.value ?? ""
-    lines.set(line, { rank, from, deco: Decoration.line({ class: cls, attributes: { "data-value": value } }).range(line) })
+    const attributes = { "data-value": value }
+    if (stack) { attributes["data-stmt"] = String(r.from); attributes.title = "click to see what led to this error" }
+    lines.set(line, { rank, from, deco: Decoration.line({ class: cls, attributes }).range(line) })
   })
   return Decoration.set([...lines.values()].map(l => l.deco), true)
 })
@@ -454,14 +480,15 @@ function inBody(state, from, line) {
 }
 
 // ---- runs: which run of a function or block shows its values ----
-// The server keeps the first, second, second last and last run of every body (a function, block,
+// The server keeps the first three and the last three runs of every body (a function, block,
 // guard or ( ) scope). The header picks one for all of them, the numbers after a multiline body's
 // first line pick one for that body.
 let runChoice = "last"
 const bodyChoices = new Map() // body key -> choice, overriding runChoice; a choice is a name or {n}
-const CHOICES = [["first", "first"], ["second", "second"], ["secondLast", "second last"], ["last", "last"]]
-const runNumber = (choice, count) =>
-  Math.min(count, Math.max(1, typeof choice === "object" ? choice.n : { first: 1, second: 2, secondLast: count - 1, last: count }[choice]))
+const CHOICES = [["first", "first"], ["second", "second"], ["third", "third"], ["thirdLast", "third last"],
+  ["secondLast", "second last"], ["last", "last"]]
+const runNumber = (choice, count) => Math.min(count, Math.max(1, typeof choice === "object" ? choice.n :
+  { first: 1, second: 2, third: 3, thirdLast: count - 2, secondLast: count - 1, last: count }[choice]))
 const bodyKey = (doc, b) => `${doc.line(b.line).text.trim()}@${b.col}`
 const bodyChoice = (doc, b) => bodyChoices.get(bodyKey(doc, b)) ?? runChoice
 
@@ -479,16 +506,42 @@ function runOptions(count) {
 
 // args are the parameters of the run that shows, [{name, value}], drawn after the numbers as far as
 // there is room (see fitArgs)
+// stopped at an error, span is the runs that can be picked: null for a body on the stack (its frame
+// picks the run), else the numbers of its kept runs that are part of the error (see spanRuns)
 class RunsWidget extends WidgetType {
-  constructor(key, count, selected, args) { super(); this.key = key; this.count = count; this.selected = selected; this.args = args }
+  constructor(key, count, selected, args, span) {
+    super(); this.key = key; this.count = count; this.selected = selected; this.args = args; this.stopped = !!stopped; this.span = span ?? null
+  }
   eq(o) {
-    return o.key === this.key && o.count === this.count && o.selected === this.selected &&
+    return o.key === this.key && o.count === this.count && o.selected === this.selected && o.stopped === this.stopped &&
+      String(o.span) === String(this.span) &&
       o.args.length === this.args.length && o.args.every((a, i) => a.name === this.args[i].name && a.value === this.args[i].value)
   }
   toDOM() {
     const wrap = el("span", "runs")
     wrap.title = this.count ? `ran ${this.count} time${this.count === 1 ? "" : "s"}; showing run ${this.selected}` : "did not run"
     wrap.append(el("span", "runs-count", this.count ? `${this.count}×` : "not run"))
+    // stopped at an error the frame picks the run of a body on the stack (in the gutter): no buttons;
+    // the other bodies pick from their runs that are part of the error
+    if (stopped && this.count > 1 && (!this.span || this.span.length < 2)) {
+      wrap.title += this.span ? " (the only run of it kept that led to the error)" : " (the run of the picked frame)"
+      wrap.append(el("span", "runs-count", `run ${this.selected}`))
+      return this.withArgs(wrap)
+    }
+    if (stopped && this.count > 1) {
+      wrap.title += " (the runs of it kept that led to the error)"
+      let prev = 0
+      for (const n of this.span) {
+        if (n > prev + 1) wrap.append(el("span", "runs-gap", "…"))
+        prev = n
+        const b = el("button", n === this.selected ? "on" : "", String(n))
+        b.title = `show run ${n}`
+        b.onmousedown = e => { e.preventDefault(); e.stopPropagation() }
+        b.onclick = () => { stopped.choices.set(this.key, n); showRuns() }
+        wrap.append(b)
+      }
+      return this.withArgs(wrap)
+    }
     if (this.count < 2) return this.withArgs(wrap)
     let prev = 0
     const options = runOptions(this.count)
@@ -597,9 +650,18 @@ const runWidgets = StateField.define({
   provide: f => EditorView.decorations.from(f),
 })
 
-// the run of body b that is picked from its runs (tally), or null
+// the run of body b that is picked from its runs (tally), or null; stopped at an error, the run of
+// the frame for a body on the stack (see stopPicks), else the last of its runs in the span of the
+// picked frame, or the one picked from those, and none if it has no run in the span
 function pickedRun(doc, b, tally) {
   if (!tally || !tally.count) return null
+  if (stopped) {
+    const n = stopped.picks.get(b.id)
+    if (n !== undefined) return tally.runs.find(r => r.n === n) ?? null
+    const runs = spanRuns(tally)
+    const chosen = stopped.choices.get(bodyKey(doc, b))
+    return runs.find(r => r.n === chosen) ?? runs[runs.length - 1] ?? null
+  }
   const n = runNumber(bodyChoice(doc, b), tally.count)
   return tally.runs.find(r => r.n === n) ?? null
 }
@@ -619,6 +681,7 @@ function eachShown(doc, traced, visit) {
       if (b.line < 1 || b.line > doc.lines) continue
       const tally = tallies.find(t => t.body === b.id) ?? null
       const run = pickedRun(doc, b, tally)
+      if (stopped && !run && !stopped.picks.has(b.id)) continue
       visit(b, tally, run)
       if (run) walk(b.id, run.children)
     }
@@ -655,14 +718,14 @@ function valuesFor(state, res) {
   })
   // a print that ran, but not in the run that shows (inside an `if`, say): it says how often it
   // printed, and opens the print log at its first line
-  for (const p of res.traced?.prints ?? []) {
+  for (const p of stopped ? [] : res.traced?.prints ?? []) {
     if (printing.has(p.site) || p.line < 1 || p.end < p.line || p.end > doc.lines) continue
     const line = doc.line(p.line), from = line.from + Math.min(p.col, line.length), to = doc.line(p.end).to
     const value = `printed ${p.count}\u00d7, not in this run`
     const print = { site: p.site, seq: p.first, current: false }
     if (to > from) ranges.push(valueMark({ status: "ok", value, trace: true, unrun: true, label: `printed ${p.count}\u00d7`, print }, false).range(from, to))
   }
-  state.field(results).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from, to)) })
+  if (!stopped) state.field(results).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from, to)) })
   return Decoration.set(ranges, true)
 }
 
@@ -672,11 +735,12 @@ function runWidgetsFor(state, res) {
   eachShown(doc, res.traced, (b, tally, run) => {
     if (b.inline) return
     const args = run ? run.values.filter(v => v.param).sort((x, y) => x.line - y.line || x.col - y.col).map(v => ({ name: v.name, value: v.value })) : []
-    const widget = new RunsWidget(bodyKey(doc, b), tally ? tally.count : 0, run ? run.n : 0, args)
+    const span = stopped && !stopped.picks.has(b.id) ? spanRuns(tally).map(r => r.n) : null
+    const widget = new RunsWidget(bodyKey(doc, b), tally ? tally.count : 0, run ? run.n : 0, args, span)
     ranges.push(Decoration.widget({ widget, side: 1 }).range(doc.line(b.line).to))
   })
   const end = ranTo(doc, res)
-  state.field(runWidgets).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from)) })
+  if (!stopped) state.field(runWidgets).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from)) })
   return Decoration.set(ranges, true)
 }
 
@@ -686,7 +750,8 @@ function showRuns() {
   for (const b of document.querySelectorAll("#run-choice button")) b.classList.toggle("on", b.dataset.choice === runChoice)
   if (!shown || shown.doc !== view.state.doc) return // edited since: the next run shows the pick
   view.dispatch({ effects: [setResults.of(valuesFor(view.state, shown.res)), setRunWidgets.of(runWidgetsFor(view.state, shown.res)),
-    setScopes.of(scopesFor(view.state, shown.res))] })
+    setScopes.of(scopesFor(view.state, shown.res)), ...stopEffects(view.state)] })
+  showStopBar()
 }
 for (const b of document.querySelectorAll("#run-choice button")) {
   b.onmousedown = e => e.preventDefault()
@@ -735,6 +800,192 @@ function showPrintRun(l) {
   clearTimeout(flashTimer)
   flashTimer = setTimeout(() => view.dispatch({ effects: setFlash.of(Decoration.none) }), 1500)
 }
+
+// ---- stopped at an error ----
+// Clicking the value of a statement that failed stops there: the statements below it are undone
+// (the server puts back what they changed, and pauses the tasks of all statements), and the editor
+// shows what led to the error: the frames of its stack are numbered in the gutter, from the outermost
+// in the script (1) to where it threw (the highest), and the call each frame was at is marked. Every
+// function and block on the stack shows the run that was going on in the picked frame (the one where
+// it threw, until another is picked), the bodies those runs are in show the runs around them, and
+// nothing else shows: no other bodies, no statements below. Hovering a name in a frame shows the
+// value it had when it threw. Escape, the bar's close button or editing goes back to running all.
+// stopped: {from, line, value, status, stack, frame, picks, span, choices}, stack as the server sends it (see
+// stackFor in server.tl), frame the number of the picked frame, picks body id -> run number
+// Besides the runs of the stack, every body shows its last run that is part of the error: that
+// started inside the run of the outermost frame, and before the picked frame called the next one
+// (the loops in a function that threw, a function they called earlier); span {from, until} are run
+// numbers (seq, as they started), choices body key -> run number picked from those (see RunsWidget)
+let stopped = null
+
+function stopSpan(stack, k) {
+  const frames = stack.filter(f => f.inFile && f.n <= k && f.seq != null)
+  const from = Math.min(...frames.map(f => f.seq))
+  const top = stack.find(f => f.inFile && f.n === k)
+  return { from: Number.isFinite(from) ? from : Infinity, until: top?.until ?? Infinity }
+}
+// the kept runs of a body (tally) in the span, in order
+const spanRuns = tally => !tally ? [] :
+  tally.runs.filter(r => r.seq != null && r.seq >= stopped.span.from && r.seq < stopped.span.until).sort((a, b) => a.n - b.n)
+function stopAt(base, k) {
+  return { ...base, frame: k, picks: stopPicks(base.stack, k), span: stopSpan(base.stack, k), choices: new Map() }
+}
+
+// the runs to show for picked frame k: those of the frames from the outermost up to it, and the runs
+// around them (path); the frames further in are calls made inside frame k, they do not show
+function stopPicks(stack, k) {
+  const picks = new Map()
+  const frames = stack.filter(f => f.inFile && f.n <= k).sort((a, b) => a.n - b.n)
+  for (const f of frames) for (const [body, n] of f.path) picks.set(body, n)
+  return picks
+}
+const topFrame = stack => Math.max(0, ...stack.filter(f => f.inFile).map(f => f.n))
+
+function enterStop(r) {
+  if (!r?.stack?.length) return
+  clearTimeout(editTimer); clearTimeout(idleTimer)
+  const k = topFrame(r.stack)
+  stopped = stopAt({ from: r.from, line: r.line, value: r.value, status: r.status, stack: r.stack }, k)
+  view.plugin(overlays)?.cancelHover()
+  showRuns()
+  run("error", r.from)
+}
+
+function exitStop(rerun) {
+  if (!stopped) return
+  stopped = null
+  showRuns()
+  if (rerun) run("all")
+}
+
+function pickFrame(n) {
+  if (!stopped) return
+  stopped = stopAt(stopped, n)
+  showRuns()
+  const f = stopped.stack.find(f => f.inFile && f.n === n), doc = view.state.doc
+  if (!f || f.line < 1 || f.line > doc.lines) return
+  const line = doc.line(f.line), c = view.coordsAtPos(line.from), box = view.scrollDOM.getBoundingClientRect()
+  if (!c || c.top < box.top || c.bottom > box.bottom) view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: "center" }) })
+}
+
+// where the call a frame was at is in the text of its line: the server gives where the call starts
+// (the name of a function, the `(` of its arguments, the `.` of a method, an operator): the name and
+// its arguments, the method and its arguments, or the operator
+function callExtent(text, col) {
+  const W = /[\w$]/, c = text[col] ?? ""
+  const args = b => { if (text[b] === "(" || text[b] === "[") { const e = closing(text, b); return e < 0 ? text.length : e } return b }
+  if (c === "(" || c === "[") {
+    let a = col
+    while (a > 0 && W.test(text[a - 1])) a--
+    return [a, args(col)]
+  }
+  if (c === "." || c === "?") {
+    let b = col + 1
+    while (b < text.length && W.test(text[b])) b++
+    return [col, args(b)]
+  }
+  if (W.test(c)) {
+    let b = col
+    while (b < text.length && W.test(text[b])) b++
+    return [col, args(b)]
+  }
+  let b = col
+  while (b < text.length && /[^\w\s$()\[\]"':,]/.test(text[b])) b++
+  return [col, Math.max(b, col + 1)]
+}
+
+class FramesMarker extends GutterMarker {
+  constructor(ns, current, top) { super(); this.ns = ns; this.current = current; this.top = top }
+  eq(o) { return o.ns.join() === this.ns.join() && o.current === this.current && o.top === this.top }
+  toDOM() {
+    const wrap = el("span", "frame-marks")
+    // many frames on one line (recursion): the first, the picked one, the last
+    let ns = this.ns
+    if (ns.length > 4) ns = [...new Set([ns[0], this.current, ns[ns.length - 1]].filter(n => ns.includes(n)))].sort((a, b) => a - b)
+    let prev = null
+    for (const n of ns) {
+      if (prev !== null && this.ns.indexOf(n) > this.ns.indexOf(prev) + 1) wrap.append(el("span", "frame-gap", "\u2026"))
+      prev = n
+      const b = el("button", "frame-mark" + (n === this.current ? " on" : ""), String(n))
+      b.title = n === this.top ? `frame ${n}: where it threw` : `frame ${n} of ${this.top}`
+      b.onmousedown = e => { e.preventDefault(); e.stopPropagation() }
+      b.onclick = () => pickFrame(n)
+      wrap.append(b)
+    }
+    return wrap
+  }
+}
+const setFrameMarks = StateEffect.define()
+const frameMarks = StateField.define({
+  create: () => ({ gutter: RangeSet.empty, code: Decoration.none }),
+  update(m, tr) {
+    if (tr.docChanged) m = { gutter: m.gutter.map(tr.changes), code: m.code.map(tr.changes) }
+    for (const e of tr.effects) if (e.is(setFrameMarks)) m = e.value
+    return m
+  },
+  provide: f => EditorView.decorations.from(f, m => m.code),
+})
+const framesGutter = gutter({ class: "cm-frames-gutter", markers: v => v.state.field(frameMarks).gutter })
+
+// the marks of the frames, for setFrameMarks
+function stopEffects(state) {
+  if (!stopped) return [setFrameMarks.of({ gutter: RangeSet.empty, code: Decoration.none })]
+  const doc = state.doc, byLine = new Map(), code = [], top = topFrame(stopped.stack)
+  for (const f of stopped.stack) {
+    if (!f.inFile || f.line < 1 || f.line > doc.lines) continue
+    if (!byLine.has(f.line)) byLine.set(f.line, [])
+    byLine.get(f.line).push(f.n)
+    const line = doc.line(f.line), [a, b] = callExtent(line.text, f.col)
+    const on = f.n === stopped.frame
+    if (on) code.push(Decoration.line({ class: "live-frame-line" }).range(line.from))
+    if (b > a) code.push(Decoration.mark({ class: on ? "live-frame-on" : "live-frame" }).range(line.from + a, line.from + Math.min(b, line.length)))
+  }
+  const gutterMarks = [...byLine].sort((x, y) => x[0] - y[0])
+    .map(([l, ns]) => new FramesMarker(ns.sort((a, b) => a - b), stopped.frame, top).range(doc.line(l).from))
+  return [setFrameMarks.of({ gutter: RangeSet.of(gutterMarks, true), code: Decoration.set(code, true) })]
+}
+
+// the bar above the editor: the error, the frames from the outermost to where it threw (those in
+// modules shown, not to pick), and how to go back
+const stopBar = document.getElementById("stopbar")
+function showStopBar() {
+  stopBar.hidden = !stopped
+  if (!stopped) return stopBar.replaceChildren()
+  const parts = [el("span", "stop-msg", `\u2717 ${stopped.value}`)]
+  const frames = [...stopped.stack].reverse()
+  frames.forEach((f, i) => {
+    if (i) parts.push(el("span", "stop-sep", "\u203a"))
+    if (f.gap) return parts.push(el("span", "stop-outside", `\u2026 ${f.gap} frames`))
+    if (!f.inFile) return parts.push(el("span", "stop-outside", `${f.function || "\u03bb"} (${f.file}:${f.fline})`))
+    const b = el("button", "stop-frame" + (f.n === stopped.frame ? " on" : ""), `${f.n} ${f.function && f.function !== "<main>" ? f.function : f.n === 1 ? "statement" : "\u03bb"}:${f.line}`)
+    b.title = f.locals?.length ? f.locals.map(l => `${l.name} = ${l.value}`).join("\n") : `line ${f.line}`
+    b.onmousedown = e => e.preventDefault()
+    b.onclick = () => pickFrame(f.n)
+    parts.push(b)
+  })
+  const close = el("button", "", "\u00d7")
+  close.title = "back to running all statements (Escape)"
+  close.onmousedown = e => e.preventDefault()
+  close.onclick = () => exitStop(true)
+  parts.push(el("span", "stop-hint", "values as they were when it threw \u00b7 Esc to go back"), close)
+  stopBar.replaceChildren(...parts)
+}
+window.addEventListener("keydown", e => { if (e.key === "Escape" && stopped) exitStop(true) })
+
+// a click on the value of a statement that failed (drawn after its line) stops at its error
+const stopClicks = EditorView.domEventHandlers({
+  mousedown(e, view) {
+    const line = e.target.closest?.(".cm-line.live-stack")
+    if (!line || stopped || !shown) return false
+    const pos = view.posAtDOM(line), end = view.coordsAtPos(view.state.doc.lineAt(pos).to, -1)
+    if (!end || e.clientX <= end.right + 4) return false
+    const r = shown.res.results.find(x => String(x.from) === line.dataset.stmt)
+    if (!r) return false
+    e.preventDefault()
+    enterStop(r)
+    return true
+  },
+})
 
 // ---- cached io: what a statement's values depend on from earlier runs ----
 // The server does outside effects (reading files, sockets, running commands, the time) once and
@@ -790,10 +1041,12 @@ const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Typ
   body: JSON.stringify(body) }).then(r => r.json())
 
 let latest = 0 // only the newest request may update the editor
-async function run(mode) {
+async function run(mode, at) {
   const seq = ++latest
   const doc = view.state.doc
-  const line = doc.lineAt(view.state.selection.main.head).number
+  const line = at ?? doc.lineAt(view.state.selection.main.head).number
+  // any other run goes back from being stopped at an error (the server resumes, and runs all)
+  if (mode !== "error" && stopped) { stopped = null; showStopBar() }
   statusEl.textContent = "running"
   const started = performance.now()
   let res
@@ -807,9 +1060,18 @@ async function run(mode) {
   if (view.state.doc !== doc) return // edited meanwhile, a newer run is on its way
   shown = { doc, res }
   valueCache.clear()
+  if (mode === "error" && stopped) {
+    // the stack again, now that the statements below are undone (the values of its locals)
+    const r = res.results.find(x => x.from === stopped.from && x.stack?.length)
+    if (r) {
+      const k = Math.min(stopped.frame, topFrame(r.stack))
+      stopped = stopAt({ ...stopped, value: r.value, stack: r.stack }, k)
+    } else stopped = null
+  }
   view.dispatch({ effects: [setResults.of(valuesFor(view.state, res)), setRunWidgets.of(runWidgetsFor(view.state, res)),
-    setScopes.of(scopesFor(view.state, res)), setCached.of(cachedFor(view.state, res))] })
+    setScopes.of(scopesFor(view.state, res)), setCached.of(cachedFor(view.state, res)), ...stopEffects(view.state)] })
   showCached()
+  showStopBar()
   const ms = Math.round(performance.now() - started)
   statusEl.textContent = `${res.results.length} of ${res.total} statements, ${ms} ms`
 }
@@ -1564,6 +1826,13 @@ function scopesFor(state, res) {
     for (const v of [...run.values].sort((x, y) => x.line - y.line || x.col - y.col)) if (v.name) named.set(v.name, v.id)
     values.set(b.id, named)
   })
+  // stopped at an error: the locals of a frame are what they were when it threw
+  if (stopped) {
+    for (const f of [...stopped.stack].filter(f => f.inFile && f.body !== null && f.n <= stopped.frame).sort((a, b) => a.n - b.n)) {
+      const named = values.get(f.body)
+      if (named) for (const l of f.locals ?? []) named.set(l.name, l.id)
+    }
+  }
   const at = (line, col) => {
     if (line < 1 || line > doc.lines) return -1
     const l = doc.line(line)
@@ -1858,17 +2127,21 @@ const view = new EditorView({
     cachedGutter,
     runWidgets,
     fitArgs,
+    frameMarks,
+    framesGutter,
+    stopClicks,
     overlays,
     keymap.of([{ key: "Mod-s", run: () => { save(); return true } }]),
     EditorView.updateListener.of(u => {
       if (!u.docChanged) return
+      if (stopped) exitStop(false) // the edit runs again
       if (!dirty) { dirty = true; showFile() }
       keepSoon()
       scheduleRuns()
     }),
   ],
 })
-document.getElementById("restart").onclick = () => { clearTimeout(editTimer); clearTimeout(idleTimer); run("restart") }
+document.getElementById("restart").onclick = () => { clearTimeout(editTimer); clearTimeout(idleTimer); stopped = null; run("restart") }
 saveButton.onclick = save
 showFile()
 offerKept()

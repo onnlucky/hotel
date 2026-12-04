@@ -90,6 +90,12 @@ tlCodeFrame* tlCodeFrameAs(tlHandle v);
 tlCodeFrame* tlCodeFrameCast(tlHandle v);
 
 tlEnv* tlCodeFrameEnv(tlFrame* frame);
+int tlCodeFramePc(tlFrame* frame);
+tlHandle tlCodeFrameFn(tlFrame* frame);
+bool tlCodeFrameIsLazy(tlFrame* frame);
+void tlCodeFrameGetInfoAt(tlFrame* frame, int pc, tlString** file, tlString** function, tlInt* line);
+int tlCodeFrameOffsetAt(tlFrame* frame, int pc);
+tlHashMap* tlCodeFrameLocals(tlFrame* frame);
 
 int tlBCodePosOpsForPc(tlBCode* code, int pc);
 tlHandle tlBCallGetExtra(tlArgs* call, int at, tlBCode* code);

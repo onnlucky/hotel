@@ -1857,8 +1857,58 @@ resume:;
     goto again;
 }
 
+int tlCodeFramePc(tlFrame* frame) {
+    return tlCodeFrameAs(frame)->pc;
+}
+
+tlHandle tlCodeFrameFn(tlFrame* frame) {
+    return tlCodeFrameAs(frame)->locals->args->fn;
+}
+
+// a lazy frame evaluates a lazy argument (`&x`) of a call in the frame below it, with its locals
+bool tlCodeFrameIsLazy(tlFrame* frame) {
+    return tlCodeFrameAs(frame)->lazy;
+}
+
+// the position in the source (a byte offset) of the call a frame is at when its pc is pc, or -1
+int tlCodeFrameOffsetAt(tlFrame* _frame, int pc) {
+    tlCodeFrame* frame = tlCodeFrameAs(_frame);
+    tlBCode* code = tlBClosureAs(frame->locals->args->fn)->code;
+    tlBDebugInfo* info = code->debuginfo;
+    if (!info || !info->pos) return -1;
+    int posops = tlBCodePosOpsForPc(code, pc) - 1;
+    if (posops < 0) return -1;
+    tlHandle byte = tlListGet(info->pos, posops);
+    if (!byte || !tlIntIs(byte)) return -1;
+    return (int)tl_int(byte);
+}
+
+// the locals of the function or block a frame runs, by name, as they are now: a var as its value,
+// those not set yet are left out
+tlHashMap* tlCodeFrameLocals(tlFrame* _frame) {
+    tlCodeFrame* frame = tlCodeFrameAs(_frame);
+    tlBCode* code = tlBClosureAs(frame->locals->args->fn)->code;
+    tlHashMap* res = tlHashMapNew();
+    tlEnv* env = frame->locals;
+    int size = tlListSize(code->localnames);
+    for (int i = 0; i < size; i++) {
+        tlHandle name = tlListGet(code->localnames, i);
+        if (!name || !tlSymIs_(name)) continue;
+        bool var = code->localvars && tl_bool(tlListGet(code->localvars, i));
+        tlHandle v = var? tlEnvGetVar(env, i) : tlEnvGet(env, i);
+        if (!v) continue;
+        tlHashMapSet(res, name, v);
+    }
+    return res;
+}
+
 // get stack frame info from a single beval frame
-void tlCodeFrameGetInfo(tlFrame* _frame, tlString** file, tlString** function, tlInt* line) {
+void tlCodeFrameGetInfo(tlFrame* frame, tlString** file, tlString** function, tlInt* line) {
+    tlCodeFrameGetInfoAt(frame, tlCodeFrameAs(frame)->pc, file, function, line);
+}
+
+// as tlCodeFrameGetInfo, as if the frame was at pc
+void tlCodeFrameGetInfoAt(tlFrame* _frame, int pc, tlString** file, tlString** function, tlInt* line) {
     tlCodeFrame* frame = tlCodeFrameAs(_frame);
 
     tlArgs* args = frame->locals->args;
@@ -1878,20 +1928,16 @@ void tlCodeFrameGetInfo(tlFrame* _frame, tlString** file, tlString** function, t
 
     // figure out exact line from bytecode position
     tlList* lines = mod->body->debuginfo->lines;
-    tlList* pos = info->pos;
-    int posops = tlBCodePosOpsForPc(code, frame->pc) - 1;
-    if (posops < 0) return;
-    tlHandle byte = tlListGet(pos, posops);
-    if (!byte) return;
-    if (!tlIntIs(byte)) return;
+    int byte = tlCodeFrameOffsetAt(_frame, pc);
+    if (byte < 0 || !lines) return;
     int l = 0;
     int size = tlListSize(lines);
     for (; l < size; l++) {
         assert(tlIntIs(tlListGet(lines, l)));
-        if (tlListGet(lines, l) > byte) break;
+        if (tl_int(tlListGet(lines, l)) > byte) break;
     }
     if (l >= size) return;
-    trace("FOUND LINE: %d (%d, %s)", l, posops, tl_str(byte));
+    trace("FOUND LINE: %d (%d)", l, byte);
     *line = tlINT(l + 1);
 }
 
@@ -1988,6 +2034,8 @@ static tlHandle handleBFrameThrow(tlTask* task, tlCodeFrame* frame, tlHandle err
         tlArgsSet_(call, 0, error);
     }
     if (call) {
+        // so throwing the error again in the handler keeps its stack, see tlTaskError
+        task->caughtHandler = handler;
         tlTaskClearError(task, tlNull);
         tlTaskEval(task, call);
         return null;

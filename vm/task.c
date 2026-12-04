@@ -136,6 +136,8 @@ static void taskRun(tlTask* task) {
     assert(task->stack);
 
     task->state = TL_STATE_RUN;
+    // the live editor can pause the tasks of a statement (see journal.h)
+    if (task->journal && tlJournalParks(task)) return;
 
     while (task->stack) {
         if (tlTaskHasError(task)) {
@@ -349,6 +351,10 @@ void tlTaskCopyValue(tlTask* task, tlTask* other) {
     assert(task->value);
     task->value = other->value;
     task->hasError = other->hasError;
+    if (other->hasError) {
+        task->errorValue = other->errorValue;
+        task->errorStack = other->errorStack;
+    }
     other->read = true;
 }
 
@@ -454,9 +460,32 @@ bool tlTaskHasError(tlTask* task) {
     return task->hasError;
 }
 
+// is the task running the handler of the last error it caught (or something that handler called)
+static bool inHandler(tlTask* task) {
+    if (!task->caughtHandler) return false;
+    for (tlFrame* frame = task->stack; frame; frame = frame->caller) {
+        if (tlCodeFrameIs(frame) && tlCodeFrameFn(frame) == task->caughtHandler) return true;
+    }
+    return false;
+}
+
+// throw error: an Error gets a stack when it has none, and any other value thrown (but break and
+// continue) gets one kept next to it in errorStack, so it is known where a thrown string came from;
+// the same value thrown again in the handler that caught it keeps the stack of where it was first
+// thrown
 tlHandle tlTaskError(tlTask* task, tlHandle error) {
-    // if it is an error object; attach the stack now; TODO this can now be moved back to error.c
-    tlErrorAttachStack(task, error, task->stack);
+    tlStackTrace* stack = tlErrorAttachStack(task, error, task->stack);
+    if (!stack && error != s_break && error != s_continue) {
+        if (error == task->errorValue && task->errorStack && inHandler(task)) {
+            stack = task->errorStack;
+        } else {
+            stack = tlStackTraceNew(task, task->stack, 0);
+        }
+    }
+    if (stack) {
+        task->errorValue = error;
+        task->errorStack = stack;
+    }
     task->value = error;
     task->hasError = true;
     return null;
@@ -564,6 +593,14 @@ static tlHandle _Task_id(tlTask* task, tlArgs* args) {
     return tlNUM(task->id);
 }
 
+//. errorStack: the #StackTrace of the last value this task threw (or got from a task it waited
+//. for), also for values that are not an Error (`throw "boom"`); null when it threw nothing
+static tlHandle _task_errorStack(tlTask* task, tlArgs* args) {
+    tlTask* other = tlTaskAs(tlArgsTarget(args));
+    if (!other) TL_THROW("expected a Task");
+    return tlOR_NULL(other->errorStack);
+}
+
 //. stacktrace: return a #StackTrace representing the call stack of the current task
 static tlHandle _Task_stacktrace(tlTask* task, tlArgs* args) {
     int skip = tl_int_or(tlArgsGet(args, 0), 0);
@@ -642,7 +679,13 @@ static tlHandle _task_wait(tlTask* task, tlArgs* args) {
 
     if (tlTaskIsDone(other)) {
         tlTaskCopyValue(task, other);
-        if (tlTaskHasError(task)) return tlTaskError(task, task->value);
+        if (tlTaskHasError(task)) {
+            // rethrow it here, with the stack of the task it was thrown in
+            tlHandle stack = task->errorStack;
+            tlHandle res = tlTaskError(task, task->value);
+            if (stack) task->errorStack = stack;
+            return res;
+        }
         assert(task->value);
         return task->value;
     }
@@ -821,6 +864,7 @@ void task_init() {
         "abort", _task_abort,
         "wait", _task_wait,
         "value", _task_wait,
+        "errorStack", _task_errorStack,
         "toString", _task_toString,
         // queue, implements a kind of yield from python/es6
         "add", _task_add,

@@ -58,7 +58,7 @@ make BUILD=debug         # -O0 for stepping in a debugger; the default is -O2, B
 | `spec/*.tl` | Behaviour specs, the best reference for how built-ins behave |
 | `test/`, `test/noboot/` | More tests; `noboot` compares output against `.ref` files |
 | `graphics/` | `gtl`, cairo/cocoa graphics environment |
-| `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value, and the values inside functions and blocks (first, second, second last or last run), and completes names, members and keys from the current values; see `modules/live/README.md` |
+| `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value, and the values inside functions and blocks (one of the first three or last three runs), and completes names, members and keys from the current values; see `modules/live/README.md` |
 
 Doc comments: `//.` in C, `#.` in hotel, e.g. `//. split(on): …` or
 `#. List.map([fn]): …`. `make doc` turns them into `doc.html`, and `make` turns them into
@@ -75,7 +75,8 @@ REPL introspection natives (in `vm/object.c`): `_names_of(value)` returns a Hash
 name → `"field"|"method"|"static"` without calling anything; `_type_name(value)`
 returns `"String"`, `"List"`, a user class name, etc.; `_fields_of(obj)` returns a user
 object's fields as `[[name, value], …]`, without calling getters. `_trace_enter` and
-`_trace_value` record the runs of functions and blocks for the live editor's tracing;
+`_trace_value` record the runs of functions and blocks for the live editor's tracing (a run's
+7th element numbers it among all runs as they start, `_trace_seq()` gives the last);
 `_trace_all(run, point, value)` takes `value` lazily, so it records and passes on all values of a
 call that returns several (multiple values only survive as a tail result, not as an argument).
 Undo journals (`vm/journal.c`): `j = _journal_new()`, `Task.new(journal=j)` (inherited by tasks it
@@ -85,6 +86,13 @@ Tapes (`_tape_new`, `Task.new(tape=t)`) record outside effects so a re-run repla
 `io.effect(key, -> work)` in `modules/io.tl` wraps file, dir, stream, socket, command and http
 operations; `time()`/`localtime()` use the tape, `random` keeps its state in the journal
 (`_random_seed(n)` reseeds). `_journal_exempt(v)` keeps an Array/HashMap out of all journals.
+`_journal_pause(j)` / `_journal_resume(j)` stop and restart the tasks of a journal (parked where
+they would next run; one worker only), for the live editor stopping at an error.
+Stacks: a `StackTrace` keeps the frames and their pc, and works out file/function/line when asked;
+`trace.frame(n)` gives `{file, function, line, offset, locals, lazy}`, locals as they were when it
+threw. `task.errorStack` is the stack of the last value a task threw, also for a plain value
+(`throw "x"`), kept when it is thrown again in its handler or passed on by `task.value`; an
+uncaught plain value prints that stack.
 
 ## Language cheat sheet
 

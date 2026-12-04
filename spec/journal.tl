@@ -253,3 +253,25 @@ test "effects inside an effect are not recorded themselves":
 
 test "cleanup":
     io.Path(FILE).unlink
+
+test "a paused journal stops its tasks until resumed":
+    j = _journal_new()
+    var $n = 0
+    t = Task.new(journal=j)
+    t.run(->
+        !(loop: $n += 1; Task.yield)
+        null
+    )
+    t.value
+    5.times: Task.yield
+    assert $n > 0
+    _journal_pause(j)
+    3.times: Task.yield
+    at = $n
+    5.times: Task.yield
+    assert $n == at
+    assert _journal_parked(j) == 1
+    assert _journal_resume(j) == 1
+    5.times: Task.yield
+    assert $n > at
+    _journal_pause(j) # leave it stopped

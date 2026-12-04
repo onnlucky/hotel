@@ -8,6 +8,7 @@
 #include "value.h"
 #include "frame.h"
 #include "object.h"
+#include "bcode.h"
 
 static tlSet* _errorKeys;
 static tlSet* _deadlockKeys;
@@ -30,6 +31,10 @@ bool tlCodeFrameIs(tlHandle);
 #define STACKTRACE_HEAD 50
 #define STACKTRACE_TAIL 10
 
+// a StackTrace keeps the frames themselves, and the pc of each: the file, function and line are
+// only worked out when asked (get, frame), and the frames give the live editor their locals at
+// the throw. A frame above the one that catches the error is done and stays as it was; the one
+// that catches it and those below it go on running, which is why the pc is kept.
 // TODO it would be nice if we can "hide" implementation details, like the [boot.tl:42 throw()]
 tlStackTrace* tlStackTraceNew(tlTask* task, tlFrame* stack, int skip) {
     if (skip < 0) skip = 0;
@@ -47,10 +52,7 @@ tlStackTrace* tlStackTraceNew(tlTask* task, tlFrame* stack, int skip) {
     }
 
     int size = 0;
-    for (tlFrame* frame = start; frame; frame = frame->caller) {
-        //if (!tlCodeFrameIs(frame)) continue;
-        size++;
-    }
+    for (tlFrame* frame = start; frame; frame = frame->caller) size++;
     trace("size %d", size);
 
     // deep recursion can leave a million frames, keep the top and bottom, and note the rest
@@ -60,54 +62,80 @@ tlStackTrace* tlStackTraceNew(tlTask* task, tlFrame* stack, int skip) {
         size = STACKTRACE_HEAD + 1 + STACKTRACE_TAIL;
     }
 
-    tlStackTrace* trace = tlAlloc(tlStackTraceKind, sizeof(tlStackTrace) + sizeof(tlHandle) * size * 3);
+    tlStackTrace* trace = tlAlloc(tlStackTraceKind, sizeof(tlStackTrace) + sizeof(tlHandle) * size * 2);
     trace->size = size;
     trace->task = task;
-    assert(trace->task);
     int at = 0;
     int n = 0;
     for (tlFrame* frame = start; frame; frame = frame->caller, n++) {
-        //if (!tlCodeFrameIs(frame)) continue;
         if (omitted && n >= STACKTRACE_HEAD && n < STACKTRACE_HEAD + omitted) {
             if (n > STACKTRACE_HEAD) continue;
             // shows as: "  at ...:999940 frames omitted"
-            trace->entries[at++] = tlSTR("...");
-            trace->entries[at++] = tlSTR("frames omitted");
+            trace->entries[at++] = null;
             trace->entries[at++] = tlINT(omitted);
             continue;
         }
-        tlString* file;
-        tlString* function;
-        tlInt line;
-        tlFrameGetInfo(frame, &file, &function, &line);
-        trace->entries[at++] = file;
-        trace->entries[at++] = function;
-        trace->entries[at++] = line;
-        trace("%d -- %s %s %s", at, tl_str(file), tl_str(function), tl_str(line));
+        trace->entries[at++] = frame;
+        trace->entries[at++] = tlINT(tlCodeFrameIs(frame)? tlCodeFramePc(frame) : 0);
     }
-    assert(at == size*3);
-    if (size > 0) {
-        assert(trace->entries[0] && trace->entries[1] && trace->entries[2]);
-        assert(trace->entries[size * 3 - 1]);
-    }
+    assert(at == size * 2);
     return trace;
+}
+
+static void stackTraceInfo(tlStackTrace* trace, int at, tlString** file, tlString** function, tlInt* line) {
+    tlFrame* frame = trace->entries[at * 2];
+    tlHandle pc = trace->entries[at * 2 + 1];
+    if (!frame) {
+        *file = tlSTR("...");
+        *function = tlSTR("frames omitted");
+        *line = pc;
+        return;
+    }
+    if (tlCodeFrameIs(frame)) {
+        tlCodeFrameGetInfoAt(frame, (int)tl_int(pc), file, function, line);
+    } else {
+        tlFrameGetInfo(frame, file, function, line);
+    }
 }
 
 static tlHandle _stackTrace_size(tlTask* task, tlArgs* args) {
     tlStackTrace* trace = tlStackTraceAs(tlArgsTarget(args));
     return tlINT(trace->size);
 }
+//. get(n): the file, function and line of frame n (1 is where it was thrown) as three values
 static tlHandle _stackTrace_get(tlTask* task, tlArgs* args) {
     tlStackTrace* trace = tlStackTraceAs(tlArgsTarget(args));
     int at = at_offset(tlArgsGet(args, 0), trace->size);
     if (at < 0) return tlUndef();
-    at *= 3;
-    trace("%d -- %s %s %s ..", at,
-            tl_str(trace->entries[at]), tl_str(trace->entries[at + 1]), tl_str(trace->entries[at + 2]));
-    assert(trace->entries[at]);
-    assert(trace->entries[at + 1]);
-    assert(trace->entries[at + 2]);
-    return tlResultFrom(trace->entries[at], trace->entries[at + 1], trace->entries[at + 2], null);
+    tlString* file; tlString* function; tlInt line;
+    stackTraceInfo(trace, at, &file, &function, &line);
+    return tlResultFrom(file, function, line, null);
+}
+//. frame(n): frame n (1 is where it was thrown) as an object {file, function, line, offset,
+//. locals, lazy}: offset is the position in the source of the call it was at (or null), lazy true
+//. when the frame evaluates a lazy argument of a call in the frame below it, locals a
+//. #HashMap of the locals of its function or block, as they were when it was thrown (when the
+//. frame is done; a frame that caught the error goes on changing them). Null for frames left out
+//. of a deep stack and for native frames, apart from their file, function and line.
+static tlHandle _stackTrace_frame(tlTask* task, tlArgs* args) {
+    tlStackTrace* trace = tlStackTraceAs(tlArgsTarget(args));
+    int at = at_offset(tlArgsGet(args, 0), trace->size);
+    if (at < 0) return tlUndef();
+    tlString* file; tlString* function; tlInt line;
+    stackTraceInfo(trace, at, &file, &function, &line);
+    tlFrame* frame = trace->entries[at * 2];
+    tlHandle offset = tlNull;
+    tlHandle locals = tlNull;
+    tlHandle lazy = tlFalse;
+    if (frame && tlCodeFrameIs(frame)) {
+        lazy = tlBOOL(tlCodeFrameIsLazy(frame));
+        int pc = (int)tl_int(trace->entries[at * 2 + 1]);
+        int o = tlCodeFrameOffsetAt(frame, pc);
+        if (o >= 0) offset = tlINT(o);
+        locals = tlCodeFrameLocals(frame);
+    }
+    return tlObjectFrom("file", file, "function", function, "line", line, "offset", offset,
+            "locals", locals, "lazy", lazy, null);
 }
 static tlHandle _stackTrace_task(tlTask* task, tlArgs* args) {
     tlStackTrace* trace = tlStackTraceAs(tlArgsTarget(args));
@@ -141,7 +169,10 @@ tlHandle tlUndefMsg(tlString* msg) {
 // TODO put in full stack?
 const char* stackTracetoString(tlHandle v, char* buf, int size) {
     tlStackTrace* trace = tlStackTraceAs(v);
-    snprintf(buf, size, "<StackTrace: %s:%s %s>", tl_str(trace->entries[0]), tl_str(trace->entries[2]), tl_str(trace->entries[1])); return buf;
+    if (trace->size == 0) { snprintf(buf, size, "<StackTrace>"); return buf; }
+    tlString* file; tlString* function; tlInt line;
+    stackTraceInfo(trace, 0, &file, &function, &line);
+    snprintf(buf, size, "<StackTrace: %s:%s %s>", tl_str(file), tl_str(line), tl_str(function)); return buf;
 }
 static tlKind _tlStackTraceKind = {
     .name = "StackTrace",
@@ -163,6 +194,7 @@ void error_init() {
     _tlStackTraceKind.klass = tlClassObjectFrom(
         "size", _stackTrace_size,
         "get", _stackTrace_get,
+        "frame", _stackTrace_frame,
         "task", _stackTrace_task,
         null
     );
@@ -238,10 +270,18 @@ tlHandle tlDeadlockErrorThrow(tlTask* task, tlArray* tasks) {
     tlObjectSet_(err, s_class, deadlockErrorClass);
     return tlTaskError(task, err);
 }
-void tlErrorAttachStack(tlTask* task, tlHandle _err, tlFrame* frame) {
+// attach a stack to an error made by a native (keeping the one it has), returns its stack, or null
+// when it is not an error object
+tlStackTrace* tlErrorAttachStack(tlTask* task, tlHandle _err, tlFrame* frame) {
     tlObject* err = tlObjectCast(_err);
-    if (!err || err->keys != _errorKeys) return;
-    if (tlObjectGetSym(err, _s_stack) != null) return;
-    tlObjectSet_(err, _s_stack, tlStackTraceNew(task, frame, 0));
+    if (err && err->keys == _errorKeys && tlObjectGetSym(err, _s_stack) == null) {
+        tlObjectSet_(err, _s_stack, tlStackTraceNew(task, frame, 0));
+    }
+    return tlErrorStack(_err);
+}
+
+tlStackTrace* tlErrorStack(tlHandle err) {
+    if (!tlObjectIs(err)) return null;
+    return tlStackTraceCast(tlObjectGetSym(tlObjectAs(err), _s_stack));
 }
 

@@ -38,6 +38,10 @@ struct tlJournal {
     intptr_t replayed; // effects that returned a recorded result
     intptr_t live;     // effects that were done for real (and recorded)
     intptr_t random;   // random numbers drawn
+    // while paused, the tasks of this journal do not run: one that would run is parked here, and
+    // runs on when the journal is resumed (see tlJournalParks)
+    intptr_t paused;
+    tlArray* parked;
 };
 
 // A tape records the results of outside effects (reading files, sockets, time), so doing the
@@ -64,6 +68,8 @@ extern intptr_t tlJournalEpochNow;
 tlJournal* tlJournalNew();
 void tlJournalAdd(tlJournal* journal, tlJournalRestore restore, tlHandle obj, intptr_t epoch, void* data, intptr_t a, intptr_t b);
 int tlJournalUndo(tlJournal* journal);
+// called by a task about to run: when its journal is paused, parks it and returns true
+bool tlJournalParks(tlTask* task);
 
 // returns the journal of task if a value with *epoch must be recorded in it, and moves *epoch
 // to the journal's epoch; returns null if not (no journal, or recorded/created already)

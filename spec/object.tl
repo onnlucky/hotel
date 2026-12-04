@@ -50,20 +50,24 @@ test "Object.del ignores falsy values":
     assert no_abcz == {d=40,e=50}
 
 # the live editor traces functions and blocks with these, see modules/live/server.tl
-test "_trace_enter keeps the first, second, second last and last run":
+test "_trace_enter keeps the first three and the last three runs":
     state = Array.new([null, null])
     assert _trace_enter(state, 1) == null # not tracing
     runs = HashMap.new
     state[2] = runs
-    6.times: i ->
+    8.times: i ->
         run = _trace_enter(state, 7)
         assert _trace_value(run, 3, i * 10) == i * 10
         inner = _trace_enter(run, 8)
         _trace_value(inner, 4, i)
     r = runs[7]
-    assert r[1] == 6
-    assert r[2][1][3] == 10 and r[3][1][3] == 20 and r[4][1][3] == 50 and r[5][1][3] == 60
-    assert r[5][2][8][1] == 1 and r[5][2][8][5][1][4] == 6
+    assert r[1] == 8
+    assert r[2][1][3] == 10 and r[3][1][3] == 20 and r[4][1][3] == 30
+    assert r[5][1][3] == 60 and r[6][1][3] == 70 and r[7][1][3] == 80
+    assert r[7][2][8][1] == 1 and r[7][2][8][7][1][4] == 8
+    # runs are numbered as they start, over all bodies: outer, inner, outer, inner, ...
+    assert r[7][7] == _trace_seq() - 1 and r[7][2][8][7][7] == _trace_seq()
+    assert r[6][7] == r[7][7] - 2
 
 test "_trace_value records undefined as -point":
     run = Array.new([HashMap.new, null])

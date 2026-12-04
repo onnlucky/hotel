@@ -487,7 +487,7 @@ static tlHandle process_if(tlHandle cond, tlHandle block, tlHandle els, tlHandle
     if (els && els != tlNull) {
         args = tlListAppend(args, tlObjectFrom("n", g_s_else, "v", els, null));
     }
-    return tlObjectFrom("target", target, "args", args, "type", g_s_call, "block", block, null);
+    return tlObjectFrom("target", target, "args", args, "type", g_s_call, "block", block, "pos", pos, null);
 }
 // does the expression return (or goto) from where it is, not from a function or scope inside it
 static bool has_return(tlHandle h) {
@@ -533,7 +533,7 @@ static tlHandle process_postif(tlHandle cond, tlHandle expr, tlHandle pos) {
 static tlHandle process_unless(tlHandle cond, tlHandle expr, tlHandle pos) {
     tlHandle target = tlObjectFrom("type", g_s_ref, "name", g_s_if, "pos", pos, null);
     tlHandle not_target = tlObjectFrom("type", g_s_ref, "name", g_s_not, "pos", pos, null);
-    cond = tlObjectFrom("target", not_target, "args", tlListFrom1(tlObjectFrom("v", cond, null)), "type", g_s_call, null);
+    cond = tlObjectFrom("target", not_target, "args", tlListFrom1(tlObjectFrom("v", cond, null)), "type", g_s_call, "pos", pos, null);
     tlList* args = tlListFrom2(tlObjectFrom("v", cond, null), tlObjectFrom("v", expr, null));
     return tlObjectFrom("target", target, "args", args, "type", g_s_call, "pos", pos, null);
 }

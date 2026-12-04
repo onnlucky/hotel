@@ -510,19 +510,21 @@ _errorConstructor = msg ->
 _install(Error, "call", _errorConstructor)
 _install(ArgumentError, "call", _errorConstructor)
 _install(UndefinedError, "call", _errorConstructor)
+# the lines of a StackTrace, as Error.toString shows them
+_stackText = stack ->
+    ls = Array.new
+    ls.add("stack: ", stack.task, "\n")
+    var $x = 1
+    loop:
+        file, fn, line = stack.get($x)
+        if not file: break
+        ls.add("  at ", file, ":", line, " ", fn, "\n")
+        $x += 1
+    ls.join
+
 _install(Error, "class", {
     throw = -> throw this
-    toString = ->
-        ls = Array.new
-        ls.add("Error: ", this.msg, "\n")
-        ls.add("stack: ", this.stack.task, "\n")
-        var $x = 1
-        loop:
-            file, fn, line = this.stack.get($x)
-            if not file: break
-            ls.add("  at ", file, ":", line, " ", fn, "\n")
-            $x += 1
-        return ls.join
+    toString = -> "Error: $(this.msg)\n" + _stackText(this.stack)
 })
 _install(DeadlockError, "class", {
     throw = -> throw this
@@ -738,7 +740,12 @@ test "eval":
 
 # run a repl, or every argument as a file
 runmain = as ->
-    catch: e -> print "uncaught error:", toString(e); _set_exitcode(1)
+    # a value thrown that is not an Error (`throw "boom"`) still shows where it was thrown
+    catch: e ->
+        stack = Task.current.errorStack
+        { isObject(e) and isDefined(e?stack) or not stack }: print "uncaught error:", toString(e)
+        {}: print "uncaught error:", toString(e) + "\n" + _stackText(stack)
+        _set_exitcode(1)
 
     if as.size == 0: return resolve("commandline")()
     #if as[1] == "snippets": return snippets.run
