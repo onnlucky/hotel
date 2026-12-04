@@ -1342,8 +1342,10 @@ evalHover = req ->
         [v, preview(v, 1)]
     )
     res = try(t.value, null)
+    # the handler on its own line: `catch: e -> return x; t.value` would make t.value part of it
     err = { res }: null
-          {     }: (catch: e -> return messageOf(e); t.value)
+          {     }: (catch: e -> return messageOf(e)
+                    t.value)
     undo({{ journal }})
     $busy = false
     if err:

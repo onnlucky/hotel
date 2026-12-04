@@ -940,6 +940,19 @@ function fetchValue(key, url, req) {
   return LOADING
 }
 
+// the value the run already has for member expression v: when v is all of a statement (or of a
+// value inside a function or block), or all that is assigned to one name, it is that statement's
+// value; hovering it then shows that value instead of running the expression again, which could
+// take long, change things or give something else
+function statementValue(state, v) {
+  const s = statementAt(state, v.from)
+  const r = s?.value.spec.result
+  if (!r || r.unrun || r.print || s.value.spec.stale) return null
+  const before = state.doc.sliceString(s.from, v.from), after = state.doc.sliceString(v.to, s.to)
+  if (!/^\s*((var\s+)?[$A-Za-z_][\w$]*\s*=\s*)?$/.test(before) || !/^\s*(#.*)?$/.test(after)) return null
+  return r
+}
+
 // what the overlay of variable or member o shows now: {result, label, from, to, title}, or null when
 // it is gone. Its anchor is where the hovered name starts
 function variableResult(state, o) {
@@ -954,6 +967,8 @@ function variableResult(state, o) {
     if (v.local) return found(fetchValue(`id:${v.local.id}`, "/value", { id: v.local.id }))
     return found(fetchValue(`top:${line}:${v.name}`, "/value", { name: v.name, line, source: state.doc.toString() }))
   }
+  const known = statementValue(state, v)
+  if (known) return found(known)
   const locals = v.locals.filter(l => l.id).map(l => ({ name: l.name, id: l.id }))
   const key = `eval:${line}:${v.text}:${locals.map(l => `${l.name}=${l.id}`).join(",")}`
   return found(fetchValue(key, "/eval", { text: v.text, line, source: state.doc.toString(), locals }))

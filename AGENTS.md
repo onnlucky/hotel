@@ -155,8 +155,8 @@ xs.map(x -> x * 2)                # or pass a function
 1.to(5): i -> print i
 ```
 `return` inside a block returns from the *enclosing function* (non-local return), or from the
-enclosing `( )` scope: `v = (catch: e -> return 0; risky())` gives 0 and the function goes on.
-So `v = (if x: return 1; 2)` is 1 or 2, while `if x: return 1` in a function body returns.
+enclosing `( )` scope: `v = (if x: return 1; 2)` is 1 or 2, while `if x: return 1` in a
+function body returns.
 `continue`/`break` work inside `each:`, `loop:`, `while` blocks.
 `goto f(x)` is a tail call (no stack growth).
 
@@ -187,6 +187,9 @@ call argument. With no `{}` branch and nothing true their value is `null`.
 ```hotel
 throw "message";  Error("msg").throw
 catch: e -> print "failed: $e"    # handler for the REST of the current scope
+v = (catch: e -> return 0         # 0 if risky() throws, and the function goes on; the handler
+     risky())                     # needs its own line: in `catch: e -> return 0; risky()`
+                                  # risky() is part of the handler, and v is null
 v = try(risky(), "fallback")      # value or fallback on error
 assert x > 0, "message"
 ```
