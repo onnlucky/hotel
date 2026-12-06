@@ -1950,15 +1950,25 @@ function scopesFor(state, res) {
     const l = doc.line(line)
     return Math.min(l.from + col, l.to)
   }
+  const starts = []
   for (const b of res.traced?.bodies ?? []) {
     const from = at(b.line, b.col)
     if (from < 0 || from >= doc.length) continue
+    starts.push(from)
     ranges.push(Decoration.mark({ body: b.id }).range(from, from + 1))
     for (const n of b.names ?? []) {
       const p = at(n.line, n.col)
       if (p < 0 || p >= doc.length) continue
       ranges.push(Decoration.mark({ body: b.id, name: n.name, id: values.get(b.id)?.get(n.name) ?? null, label: labels.get(b.id) ?? null }).range(p, p + 1))
     }
+  }
+  // a statement that failed before it was traced (a half-typed `v.` does not parse) keeps the
+  // bodies and names of its last traced run, so its locals still complete while it is typed
+  for (const r of res.results) {
+    if (r.status === "ok" || r.from < 1 || r.line < r.from || r.line > doc.lines) continue
+    const from = doc.line(r.from).from, to = doc.line(r.line).to
+    if (starts.some(p => p >= from && p <= to)) continue
+    state.field(scopes).between(from, to, (f, t, d) => { if (f >= from && f <= to) ranges.push(d.range(f, t)) })
   }
   return Decoration.set(ranges, true)
 }

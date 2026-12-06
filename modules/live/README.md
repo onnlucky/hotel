@@ -225,7 +225,9 @@ tree with `sample`, looking names up in the locals, the cached frame of the stat
 cursor, the globals and modules. `/docs` sends the doc index and the global names once. The
 helpers for names, members and docs are in `modules/completion.tl`, shared with the repl.
 For completion, tracing also records the names each body defines, and keeps the values of
-parameters and of functions defined in a body in hidden points (not shown).
+parameters and of functions defined in a body in hidden points (not shown). A statement that
+fails before it is traced (a half-typed `v.` does not parse) keeps the bodies and names of its
+last traced run, so its locals still complete.
 Undo journals are `_journal_new`, `_journal_undo` and `Task.new(journal=j)`, in `vm/journal.c`:
 a mutable value carries the epoch it was created or last recorded in, and a task records a value
 (a copy of its contents) only the first time it changes it during a newer journal.
