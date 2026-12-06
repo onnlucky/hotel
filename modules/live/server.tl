@@ -1213,10 +1213,10 @@ leaveFocus = ->
 focusRerun = statements, line, col ->
     f = $focus
     S0 = statementAt(statements, line)
-    if S0 != f.S0: return {status="error", value="the focused function moved to another statement"}
+    if S0 != f.S0: return focusFailed("the focused function moved to another statement")
     lines = linesOf(statements[S0].text)
     h = line - statements[S0].from + 1
-    if h < 1 or h > lines.size: return {status="error", value="the focused function is gone"}
+    if h < 1 or h > lines.size: return focusFailed("the focused function is gone")
     e = bodyEnd(lines, h)
     oldLines = linesOf(f.oldText)
     hybrid = Array.new
@@ -1231,7 +1231,7 @@ focusRerun = statements, line, col ->
     prev = { S0 > 1 }: cache[S0 - 1].frame
            {        }: true
     compiled = (
-        catch: err -> return {status="error", value=messageOf(err)}
+        catch: err -> return focusFailed(messageOf(err))
         frame, bodies, points, site, passive, name, module = compileStatement(text, prev)
         {bodies=bodies, points=points, module=module}
     )
@@ -1239,7 +1239,7 @@ focusRerun = statements, line, col ->
     var $id = null
     compiled.bodies.each: id, b -> if b.pos == $offset: $id = id
     code = _env["_module_code_at"](compiled.module, $offset)
-    if not $id or not code: return {status="error", value="cannot find the focused function in what is written"}
+    if not $id or not code: return focusFailed("cannot find the focused function in what is written")
     fn = _env["_closure_with_code"](f.fn[1], code)
     journal = newJournal()
     runs = HashMap.new
@@ -1267,6 +1267,9 @@ focusRerun = statements, line, col ->
     if JOURNALS: _env["_journal_undo"](journal)
     Object.set(out, {newId=$id, bodies=compiled.bodies, points=compiled.points, run=sums[1], callees=sums[2], h=h, e=e})
 
+# a re-run that could not run (what is written does not compile, say): the old run keeps showing
+focusFailed = msg -> {status="error", value=msg, id=null, open=false}
+
 focusValue = t ->
     catch: err ->
         msg = messageOf(err)
@@ -1285,7 +1288,7 @@ focusResponse = statements, error ->
         {from=st.from, line=st.line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=null}
     ).toList
     r = f.result
-    focus = {path=f.path, body=f.body, status=r and r.status, value=r and r.value, id=r and r.id, open=(r and r?open) or false,
+    focus = {path=f.path, body=f.body, status=r and r.status, value=r and r.value, id=(r and r?id) or null, open=(r and r?open) or false,
              error=error or null, statement=statements[f.S].from}
     {results=results, total=statements.size, traced=traced(statements, entries, f), names=topNames(), focus=focus}
 
