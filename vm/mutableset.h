@@ -11,6 +11,8 @@ int tlMutableSetAdd(tlTask* task, tlMutableSet* set, tlHandle v, tlHandle* unhas
 bool tlMutableSetDel(tlTask* task, tlMutableSet* set, tlHandle v);
 tlSet* tlMutableSetToSet(tlMutableSet* set);
 tlList* tlMutableSetToList(tlMutableSet* set);
+// a new MutableSet of set with other: op '|' is union, '&' intersect and '-' difference
+tlHandle tlMutableSetOperation(tlTask* task, int op, tlMutableSet* set, tlHandle other);
 // record set in the journal of task, before changing it (see journal.h)
 void tlMutableSetRecord(tlTask* task, tlMutableSet* set);
 // never record set in a journal

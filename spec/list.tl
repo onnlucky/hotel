@@ -165,3 +165,17 @@ test "has, first, last, addAll, prepend on both":
     assert m.has(1) and m.contains(2) and m.first == 1 and m.last == 2
     assert [1].addAll(Set(2, 3)) == [1, 2, 3]
     assert m.prepend(0).toList == [0, 1, 2]
+
+test "any, all, count, isEmpty and indexOf":
+    assert [1, 2, 3].any(x -> x > 2) and not [].any(x -> true)
+    assert [1, 2, 3].all(x -> x > 0) and [].all(x -> false)
+    assert [1, 2, 3, 4].count(x -> x % 2 == 0) == 2
+    assert [null, 1, false].count == 1 and [null, 1].any and not [null, 1].all
+    assert [].isEmpty and not [1].isEmpty
+    assert [5, 6, 7, 6].indexOf(6) == 2 and [5].indexOf(9) == null
+    assert [[1], [2]].indexOf([2]) == 2
+    counted = [1, 2, 3].count: x, at -> at > 1
+    assert counted == 2
+    m = List.mutable(1, 2, 3)
+    assert m.any(x -> x == 3) and m.all(x -> x < 4) and m.count(x -> x > 1) == 2
+    assert m.indexOf(2) == 2 and not m.isEmpty and List.mutable.isEmpty

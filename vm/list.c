@@ -461,6 +461,11 @@ void list_init() {
         "median", null,
         "sort", null,
         "randomize", null,
+        "any", null,
+        "all", null,
+        "count", null,
+        "isEmpty", null,
+        "indexOf", null,
         null
     ), tlMETHODS(
         "mutable", _List_mutable,

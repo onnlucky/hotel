@@ -457,6 +457,16 @@ void hashmap_init() {
         "each", _hashmap_each,
         "map", null,
         "filter", null,
+        "any", null,
+        "all", null,
+        "count", null,
+        "isEmpty", null,
+        "find", null,
+        "reduce", null,
+        "min", null,
+        "max", null,
+        "sort", null,
+        "toList", null,
         null
     ), tlMETHODS(
         "new", _HashMap_new,

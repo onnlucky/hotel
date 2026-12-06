@@ -353,6 +353,9 @@ tlHandle tlSetGet(tlSet* set, int at);
 int tlSetIndexof(tlSet* set, tlHandle v);
 bool tlSetHas(tlSet* set, tlHandle v);
 tlList* tlSetToList(tlSet* set);
+// set op other, for the operators '|' (union), '&' (intersect) and '-' (difference); set is a Set
+// or MutableSet
+tlHandle tlSetOperation(tlTask* task, int op, tlHandle set, tlHandle other);
 
 // ** map: an immutable map, keys compared by value **
 tlMap* tlMapEmpty();

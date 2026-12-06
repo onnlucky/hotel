@@ -276,6 +276,10 @@ static tlHandle _bnot(tlTask* task, tlArgs* args) {
     }
     TL_THROW("'~' not implemented for: ~%s", tl_str(v));
 }
+// both a Set or MutableSet, for the set operators | & -
+static bool bothSets(tlHandle l, tlHandle r) {
+    return (tlSetIs(l) || tlMutableSetIs(l)) && (tlSetIs(r) || tlMutableSetIs(r));
+}
 static tlHandle _band(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
     if (tlNumberIs(l) && tlNumberIs(r)) {
@@ -284,6 +288,7 @@ static tlHandle _band(tlTask* task, tlArgs* args) {
         uint32_t res = lhs & rhs;
         return tlNUM((intptr_t)res);
     }
+    if (bothSets(l, r)) return tlSetOperation(task, '&', l, r);
     TL_THROW("'&' not implemented for: %s & %s", tl_str(l), tl_str(r));
 }
 static tlHandle _bor(tlTask* task, tlArgs* args) {
@@ -294,6 +299,7 @@ static tlHandle _bor(tlTask* task, tlArgs* args) {
         uint32_t res = lhs | rhs;
         return tlNUM((intptr_t)res);
     }
+    if (bothSets(l, r)) return tlSetOperation(task, '|', l, r);
     TL_THROW("'|' not implemented for: %s | %s", tl_str(l), tl_str(r));
 }
 static tlHandle _bxor(tlTask* task, tlArgs* args) {
@@ -395,6 +401,7 @@ static tlHandle _sub(tlTask* task, tlArgs* args) {
     if (tlIntIs(l) && tlIntIs(r)) return tlNUM(tlIntToInt(l) - tlIntToInt(r));
     if ((tlFloatIs(l) && tlNumberIs(r)) || (tlNumberIs(l) && tlFloatIs(r))) return tlFLOAT(tl_double(l) - tl_double(r));
     if (tlNumberIs(l) && tlNumberIs(r)) return tlNumSub(tlNumTo(l), tlNumTo(r));
+    if (bothSets(l, r)) return tlSetOperation(task, '-', l, r);
     TL_THROW("'-' not implemented for: %s - %s", tl_str(l), tl_str(r));
 }
 static tlHandle _mul(tlTask* task, tlArgs* args) {

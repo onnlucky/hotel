@@ -68,3 +68,17 @@ test "numbers that are equal are the same key":
     assert h[2**70] == "big" and h[2**69 * 2] == "big"
     assert h[-0.0] == "zero" and h[0.0] == "zero"
     assert isUndefined(h[0.5])
+
+test "find, reduce, min, max, sort and toList on a MutableMap":
+    c = Map.mutable(default=0)
+    "abracadabra".each: ch -> c[ch] += 1
+    k, v = c.max
+    assert k == 'a' and v == 5
+    assert c.min == 'c'
+    assert c.find(5) == 'a'
+    total = c.reduce(0): acc, k, v -> acc + v
+    assert total == 11
+    assert c.sort == Map(['c', 1], ['d', 1], ['b', 2], ['r', 2], ['a', 5])
+    assert c.toList.sort == [['a', 5], ['b', 2], ['c', 1], ['d', 1], ['r', 2]]
+    assert c.count(k, v -> v == 1) == 2 and c.any(k, v -> v > 4) and c.all(k, v -> v > 0)
+    assert not c.isEmpty and Map.mutable.isEmpty

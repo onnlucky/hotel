@@ -114,3 +114,43 @@ test "filter and setAll":
 test "a MutableMap has keys as a Set and values":
     mm = Map.mutable(a=1)
     assert mm.keys == Set("a") and mm.values == [1]
+
+test "find, first and last give the key and value":
+    m = [a=3, b=1, c=2]
+    assert m.find(2) == "c"
+    k, v = m.find(k, v -> v < 3)
+    assert k == "b" and v == 1
+    assert m.find(9) == null
+    k1, v1 = m.first
+    assert k1 == "a" and v1 == 3
+    k2, v2 = m.last
+    assert k2 == "c" and v2 == 2
+    assert isUndefined([=].first)
+
+test "reduce":
+    m = [a=3, b=1, c=2]
+    total = m.reduce(0): acc, k, v -> acc + v
+    assert total == 6
+    assert m.reduce(acc, k, v -> acc + v) == 6
+    assert m.reduce(initial="", (acc, k, v -> acc + k)) == "abc"
+    assert [a=1].reduce(acc, k, v -> 99) == 1
+
+test "min, max and sort compare values":
+    m = [a=3, b=1, c=2, d=1]
+    assert m.min == "b" and m.max == "a"
+    k, v = m.max
+    assert k == "a" and v == 3
+    assert isUndefined([=].min) and [=].max(0) == 0
+    assert m.sort == [b=1, d=1, c=2, a=3]
+    assert m.sort.toList == [["b", 1], ["d", 1], ["c", 2], ["a", 3]]
+    assert m.sort(x, y -> x[1] > y[1]).keys.toList == ["d", "c", "b", "a"]
+
+test "toList, any, all, count and isEmpty":
+    m = [a=1, b=2, c=3]
+    assert m.toList == [["a", 1], ["b", 2], ["c", 3]]
+    assert [=].toList == []
+    assert m.any(k, v -> v > 2) and not m.any(k, v -> k == "z")
+    assert m.all(k, v -> v > 0) and not m.all(k, v -> v > 1)
+    assert m.count(k, v -> v > 1) == 2
+    assert [a=null, b=1].count == 1
+    assert [=].isEmpty and not m.isEmpty

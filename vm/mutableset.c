@@ -237,9 +237,6 @@ static bool has(tlHandle set, tlHandle v) {
     return tlMutableSetHas(set, v);
 }
 
-//. object MutableSet: a mutable set of values, in the order they were added
-//. made by `Set.mutable(1, 2)` or `Set(1, 2).mutable`; #toSet gives an immutable #Set of it
-
 //. Set.mutable(*values): a new #MutableSet of the values; `set.mutable` gives a new #MutableSet
 //. with the elements of a set
 //. > Set.mutable(1, 2).add(3).toSet == [|1, 2, 3|]
@@ -261,6 +258,9 @@ tlHandle _set_mutable(tlTask* task, tlArgs* args) {
     ADD_ALL(set, tlArgsTarget(args));
     return set;
 }
+
+//. object MutableSet: a mutable set of values, in the order they were added
+//. made by `Set.mutable(1, 2)` or `Set(1, 2).mutable`; #toSet gives an immutable #Set of it
 
 //. size: the count of elements
 static tlHandle _mutableset_size(tlTask* task, tlArgs* args) {
@@ -327,38 +327,54 @@ static tlHandle _mutableset_clear(tlTask* task, tlArgs* args) {
     return set;
 }
 
+// a new MutableSet of set with other: op '|' is union, '&' intersect and '-' difference
+tlHandle tlMutableSetOperation(tlTask* task, int op, tlMutableSet* set, tlHandle from) {
+    tlMutableSet* res = tlMutableSetNew();
+    if (op == '|') {
+        ADD_ALL(res, set);
+        ADD_ALL(res, from);
+        return res;
+    }
+    tlHandle other = asSet(task, from);
+    if (!other) TL_THROW("expected a List, Array, Set or MutableSet, not: %s", tl_repr(from));
+    compact(set);
+    for (intptr_t i = 0; i < set->size; i++) {
+        if (has(other, set->data[i]) == (op == '&')) tlMutableSetAdd(task, res, set->data[i], null);
+    }
+    return res;
+}
+
 //. union(other): a new #MutableSet of the elements of this one, then those of other
+//. other can be a #List, #MutableList, #Set or #MutableSet; `set | other` does the same for sets
 static tlHandle _mutableset_union(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
-    tlMutableSet* res = tlMutableSetNew();
-    ADD_ALL(res, set);
-    ADD_ALL(res, tlArgsGet(args, 0));
-    return res;
+    return tlMutableSetOperation(task, '|', set, tlArgsGet(args, 0));
 }
 
 //. intersect(other): a new #MutableSet of the elements of this one that are also in other
+//. `set & other` does the same for sets
 static tlHandle _mutableset_intersect(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
-    tlHandle other = asSet(task, tlArgsGet(args, 0));
-    if (!other) TL_THROW("expected a List, Array, Set or MutableSet");
-    tlMutableSet* res = tlMutableSetNew();
-    compact(set);
-    for (intptr_t i = 0; i < set->size; i++) {
-        if (has(other, set->data[i])) tlMutableSetAdd(task, res, set->data[i], null);
-    }
-    return res;
+    return tlMutableSetOperation(task, '&', set, tlArgsGet(args, 0));
 }
 
 //. difference(other): a new #MutableSet of the elements of this one that are not in other
+//. `set - other` does the same for sets
 static tlHandle _mutableset_difference(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
-    tlHandle other = asSet(task, tlArgsGet(args, 0));
-    if (!other) TL_THROW("expected a List, Array, Set or MutableSet");
-    tlMutableSet* res = tlMutableSetNew();
+    return tlMutableSetOperation(task, '-', set, tlArgsGet(args, 0));
+}
+
+//. slice(first, last): a new #MutableSet of the elements from position first to last
+static tlHandle _mutableset_slice(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlMutableSet, set);
     compact(set);
-    for (intptr_t i = 0; i < set->size; i++) {
-        if (!has(other, set->data[i])) tlMutableSetAdd(task, res, set->data[i], null);
-    }
+    int first = tl_int_or(tlArgsGet(args, 0), 1);
+    int last = tl_int_or(tlArgsGet(args, 1), -1);
+    int offset;
+    int len = sub_offset(first, last, set->size, &offset);
+    tlMutableSet* res = tlMutableSetNew();
+    for (int i = 0; i < len; i++) tlMutableSetAdd(task, res, set->data[offset + i], null);
     return res;
 }
 
@@ -397,6 +413,8 @@ void mutableset_init() {
         "size", _mutableset_size,
         "has", _mutableset_has,
         "find", _mutableset_find,
+        "indexOf", _mutableset_find,
+        "slice", _mutableset_slice,
         "get", _mutableset_get,
         "add", _mutableset_add,
         "addAll", _mutableset_addAll,
@@ -422,6 +440,12 @@ void mutableset_init() {
         "join", null,
         "first", null,
         "last", null,
+        "any", null,
+        "all", null,
+        "count", null,
+        "isEmpty", null,
+        "subsetOf", null,
+        "disjoint", null,
         null
     ), null);
     _tlMutableSetKind.cls = cls;

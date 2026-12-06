@@ -273,8 +273,16 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
 - Type checks: `isNumber isString isList isSet isMap isObject isFunction isDefined isUndefined`,
   `isMutableList isMutableSet isMutableMap` (`isArray`/`isHashMap` are the old names).
 - `Number("42")` parses (returns `null` on failure). `String(x)`, `repr(x)`, `toString(x)`.
-- Lists: `size each map filter reduce(initial=…) find sum min max mean median sort sort((a,b -> a > b)) join flatten random randomize slice`. `xs.reduce(0): acc, x -> acc + x` (or `initial=0`). Map/MutableMap: `keys` (a Set) `values each map filter has get set del`.
-  Set/MutableSet: `has union intersect difference` plus the list methods; MutableSet `add del clear` return the set.
+- Lists: `size each map filter reduce(initial=…) find indexOf any all count isEmpty sum min max mean median sort sort((a,b -> a > b)) join flatten random randomize slice`. `xs.reduce(0): acc, x -> acc + x` (or `initial=0`).
+  `any all count` take a predicate (`block(e, at)`), without one they test truthiness; empty
+  collections are truthy, so use `isEmpty`. `find(x)` gives `position, element`, `indexOf(x)` the position.
+- Set/MutableSet: `has union intersect difference subsetOf disjoint` plus the list methods; MutableSet
+  `add del clear` return the set. Operators `a | b`, `a & b`, `a - b` on two sets (Set or MutableSet)
+  give union, intersection, difference, of the left one's kind.
+- Map/MutableMap: `keys` (a Set) `values each map filter find reduce min max sort any all count
+  isEmpty toList has get set del`, and Map `first last`. Blocks get `(key, value, at)`; `find`,
+  `first`, `last`, `min`, `max` give `key, value` (`k, v = counts.max`); `min`/`max`/`sort`
+  compare values; `sort` gives a Map, `toList` `[key, value]` lists.
 - `get(key, default)` on Map, MutableMap, List and MutableList returns `default` for a missing key/index.
 - `Map.mutable(default=0)`: missing keys read as `0` (not stored). `Map.mutable: List.mutable`:
   missing keys call the block with the key and store the result (`groups[k].add(x)`, memoizing).

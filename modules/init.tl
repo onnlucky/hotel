@@ -448,6 +448,236 @@ _set_addAll = ls ->
     res.addAll(ls)
     res.toSet
 
+
+#. List.isEmpty: true if there are no elements; an empty collection is not falsy, so use this
+#. > [].isEmpty and not [1].isEmpty
+_isEmpty = -> this.size == 0
+
+#. List.indexOf(element): the position of the first element == element, or null if not there
+#. > [5, 6, 7].indexOf(6) == 2
+_indexOf = element ->
+    size = this.size
+    var $at = 0
+    while $at < size:
+        $at += 1
+        if this[$at] == element: return $at
+    null
+
+# if e (at position at) passes the predicate of any, all or count: a block called as
+# block(e, at), a fn as fn(e), or e itself when neither is given
+_passes = block, fn, e, at ->
+    { block }: block(e, at)
+    { fn    }: fn(e)
+    {       }: e
+
+#. List.any(predicate): true if the predicate is true for at least one element
+#. [block] the predicate, called as `block(e, at)`
+#. without a predicate, true if at least one element is truthy
+#. > [1, 2, 3].any(x -> x > 2)
+_any = fn ->
+    block = args.block
+    size = this.size
+    var $at = 0
+    while $at < size:
+        $at += 1
+        if _passes(block, fn, this[$at], $at): return true
+    false
+
+#. List.all(predicate): true if the predicate is true for every element, also when there are none
+#. [block] the predicate, called as `block(e, at)`
+#. without a predicate, true if every element is truthy
+#. > [1, 2, 3].all(x -> x > 0)
+_all = fn ->
+    block = args.block
+    size = this.size
+    var $at = 0
+    while $at < size:
+        $at += 1
+        if not _passes(block, fn, this[$at], $at): return false
+    true
+
+#. List.count(predicate): the number of elements for which the predicate is true
+#. [block] the predicate, called as `block(e, at)`
+#. without a predicate, the number of truthy elements
+#. > [1, 2, 3, 4].count(x -> x % 2 == 0) == 2
+_count = fn ->
+    block = args.block
+    size = this.size
+    var $n = 0
+    var $at = 0
+    while $at < size:
+        $at += 1
+        if _passes(block, fn, this[$at], $at): $n += 1
+    $n
+
+# other as something with has: a Set or MutableSet as is, else other.toSet
+_asSet = other ->
+    if isSet(other) or isMutableSet(other): return other
+    other.toSet
+
+#. Set.subsetOf(other): true if every element of this set is also in other, a #Set,
+#. #MutableSet or #List
+#. > [|1, 2|].subsetOf([|1, 2, 3|])
+_subsetOf = other ->
+    set = _asSet(other)
+    this.all(e -> set.has(e))
+
+#. Set.disjoint(other): true if no element of this set is in other, a #Set, #MutableSet or #List
+#. > [|1, 2|].disjoint([|3|])
+_disjoint = other ->
+    set = _asSet(other)
+    not this.any(e -> set.has(e))
+
+# if the entry k, v (at position at) of a map passes the predicate of any, all, count and find:
+# block(k, v, at), or v itself when there is no block
+_map_passes = block, k, v, at ->
+    { block }: block(k, v, at)
+    {       }: v
+
+#. Map.any(predicate): true if `predicate(key, value, at)` is true for at least one entry
+#. without a predicate, true if at least one value is truthy
+#. > [a=1, b=2].any(k, v -> v > 1)
+_map_any = fn ->
+    block = args.block or fn
+    keys = this.keys
+    var $at = 0
+    while $at < keys.size:
+        $at += 1
+        k = keys[$at]
+        if _map_passes(block, k, this[k], $at): return true
+    false
+
+#. Map.all(predicate): true if `predicate(key, value, at)` is true for every entry, also when
+#. there are none; without a predicate, true if every value is truthy
+#. > [a=1, b=2].all(k, v -> v > 0)
+_map_all = fn ->
+    block = args.block or fn
+    keys = this.keys
+    var $at = 0
+    while $at < keys.size:
+        $at += 1
+        k = keys[$at]
+        if not _map_passes(block, k, this[k], $at): return false
+    true
+
+#. Map.count(predicate): the number of entries for which `predicate(key, value, at)` is true
+#. without a predicate, the number of truthy values
+#. > [a=1, b=2, c=3].count(k, v -> v > 1) == 2
+_map_count = fn ->
+    block = args.block or fn
+    keys = this.keys
+    var $n = 0
+    var $at = 0
+    while $at < keys.size:
+        $at += 1
+        k = keys[$at]
+        if _map_passes(block, k, this[k], $at): $n += 1
+    $n
+
+#. Map.find(value): the key and value of the first entry with that value, or nothing
+#. [block] if not given a value but a block, the first entry for which `block(key, value, at)` is
+#. true
+#. > [a=1, b=2].find(2) == "b"
+#. > k, v = [a=1, b=2].find(k, v -> v > 1); assert k == "b" and v == 2
+_map_find = value ->
+    block = args.block
+    if not block and args.size == 0: throw "find expects a value or a block"
+    keys = this.keys
+    var $at = 0
+    while $at < keys.size:
+        $at += 1
+        k = keys[$at]
+        v = this[k]
+        found = { block }: block(k, v, $at)
+                {       }: v == value
+        if found: return k, v
+    return
+
+#. Map.reduce([fn]): reduce the entries to a single value: `block(acc, key, value)` gives the
+#. next acc
+#. [initial] the first acc, else the first value, and the first entry is skipped; with a block it
+#. can also be passed as the first argument
+#. > [a=1, b=2].reduce(0): acc, k, v -> acc + v
+_map_reduce = fn ->
+    block = args.block or fn
+    if not block: throw "reduce expects a block or fn"
+    if args.block and args.size > 0 and args.has("initial"):
+        throw "reduce expects the initial value once: as initial= or before the block"
+
+    keys = this.keys
+    var $i = 1
+    var $res = null
+    { args.has("initial")          }: $res = args["initial"]
+    { args.block and args.size > 0 }: $res = fn
+    { keys.size > 0                }: $res = this[keys[1]]; $i = 2
+    {                              }: $res = undefined
+
+    while $i <= keys.size:
+        k = keys[$i]
+        $res = block($res, k, this[k])
+        $i += 1
+    $res
+
+#. Map.first: the key and value of the first entry, undefined if empty
+#. > k, v = [a=1, b=2].first; assert k == "a" and v == 1
+_map_first = ->
+    k = this.keys.first
+    if isUndefined(k): return k
+    return k, this[k]
+
+#. Map.last: the key and value of the last entry, undefined if empty
+_map_last = ->
+    k = this.keys.last
+    if isUndefined(k): return k
+    return k, this[k]
+
+#. Map.min(default): the key and value of the entry with the smallest value, the first of equal
+#. ones; default (or undefined) if the map is empty
+#. > [a=3, b=1, c=2].min == "b"
+_map_min = default ->
+    keys = this.keys
+    if keys.size == 0: return args[1]
+    var $k = keys[1]
+    var $v = this[$k]
+    var $at = 1
+    while $at < keys.size:
+        $at += 1
+        k = keys[$at]
+        v = this[k]
+        if compare(v, $v) == -1: $k = k; $v = v
+    return $k, $v
+
+#. Map.max(default): the key and value of the entry with the largest value, the first of equal
+#. ones; default (or undefined) if the map is empty
+#. > counts = [a=1, b=3, c=2]; k, v = counts.max; assert k == "b" and v == 3
+_map_max = default ->
+    keys = this.keys
+    if keys.size == 0: return args[1]
+    var $k = keys[1]
+    var $v = this[$k]
+    var $at = 1
+    while $at < keys.size:
+        $at += 1
+        k = keys[$at]
+        v = this[k]
+        if compare(v, $v) == 1: $k = k; $v = v
+    return $k, $v
+
+# entry a before entry b: by value, equal values by key
+_entrySmaller = a, b ->
+    c = compare(a[2], b[2])
+    c == -1 or (c == 0 and compare(a[1], b[1]) == -1)
+
+#. Map.sort: a #Map of the entries sorted by value, small to large, equal values by key
+#. [block] use passed in block as comparison function, on two [key, value] entries
+#. > [a=3, b=1, c=2].sort == [b=1, c=2, a=3]
+#. > [b=1, a=2].sort(x, y -> x[1] < y[1]) == [a=2, b=1]
+_map_sort = fn -> _map_from_pairs(qsort(this.toList, args.block or fn or _entrySmaller))
+
+#. Map.toList: a #List of the entries as [key, value] lists, in order
+#. > [a=1, b=2].toList == [["a", 1], ["b", 2]]
+_map_toList = -> this.map(k, v -> [k, v])
+
 _install(Set._methods, "random", _get_random)
 _install(Set._methods, "each", _each)
 _install(Set._methods, "map", _map)
@@ -463,6 +693,12 @@ _install(Set._methods, "join", _join)
 _install(Set._methods, "first", _first)
 _install(Set._methods, "last", _last)
 _install(Set._methods, "addAll", _set_addAll)
+_install(Set._methods, "any", _any)
+_install(Set._methods, "all", _all)
+_install(Set._methods, "count", _count)
+_install(Set._methods, "isEmpty", _isEmpty)
+_install(Set._methods, "subsetOf", _subsetOf)
+_install(Set._methods, "disjoint", _disjoint)
 _install_method(List, "addAll", _list_addAll)
 _install_method(List, "random", _get_random)
 _install_method(List, "each", _each)
@@ -479,6 +715,11 @@ _install_method(List, "sort", _sort)
 _install_method(List, "randomize", _randomize)
 _install_method(List, "flatten", _flatten)
 _install_method(List, "join", _join)
+_install_method(List, "any", _any)
+_install_method(List, "all", _all)
+_install_method(List, "count", _count)
+_install_method(List, "isEmpty", _isEmpty)
+_install_method(List, "indexOf", _indexOf)
 
 _install_method(Map, "each", (each = (fn ->
     block = args.block or fn
@@ -529,6 +770,18 @@ _map_setAll = (->
 )
 _install_method(Map, "filter", _map_filter)
 _install_method(Map, "setAll", _map_setAll)
+_install_method(Map, "any", _map_any)
+_install_method(Map, "all", _map_all)
+_install_method(Map, "count", _map_count)
+_install_method(Map, "isEmpty", _isEmpty)
+_install_method(Map, "find", _map_find)
+_install_method(Map, "reduce", _map_reduce)
+_install_method(Map, "min", _map_min)
+_install_method(Map, "max", _map_max)
+_install_method(Map, "sort", _map_sort)
+_install_method(Map, "toList", _map_toList)
+_install_method(Map, "first", _map_first)
+_install_method(Map, "last", _map_last)
 
 _install(Object, "each", _object_each)
 _install(Object, "map", _object_map)
@@ -555,6 +808,16 @@ _hashmap_filter = (fn ->
 
 _install_method(HashMap, "map", _hashmap_map)
 _install_method(HashMap, "filter", _hashmap_filter)
+_install_method(HashMap, "any", _map_any)
+_install_method(HashMap, "all", _map_all)
+_install_method(HashMap, "count", _map_count)
+_install_method(HashMap, "isEmpty", _isEmpty)
+_install_method(HashMap, "find", _map_find)
+_install_method(HashMap, "reduce", _map_reduce)
+_install_method(HashMap, "min", _map_min)
+_install_method(HashMap, "max", _map_max)
+_install_method(HashMap, "sort", _map_sort)
+_install_method(HashMap, "toList", _map_toList)
 
 # TODO perhaps these methods must lock the array?
 _install_method(Array, "addAll", _addAll)
@@ -575,6 +838,11 @@ _install_method(Array, "sort", _sort)
 _install_method(Array, "randomize", (-> randomize(this)))
 _install_method(Array, "flatten", _flatten)
 _install_method(Array, "join", _join)
+_install_method(Array, "any", _any)
+_install_method(Array, "all", _all)
+_install_method(Array, "count", _count)
+_install_method(Array, "isEmpty", _isEmpty)
+_install_method(Array, "indexOf", _indexOf)
 
 _install_method(MutableSet, "random", _get_random)
 _install_method(MutableSet, "each", _each)
@@ -590,6 +858,12 @@ _install_method(MutableSet, "median", _median)
 _install_method(MutableSet, "join", _join)
 _install_method(MutableSet, "first", _first)
 _install_method(MutableSet, "last", _last)
+_install_method(MutableSet, "any", _any)
+_install_method(MutableSet, "all", _all)
+_install_method(MutableSet, "count", _count)
+_install_method(MutableSet, "isEmpty", _isEmpty)
+_install_method(MutableSet, "subsetOf", _subsetOf)
+_install_method(MutableSet, "disjoint", _disjoint)
 
 _install_method(IdentitySet, "each", _each)
 _install_method(IdentitySet, "map", _map)

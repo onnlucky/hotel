@@ -7,6 +7,7 @@
 #include "hashed.h"
 
 #include "value.h"
+#include "mutableset.h"
 
 tlKind* tlSetKind;
 
@@ -141,21 +142,31 @@ tlSet* tlSetDifference(tlSet* s1, tlSet* s2) {
     return setNew(elements, n);
 }
 
-// turn a Set, List, Array or other collection with toList into a set, for union and friends
+// turn a Set, MutableSet, List or Array into a set, for union and friends
 static tlSet* setArg(tlTask* task, tlHandle v) {
     if (tlSetIs(v)) return v;
+    if (tlMutableSetIs(v)) return tlMutableSetToSet(v);
+    if (tlArrayIs(v)) v = tlArrayToList(v);
     if (tlListIs(v)) {
         tlHandle unhashable = null;
-        tlSet* set = tlSetFromList(v, &unhashable);
-        if (!set) return null;
-        return set;
+        return tlSetFromList(v, &unhashable);
     }
     return null;
 }
 
 #define SET_ARG(name, v) \
     tlSet* name = setArg(task, v); \
-    if (!name) TL_THROW("expected a Set or List of values that can be hashed")
+    if (!name) TL_THROW("expected a Set, MutableSet or List of values that can be hashed")
+
+// set op other for the operators: '|' union, '&' intersect, '-' difference; set is a Set or a
+// MutableSet, the result is of the same kind
+tlHandle tlSetOperation(tlTask* task, int op, tlHandle set, tlHandle other) {
+    if (tlMutableSetIs(set)) return tlMutableSetOperation(task, op, set, other);
+    SET_ARG(s2, other);
+    if (op == '|') return tlSetUnion(set, s2);
+    if (op == '&') return tlSetIntersect(set, s2);
+    return tlSetDifference(set, s2);
+}
 
 static tlHandle setThrowUnhashable(tlTask* task, tlHandle unhashable) {
     TL_THROW("a %s cannot be in a Set, it is mutable", tl_kind(unhashable)->name);
@@ -164,6 +175,7 @@ static tlHandle setThrowUnhashable(tlTask* task, tlHandle unhashable) {
 //. object Set: an immutable set of values, in the order they were added
 //. two values that are == are the same element: 1 and 1.0, or [1, 2] and another [1, 2]
 //. `[|1, 2, 3|]` is a #Set literal, `[||]` the empty set; mutable values cannot be in a set
+//. `a | b`, `a & b` and `a - b` are the #union, #intersect and #difference of two sets
 
 //. Set(*values): a #Set of the values, the first of equal ones kept
 //. > Set(1, 2, 1).size == 2
@@ -241,7 +253,7 @@ static tlHandle _set_del(tlTask* task, tlArgs* args) {
 }
 
 //. union(other): a #Set of all elements of this one, then those of other not in it
-//. other can be a #Set or a #List
+//. other can be a #List, #MutableList, #Set or #MutableSet; `set | other` does the same for sets
 static tlHandle _set_union(tlTask* task, tlArgs* args) {
     TL_TARGET(tlSet, set);
     SET_ARG(other, tlArgsGet(args, 0));
@@ -249,6 +261,7 @@ static tlHandle _set_union(tlTask* task, tlArgs* args) {
 }
 
 //. intersect(other): a #Set of the elements of this one that are also in other
+//. `set & other` does the same for sets
 static tlHandle _set_intersect(tlTask* task, tlArgs* args) {
     TL_TARGET(tlSet, set);
     SET_ARG(other, tlArgsGet(args, 0));
@@ -256,6 +269,7 @@ static tlHandle _set_intersect(tlTask* task, tlArgs* args) {
 }
 
 //. difference(other): a #Set of the elements of this one that are not in other
+//. `set - other` does the same for sets
 static tlHandle _set_difference(tlTask* task, tlArgs* args) {
     TL_TARGET(tlSet, set);
     SET_ARG(other, tlArgsGet(args, 0));
@@ -348,6 +362,7 @@ void set_init() {
         "size", _set_size,
         "has", _set_has,
         "find", _set_find,
+        "indexOf", _set_find,
         "get", _set_get,
         "slice", _set_slice,
         "add", _set_add,
@@ -373,6 +388,12 @@ void set_init() {
         "first", null,
         "last", null,
         "addAll", null,
+        "any", null,
+        "all", null,
+        "count", null,
+        "isEmpty", null,
+        "subsetOf", null,
+        "disjoint", null,
         null
     );
     tlObject* constructor = tlClassObjectFrom(

@@ -451,6 +451,11 @@ void array_init() {
         "randomize", null,
         "flatten", null,
         "join", null,
+        "any", null,
+        "all", null,
+        "count", null,
+        "isEmpty", null,
+        "indexOf", null,
         null
     ), tlMETHODS(
         "new", _Array_new,

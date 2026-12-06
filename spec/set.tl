@@ -149,3 +149,51 @@ test "literal":
     assert [|1, 2|].mutable.add(3).toSet == [|1, 2, 3|]
     assert try([|[1].mutable|], "refused") == "refused"
     assert [1 | 2] == [3]
+
+test "operators":
+    a = [|1, 2, 3|]
+    b = [|2, 3, 4|]
+    assert a | b == [|1, 2, 3, 4|]
+    assert a & b == [|2, 3|]
+    assert a - b == [|1|]
+    assert [2, 3, 4, 1] == (b | a).toList
+    assert a | [||] == a
+    both = a.mutable | b
+    assert both isa MutableSet
+    assert [|2, 3|] == (a.mutable & b).toSet
+    assert [|1|] == (a.mutable - b.mutable).toSet
+    assert a | b.mutable == [|1, 2, 3, 4|]
+    assert try(a | [4], "refused") == "refused"
+    assert 1 | 2 == 3 and 6 & 3 == 2 and 5 - 2 == 3
+
+test "union, intersect and difference take a MutableSet":
+    assert [|1|].union(Set.mutable(2)) == [|1, 2|]
+    assert [|1, 2|].intersect(Set.mutable(2)) == [|2|]
+    assert [|1, 2|].difference(List.mutable(2)) == [|1|]
+
+test "subsetOf and disjoint":
+    assert [|1, 2|].subsetOf([|1, 2, 3|])
+    assert [|1, 2|].subsetOf([1, 2])
+    assert not [|1, 4|].subsetOf([|1, 2, 3|])
+    assert [||].subsetOf([||])
+    assert [|1, 2|].disjoint([|3|])
+    assert not [|1, 2|].disjoint(Set.mutable(2))
+    assert Set.mutable(1).subsetOf([|1|]) and Set.mutable(1).disjoint([2])
+
+test "any, all, count, isEmpty and indexOf":
+    s = [|1, 2, 3|]
+    assert s.any(x -> x > 2) and not s.any(x -> x > 3)
+    assert s.all(x -> x > 0) and not s.all(x -> x > 1)
+    assert s.count(x -> x > 1) == 2
+    assert [||].isEmpty and not s.isEmpty and Set.mutable.isEmpty
+    assert s.indexOf(2) == 2 and s.indexOf(9) == null
+    assert s.mutable.indexOf(3) == 3 and s.mutable.count(x -> x < 3) == 2
+
+test "slice of a MutableSet":
+    m = Set.mutable(1, 2, 3, 4)
+    assert m.slice(2, 3) isa MutableSet
+    assert m.slice(2, 3).toSet == [|2, 3|]
+    assert m.slice(-2).toSet == [|3, 4|]
+    assert m.slice(5).isEmpty
+    m.del(2)
+    assert m.slice(1, 2).toSet == [|1, 3|]

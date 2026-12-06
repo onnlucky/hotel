@@ -399,6 +399,18 @@ void map_init() {
         "map", null,
         "filter", null,
         "setAll", null,
+        "any", null,
+        "all", null,
+        "count", null,
+        "isEmpty", null,
+        "find", null,
+        "reduce", null,
+        "min", null,
+        "max", null,
+        "sort", null,
+        "toList", null,
+        "first", null,
+        "last", null,
         null
     ), tlMETHODS(
         "mutable", _Map_mutable,
