@@ -7,6 +7,8 @@
 
 #include "value.h"
 #include "string.h"
+#include "set.h"
+#include "array.h"
 
 tlKind* tlListKind;
 
@@ -185,6 +187,40 @@ tlList* tlListSet(tlList* list, int at, tlHandle value) {
 
 static tlHandle _list_toList(tlTask* task, tlArgs* args) {
     return tlListAs(tlArgsTarget(args));
+}
+
+//. List(*values): a #List of the values
+//. > List(1, 2) == [1, 2]
+static tlHandle _List_call(tlTask* task, tlArgs* args) {
+    int n = tlArgsSize(args);
+    tlList* list = tlListNew(n);
+    for (int i = 0; i < n; i++) tlListSet_(list, i, tlArgsGet(args, i));
+    return list;
+}
+
+//. List.mutable(*values): a new #MutableList of the values
+//. > List.mutable(1, 2).add(3)
+static tlHandle _List_mutable(tlTask* task, tlArgs* args) {
+    tlArray* array = tlArrayNew();
+    for (int i = 0; i < tlArgsSize(args); i++) tlArrayAdd(array, tlArgsGet(args, i));
+    return array;
+}
+
+//. mutable: a new #MutableList with the elements of this list
+static tlHandle _list_mutable(tlTask* task, tlArgs* args) {
+    tlList* list = tlListAs(tlArgsTarget(args));
+    tlArray* array = tlArrayNew();
+    for (int i = 0; i < tlListSize(list); i++) tlArrayAdd(array, tlListGet(list, i));
+    return array;
+}
+
+//. toSet: a #Set of the elements, the first of equal ones kept
+static tlHandle _list_toSet(tlTask* task, tlArgs* args) {
+    tlList* list = tlListAs(tlArgsTarget(args));
+    tlHandle unhashable = null;
+    tlSet* set = tlSetFromList(list, &unhashable);
+    if (!set) TL_THROW("a %s cannot be in a Set, it is mutable", tl_kind(unhashable)->name);
+    return set;
 }
 
 //. size: returns amount of elements in the list
@@ -384,10 +420,12 @@ static tlHandle listCmp(tlHandle _left, tlHandle _right) {
 
 
 void list_init() {
-    tlClass* cls = tlCLASS("List", null,
+    tlClass* cls = tlCLASS("List", tlNATIVE(_List_call, "List"),
     tlMETHODS(
         "hash", _list_hash,
         "toList", _list_toList,
+        "toSet", _list_toSet,
+        "mutable", _list_mutable,
         "size", _list_size,
         "get", _list_get,
         "call", _list_get,
@@ -418,7 +456,10 @@ void list_init() {
         "sort", null,
         "randomize", null,
         null
-    ), null);
+    ), tlMETHODS(
+        "mutable", _List_mutable,
+        null
+    ));
     tlKind _tlListKind = {
         .name = "List",
         .size = listSize,

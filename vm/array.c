@@ -8,6 +8,7 @@
 
 #include "value.h"
 #include "journal.h"
+#include "set.h"
 
 tlKind* tlArrayKind;
 
@@ -158,10 +159,12 @@ tlList* tlArrayToList(tlArray* array) {
     return list;
 }
 
-//. object Array: a mutable list
+//. object MutableList: a mutable list, made by `List.mutable(1, 2)` or `[1, 2].mutable`
+//. #toList gives an immutable #List of it; `Array` is its old name, deprecated
 
 // TODO actually ... using tlArrayIs and then iterating it like this is not thread safe ... should holds its lock
-//. Array.new(*ls): create a new array, filled with the all elements from the lists given
+//. MutableList.new(*ls): deprecated, use `List.mutable(*values)`; a new #MutableList with the
+//. elements of all lists given, as `Array.new([1, 2], [3])`
 tlHandle _Array_new(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayNew();
     for (int i = 0; i < 1000; i++) {
@@ -204,6 +207,23 @@ tlHandle _array_clear(tlTask* task, tlArgs* args) {
 static tlHandle _array_toList(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
     return tlArrayToList(array);
+}
+
+//. toSet: a #Set of the elements, the first of equal ones kept
+static tlHandle _array_toSet(tlTask* task, tlArgs* args) {
+    tlArray* array = tlArrayAs(tlArgsTarget(args));
+    tlHandle unhashable = null;
+    tlSet* set = tlSetFromList(tlArrayToList(array), &unhashable);
+    if (!set) TL_THROW("a %s cannot be in a Set, it is mutable", tl_kind(unhashable)->name);
+    return set;
+}
+
+//. mutable: a new #MutableList with the same elements
+static tlHandle _array_mutable(tlTask* task, tlArgs* args) {
+    tlArray* array = tlArrayAs(tlArgsTarget(args));
+    tlArray* res = tlArrayNew();
+    for (int i = 0; i < tlArraySize(array); i++) tlArrayAdd(res, tlArrayGet(array, i));
+    return res;
 }
 
 //. get(at, default): return the element at index at, will return #default (or
@@ -370,9 +390,11 @@ static tlHandle _array_toChar(tlTask* task, tlArgs* args) {
 }
 
 void array_init() {
-    tlClass* cls = tlCLASS("Array", null,
+    tlClass* cls = tlCLASS("MutableList", null,
     tlMETHODS(
         "toList", _array_toList,
+        "toSet", _array_toSet,
+        "mutable", _array_mutable,
         "size", _array_size,
         "clear", _array_clear,
         "get", _array_get,
@@ -409,11 +431,12 @@ void array_init() {
         null
     ));
     tlKind _tlArrayKind = {
-        .name = "Array",
+        .name = "MutableList",
         .locked = true,
         .cls = cls,
     };
     INIT_KIND(tlArrayKind);
-    tl_register_global("Array", cls);
+    tl_register_global("MutableList", cls);
+    tl_register_global("Array", cls); // deprecated name
 }
 

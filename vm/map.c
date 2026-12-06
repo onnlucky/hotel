@@ -186,6 +186,9 @@ tlMap* tlArgsMap(tlArgs* args) {
     return tlMapFrom(kv, n, null);
 }
 
+tlHandle _Map_mutable(tlTask* task, tlArgs* args); // in hashmap.c
+tlHandle _map_mutable(tlTask* task, tlArgs* args);
+
 static tlHandle mapThrowUnhashable(tlTask* task, tlHandle unhashable) {
     TL_THROW("a %s cannot be a key of a Map, it is mutable", tl_kind(unhashable)->name);
 }
@@ -380,10 +383,14 @@ void map_init() {
         "values", _map_values,
         "toObject", _map_toObject,
         "toMap", _map_toMap,
+        "mutable", _map_mutable,
         "each", null,
         "map", null,
         null
-    ), null);
+    ), tlMETHODS(
+        "mutable", _Map_mutable,
+        null
+    ));
     tlKind _tlMapKind = {
         .name = "Map",
         .size = mapSize,

@@ -15,6 +15,7 @@
 #include "frame.h"
 #include "task.h"
 #include "journal.h"
+#include "args.h"
 
 #include "../llib/lhashmap.h"
 
@@ -147,30 +148,90 @@ static tlHandle addAllToMap(tlHashMap* hash, tlTask* task, tlArgs* args) {
             }
             continue;
         }
-        TL_THROW("expected an Object, Map or HashMap");
+        if (tlListIs(h) && tlListSize(h) == 2) {
+            tlHandle key = tlListGet(h, 0);
+            if (!tl_kind(key)->hash) TL_THROW("a %s cannot be a key, it is mutable", tl_kind(key)->name);
+            tlHashMapSet(hash, key, tlListGet(h, 1));
+            continue;
+        }
+        TL_THROW("expected an Object, Map, MutableMap or [key, value] List, not: %s", tl_repr(h));
     }
     return hash;
 }
 
-//. object HashMap: a mutable mapping of keys to values
-
-//. HashMap.new(maps..., default=value): create a new hashmap
-//. it is filled with the keys and values of any #Objects, #Maps or #HashMaps passed in
-//. [default] returned by #get (so also `map[key]`) for a missing key; it is not stored,
-//. so use a #block for mutable defaults like an #Array
-//. [block] called as `block(key)` for a missing key, the result is stored and returned
-//. > counts = HashMap.new(default=0); counts["a"] += 1; counts["a"] == 1
-//. > groups = HashMap.new: Array.new; groups["a"].add(1); groups["a"].size == 1
-static tlHandle _HashMap_new(tlTask* task, tlArgs* args) {
+// a new map with the default or block of args
+static tlHandle newWithDefault(tlTask* task, tlArgs* args, tlHashMap** res) {
     tlHashMap* hash = tlHashMapNew();
     tlHandle deflt = tlArgsGetNamed(args, s_default);
     if (deflt && !tlUndefinedIs(deflt)) hash->deflt = deflt;
     tlHandle block = tlArgsBlock(args);
     if (block) {
-        if (hash->deflt) TL_THROW("HashMap.new expects a default or a block, not both");
+        if (hash->deflt) TL_THROW("expected a default or a block, not both");
         hash->factory = block;
     }
+    *res = hash;
+    return hash;
+}
+
+//. Map.mutable(*maps, default=value, **entries): a new #MutableMap
+//. filled with the entries of the #Maps, #Objects, #MutableMaps and [key, value] #Lists given,
+//. then the named arguments, except default
+//. [default] returned by #get (so also `map[key]`) for a missing key; it is not stored,
+//. so use a #block for mutable defaults like a #MutableList
+//. [block] called as `block(key)` for a missing key, the result is stored and returned
+//. > counts = Map.mutable(default=0); counts["a"] += 1; counts["a"] == 1
+//. > groups = Map.mutable: List.mutable; groups["a"].add(1); groups["a"].size == 1
+tlHandle _Map_mutable(tlTask* task, tlArgs* args) {
+    tlHashMap* hash;
+    if (!newWithDefault(task, args, &hash)) return null;
+    if (!addAllToMap(hash, task, args)) return null;
+    tlList* names = tlArgsNames(args);
+    if (names) {
+        for (int i = 0; i < tlArgsRawSize(args); i++) {
+            tlHandle name = tlListGet(names, i);
+            if (!tlSymIs(name) || name == s_default) continue;
+            tlHashMapSet(hash, name, tlArgsGetRaw(args, i));
+        }
+    }
+    return hash;
+}
+
+//. Map.mutable: a new #MutableMap with the entries of this #Map
+tlHandle _map_mutable(tlTask* task, tlArgs* args) {
+    tlHashMap* hash = tlHashMapNew();
+    tlMap* map = tlMapAs(tlArgsTarget(args));
+    for (int i = 0; i < tlMapSize(map); i++) {
+        tlHashMapSet(hash, tlMapKeyIter(map, i), tlMapValueIter(map, i));
+    }
+    return hash;
+}
+
+//. object MutableMap: a mutable map from keys to values, made by `Map.mutable(default=0)` or
+//. `[a=1].mutable`; #toMap gives an immutable #Map of it; `HashMap` is its old name, deprecated
+
+//. MutableMap.new(*maps, default=value): deprecated, use #Map.mutable; as `HashMap.new(default=0)`
+static tlHandle _HashMap_new(tlTask* task, tlArgs* args) {
+    tlHashMap* hash;
+    if (!newWithDefault(task, args, &hash)) return null;
     return addAllToMap(hash, task, args);
+}
+
+//. mutable: a new #MutableMap with the same entries, and the same default or block
+static tlHandle _hashmap_mutable(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlHashMap, map);
+    tlHashMap* hash = tlHashMapNew();
+    hash->deflt = map->deflt;
+    hash->factory = map->factory;
+    LHashMapIter* iter = lhashmapiter_new(map->map);
+    while (true) {
+        tlHandle key;
+        tlHandle value;
+        lhashmapiter_get(iter, &key, &value);
+        if (!key) break;
+        if (value) tlHashMapSet(hash, key, value);
+        lhashmapiter_next(iter);
+    }
+    return hash;
 }
 
 //. setAll: set many keys at once, takes in a any amount of #Objects #Maps or #HashMaps
@@ -359,8 +420,9 @@ static tlHandle _hashmap_toObject(tlTask* task, tlArgs* args) {
 
 void hashmap_init() {
     s_default = tlSYM("default");
-    tlClass* cls = tlCLASS("HashMap", null,
+    tlClass* cls = tlCLASS("MutableMap", null,
     tlMETHODS(
+        "mutable", _hashmap_mutable,
         "size", _hashmap_size,
         "clear", _hashmap_clear,
         "get", _hashmap_get,
@@ -381,11 +443,12 @@ void hashmap_init() {
         null
     ));
     tlKind _tlHashMapKind = {
-        .name = "HashMap",
+        .name = "MutableMap",
         .cls = cls,
     };
     INIT_KIND(tlHashMapKind);
 
-    tl_register_global("HashMap", cls);
+    tl_register_global("MutableMap", cls);
+    tl_register_global("HashMap", cls); // deprecated name
 }
 

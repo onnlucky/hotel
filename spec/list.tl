@@ -124,3 +124,31 @@ test "get with a default":
     assert [1, 2].get(2, 0) == 2
     assert [1, 2].get(3, 0) == 0
     assert isUndefined([1, 2].get(3))
+
+test "List() and List.mutable() take elements":
+    assert List(1, 2) == [1, 2] and List() == []
+    m = List.mutable(1, 2)
+    assert m isa MutableList and m.add(3) and m.toList == [1, 2, 3]
+    assert List.mutable.size == 0
+
+test "mutable gives a MutableList copy":
+    l = [1, 2]
+    m = l.mutable
+    m.add(3)
+    assert l == [1, 2] and m.toList == [1, 2, 3]
+    m2 = m.mutable
+    m2.add(4)
+    assert m.size == 3 and m2.size == 4
+
+test "toSet":
+    assert [3, 1, 3].toSet == Set(3, 1)
+    assert [3, 1, 3].toSet.toList == [3, 1]
+    assert List.mutable(2, 2).toSet == Set(2)
+    assert try([List.mutable].toSet, "mutable") == "mutable"
+
+test "Array is the old name of MutableList":
+    assert Array == MutableList
+    a = Array.new([1, 2], [3])
+    assert a isa MutableList and isMutableList(a) and isArray(a)
+    assert a.toList == [1, 2, 3]
+    assert _type_name(a) == "MutableList"

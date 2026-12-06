@@ -101,7 +101,7 @@ keyText = k ->
 # [key, value] pairs inside a value, without calling any of its methods
 children = v ->
     res = Array.new
-    { isList(v) or isArray(v) or isSet(v) }:
+    { isList(v) or isArray(v) or isSet(v) or isMutableSet(v) }:
         v.each: x, n ->
             if n > CHILDREN: break
             res.add([n, x])
@@ -119,11 +119,12 @@ children = v ->
 
 # how a container is written: type name, open, close, and if it shows keys
 shapeOf = v ->
-    { isList(v)    }: return "", "[", "]", false
-    { isArray(v)   }: return "Array", "[", "]", false
-    { isSet(v)     }: return "Set", "(", ")", false
-    { isMap(v)     }: return "", "[", "]", true
-    { isHashMap(v) }: return "HashMap", "[", "]", true
+    { isList(v)       }: return "", "[", "]", false
+    { isArray(v)      }: return "MutableList", "[", "]", false
+    { isSet(v)        }: return "", "[|", "|]", false
+    { isMutableSet(v) }: return "MutableSet", "[|", "|]", false
+    { isMap(v)        }: return "", "[", "]", true
+    { isHashMap(v)    }: return "MutableMap", "[", "]", true
     { isObject(v)  }: return "", "{", "}", true
     { _fields_of(v).size > 0 }: return _type_name(v), "(", ")", true
     { }: return null
@@ -221,7 +222,7 @@ jsonable = v, depth ->
     plain = x -> jsonable(x, depth + 1)
     { isUndefined(v) }: return null
     { v == null or isString(v) or isNumber(v) or isBool(v) }: return v
-    { isList(v) or isArray(v) or isSet(v) }:
+    { isList(v) or isArray(v) or isSet(v) or isMutableSet(v) }:
         items = Array.new
         v.each: x -> items.add(plain(x))
         return items.toList
@@ -1550,7 +1551,7 @@ CALL_GIVES["Regex"] = Regex("x")
 # classes are none of the other kinds of value; repr only for what is left, it can be slow
 isClass = v ->
     if isUndefined(v) or v == null or isObject(v) or isFunction(v) or isString(v) or isNumber(v): return false
-    if isList(v) or isArray(v) or isMap(v) or isHashMap(v) or isSet(v): return false
+    if isList(v) or isArray(v) or isMap(v) or isHashMap(v) or isSet(v) or isMutableSet(v): return false
     try(repr(v).startsWith("<Class@")) or false
 isMapLike = v -> isMap(v) or isHashMap(v)
 isListLike = v -> isList(v) or isArray(v)
@@ -1566,7 +1567,7 @@ instanceOf = cls, base -> {v=undefined, cls=cls, base=base or null}
 anItem = v ->
     if isListLike(v): return v.get(1, undefined)
     if isMapLike(v): v.each: k, x -> return x
-    if isSet(v): v.each: x -> return x
+    if isSet(v) or isMutableSet(v): v.each: x -> return x
     undefined
 
 orNull = v ->

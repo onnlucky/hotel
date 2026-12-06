@@ -238,6 +238,7 @@ static tlHandle _isMap(tlTask* task, tlArgs* args) { return tlBOOL(tlMapIs(tlArg
 static tlHandle _isBin(tlTask* task, tlArgs* args) { return tlBOOL(tlBinIs(tlArgsGet(args, 0))); }
 
 static tlHandle _isArray(tlTask* task, tlArgs* args) { return tlBOOL(tlArrayIs(tlArgsGet(args, 0))); }
+static tlHandle _isMutableSet(tlTask* task, tlArgs* args) { return tlBOOL(tlMutableSetIs(tlArgsGet(args, 0))); }
 static tlHandle _isHashMap(tlTask* task, tlArgs* args) { return tlBOOL(tlHashMapIs(tlArgsGet(args, 0))); }
 static tlHandle _isBuffer(tlTask* task, tlArgs* args) { return tlBOOL(tlBufferIs(tlArgsGet(args, 0))); }
 
@@ -266,6 +267,9 @@ static const tlNativeCbs __value_natives[] = {
 
     { "isArray", _isArray },
     { "isHashMap", _isHashMap },
+    { "isMutableList", _isArray },
+    { "isMutableMap", _isHashMap },
+    { "isMutableSet", _isMutableSet },
     { "isBuffer", _isBuffer },
     { "isRegex", _isRegex },
 

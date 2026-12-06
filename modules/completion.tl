@@ -46,7 +46,9 @@ typeNames = v ->
     t = try(_type_name(v))
     { not t                                          }: []
     { t == "Int" or t == "Float" or t == "Number"    }: [t, "Number"]
-    { t == "Array"                                   }: [t, "List"]
+    { t == "MutableList"                             }: [t, "List"]
+    { t == "MutableSet"                              }: [t, "Set"]
+    { t == "MutableMap"                              }: [t, "Map"]
     { t == "Object" or t == "Null"                   }: []
     {                                                }: [t]
 

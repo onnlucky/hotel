@@ -75,3 +75,29 @@ test "== inside brackets is a list":
     a = 1
     assert [1 == 1] == [true]
     assert [a == 1] == [true]
+
+test "Map.mutable takes maps, pairs, names, and a default or block":
+    m = Map.mutable([a=1], [5, 6], b=2)
+    assert m isa MutableMap and m["a"] == 1 and m[5] == 6 and m["b"] == 2 and m.size == 3
+    counts = Map.mutable(default=0)
+    counts["x"] += 1
+    assert counts["x"] == 1 and counts["y"] == 0 and counts.size == 1
+    groups = Map.mutable: k -> List.mutable
+    groups["a"].add(1)
+    assert groups["a"].toList == [1]
+
+test "mutable gives a MutableMap copy":
+    m = [a=1]
+    c = m.mutable
+    c["b"] = 2
+    assert m == [a=1] and c.toMap == [a=1, b=2]
+    d = Map.mutable(default=7, x=1)
+    e = d.mutable
+    e["x"] = 2
+    assert d["x"] == 1 and e["x"] == 2 and e["nope"] == 7
+
+test "HashMap is the old name of MutableMap":
+    assert HashMap == MutableMap
+    h = HashMap.new([a=1], default=0)
+    assert h isa MutableMap and isMutableMap(h) and isHashMap(h) and h["b"] == 0
+    assert _type_name(h) == "MutableMap"
