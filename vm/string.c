@@ -552,9 +552,9 @@ static tlHandle _string_slice(tlTask* task, tlArgs* args) {
     return tlStringSub(str, offset, len - offset);
 }
 
+// the letter after a '\' for c, 'u' for other control characters (written as \u00XX), or 0
 static inline char escape(char c, bool cstr) {
     switch (c) {
-        case '\0': return '0';
         case '\t': return 't';
         case '\n': return 'n';
         case '\r': return 'r';
@@ -562,30 +562,40 @@ static inline char escape(char c, bool cstr) {
         case '\\': return '\\';
         case '$': if (cstr) return 0; else return '$';
         default:
-            //assert(c >= 32);
+            if ((unsigned char)c < 32 || c == 127) return 'u';
             return 0;
     }
 }
 
+// escapes a string, the result is valid in JSON (and in hotel, except for \u00XX)
 tlString* tlStringEscape(tlString* str, bool cstr) {
     const char* data = tlStringData(str);
     int size = tlStringSize(str);
-    int slashes = 0;
-    for (int i = 0; i < size; i++) if (escape(data[i], cstr)) slashes++;
-    if (slashes == 0) return str;
+    int extra = 0;
+    for (int i = 0; i < size; i++) {
+        char c = escape(data[i], cstr);
+        if (c == 'u') extra += 5; else if (c) extra += 1;
+    }
+    if (extra == 0) return str;
 
-    char* ndata = malloc(size + slashes + 1);
+    static const char hex[] = "0123456789abcdef";
+    char* ndata = malloc(size + extra + 1);
     int j = 0;
-    for (int i = 0; i < size; i++, j++) {
-        char c;
-        if ((c = escape(data[i], cstr))) {
-            ndata[j++] = '\\';
-            ndata[j] = c;
-        } else {
-            ndata[j] = data[i];
+    for (int i = 0; i < size; i++) {
+        char c = escape(data[i], cstr);
+        if (!c) { ndata[j++] = data[i]; continue; }
+        ndata[j++] = '\\';
+        ndata[j++] = c;
+        if (c == 'u') {
+            unsigned char b = data[i];
+            ndata[j++] = '0';
+            ndata[j++] = '0';
+            ndata[j++] = hex[b >> 4];
+            ndata[j++] = hex[b & 15];
         }
     }
-    assert(size + slashes == j);
+    assert(size + extra == j);
+    ndata[j] = 0;
     return tlStringFromTake(ndata, j);
 }
 

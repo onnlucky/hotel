@@ -205,3 +205,9 @@ test "base64 invalid decodes":
     assert not try(_base64decode("!!!!"))
     assert not try(_base64decode("aA.="))
     assert not try(_base64decode("aA=."))
+
+test "escape control characters":
+    s = String(11) + "a" + String(127)
+    assert s.escape == "\\u000ba\\u007f"
+    assert "a\tb\n".escape == "a\\tb\\n"
+    assert repr(String(0)) == "\"\\u0000\""

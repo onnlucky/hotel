@@ -49,3 +49,7 @@ test "circular":
 test "strings with a dollar":
     assert json.toString(["a \$x", [k="\$"]]) == "[\"a \$x\",{\"k\":\"\$\"}]"
     assert json.parse(json.toString("cost: \$5")) == "cost: \$5"
+
+test "control characters":
+    s = String(11) + "a" + String(1) + String(0) + String(127) + "\t\n\"\\"
+    assert json.toString(s) == "\"\\u000ba\\u0001\\u0000\\u007f\\t\\n\\\"\\\\\""
