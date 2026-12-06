@@ -140,8 +140,10 @@ Buffer.new  Regex("[0-9]+")               # misc
   names for `MutableList` and `MutableMap`; write `List.mutable` and `Map.mutable` instead.
 - Set elements and Map keys compare by value (`1 == 1.0`, `[1, 2]` equals another `[1, 2]`);
   mutable collections cannot be in a Set or be a Map key. MutableMap keys are in hash order.
-- `map` gives a List (on a Set and a MutableList too); `filter` gives the same kind it was
-  called on (a filtered MutableMap is a new MutableMap).
+- `map` gives a List (on a Set and a MutableList too). On a List, Set or Map, `filter` and `sort`
+  give a new one; **on a MutableList, MutableSet or MutableMap they change it in place** and return
+  it, as do MutableSet `union intersect difference` and MutableList `reverse randomize`. MutableMap
+  `sort` gives a Map (hash order), and `map`, `slice`, `flatten` and the set operators give new ones.
 - **Indexing is 1-based.** `list[1]` is the first, `list[-1]` the last.
 - **Slices are inclusive**: `"hello"[2:4] == "ell"`, `xs[2:]`, `xs[:-2]` (drop last).
 - Out-of-range index returns `undefined` (not an error).

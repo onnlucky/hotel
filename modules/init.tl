@@ -101,35 +101,49 @@ _find = element (#, [Number from=0] #) ->
         $at += 1
     return
 
-# the elements filter kept, as the kind of collection filter was called on
-_filtered = from, arr ->
-    { isArray(from)      }: arr
-    { isSet(from)        }: arr.toSet
-    { isMutableSet(from) }: Set.mutable.addAll(arr)
-    {                    }: arr.toList
+# the elements of coll for which block(e, at), or else fn(e), is true, as a MutableList
+_kept = coll, block, fn ->
+    arr = Array.new
+    len = coll.size
+    var at = 0
+    while at < len:
+        at += 1
+        e = coll[at]
+        c = { block }: block(e, at)
+            {       }: fn(e)
+        if c: arr.add(e)
+    arr
 
 #. List.filter(predicate): return a collection of the same kind with only the elements for which
-#. the predicate returns true: a #List of a #List, a #MutableList of a #MutableList, a #Set of a #Set
+#. the predicate returns true: a #List of a #List, a #Set of a #Set
 #. [block] the predicate
 #. if called without arguments and without a block, all falsy values are removed
 #. > [1,2,3,4,5,6].filter(e -> e % 3 == 0) == [3,6]
 #. > ["hello",null].filter == ["hello"]
 _filter = predicate ->
-    block = args.block
-    fn = predicate or asBool
+    arr = _kept(this, args.block, predicate or asBool)
+    { isSet(this) }: arr.toSet
+    {             }: arr.toList
 
-    len = this.size
-    if len == 0: return _filtered(this, Array.new)
+#. MutableList.filter(predicate): remove the elements for which the predicate is not true, in
+#. place; returns this list
+#. [block] the predicate, called as `block(e, at)`
+#. if called without arguments and without a block, all falsy values are removed
+#. > List.mutable(1, 2, 3).filter(e -> e > 1).toList == [2, 3]
+_mutablelist_filter = predicate ->
+    arr = _kept(this, args.block, predicate or asBool)
+    if arr.size == this.size: return this
+    this.clear
+    this.addAll(arr)
 
-    arr = Array.new
-    var at = 0
-    loop:
-        at += 1
-        if at > len: return _filtered(this, arr)
-        e = this[at]
-        c = { block }: block(e, at)
-            {       }: fn(e)
-        if c: arr.add(e)
+#. MutableSet.filter(predicate): remove the elements for which the predicate is not true, in
+#. place; returns this set
+#. [block] the predicate, called as `block(e, at)`
+#. > Set.mutable(1, 2, 3).filter(e -> e > 1).toSet == [|2, 3|]
+_mutableset_filter = predicate ->
+    arr = _kept(this, args.block, predicate or asBool)
+    if arr.size == this.size: return this
+    this.intersect(arr)
 
 #. List.reduce([fn]): reduce a list to a single value using a function
 #. [block] either using the passed in block or #fn
@@ -431,6 +445,13 @@ _install_method(Args, "join", _join)
 #. Set.sort: return a sorted #List of the elements
 #. [block] use passed in block as comparison function, otherwise sort small to large
 _set_sort = fn -> qsort(this.toList, args.block or fn or isSmaller)
+#. MutableSet.sort: put the elements in sorted order, in place; returns this set
+#. [block] use passed in block as comparison function, otherwise sort small to large
+#. > Set.mutable(3, 1, 2).sort.toList == [1, 2, 3]
+_mutableset_sort = fn ->
+    sorted = qsort(this.toList, args.block or fn or isSmaller)
+    if sorted == this.toList: return this
+    this.clear.addAll(sorted)
 #. Set.first: the first element added, undefined if empty
 _first = -> this.get(1)
 #. Set.last: the last element added, undefined if empty
@@ -796,14 +817,16 @@ _hashmap_map = (fn ->
     res.toList
 )
 
-#. MutableMap.filter(predicate|block): a new #MutableMap with only the entries for which
-#. `block(key, value, at)` is true; it keeps the default or block of this one
+#. MutableMap.filter(predicate|block): remove the entries for which `block(key, value, at)` is
+#. not true, in place; returns this map
+#. > m = Map.mutable(a=1, b=2); m.filter(k, v -> v > 1); m.toMap == [b=2]
 _hashmap_filter = (fn ->
     block = args.block or fn
     if not block: throw "filter expects a block or fn"
-    res = this.mutable
-    this.each(k, v, n -> if not block(k, v, n): res.del(k))
-    return res
+    drop = Array.new
+    this.each(k, v, n -> if not block(k, v, n): drop.add(k))
+    drop.each(k -> this.del(k))
+    this
 )
 
 _install_method(HashMap, "map", _hashmap_map)
@@ -827,14 +850,17 @@ _install_method(Array, "random", _get_random)
 _install_method(Array, "each", _each)
 _install_method(Array, "map", _map)
 _install_method(Array, "find", _find)
-_install_method(Array, "filter", _filter)
+_install_method(Array, "filter", _mutablelist_filter)
 _install_method(Array, "reduce", _reduce)
 _install_method(Array, "min", _min)
 _install_method(Array, "max", _max)
 _install_method(Array, "sum", _sum)
 _install_method(Array, "mean", _mean)
 _install_method(Array, "median", _median)
+#. MutableList.sort: sort the elements in place; returns this list
+#. [block] use passed in block as comparison function, otherwise sort small to large
 _install_method(Array, "sort", _sort)
+#. MutableList.randomize: shuffle the elements in place; returns this list
 _install_method(Array, "randomize", (-> randomize(this)))
 _install_method(Array, "flatten", _flatten)
 _install_method(Array, "join", _join)
@@ -848,8 +874,8 @@ _install_method(MutableSet, "random", _get_random)
 _install_method(MutableSet, "each", _each)
 _install_method(MutableSet, "map", _map)
 _install_method(MutableSet, "reduce", _reduce)
-_install_method(MutableSet, "filter", _filter)
-_install_method(MutableSet, "sort", _set_sort)
+_install_method(MutableSet, "filter", _mutableset_filter)
+_install_method(MutableSet, "sort", _mutableset_sort)
 _install_method(MutableSet, "min", _min)
 _install_method(MutableSet, "max", _max)
 _install_method(MutableSet, "sum", _sum)

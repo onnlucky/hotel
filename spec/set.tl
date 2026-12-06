@@ -109,13 +109,22 @@ test "mutable gives a copy":
     assert m.size == 3 and m2.size == 4
     assert m isa MutableSet and not (m isa Set)
 
-test "union, intersect, difference of a MutableSet give a MutableSet":
+test "union, intersect, difference change a MutableSet in place":
     m = Set.mutable(1, 2, 3)
-    u = m.union([4])
-    assert u isa MutableSet and u.toList == [1, 2, 3, 4]
-    assert m.intersect(Set(3, 1)).toList == [1, 3]
-    assert m.difference([2]).toList == [1, 3]
-    assert m.size == 3
+    assert m.union([4, 1]) == m and m.toList == [1, 2, 3, 4]
+    assert m.intersect(Set(3, 1, 4)) == m and m.toList == [1, 3, 4]
+    assert m.difference([3]) == m and m.toList == [1, 4]
+    assert m.difference(Set.mutable(1)).toList == [4]
+    assert m.intersect(m).toList == [4] and m.difference(m).isEmpty
+
+test "set operators give a new MutableSet":
+    m = Set.mutable(1, 2)
+    u = m | [|3|]
+    assert u isa MutableSet and u.toList == [1, 2, 3] and m.toList == [1, 2]
+    var v = Set.mutable(1, 2)
+    w = v
+    v -= [|1|]
+    assert v.toList == [2] and w.toList == [1, 2]
 
 test "a Set filters, sorts, sums like a list":
     s = Set(3, 1, 2)
@@ -126,9 +135,12 @@ test "a Set filters, sorts, sums like a list":
     assert s.reduce((a, x -> a + x), initial=0) == 6
     assert s.addAll([4, 1]) == Set(3, 1, 2, 4)
     m = Set.mutable(3, 1, 2)
-    f = m.filter(x -> x > 1)
-    assert f isa MutableSet and f.toSet == Set(3, 2) and m.size == 3
-    assert m.sort == [1, 2, 3] and m.sum == 6 and m.first == 3
+    assert m.sum == 6 and m.first == 3
+    assert m.sort == m and m.toList == [1, 2, 3]
+    assert m.sort((a, b -> a > b)).toList == [3, 2, 1]
+    assert m.filter(x -> x > 1) == m and m.toList == [3, 2]
+    m.filter: x, at -> at == 2
+    assert m.toList == [2]
 
 test "literal":
     assert [|1, 2, 3|] == Set(1, 2, 3)

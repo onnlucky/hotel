@@ -261,6 +261,8 @@ tlHandle _set_mutable(tlTask* task, tlArgs* args) {
 
 //. object MutableSet: a mutable set of values, in the order they were added
 //. made by `Set.mutable(1, 2)` or `Set(1, 2).mutable`; #toSet gives an immutable #Set of it
+//. filter, sort, union, intersect and difference change it in place and return it; the
+//. operators `|`, `&` and `-` give a new set, so `s |= other` works on a Set and a MutableSet
 
 //. size: the count of elements
 static tlHandle _mutableset_size(tlTask* task, tlArgs* args) {
@@ -344,25 +346,41 @@ tlHandle tlMutableSetOperation(tlTask* task, int op, tlMutableSet* set, tlHandle
     return res;
 }
 
-//. union(other): a new #MutableSet of the elements of this one, then those of other
-//. other can be a #List, #MutableList, #Set or #MutableSet; `set | other` does the same for sets
+// keep the elements of set that are (keep is true) or are not in other, in place
+static tlHandle keepIn(tlTask* task, tlMutableSet* set, tlHandle from, bool keep) {
+    tlHandle other = asSet(task, from);
+    if (!other) TL_THROW("expected a List, Array, Set or MutableSet, not: %s", tl_repr(from));
+    if (other == set) other = tlMutableSetToSet(set);
+    compact(set);
+    intptr_t used = set->used;
+    for (intptr_t i = 0; i < used; i++) {
+        tlHandle v = set->data[i];
+        if (v && has(other, v) != keep) tlMutableSetDel(task, set, v);
+    }
+    return set;
+}
+
+//. union(other): add the elements of other not in this set yet, at the end; returns this set
+//. other can be a #List, #MutableList, #Set or #MutableSet; `set | other` gives a new set instead
+//. > s = Set.mutable(1, 2); s.union([2, 3]); s.toList == [1, 2, 3]
 static tlHandle _mutableset_union(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
-    return tlMutableSetOperation(task, '|', set, tlArgsGet(args, 0));
+    ADD_ALL(set, tlArgsGet(args, 0));
+    return set;
 }
 
-//. intersect(other): a new #MutableSet of the elements of this one that are also in other
-//. `set & other` does the same for sets
+//. intersect(other): remove the elements that are not in other; returns this set
+//. `set & other` gives a new set instead
 static tlHandle _mutableset_intersect(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
-    return tlMutableSetOperation(task, '&', set, tlArgsGet(args, 0));
+    return keepIn(task, set, tlArgsGet(args, 0), true);
 }
 
-//. difference(other): a new #MutableSet of the elements of this one that are not in other
-//. `set - other` does the same for sets
+//. difference(other): remove the elements that are in other; returns this set
+//. `set - other` gives a new set instead
 static tlHandle _mutableset_difference(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
-    return tlMutableSetOperation(task, '-', set, tlArgsGet(args, 0));
+    return keepIn(task, set, tlArgsGet(args, 0), false);
 }
 
 //. slice(first, last): a new #MutableSet of the elements from position first to last

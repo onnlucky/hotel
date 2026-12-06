@@ -84,7 +84,10 @@ test "Map.mutable takes maps, pairs, names, and a default or block":
     assert counts["x"] == 1 and counts["y"] == 0 and counts.size == 1
     groups = Map.mutable: k -> List.mutable
     groups["a"].add(1)
-    assert groups["a"].toList == [1]
+    assert groups["a"].toList == [1] and groups.size == 1
+    sets = Map.mutable: Set.mutable
+    sets[7].add(1)
+    assert sets.keys == [|7|] and sets[7].toList == [1]
 
 test "mutable gives a MutableMap copy":
     m = [a=1]
@@ -108,8 +111,9 @@ test "filter and setAll":
     assert m.filter(k, v -> v > 1).keys.toList == ["b", "c"]
     assert m.setAll([d=4], {a=0}) == [a=0, b=2, c=3, d=4]
     mm = Map.mutable(default=0, a=1, b=2)
-    f = mm.filter(k, v -> v > 1)
-    assert f isa MutableMap and f.toMap == [b=2] and f["x"] == 0 and mm.size == 2
+    assert mm.filter(k, v -> v > 1) == mm and mm.toMap == [b=2] and mm["x"] == 0
+    mm.filter: k, v -> false
+    assert mm.isEmpty
 
 test "a MutableMap has keys as a Set and values":
     mm = Map.mutable(a=1)

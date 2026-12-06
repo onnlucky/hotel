@@ -190,7 +190,7 @@ tlHandle _Map_mutable(tlTask* task, tlArgs* args) {
     if (names) {
         for (int i = 0; i < tlArgsRawSize(args); i++) {
             tlHandle name = tlListGet(names, i);
-            if (!tlSymIs(name) || name == s_default) continue;
+            if (!tlSymIs(name) || name == s_default || name == s_block) continue;
             tlHashMapSet(hash, name, tlArgsGetRaw(args, i));
         }
     }
@@ -209,6 +209,8 @@ tlHandle _map_mutable(tlTask* task, tlArgs* args) {
 
 //. object MutableMap: a mutable map from keys to values, made by `Map.mutable(default=0)` or
 //. `[a=1].mutable`; #toMap gives an immutable #Map of it; `HashMap` is its old name, deprecated
+//. filter changes it in place and returns it; its keys are in hash order, so sort gives a
+//. new #Map
 
 //. MutableMap.new(*maps, default=value): deprecated, use #Map.mutable; as `HashMap.new(default=0)`
 static tlHandle _HashMap_new(tlTask* task, tlArgs* args) {

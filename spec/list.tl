@@ -153,11 +153,16 @@ test "Array is the old name of MutableList":
     assert a.toList == [1, 2, 3]
     assert _type_name(a) == "MutableList"
 
-test "filter gives the kind it was called on":
-    assert [1, 2, 3].filter(x -> x > 1) == [2, 3]
-    m = List.mutable(1, 2, 3)
-    f = m.filter(x -> x > 1)
-    assert f isa MutableList and f.toList == [2, 3] and m.size == 3
+test "filter gives a new List, and changes a MutableList in place":
+    l = [1, 2, 3]
+    assert l.filter(x -> x > 1) == [2, 3] and l == [1, 2, 3]
+    m = List.mutable(1, null, 2, 3)
+    assert m.filter == m and m.toList == [1, 2, 3]
+    assert m.filter(x -> x > 1) == m and m.toList == [2, 3]
+    m.filter: x, at -> at == 1
+    assert m.toList == [2]
+    s = List.mutable(3, 1, 2)
+    assert s.sort == s and s.toList == [1, 2, 3]
 
 test "has, first, last, addAll, prepend on both":
     assert [1, 2].has(2) and not [1, 2].has(3)

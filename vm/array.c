@@ -161,6 +161,8 @@ tlList* tlArrayToList(tlArray* array) {
 
 //. object MutableList: a mutable list, made by `List.mutable(1, 2)` or `[1, 2].mutable`
 //. #toList gives an immutable #List of it; `Array` is its old name, deprecated
+//. filter, sort, reverse and randomize change it in place and return it; map, slice and
+//. flatten give a new list
 
 // TODO actually ... using tlArrayIs and then iterating it like this is not thread safe ... should holds its lock
 //. MutableList.new(*ls): deprecated, use `List.mutable(*values)`; a new #MutableList with the
