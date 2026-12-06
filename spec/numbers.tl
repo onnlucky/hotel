@@ -2,6 +2,9 @@ test "toString(base)":
     assert 999.toString() == "999"
     assert 999.toString(16) == "3e7"
     assert 999.toString(2) == "1111100111"
+    assert 999.toString(8) == "1747"
+    assert 8.toString(8) == "10"
+    assert try(999.toString(3), "error") == "error"
 
     assert Number(999.toString()) == 999
     assert Number("0x"+ 999.toString(16)) == 999
@@ -12,6 +15,8 @@ test "large numbers":
     assert Number(x.toString()) == x
     assert Number("0x"+ x.toString(16)) == x
     assert Number("0b"+ x.toString(2)) == x
+    assert x.toString(8) == "3421144422151563076410610201"
+    assert try(x.toString(3), "error") == "error"
 
 test "stay int dispite operations":
     big = 8543688244379927653322881

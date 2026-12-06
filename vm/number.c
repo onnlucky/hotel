@@ -80,6 +80,9 @@ static tlHandle _int_toString(tlTask* task, tlArgs* args) {
             }
         }
             break;
+        case 8:
+            len = snprintf(buf, sizeof(buf), "%zo", c);
+            break;
         case 10:
             len = snprintf(buf, sizeof(buf), "%zd", c);
             break;
@@ -87,7 +90,7 @@ static tlHandle _int_toString(tlTask* task, tlArgs* args) {
             len = snprintf(buf, sizeof(buf), "%zx", c);
             break;
         default:
-            TL_THROW("base must be 10 (default), 2 or 16");
+            TL_THROW("base must be 10 (default), 2, 8 or 16");
     }
     return tlStringFromCopy(buf, len);
 }
@@ -399,6 +402,9 @@ static tlHandle _num_toString(tlTask* task, tlArgs* args) {
         case 2:
         mp_toradix_n(&num->value, buf, 2, sizeof(buf));
         break;
+        case 8:
+        mp_toradix_n(&num->value, buf, 8, sizeof(buf));
+        break;
         case 10:
         mp_toradix_n(&num->value, buf, 10, sizeof(buf));
         break;
@@ -406,7 +412,7 @@ static tlHandle _num_toString(tlTask* task, tlArgs* args) {
         mp_toradix_n(&num->value, buf, 16, sizeof(buf));
         break;
         default:
-        TL_THROW("base must be 10 (default), 2 or 16");
+        TL_THROW("base must be 10 (default), 2, 8 or 16");
     }
     return tlStringFromCopy(buf, 0);
 }
