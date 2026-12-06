@@ -91,6 +91,12 @@ Tapes (`_tape_new`, `Task.new(tape=t)`) record outside effects so a re-run repla
 `io.effect(key, -> work)` in `modules/io.tl` wraps file, dir, stream, socket, command and http
 operations; `time()`/`localtime()` use the tape, `random` keeps its state in the journal
 (`_random_seed(n)` reseeds). `_journal_exempt(v)` keeps a mutable collection out of all journals.
+`_journal_new(readonly=true)` records nothing: its tasks may only change values made after it, other
+changes (var slots, mutable collections and fields, `io.effect`) throw; the live editor runs a
+`toString` for a preview that way (`_journal_readonly()` tells a task it is in one).
+`_mutable_version(v)` counts the changes of a MutableList, MutableMap or MutableSet; tracing keeps it
+with each mutable value, so the live editor marks values that changed since (`~*[1, 2]`). `_same(a, b)`
+is identity, `_is_user_object(v)` tells a value of a script's class.
 `_journal_pause(j)` / `_journal_resume(j)` stop and restart the tasks of a journal (parked where
 they would next run; one worker only), for the live editor stopping at an error.
 Stacks: a `StackTrace` keeps the frames and their pc, and works out file/function/line when asked;

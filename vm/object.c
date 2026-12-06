@@ -9,6 +9,8 @@
 #include "keyset.h"
 #include "array.h"
 #include "hashmap.h"
+#include "mutableset.h"
+#include "journal.h"
 #include "args.h"
 #include "string.h"
 #include "list.h"
@@ -905,6 +907,7 @@ static tlHandle _userobject__set(tlTask* task, tlArgs* args) {
     TL_TARGET(tlUserObject, oop);
     tlUserClass* cls = oop->cls;
     if (!cls->mutable) TL_THROW("not a mutable object: '%s'", tl_str(oop));
+    if (tlJournalReadOnly(task)) return tlJournalRefuse(task);
     tlSym name = tlSymCast(tlArgsGet(args, 0));
     tlHandle v = tlOR_NULL(tlArgsGet(args, 1));
 
@@ -1117,6 +1120,11 @@ static tlHandle _type_name(tlTask* task, tlArgs* args) {
     return tlSTR(kind->name);
 }
 
+// _is_user_object(value): whether value is made by a class of the script (`Point(1, 2)`)
+static tlHandle _is_user_object(tlTask* task, tlArgs* args) {
+    return tlBOOL(tlUserObjectIs(tlArgsGet(args, 0)));
+}
+
 // every run gets the next number of this counter when it starts (see _trace_seq)
 static intptr_t traceSeq = 0;
 
@@ -1165,9 +1173,30 @@ static tlHandle _trace_seq(tlTask* task, tlArgs* args) {
     return tlINT(traceSeq);
 }
 
+// how many times a MutableList, MutableMap or MutableSet changed so far, -1 for other values
+static intptr_t mutableVersion(tlHandle v) {
+    if (tlArrayIs(v)) return tlArrayVersion(tlArrayAs(v));
+    if (tlHashMapIs(v)) return tlHashMapVersion(tlHashMapAs(v));
+    if (tlMutableSetIs(v)) return tlMutableSetVersion(tlMutableSetAs(v));
+    return -1;
+}
+
+// _mutable_version(value): a number that changes whenever value (a MutableList, MutableMap or
+// MutableSet) changes, null for other values; the live editor tells if a traced value changed since
+static tlHandle _mutable_version(tlTask* task, tlArgs* args) {
+    intptr_t version = mutableVersion(tlArgsGet(args, 0));
+    return version < 0? tlNull : tlINT(version);
+}
+
+// _same(a, b): whether a and b are the very same value, not just equal
+static tlHandle _same(tlTask* task, tlArgs* args) {
+    return tlBOOL(tlArgsGet(args, 0) == tlArgsGet(args, 1));
+}
+
 // _trace_enter(parent, body): the live editor calls this when the body of a traced function or
 // block starts. Returns the run that starts: an #Array [values, children, n, parent, body, runs,
-// seq], seq the number of this run among all runs, in the order they started (see _trace_seq),
+// seq, versions], seq the number of this run among all runs, in the order they started (see
+// _trace_seq), versions null or a #HashMap point -> #_mutable_version of a mutable value recorded,
 // values a #HashMap of point -> value (see _trace_value), children a #HashMap of body -> runs of
 // the bodies inside it (or null), n its number in runs, parent the run it is in (null at the top),
 // runs where it is counted. parent is the run of the enclosing body, or the state: an #Array
@@ -1205,6 +1234,7 @@ static tlHandle _trace_enter(tlTask* task, tlArgs* args) {
     tlArrayAdd(run, body);
     tlArrayAdd(run, runs);
     tlArrayAdd(run, tlINT(++traceSeq));
+    tlArrayAdd(run, tlNull);
     if (count <= 3) tlArraySet(runs, count, run);
     tlArraySet(runs, 4, tlArrayGet(runs, 5));
     tlArraySet(runs, 5, tlArrayGet(runs, 6));
@@ -1218,18 +1248,42 @@ static tlHandle _trace_enter(tlTask* task, tlArgs* args) {
     return run;
 }
 
+// keep version for point in the versions of run (see _trace_enter)
+static void traceVersion(tlArray* run, tlHandle point, tlHandle version) {
+    if (tlArraySize(run) < 8) return;
+    tlHashMap* versions = tlHashMapCast(tlArrayGet(run, 7));
+    if (!versions) {
+        versions = tlHashMapNew();
+        tlArraySet(run, 7, versions);
+    }
+    tlHashMapSet(versions, point, version);
+}
+
 // record value v for point in run (from _trace_enter): an undefined value as -point -> true, a
 // #HashMap does not keep undefined; several values (a #Result) as a #List of them, with -point ->
-// how many there are
+// how many there are. The version of a mutable value goes in the versions of run, for several
+// values a #List of them (null for the values that are not mutable)
 static void traceRecord(tlArray* run, tlHandle point, tlHandle v) {
     tlHashMap* values = run && tlArraySize(run) > 0? tlHashMapCast(tlArrayGet(run, 0)) : null;
     if (!values || !point || !tlIntIs(point)) return;
     if (v && tlResultIs(v) && tlResultSize(v) != 1) {
         int size = tlResultSize(v);
         tlList* list = tlListNew(size);
-        for (int i = 0; i < size; i++) tlListSet_(list, i, tlOR_UNDEF(tlResultGet(v, i)));
+        tlList* versions = null;
+        for (int i = 0; i < size; i++) {
+            tlHandle e = tlOR_UNDEF(tlResultGet(v, i));
+            tlListSet_(list, i, e);
+            intptr_t version = mutableVersion(e);
+            if (version < 0) continue;
+            if (!versions) {
+                versions = tlListNew(size);
+                for (int j = 0; j < size; j++) tlListSet_(versions, j, tlNull);
+            }
+            tlListSet_(versions, i, tlINT(version));
+        }
         tlHashMapSet(values, point, list);
         tlHashMapSet(values, tlINT(-tl_int(point)), tlINT(size));
+        if (versions) traceVersion(run, point, versions);
         return;
     }
     v = tlFirst(v);
@@ -1237,6 +1291,8 @@ static void traceRecord(tlArray* run, tlHandle point, tlHandle v) {
         tlHashMapSet(values, tlINT(-tl_int(point)), tlTrue);
     } else {
         tlHashMapSet(values, point, v);
+        intptr_t version = mutableVersion(v);
+        if (version >= 0) traceVersion(run, point, tlINT(version));
     }
 }
 
@@ -1355,6 +1411,9 @@ void object_init() {
     tl_register_global("_trace_enter", tlNativeNew(_trace_enter, tlSYM("_trace_enter")));
     tl_register_global("_trace_value", tlNativeNew(_trace_value, tlSYM("_trace_value")));
     tl_register_global("_trace_seq", tlNativeNew(_trace_seq, tlSYM("_trace_seq")));
+    tl_register_global("_mutable_version", tlNativeNew(_mutable_version, tlSYM("_mutable_version")));
+    tl_register_global("_same", tlNativeNew(_same, tlSYM("_same")));
+    tl_register_global("_is_user_object", tlNativeNew(_is_user_object, tlSYM("_is_user_object")));
     tl_register_global("_trace_trap", tlNativeNew(_trace_trap, tlSYM("_trace_trap")));
     tl_register_global("_trace_trapped", tlNativeNew(_trace_trapped, tlSYM("_trace_trapped")));
     tl_trace_trapped = tlSYM("trapped at a run (see _trace_trap)");

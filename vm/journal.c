@@ -46,6 +46,10 @@ int tlJournalUndo(tlJournal* journal) {
     return count;
 }
 
+tlHandle tlJournalRefuse(tlTask* task) {
+    return tlErrorThrow(task, tlSTR("cannot change values from outside while read-only"));
+}
+
 tlTape* tlTapeNew() {
     tlTape* tape = tlAlloc(tlTapeKind, sizeof(tlTape));
     tape->recorded = tlHashMapNew();
@@ -98,6 +102,7 @@ static tlHandle _tape_new(tlTask* task, tlArgs* args) {
 //. true to just do it (no tape, or inside another recorded effect), or undefined to do it and pass
 //. the result to #_tape_put
 static tlHandle _tape_get(tlTask* task, tlArgs* args) {
+    if (tlJournalReadOnly(task)) TL_THROW("cannot do outside effects while read-only");
     tlHandle res = tlTapeGet(task, tlArgsGet(args, 0));
     return tlOR_UNDEF(res);
 }
@@ -143,8 +148,18 @@ static tlHandle _journal_stats(tlTask* task, tlArgs* args) {
 
 //. _journal_new(): a new undo journal; give it to a task with Task.new(journal=j), and the
 //. task (and the tasks it starts) records the var slots, Arrays and HashMaps it changes
+//. [readonly] true: record nothing, instead changing a var slot, MutableList, MutableMap or
+//. MutableSet made before the journal throws, and so do mutable fields, outside effects (#io.effect)
+//. and random numbers; for running code of the script that should not change anything (toString)
 static tlHandle _journal_new(tlTask* task, tlArgs* args) {
-    return tlJournalNew();
+    tlJournal* journal = tlJournalNew();
+    journal->readonly = tl_bool(tlArgsGetNamed(args, tlSYM("readonly")));
+    return journal;
+}
+
+//. _journal_readonly(): whether the current task runs with a read-only journal (see #_journal_new)
+static tlHandle _journal_readonly(tlTask* task, tlArgs* args) {
+    return tlBOOL(tlJournalReadOnly(task));
 }
 
 //. _journal_undo(journal): put back all var slots, Arrays and HashMaps the journal recorded,
@@ -207,6 +222,7 @@ static const tlNativeCbs __journal_natives[] = {
     { "_journal_resume", _journal_resume },
     { "_journal_parked", _journal_parked },
     { "_journal_new", _journal_new },
+    { "_journal_readonly", _journal_readonly },
     { "_journal_undo", _journal_undo },
     { "_journal_size", _journal_size },
     { "_journal_stats", _journal_stats },

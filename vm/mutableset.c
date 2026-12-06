@@ -23,12 +23,24 @@ struct tlMutableSet {
     tlHandle* data;  // the elements in the order added, null where one was deleted
     uint32_t* index; // position + 1 of an element (or of a deleted one), 0 if empty
     intptr_t epoch;  // see journal.h
+    intptr_t version; // counts the changes, see tlMutableVersion
 };
 
 tlMutableSet* tlMutableSetNew() {
     tlMutableSet* set = tlAlloc(tlMutableSetKind, sizeof(tlMutableSet));
     set->epoch = tlJournalEpochNow;
     return set;
+}
+
+intptr_t tlMutableSetVersion(tlMutableSet* set) {
+    return set->version;
+}
+
+// whether task may change set, throws if not (see tlJournalRefuses)
+static bool writable(tlTask* task, tlMutableSet* set) {
+    if (!tlJournalRefuses(task, set->epoch)) return true;
+    tlJournalRefuse(task);
+    return false;
 }
 
 void tlMutableSetJournalExempt(tlMutableSet* set) {
@@ -61,6 +73,7 @@ static void mutablesetRestore(tlJournalEntry* entry) {
 // called before set changes: if the task has a journal, keep the current state in it, and let
 // set continue on a copy
 void tlMutableSetRecord(tlTask* task, tlMutableSet* set) {
+    set->version += 1;
     intptr_t epoch = set->epoch;
     tlJournal* journal = tlJournalFor(task, &set->epoch);
     if (!journal) return;
@@ -299,6 +312,7 @@ static tlHandle _mutableset_get(tlTask* task, tlArgs* args) {
 //. add(*values): add the values not in this set yet, at the end; returns this set
 static tlHandle _mutableset_add(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
+    if (!writable(task, set)) return null;
     for (int i = 0; i < tlArgsSize(args); i++) {
         tlHandle unhashable = null;
         if (tlMutableSetAdd(task, set, tlArgsGet(args, i), &unhashable) < 0) {
@@ -311,6 +325,7 @@ static tlHandle _mutableset_add(tlTask* task, tlArgs* args) {
 //. addAll(values): add the elements of a #List, #Array, #Set or #MutableSet; returns this set
 static tlHandle _mutableset_addAll(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
+    if (!writable(task, set)) return null;
     ADD_ALL(set, tlArgsGet(args, 0));
     return set;
 }
@@ -318,6 +333,7 @@ static tlHandle _mutableset_addAll(tlTask* task, tlArgs* args) {
 //. del(*values): remove the values; returns this set
 static tlHandle _mutableset_del(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
+    if (!writable(task, set)) return null;
     for (int i = 0; i < tlArgsSize(args); i++) tlMutableSetDel(task, set, tlArgsGet(args, i));
     return set;
 }
@@ -325,6 +341,7 @@ static tlHandle _mutableset_del(tlTask* task, tlArgs* args) {
 //. clear: remove all elements; returns this set
 static tlHandle _mutableset_clear(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
+    if (!writable(task, set)) return null;
     tlMutableSetClear(task, set);
     return set;
 }
@@ -348,6 +365,7 @@ tlHandle tlMutableSetOperation(tlTask* task, int op, tlMutableSet* set, tlHandle
 
 // keep the elements of set that are (keep is true) or are not in other, in place
 static tlHandle keepIn(tlTask* task, tlMutableSet* set, tlHandle from, bool keep) {
+    if (!writable(task, set)) return null;
     tlHandle other = asSet(task, from);
     if (!other) TL_THROW("expected a List, Array, Set or MutableSet, not: %s", tl_repr(from));
     if (other == set) other = tlMutableSetToSet(set);
@@ -365,6 +383,7 @@ static tlHandle keepIn(tlTask* task, tlMutableSet* set, tlHandle from, bool keep
 //. > s = Set.mutable(1, 2); s.union([2, 3]); s.toList == [1, 2, 3]
 static tlHandle _mutableset_union(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
+    if (!writable(task, set)) return null;
     ADD_ALL(set, tlArgsGet(args, 0));
     return set;
 }

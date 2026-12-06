@@ -17,6 +17,7 @@ tlHandle tlMutableSetOperation(tlTask* task, int op, tlMutableSet* set, tlHandle
 void tlMutableSetRecord(tlTask* task, tlMutableSet* set);
 // never record set in a journal
 void tlMutableSetJournalExempt(tlMutableSet* set);
+intptr_t tlMutableSetVersion(tlMutableSet* set);
 
 void mutableset_init();
 

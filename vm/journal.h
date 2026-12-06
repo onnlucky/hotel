@@ -42,6 +42,9 @@ struct tlJournal {
     // runs on when the journal is resumed (see tlJournalParks)
     intptr_t paused;
     tlArray* parked;
+    // a read-only journal records nothing: its tasks may only change values they created
+    // themselves (newer than the journal), changing any other throws (see tlJournalRefuses)
+    intptr_t readonly;
 };
 
 // A tape records the results of outside effects (reading files, sockets, time), so doing the
@@ -75,10 +78,22 @@ bool tlJournalParks(tlTask* task);
 // to the journal's epoch; returns null if not (no journal, or recorded/created already)
 static inline tlJournal* tlJournalFor(tlTask* task, intptr_t* epoch) {
     tlJournal* journal = task? task->journal : null;
-    if (!journal || *epoch >= journal->epoch) return null;
+    if (!journal || journal->readonly || *epoch >= journal->epoch) return null;
     *epoch = journal->epoch;
     return journal;
 }
+
+// whether task may not change a value with epoch: its journal is read-only and the value is older
+static inline bool tlJournalRefuses(tlTask* task, intptr_t epoch) {
+    tlJournal* journal = task? task->journal : null;
+    return journal && journal->readonly && epoch < journal->epoch;
+}
+// whether task runs with a read-only journal
+static inline bool tlJournalReadOnly(tlTask* task) {
+    return task && task->journal && task->journal->readonly;
+}
+// throws the error for a change a read-only journal refuses; returns null, like TL_THROW
+tlHandle tlJournalRefuse(tlTask* task);
 
 void journal_init();
 

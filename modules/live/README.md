@@ -72,6 +72,29 @@ statement shows its value too, after its line, from one *run* of that body:
   one while the mouse is on it), underlined for pinned ones. Pin it to watch it while switching runs; `not in this run` when the body that
   defines it did not run in the picked run.
 
+Values are written on one line as hotel code, as far as they fit (30 characters, the same in
+completion lists), depth first:
+
+- Strings in quotes (`"two\nlines"`), lists, sets, maps and objects as their literals:
+  `[1, [2, 3]]`, `[|1, 2|]`, `[a=1, "x y"=2, 3=4]`, `[=]`, `{x=1}`. Values of a class as their
+  fields, `Point(x=3, y=4)`.
+- A mutable collection starts with `*`: `*[1, 2]` (MutableList), `*[|1|]` (MutableSet),
+  `*[a=1]` and `*[=]` (MutableMap).
+- What does not fit is cut off with `...`, and then the value starts with its size: `(103) "Once
+  upon a time...`, `(1000) *[1, 2, 3, ...`. Only the outer value gets a size; open the overlay
+  to see the rest, one level at a time.
+- A collection inside itself shows as `<circular>`.
+- Functions show their name and parameters, `add(a, b(=2), &c)`, or `(x -> …)` without a name;
+  natives `print(…)`; classes `class Point`; other values their kind, `<Regex>`.
+- An object, or a value of a class, with a `toString` of its own shows what that gives (its first
+  line: an `Error` shows `Error: boom`). It runs read-only (a read-only journal, see below): it may
+  change only values it makes itself, not print, not do io, and gets 20,000 calls; when it fails
+  the value shows its fields instead.
+- A traced mutable value (inside a function or block) shows its contents as they are now, not as
+  they were in that run, which would mean copying it every time. When it changed after it was
+  traced, it starts with `~`: `~*[1, 2, 3]`. The value of a top-level statement is written when the
+  statement ran, so it shows the value as it was then.
+
 Completion suggests what can be typed at the cursor, from the values the script has right now:
 
 - Names: `Ha` offers `HashMap`, the names defined above the cursor (with their values) and, inside
@@ -214,8 +237,13 @@ apart by what they do and on what (`["File.readString", name]`, `["readLine", st
 many times that was done before; wrap your own with `io.effect(key, -> work)`. `print` is not
 replayed: a statement that runs again prints again, its earlier output is dropped.
 
-Known limitation of tracing: values are kept as they are, not copied, so a mutable value
-(an `Array`, a `HashMap`) shows its contents at the end, not as it was in that run.
+Tracing keeps values as they are, not copied, so a mutable value shows its contents now, not
+as it was in that run. A MutableList, MutableMap and MutableSet count their changes
+(`_mutable_version(v)`); tracing keeps that count with the value (the 8th element of a run), and a
+preview starts with `~` when it differs now. A `toString` for a preview runs in a Task with a
+read-only journal (`_journal_new(readonly=true)`): changing a var slot or mutable collection made
+before it, a mutable field, `io.effect` or print (`_journal_readonly()`) throws, random numbers
+leave the state alone. Tracing is off while it runs. Buffers are not guarded.
 
 Files: `server.tl` splits the script into statements, runs and caches them and serves the
 page; `index.html` is the CodeMirror 6 editor (loaded from esm.sh, pinned by an import map).

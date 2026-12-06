@@ -291,3 +291,48 @@ test "a paused journal stops its tasks until resumed":
     5.times: Task.yield
     assert $n > at
     _journal_pause(j) # leave it stopped
+
+# runs the block in a task with a read-only journal: its value, or "threw"
+readOnly = ->
+    t = Task.new(100_000, journal=_journal_new(readonly=true))
+    t.run(args.block)
+    try(t.value, "threw")
+
+test "a read-only journal lets a task change only what it made itself":
+    assert readOnly(-> xs = [1].mutable; xs.add(2); xs.toList) == [1, 2]
+    assert readOnly(-> var n = 1; n += 1; n) == 2
+    assert readOnly(-> m = Map.mutable; m["a"] = 1; m.toMap) == [a=1]
+    assert readOnly(-> s = Set.mutable; s.add(3); s.toSet) == [|3|]
+
+test "a read-only journal refuses changes to values from before it":
+    xs = [1].mutable
+    m = Map.mutable
+    s = Set.mutable
+    var $n = 0
+    C = { -> var count = 0 }
+    c = C()
+    assert readOnly(-> xs.add(2)) == "threw"
+    assert readOnly(-> m["a"] = 1) == "threw"
+    assert readOnly(-> s.add(1)) == "threw"
+    assert readOnly(-> $n += 1) == "threw"
+    assert readOnly(-> c.count = 1) == "threw"
+    assert readOnly(-> io.effect(["x"], -> 1)) == "threw"
+    assert xs.toList == [1] and m.isEmpty and s.isEmpty and $n == 0 and c.count == 0
+
+test "random numbers in a read-only journal leave the state alone":
+    _random_seed(42)
+    a = random(1000)
+    _random_seed(42)
+    readOnly(-> random(1000))
+    assert random(1000) == a
+
+test "_mutable_version changes with every change":
+    xs = [1].mutable
+    v = _mutable_version(xs)
+    xs.add(2)
+    assert _mutable_version(xs) > v
+    assert _mutable_version([1]) == null
+    m = Map.mutable
+    w = _mutable_version(m)
+    m["a"] = 1
+    assert _mutable_version(m) > w

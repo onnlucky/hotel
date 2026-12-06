@@ -494,6 +494,12 @@ static void rngRestore(tlJournalEntry* entry) {
 }
 
 static uint64_t rngNext(tlTask* task) {
+    // read-only: draw from a copy, the state the script draws from stays as it is
+    if (tlJournalReadOnly(task)) {
+        uint64_t s = rng.s;
+        s ^= s >> 12; s ^= s << 25; s ^= s >> 27;
+        return s * 2685821657736338717ULL;
+    }
     intptr_t epoch = rng.epoch;
     tlJournal* journal = tlJournalFor(task, &rng.epoch);
     if (journal) tlJournalAdd(journal, rngRestore, null, epoch, null, (intptr_t)rng.s, 0);

@@ -158,16 +158,18 @@ static void envRestore(tlJournalEntry* entry) {
 }
 
 // called before a mutable variable in env changes: if the task has a journal, keep a copy of
-// the slots of env in it
-static void envRecord(tlTask* task, tlEnv* env) {
+// the slots of env in it; returns false (and throws) when the task may not change it
+static bool envRecord(tlTask* task, tlEnv* env) {
+    if (tlJournalRefuses(task, env->epoch)) { tlJournalRefuse(task); return false; }
     intptr_t epoch = env->epoch;
     tlJournal* journal = tlJournalFor(task, &env->epoch);
-    if (!journal) return;
+    if (!journal) return true;
     int size = tlListSize(env->names);
     tlHandle* copy = malloc(size * sizeof(tlHandle) + 1);
     assert(copy);
     memcpy(copy, env->data, size * sizeof(tlHandle));
     tlJournalAdd(journal, envRestore, env, epoch, copy, size, 0);
+    return true;
 }
 
 // the env that holds mutable variable at, following links (see tlEnvSetVar_)
@@ -185,7 +187,7 @@ static tlEnv* envVarTarget(tlEnv* env, int at) {
 tlHandle tlEnvStore(tlTask* task, tlEnv* env, int at, tlHandle value) {
     assert(tlEnvIs(env));
     assert(at >= 0 && at < tlListSize(env->names));
-    envRecord(task, env);
+    if (!envRecord(task, env)) return null;
     return env->data[at] = value;
 }
 
@@ -193,7 +195,7 @@ tlHandle tlEnvStoreVar(tlTask* task, tlEnv* env, int at, tlHandle value) {
     assert(tlEnvIs(env));
     assert(at >= 0 && at < tlListSize(env->names));
     env = envVarTarget(env, at);
-    envRecord(task, env);
+    if (!envRecord(task, env)) return null;
     return env->data[at] = value;
 }
 
