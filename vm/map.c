@@ -195,7 +195,8 @@ static tlHandle mapThrowUnhashable(tlTask* task, tlHandle unhashable) {
 
 //. object Map: an immutable map from keys to values, its entries in the order they were added
 //. keys are compared by value: 1 and 1.0 are the same key, and so are [1, 2] and another [1, 2]
-//. `[a=1, 2="two", "x y"=3]` is a #Map literal, `[=]` the empty map
+//. `[a=1, 2="two", "x y"=3]` is a #Map literal, `[=]` the empty map; `map.mutable` gives a
+//. #MutableMap
 
 //. Map(*maps, **entries): a #Map of the named arguments and the entries of each argument: a
 //. #Map, #Object, #HashMap or [key, value] #List

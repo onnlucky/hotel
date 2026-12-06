@@ -173,7 +173,8 @@ static tlHandle newWithDefault(tlTask* task, tlArgs* args, tlHashMap** res) {
     return hash;
 }
 
-//. Map.mutable(*maps, default=value, **entries): a new #MutableMap
+//. Map.mutable(*maps, default=value, **entries): a new #MutableMap; `map.mutable` gives a new
+//. #MutableMap with the entries of a map, like `[1=true, "a"=false].mutable`
 //. filled with the entries of the #Maps, #Objects, #MutableMaps and [key, value] #Lists given,
 //. then the named arguments, except default
 //. [default] returned by #get (so also `map[key]`) for a missing key; it is not stored,
@@ -196,7 +197,7 @@ tlHandle _Map_mutable(tlTask* task, tlArgs* args) {
     return hash;
 }
 
-//. Map.mutable: a new #MutableMap with the entries of this #Map
+// map.mutable: a new MutableMap with the entries of this Map (documented with Map.mutable)
 tlHandle _map_mutable(tlTask* task, tlArgs* args) {
     tlHashMap* hash = tlHashMapNew();
     tlMap* map = tlMapAs(tlArgsTarget(args));

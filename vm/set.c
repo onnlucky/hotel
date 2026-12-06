@@ -163,9 +163,11 @@ static tlHandle setThrowUnhashable(tlTask* task, tlHandle unhashable) {
 
 //. object Set: an immutable set of values, in the order they were added
 //. two values that are == are the same element: 1 and 1.0, or [1, 2] and another [1, 2]
+//. `[|1, 2, 3|]` is a #Set literal, `[||]` the empty set; mutable values cannot be in a set
 
 //. Set(*values): a #Set of the values, the first of equal ones kept
 //. > Set(1, 2, 1).size == 2
+//. > Set(1, 2) == [|1, 2|]
 static tlHandle _Set_from(tlTask* task, tlArgs* args) {
     int n = tlArgsSize(args);
     tlHandle* elements = malloc(sizeof(tlHandle) * (n + 1));

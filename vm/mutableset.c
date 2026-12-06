@@ -240,7 +240,10 @@ static bool has(tlHandle set, tlHandle v) {
 //. object MutableSet: a mutable set of values, in the order they were added
 //. made by `Set.mutable(1, 2)` or `Set(1, 2).mutable`; #toSet gives an immutable #Set of it
 
-//. Set.mutable(*values): a new #MutableSet of the values
+//. Set.mutable(*values): a new #MutableSet of the values; `set.mutable` gives a new #MutableSet
+//. with the elements of a set
+//. > Set.mutable(1, 2).add(3).toSet == [|1, 2, 3|]
+//. > [|1, 2|].mutable.add(3).toSet == [|1, 2, 3|]
 tlHandle _Set_mutable(tlTask* task, tlArgs* args) {
     tlMutableSet* set = tlMutableSetNew();
     for (int i = 0; i < tlArgsSize(args); i++) {
@@ -252,7 +255,7 @@ tlHandle _Set_mutable(tlTask* task, tlArgs* args) {
     return set;
 }
 
-//. Set.mutable: a new #MutableSet with the elements of this #Set
+// set.mutable: a new MutableSet with the elements of this Set (documented with Set.mutable)
 tlHandle _set_mutable(tlTask* task, tlArgs* args) {
     tlMutableSet* set = tlMutableSetNew();
     ADD_ALL(set, tlArgsTarget(args));

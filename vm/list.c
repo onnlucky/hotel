@@ -184,6 +184,7 @@ tlList* tlListSet(tlList* list, int at, tlHandle value) {
 }
 
 //. object List: a list containing elements, immutable
+//. `[1, 2, 3]` is a #List literal, `[]` the empty list; `list.mutable` gives a #MutableList
 
 static tlHandle _list_toList(tlTask* task, tlArgs* args) {
     return tlListAs(tlArgsTarget(args));
@@ -198,15 +199,17 @@ static tlHandle _List_call(tlTask* task, tlArgs* args) {
     return list;
 }
 
-//. List.mutable(*values): a new #MutableList of the values
-//. > List.mutable(1, 2).add(3)
+//. List.mutable(*values): a new #MutableList of the values; `list.mutable` gives a new
+//. #MutableList with the elements of a list
+//. > List.mutable(1, 2).size == 2
+//. > [1, 2].mutable.addAll([3]).toList == [1, 2, 3]
 static tlHandle _List_mutable(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayNew();
     for (int i = 0; i < tlArgsSize(args); i++) tlArrayAdd(array, tlArgsGet(args, i));
     return array;
 }
 
-//. mutable: a new #MutableList with the elements of this list
+// list.mutable: a new MutableList with the elements of this list (documented with List.mutable)
 static tlHandle _list_mutable(tlTask* task, tlArgs* args) {
     tlList* list = tlListAs(tlArgsTarget(args));
     tlArray* array = tlArrayNew();

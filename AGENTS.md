@@ -71,7 +71,7 @@ Doc comments: `//.` in C, `#.` in hotel, e.g. `//. split(on): …` or
 - `#. List.map(...)` with a dot is always taken literally.
 - Lines starting with `[opt]` document options, `>` lines are examples.
 
-REPL introspection natives (in `vm/object.c`): `_names_of(value)` returns a HashMap
+REPL introspection natives (in `vm/object.c`): `_names_of(value)` returns a MutableMap
 name → `"field"|"method"|"static"` without calling anything; `_type_name(value)`
 returns `"String"`, `"List"`, a user class name, etc.; `_fields_of(obj)` returns a user
 object's fields as `[[name, value], …]`, without calling getters. `_trace_enter` and
@@ -85,12 +85,12 @@ catch handlers, `_trace_trapped()` gives the run); `trace.frame(n)` also gives t
 (`compiler.load(...).module`), `_closure_with_code(fn, code)` runs it in the scope of fn, and
 `_call_with_args(fn, args)` calls it with an `args` as a function got it.
 Undo journals (`vm/journal.c`): `j = _journal_new()`, `Task.new(journal=j)` (inherited by tasks it
-starts), `_journal_undo(j)`; they record `var` slots, `Array`s and `HashMap`s the first time a task
-changes them, so the live editor can put values back before re-running a statement.
+starts), `_journal_undo(j)`; they record `var` slots, MutableLists, MutableSets and MutableMaps the first
+time a task changes them, so the live editor can put values back before re-running a statement.
 Tapes (`_tape_new`, `Task.new(tape=t)`) record outside effects so a re-run replays them:
 `io.effect(key, -> work)` in `modules/io.tl` wraps file, dir, stream, socket, command and http
 operations; `time()`/`localtime()` use the tape, `random` keeps its state in the journal
-(`_random_seed(n)` reseeds). `_journal_exempt(v)` keeps an Array/HashMap out of all journals.
+(`_random_seed(n)` reseeds). `_journal_exempt(v)` keeps a mutable collection out of all journals.
 `_journal_pause(j)` / `_journal_resume(j)` stop and restart the tasks of a journal (parked where
 they would next run; one worker only), for the live editor stopping at an error.
 Stacks: a `StackTrace` keeps the frames and their pc, and works out file/function/line when asked;
@@ -107,7 +107,7 @@ uncaught plain value prints that stack.
 x = 42                       # immutable binding
 var n = 0                    # mutable variable (closures can mutate it)
 n += 1                       # op-assign: += -= *= /= //= %= **= <<= >>= etc.
-m[k] += 1                    # also on an index (HashMap, Array) and a mutable field `o.n += 1`;
+m[k] += 1                    # also on an index (MutableMap, MutableList) and a mutable field `o.n += 1`;
                              # target and key are evaluated once, a missing slot counts as null
 f(n += 1)                    # op-assign is an expression: passes the new value (also `[n += 1]`)
 var $total = 0               # `$` is just a legal name char; convention for mutables
@@ -129,9 +129,19 @@ true false null undefined
 [1="a", 2.5="b", "x y"=3]                 # Map keys: names, "strings", numbers; [=] is empty
 {x=1, y=2}                                # Object (immutable value object; o.x)
 {{ x, y }}                                # shorthand for {x=x, y=y}
-Set(1, 2, 3)                              # Set (immutable, keeps the order added, by value)
-Array.new  HashMap.new  Buffer.new  Regex("[0-9]+")  # mutable / misc
+[|1, 2, 3|]                               # Set (immutable, keeps the order added, by value); [||] is empty
+List(1, 2)  Set(1, 2)  Map(a=1)           # constructors take elements, same as the literals
+[1, 2].mutable  [|1|].mutable  [a=1].mutable  # mutable copies: MutableList, MutableSet, MutableMap
+List.mutable(1, 2)  Set.mutable(1)  Map.mutable(default=0)  # new mutable ones
+m.toList  m.toSet  m.toMap  xs.toSet  s.toList  # convert (back) to immutable
+Buffer.new  Regex("[0-9]+")               # misc
 ```
+- `Array` and `HashMap` (and `.new` on them, `MutableList.new`, `MutableMap.new`) are deprecated
+  names for `MutableList` and `MutableMap`; write `List.mutable` and `Map.mutable` instead.
+- Set elements and Map keys compare by value (`1 == 1.0`, `[1, 2]` equals another `[1, 2]`);
+  mutable collections cannot be in a Set or be a Map key. MutableMap keys are in hash order.
+- `map` gives a List (on a Set and a MutableList too); `filter` gives the same kind it was
+  called on (a filtered MutableMap is a new MutableMap).
 - **Indexing is 1-based.** `list[1]` is the first, `list[-1]` the last.
 - **Slices are inclusive**: `"hello"[2:4] == "ell"`, `xs[2:]`, `xs[:-2]` (drop last).
 - Out-of-range index returns `undefined` (not an error).
@@ -260,20 +270,23 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
 ### Built-ins worth knowing
 - Output: `print a, b` (space separated). **`print` of a List/Map shows
   `<List@0x…>`; use `repr(x)` or `toString(x)`** to see contents.
-- Type checks: `isNumber isString isList isArray isMap isObject isFunction isDefined isUndefined`.
+- Type checks: `isNumber isString isList isSet isMap isObject isFunction isDefined isUndefined`,
+  `isMutableList isMutableSet isMutableMap` (`isArray`/`isHashMap` are the old names).
 - `Number("42")` parses (returns `null` on failure). `String(x)`, `repr(x)`, `toString(x)`.
-- Lists: `size each map filter reduce(initial=…) find sum min max mean median sort sort((a,b -> a > b)) join flatten random randomize slice`. `xs.reduce(0): acc, x -> acc + x` (or `initial=0`). `HashMap`/`Map`: `keys values each map has get set`.
-- `get(key, default)` on HashMap, Map, List and Array returns `default` for a missing key/index.
-- `HashMap.new(default=0)`: missing keys read as `0` (not stored). `HashMap.new: Array.new`:
+- Lists: `size each map filter reduce(initial=…) find sum min max mean median sort sort((a,b -> a > b)) join flatten random randomize slice`. `xs.reduce(0): acc, x -> acc + x` (or `initial=0`). Map/MutableMap: `keys` (a Set) `values each map filter has get set del`.
+  Set/MutableSet: `has union intersect difference` plus the list methods; MutableSet `add del clear` return the set.
+- `get(key, default)` on Map, MutableMap, List and MutableList returns `default` for a missing key/index.
+- `Map.mutable(default=0)`: missing keys read as `0` (not stored). `Map.mutable: List.mutable`:
   missing keys call the block with the key and store the result (`groups[k].add(x)`, memoizing).
-- `Array.new` is the mutable list: `add`, `remove(at)`, `toList`, `clear`, `cat`.
+- MutableList: `add` (returns the value and its index), `addAll` (returns the list), `remove(at)`,
+  `toList`, `clear`, `cat`.
 - Strings: `size split(on, trim=true, keepempty=false) find replace upper lower trim startsWith endsWith reverse each map times`; `"x".eval` evaluates code.
 - `Regex` is **POSIX ERE** — no `\d`/`\w`; use `[0-9]`, `[a-z]`. `Regex("([0-9]+)").match(s)[1]`, `.find(s)`.
 
 ### Typical AoC script
 ```hotel
 lines = io.File("input.txt").readString.split("\n", keepempty=false)
-counts = HashMap.new
+counts = Map.mutable(default=0)
 lines.each: l -> counts[l] += 1
 counts.map(k, v -> [v, k]).sort[-3:].map(e -> e[1]).sum   # printed as the answer
 ```
