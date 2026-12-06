@@ -76,3 +76,43 @@ test "a large set":
 test "repr is the literal":
     assert repr(Set(1, "a")) == "[|1,\"a\"|]"
     assert repr(Set()) == "[||]"
+
+test "a MutableSet":
+    s = Set.mutable(3, 1)
+    assert s.add(2, 1) == s
+    assert s.toList == [3, 1, 2] and s.size == 3
+    assert s.has(1.0) and not s.has(4)
+    s.del(1)
+    assert s.toList == [3, 2] and s[2] == 2 and s.find(2) == 2
+    s.addAll([1, [1, 2]]).addAll(Set(5))
+    assert s.has([1, 2]) and s.size == 5
+    assert s.toSet == Set(3, 2, 1, [1, 2], 5)
+    assert s.clear.size == 0
+    assert try(s.add(Array.new), "mutable") == "mutable"
+
+test "a MutableSet grows and deletes":
+    s = Set.mutable
+    1.to(1000): n -> s.add(n)
+    1.to(1000): n -> if n % 2 == 0: s.del(n)
+    assert s.size == 500 and s.has(999) and not s.has(998)
+    assert s[1] == 1 and s[2] == 3 and s[-1] == 999
+    1.to(1000): n -> s.add(n)
+    assert s.size == 1000 and s[-1] == 1000
+
+test "mutable gives a copy":
+    s = Set(1, 2)
+    m = s.mutable
+    m.add(3)
+    assert s == Set(1, 2) and m.toSet == Set(1, 2, 3)
+    m2 = m.mutable
+    m2.add(4)
+    assert m.size == 3 and m2.size == 4
+    assert m isa MutableSet and not (m isa Set)
+
+test "union, intersect, difference of a MutableSet give a MutableSet":
+    m = Set.mutable(1, 2, 3)
+    u = m.union([4])
+    assert u isa MutableSet and u.toList == [1, 2, 3, 4]
+    assert m.intersect(Set(3, 1)).toList == [1, 3]
+    assert m.difference([2]).toList == [1, 3]
+    assert m.size == 3

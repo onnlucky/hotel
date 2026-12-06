@@ -54,6 +54,22 @@ test "undo puts back a cleared HashMap and one filled by its block":
     _journal_undo(j)
     assert m["a"] == 1 and g.size == 0
 
+test "undo puts back a MutableSet":
+    s = Set.mutable(1, 2, 3)
+    big = Set.mutable
+    1.to(20): n -> big.add(n)
+    j = _journal_new()
+    inJournal(j, ->
+        s.add(4)
+        s.del(1)
+        big.clear
+    )
+    assert s.toList == [2, 3, 4]
+    assert big.size == 0
+    _journal_undo(j)
+    assert s.toList == [1, 2, 3]
+    assert big.size == 20 and big.has(17) and big[20] == 20
+
 test "undo puts back var slots":
     var n = 1
     var s = "a"

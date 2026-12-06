@@ -183,6 +183,7 @@ TL_REF_TYPE(tlCode);
 TL_REF_TYPE(tlBuffer);
 TL_REF_TYPE(tlHashMap);
 TL_REF_TYPE(tlArray);
+TL_REF_TYPE(tlMutableSet);
 
 // TODO these 6 don't need to be exposed
 TL_REF_TYPE(tlVar);

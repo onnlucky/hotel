@@ -508,6 +508,11 @@ _install_method(Array, "randomize", (-> randomize(this)))
 _install_method(Array, "flatten", _flatten)
 _install_method(Array, "join", _join)
 
+_install_method(MutableSet, "random", _get_random)
+_install_method(MutableSet, "each", _each)
+_install_method(MutableSet, "map", _map)
+_install_method(MutableSet, "reduce", _reduce)
+
 _install_method(IdentitySet, "each", _each)
 _install_method(IdentitySet, "map", _map)
 _install_method(IdentitySet, "reduce", _reduce)

@@ -9,6 +9,7 @@
 #include "task.h"
 #include "hashmap.h"
 #include "array.h"
+#include "mutableset.h"
 
 static tlKind _tlJournalKind = { .name = "Journal" };
 tlKind* tlJournalKind;
@@ -110,13 +111,14 @@ static tlHandle _tape_put(tlTask* task, tlArgs* args) {
     return result;
 }
 
-//. _journal_exempt(value): never record changes to value (an Array or HashMap) in a journal, for
+//. _journal_exempt(value): never record changes to value (an Array, HashMap or MutableSet) in a journal, for
 //. state that is not the script's, like the cache of loaded modules; returns value
 static tlHandle _journal_exempt(tlTask* task, tlArgs* args) {
     tlHandle v = tlArgsGet(args, 0);
     if (tlArrayIs(v)) tlArrayJournalExempt(tlArrayAs(v));
     else if (tlHashMapIs(v)) tlHashMapJournalExempt(tlHashMapAs(v));
-    else TL_THROW("expected an Array or HashMap");
+    else if (tlMutableSetIs(v)) tlMutableSetJournalExempt(tlMutableSetAs(v));
+    else TL_THROW("expected an Array, HashMap or MutableSet");
     return v;
 }
 

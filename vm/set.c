@@ -9,6 +9,9 @@
 #include "value.h"
 
 tlKind* tlSetKind;
+
+tlHandle _Set_mutable(tlTask* task, tlArgs* args); // in mutableset.c
+tlHandle _set_mutable(tlTask* task, tlArgs* args);
 static tlSet* _tl_set_empty;
 
 static uint32_t* setIndex(tlSet* set) {
@@ -352,6 +355,7 @@ void set_init() {
         "difference", _set_difference,
         "toList", _set_toList,
         "toSet", _set_toSet,
+        "mutable", _set_mutable,
         "random", null,
         "each", null,
         "map", null,
@@ -359,6 +363,7 @@ void set_init() {
     );
     tlObject* constructor = tlClassObjectFrom(
         "call", _Set_from,
+        "mutable", _Set_mutable,
         "_methods", null,
         null
     );
