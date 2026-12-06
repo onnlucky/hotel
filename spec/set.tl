@@ -129,3 +129,23 @@ test "a Set filters, sorts, sums like a list":
     f = m.filter(x -> x > 1)
     assert f isa MutableSet and f.toSet == Set(3, 2) and m.size == 3
     assert m.sort == [1, 2, 3] and m.sum == 6 and m.first == 3
+
+test "literal":
+    assert [|1, 2, 3|] == Set(1, 2, 3)
+    assert [|1, 2, 2, 1|].size == 2
+    assert [|3, 1, 2|].toList == [3, 1, 2]
+    assert [||].size == 0
+    assert [||] == Set()
+    a = 5
+    assert [|a, a + 1|] == Set(5, 6)
+    assert [|a | 2|] == Set(7)
+    assert [|[|1|], [1, 2]|].has([1, 2])
+    assert [|[|1|], [1, 2]|].has(Set(1))
+    s = [|1,
+          2|]
+    assert s.size == 2
+    assert repr([|1, "a"|]) == "[|1,\"a\"|]"
+    assert repr([||]) == "[||]"
+    assert [|1, 2|].mutable.add(3).toSet == [|1, 2, 3|]
+    assert try([|[1].mutable|], "refused") == "refused"
+    assert [1 | 2] == [3]

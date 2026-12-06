@@ -13,9 +13,9 @@ mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
     wsnl: (sp | nl | comment | slcomment)*
 
      eov: . ("," | nl ..","? | slcomment ..","?)
-  eoexpr: . ("," | ";" | ":" | nl | end | ")" | "}" | "]" | slcomment | postif)
-   eostm: . (";" | nl | end | ")" | "}" | "]" | slcomment | postif)
-  eostmb: . (":" | ";" | nl | end | ")" | "}" | "]" | slcomment | postif)
+  eoexpr: . ("," | ";" | ":" | nl | end | ")" | "}" | "]" | "|]" | slcomment | postif)
+   eostm: . (";" | nl | end | ")" | "}" | "]" | "|]" | slcomment | postif)
+  eostmb: . (":" | ";" | nl | end | ")" | "}" | "]" | "|]" | slcomment | postif)
  endexpr: @"end of expression" . ("," | ";" | ":" | nl | end | ")" | "}" | "]" | slcomment | postif)
   endstm: @"end of expression" . (";" | nl | end | ")" | "}" | "]" | slcomment | postif)
 
@@ -64,7 +64,7 @@ mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
         | s=sign        "." f=decn "f"? -> Float(s, null, f, 10)
         | s=sign w=decn "f"?            -> Number(s, w, 10)
 
-// ---- OBJECT, MAP AND LIST ----
+// ---- OBJECT, MAP, SET AND LIST ----
 
   object: pos=pos "{".. CI data=items @"a closing '}'" .."}"    type=<object>
         | pos=pos "{"..@"a closing '}'" "}"                     type=<object>
@@ -82,6 +82,8 @@ mapitems: i=(n=mkey ."=" !"="..@"a value" v=mexpr) is=(eov.. mitem)* -> prepend(
    mitem: "{"..@"a closing '}'" names=dkey+(eov ..) .."}"
         | n=mkey .@"a '='" "="..@"a value" v=mexpr
 
+     set: pos=pos "[|".. CI data=litems @"a closing '|]'" .."|]" type=<set>
+        | pos=pos "[|"..@"a closing '|]'" "|]"                  type=<set>
     list: pos=pos "[".. CI data=litems @"a closing ']'" .."]" type=<list>
         | pos=pos "["..@"a closing ']'" "]"                   type=<list>
   litems: i=litem !"=" is=(eov.. litem)*          -> prepend(is, i)
@@ -128,6 +130,7 @@ literal*: "true" | "false" | "null" | "undefined"
         | "(".. pos=pos body=body ..")" type=<scope>
    value: class
         | object
+        | set
         | map
         | list
         | sized

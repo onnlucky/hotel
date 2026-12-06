@@ -201,10 +201,7 @@ hotelCode = v, depth ->
     { isNumber(v)    }: return toString(v)
     { isList(v)      }: return "[" + v.map(code).join(", ") + "]"
     { isArray(v)     }: return "[" + v.toList.map(code).join(", ") + "]"
-    { isSet(v)       }:
-        items = Array.new
-        v.each: x -> items.add(code(x))
-        return "Set(" + items.join(", ") + ")"
+    { isSet(v)       }: return "[|" + v.toList.map(code).join(", ") + "|]"
     { isObject(v)    }: return "{" + entries(v).map(kv -> kv[1] + "=" + code(kv[2])).join(", ") + "}"
     { isMap(v) or isHashMap(v) }:
         es = entries(v)
@@ -265,7 +262,7 @@ newTraceId = -> $traceId += 1
 # statements whose value is not traced: definitions, guards, loops and other calls with a block
 # (the statements inside them are), multiple assignment (it would lose all but the first value)
 # and the control flow names; and print, which shows what it printed instead (see printing)
-NOT_TRACED = Set("break", "continue", "goto", "return", "print")
+NOT_TRACED = [|"break", "continue", "goto", "return", "print"|]
 
 # a call of the global print: `print x` or `print(x)`
 isPrintCall = t -> isObject(t) and t?type == "call" and isObject(t?target) and t.target?type == "ref" and t.target?name == "print"
@@ -314,7 +311,7 @@ passiveValue = t ->
     { isObject(t) }:
         ty = t?type
         { ty == "string" or ty == "ref" or ty == "function" or ty == "block" or ty == "class" }: return true
-        { not ty or ty == "list" or ty == "map" or ty == "object" }: # an entry of a map has no type
+        { not ty or ty == "list" or ty == "set" or ty == "map" or ty == "object" }: # an entry of a map has no type
             Object.each(t): k, v -> if not passiveValue(v): return false
         {}: return false
     {}: null
@@ -1602,6 +1599,10 @@ sample = node, scope ->
     ty = node?type
     { ty == "ref" }: return lookup(scope, node.name)
     { ty == "list" }: return known(node.data.map(x -> orNull(sample(x, scope).v)), null)
+    { ty == "set" }:
+        set = try(node.data.map(x -> orNull(sample(x, scope).v)).toSet, null)
+        if isSet(set): return known(set, null)
+        return UNKNOWN
     { ty == "map" or ty == "object" }:
         m = HashMap.new
         node.data.each: e -> if isString(e?n) or isNumber(e?n): m[e.n] = orNull(sample(e.v, scope).v)

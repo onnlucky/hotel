@@ -2336,6 +2336,17 @@ static tlHandle __map(tlTask* task, tlArgs* args) {
     return map;
 }
 
+// a set literal: __set(value, ...)
+static tlHandle __set(tlTask* task, tlArgs* args) {
+    int n = tlArgsSize(args);
+    tlHandle* elements = malloc(sizeof(tlHandle) * (n + 1));
+    for (int i = 0; i < n; i++) elements[i] = tlArgsGet(args, i);
+    tlHandle unhashable = null;
+    tlSet* set = tlSetFrom(elements, n, &unhashable);
+    if (!set) TL_THROW("a %s cannot be in a Set, it is mutable", tl_kind(unhashable)->name);
+    return set;
+}
+
 static tlHandle __return(tlTask* task, tlArgs* args) {
     int deep = tl_int(tlArgsGet(args, 0));
     trace("RETURN SCOPES: %d", deep);
@@ -2589,6 +2600,7 @@ static const tlNativeCbs __bcode_natives[] = {
     { "_unknown", _unknown },
     { "__list", __list },
     { "__map", __map },
+    { "__set", __set },
     { "__object", __object },
     { "return", __return },
     { "_env_locals", _env_locals },

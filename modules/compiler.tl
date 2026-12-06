@@ -622,9 +622,9 @@ compile = (text, ast ->
             rhs = lex(scope, term.value)
             value = {type="op",op=term.op,lhs=ref,{rhs}}
             {type="vset",target=ref,{value}}
-        { term.type == "list" }:
+        { term.type == "list" or term.type == "set" }:
             data = (term?data or []).map(term -> lex(scope, term))
-            {type="list",{data}, pos=term?pos}
+            {type=term.type,{data}, pos=term?pos}
         { term.type == "object" or term.type == "map" }:
             map = HashMap.new
             fill = Array.new
@@ -739,6 +739,9 @@ compile = (text, ast ->
         { term.type == "list" }:
             elements = term.data.map(entry -> emit(entry))
             ["fcall", term?pos, elements.size, "global", term?pos, "__list"] + elements + ["invoke", term?pos]
+        { term.type == "set" }:
+            elements = term.data.map(entry -> emit(entry))
+            ["fcall", term?pos, elements.size, "global", term?pos, "__set"] + elements + ["invoke", term?pos]
         { term.type == "object" }:
             fill = term.fill.map(e -> ["data", e[1]] + emit(e[2]))
             ["fcall", term?pos, 1 + fill.size * 2, "global", term?pos, "__object", "data", term.map.toObject] + fill + ["invoke", term?pos]
