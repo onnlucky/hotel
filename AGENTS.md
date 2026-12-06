@@ -278,7 +278,7 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
 - `get(key, default)` on Map, MutableMap, List and MutableList returns `default` for a missing key/index.
 - `Map.mutable(default=0)`: missing keys read as `0` (not stored). `Map.mutable: List.mutable`:
   missing keys call the block with the key and store the result (`groups[k].add(x)`, memoizing).
-- MutableList: `add` (returns the value and its index), `addAll` (returns the list), `remove(at)`,
+- MutableList: `add` (returns the list, and the index as second result), `addAll`, `remove(at)`,
   `toList`, `clear`, `cat`.
 - Strings: `size split(on, trim=true, keepempty=false) find replace upper lower trim startsWith endsWith reverse each map times`; `"x".eval` evaluates code.
 - `Regex` is **POSIX ERE** — no `\d`/`\w`; use `[0-9]`, `[a-z]`. `Regex("([0-9]+)").match(s)[1]`, `.find(s)`.

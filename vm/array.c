@@ -270,16 +270,15 @@ static tlHandle _array_set(tlTask* task, tlArgs* args) {
     return tlArraySet(array, at, tlArgsGet(args, 1));
 }
 
-//. add(value): add a value at the end of the array, growing it by 1
+//. add(*values): add the values at the end of this list; returns the list, and as a second
+//. result the index of the last value added
+//. > xs = List.mutable(1); xs.add(2).add(3).toList == [1, 2, 3]
+//. > xs = List.mutable("a"); _, at = xs.add("b"); at == 2
 static tlHandle _array_add(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
     arrayRecord(task, array);
-    tlHandle v = tlNull;
-    for (int i = 0; i < tlArgsSize(args); i++) {
-        v = tlArgsGet(args, i);
-        tlArrayAdd(array, v);
-    }
-    return tlResultFrom(v, tlINT(array->size), null);
+    for (int i = 0; i < tlArgsSize(args); i++) tlArrayAdd(array, tlArgsGet(args, i));
+    return tlResultFrom(array, tlINT(array->size), null);
 }
 
 //. cat(*ls): add all contents of all lists or arrays to this array

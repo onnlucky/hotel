@@ -89,3 +89,13 @@ test "get with a default":
     assert a.get(1, 0) == 1
     assert a.get(2, 0) == 0
     assert isUndefined(a.get(2))
+
+test "add returns the list and the index of the last value":
+    xs = List.mutable(1)
+    assert xs.add(2).add(3).toList == [1, 2, 3]
+    _, at = xs.add(4)
+    assert at == 4
+    _, at = xs.add(5, 6)
+    assert at == 6
+    assert xs.add() == xs
+    assert xs.size == 6
