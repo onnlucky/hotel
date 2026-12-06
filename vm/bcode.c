@@ -481,7 +481,8 @@ tlObject* readMap(tlBuffer* buf, int size, tlList* data, const char** error) {
         tlHandle v = readref(buf, data, null);
         if (!v) FAIL("unable to read value for map");
         trace("MAP: %s: %s", tl_str(key), tl_str(v));
-        tlListSet_(pairs, i, tlListFrom2(tlSymFromString(key), v));
+        if (tlStringIs(key)) key = tlSymFromString(key); // a map literal can also have integer keys
+        tlListSet_(pairs, i, tlListFrom2(key, v));
     }
     return tlObjectFromPairs(pairs);
 }

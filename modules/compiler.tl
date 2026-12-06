@@ -629,16 +629,20 @@ compile = (text, ast ->
             map = HashMap.new
             fill = Array.new
             (term?data or []).each: entry ->
-                { entry?n }:
-                    map[entry.n] = null
-                    fill.add([entry.n,lex(scope, entry.v)])
-                {         }:
+                { entry?names }:
                     entry.names.each(term ->
                         map[term.name] = null
                         fill.add([term.name, lex(scope, term)])
                     )
+                {             }:
+                    # a number key is a small integer: a lookup compares keys by identity
+                    if isNumber(entry.n) and (entry.n > 1_073_741_823 or entry.n < -1_073_741_824):
+                        line, char = lineFromPos(term.pos)
+                        throw "map key $(entry.n) on line $line is too big; use a HashMap"
+                    map[entry.n] = null
+                    fill.add([entry.n,lex(scope, entry.v)])
             #if fill.size == 0: return {type="data", data=map.toObject}, true
-            {type=term.type, {fill}, map=map.toMap}
+            {type=term.type, {fill, map}}
         { term.type == "guards" }:
             gs = term.guards.map(guard ->
                 cond = lex(scope, (guard?cond or "true"))
@@ -806,7 +810,9 @@ compile = (text, ast ->
             ref = this.dataIndex[v]
             if ref: return ref
             bin = { isList(v)   }: encodeList(v.map(v -> this.data(v)))
-                  { isObject(v) }: encodeMap(Object.map(v, (k, v -> [this.data(k), this.data(v)])).flatten)
+                  { isObject(v) }: # a map literal can have integer keys, Object.map only knows names
+                      m = Map(v)
+                      encodeMap(m.keys.map(k -> [this.data(k), this.data(m[k])]).flatten)
                   { isString(v) }: encodeString(v)
                   { isFloat(v)  }: encodeFloat(v)
                   { isNumber(v) }: encodeNumber(v)

@@ -1603,7 +1603,7 @@ sample = node, scope ->
     { ty == "list" }: return known(node.data.map(x -> orNull(sample(x, scope).v)), null)
     { ty == "map" or ty == "object" }:
         m = HashMap.new
-        node.data.each: e -> if isString(e?n): m[e.n] = orNull(sample(e.v, scope).v)
+        node.data.each: e -> if isString(e?n) or isNumber(e?n): m[e.n] = orNull(sample(e.v, scope).v)
         { ty == "map" }: return known(m.toMap, null)
         {             }: return known(m.toObject, null)
     { ty == "method" or ty == "safemethod" }: return sampleMethod(node, scope)

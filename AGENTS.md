@@ -126,6 +126,7 @@ starts with an operator continues the expression above only when indented deeper
 true false null undefined
 [1, 2, 3]                                 # List (immutable)
 [a=1, b=2]                                # Map (immutable, ordered keys)
+[1="a", -2="b", "x y"=3]                  # Map keys: names, "strings" or integers (|n| < 2**30); [=] is empty
 {x=1, y=2}                                # Object (immutable value object; o.x)
 {{ x, y }}                                # shorthand for {x=x, y=y}
 Array.new  HashMap.new  Set(1,2,3)  Buffer.new  Regex("[0-9]+")  # mutable / misc

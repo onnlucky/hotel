@@ -71,12 +71,20 @@ mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
      map: pos=pos "[".. CI data=mapitems @"a closing ']'" .."]" type=<map>
         | pos=pos "[".."=" @"a closing ']'" .."]"               type=<map>
    items: i=item is=(eov.. item)*                             -> prepend(is, i)
-mapitems: i=(n=key ."="..@"a value" v=mexpr) is=(eov.. item)* -> prepend(is, i)
+mapitems: i=(n=mkey ."=" !"="..@"a value" v=mexpr) is=(eov.. mitem)* -> prepend(is, i)
     key*: name
         | "\"" name=stext "\"" -> name
+   mkey*: key
+        | ikey
+// an integer key of a map; small integers are values, so a lookup by another 1 finds them
+   ikey*: "0x" w=hexn !letter        -> Number(null, w, 16)
+        | "0b" w=binn !letter        -> Number(null, w, 2)
+        | s=sign w=decn !"." !letter -> Number(s, w, 10)
     dkey: pos=pos name=name type=<ref>
     item: "{"..@"a closing '}'" names=dkey+(eov ..) .."}"
         | n=key .@"a '='" "="..@"a value" v=mexpr
+   mitem: "{"..@"a closing '}'" names=dkey+(eov ..) .."}"
+        | n=mkey .@"a '='" "="..@"a value" v=mexpr
 
     list: pos=pos "[".. CI data=litems @"a closing ']'" .."]" type=<list>
         | pos=pos "["..@"a closing ']'" "]"                   type=<list>

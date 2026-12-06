@@ -298,7 +298,8 @@ tlObject* tlObjectFromPairs(tlList* pairs) {
     tlSet* keys = tlSetNew(size);
     for (int i = 0; i < size; i++) {
         tlList* pair = tlListAs(tlListGet(pairs, i));
-        tlSym name = tlSymAs(tlListGet(pair, 0));
+        tlHandle name = tlListGet(pair, 0); // a Sym, or an Int for a map
+        assert(tlSymIs(name) || tlIntIs(name));
         tlSetAdd_(keys, name);
     }
     int realsize = size;
@@ -311,7 +312,7 @@ tlObject* tlObjectFromPairs(tlList* pairs) {
     tlObject* o = tlObjectNew(keys);
     for (int i = 0; i < size; i++) {
         tlList* pair = tlListAs(tlListGet(pairs, i));
-        tlSym name = tlSymAs(tlListGet(pair, 0));
+        tlHandle name = tlListGet(pair, 0);
         tlHandle v = tlListGet(pair, 1);
         tlObjectSet_(o, name, v);
     }
