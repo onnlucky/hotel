@@ -253,7 +253,7 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   `<List@0x…>`; use `repr(x)` or `toString(x)`** to see contents.
 - Type checks: `isNumber isString isList isArray isMap isObject isFunction isDefined isUndefined`.
 - `Number("42")` parses (returns `null` on failure). `String(x)`, `repr(x)`, `toString(x)`.
-- Lists: `size each map filter reduce(initial=…) find sum min max mean median sort sort((a,b -> a > b)) join flatten random randomize slice`. `HashMap`/`Map`: `keys values each map has get set`.
+- Lists: `size each map filter reduce(initial=…) find sum min max mean median sort sort((a,b -> a > b)) join flatten random randomize slice`. `xs.reduce(0): acc, x -> acc + x` (or `initial=0`). `HashMap`/`Map`: `keys values each map has get set`.
 - `get(key, default)` on HashMap, Map, List and Array returns `default` for a missing key/index.
 - `HashMap.new(default=0)`: missing keys read as `0` (not stored). `HashMap.new: Array.new`:
   missing keys call the block with the key and store the result (`groups[k].add(x)`, memoizing).

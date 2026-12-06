@@ -125,21 +125,25 @@ _filter = predicate ->
 
 #. List.reduce([fn]): reduce a list to a single value using a function
 #. [block] either using the passed in block or #fn
-#. [initial] the initial value, will be the first value if not given
+#. [initial] the initial value, will be the first value if not given; with a block it can also
+#. be passed as the first argument: `xs.reduce(0): acc, x -> acc + x`
 #. the function is called with two arguments, an intermediate result, and the next element
 #. the result of the call is the next intermediate result
-#. reducing an empty list returns null (nothing)
-#. reducing a list with a single element returns that element
+#. reducing an empty list without an initial value returns undefined
+#. reducing a list with a single element and no initial value returns that element
 #. > [1,2,3].reduce(tmp, next -> tmp + next) == 6
-# TODO allow passing in the initial value
+#. > [1,2,3].reduce(10): tmp, next -> tmp + next
 _reduce = fn ->
     block = args.block or fn
     if not block: throw "reduce expects a block or fn"
+    if args.block and args.size > 0 and args.has("initial"):
+        throw "reduce expects the initial value once: as initial= or before the block"
 
     var $i = 1
     var $res = null
-    { args.has("initial") }: $res = args["initial"]
-    {                     }: $res = this[1]; $i = 2
+    { args.has("initial")           }: $res = args["initial"]
+    { args.block and args.size > 0  }: $res = fn
+    {                               }: $res = this[1]; $i = 2
 
     while $i <= this.size:
         $res = block($res, this.get($i))

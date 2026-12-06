@@ -100,6 +100,16 @@ test "reduce":
     assert res == 6
     res = [1,2,3].reduce(initial=6): tmp, e -> tmp + e
     assert res == 12
+    res = [1,2,3].reduce(6): tmp, e -> tmp + e
+    assert res == 12
+    res = [].reduce(6): tmp, e -> tmp + e
+    assert res == 6
+    res = [1,2].reduce(null): tmp, e -> [tmp, e]
+    assert res == [[null, 1], 2]
+    res = Array.new([1,2,3]).reduce(6): tmp, e -> tmp + e
+    assert res == 12
+    res = try(([1].reduce(6, initial=6): tmp, e -> tmp + e), "twice")
+    assert res == "twice"
 
     assert isUndefined([].reduce(tmp, e -> 42))
     assert [1].reduce(tmp, e -> 42) == 1
