@@ -159,18 +159,18 @@ static tlHandle _strftime(tlTask* task, tlArgs* args) {
 void time_init() {
     _s_timestamp = tlSYM("timestamp");
 
-    tlSet* keys = tlSetNew(11);
-    _s_sec = tlSYM("sec"); tlSetAdd_(keys, _s_sec);
-    _s_min = tlSYM("min"); tlSetAdd_(keys, _s_min);
-    _s_hour = tlSYM("hour"); tlSetAdd_(keys, _s_hour);
-    _s_mon = tlSYM("month"); tlSetAdd_(keys, _s_mon);
-    _s_year = tlSYM("year"); tlSetAdd_(keys, _s_year);
-    _s_wday = tlSYM("wday"); tlSetAdd_(keys, _s_wday);
-    _s_mday = tlSYM("mday"); tlSetAdd_(keys, _s_mday);
-    _s_yday = tlSYM("yday"); tlSetAdd_(keys, _s_yday);
-    _s_isdst = tlSYM("isdst"); tlSetAdd_(keys, _s_isdst);
-    _s_zone = tlSYM("zone"); tlSetAdd_(keys, _s_zone);
-    _s_gmtoff = tlSYM("gmtoff"); tlSetAdd_(keys, _s_gmtoff);
+    tlKeySet* keys = tlKeySetNew(11);
+    _s_sec = tlSYM("sec"); tlKeySetAdd_(keys, _s_sec);
+    _s_min = tlSYM("min"); tlKeySetAdd_(keys, _s_min);
+    _s_hour = tlSYM("hour"); tlKeySetAdd_(keys, _s_hour);
+    _s_mon = tlSYM("month"); tlKeySetAdd_(keys, _s_mon);
+    _s_year = tlSYM("year"); tlKeySetAdd_(keys, _s_year);
+    _s_wday = tlSYM("wday"); tlKeySetAdd_(keys, _s_wday);
+    _s_mday = tlSYM("mday"); tlKeySetAdd_(keys, _s_mday);
+    _s_yday = tlSYM("yday"); tlKeySetAdd_(keys, _s_yday);
+    _s_isdst = tlSYM("isdst"); tlKeySetAdd_(keys, _s_isdst);
+    _s_zone = tlSYM("zone"); tlKeySetAdd_(keys, _s_zone);
+    _s_gmtoff = tlSYM("gmtoff"); tlKeySetAdd_(keys, _s_gmtoff);
     _timeMap = tlObjectNew(keys);
 
     tl_register_global("time", tlNATIVE(_time, "time"));

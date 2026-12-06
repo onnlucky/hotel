@@ -635,10 +635,6 @@ compile = (text, ast ->
                         fill.add([term.name, lex(scope, term)])
                     )
                 {             }:
-                    # a number key is a small integer: a lookup compares keys by identity
-                    if isNumber(entry.n) and (entry.n > 1_073_741_823 or entry.n < -1_073_741_824):
-                        line, char = lineFromPos(term.pos)
-                        throw "map key $(entry.n) on line $line is too big; use a HashMap"
                     map[entry.n] = null
                     fill.add([entry.n,lex(scope, entry.v)])
             #if fill.size == 0: return {type="data", data=map.toObject}, true
@@ -747,8 +743,9 @@ compile = (text, ast ->
             fill = term.fill.map(e -> ["data", e[1]] + emit(e[2]))
             ["fcall", term?pos, 1 + fill.size * 2, "global", term?pos, "__object", "data", term.map.toObject] + fill + ["invoke", term?pos]
         { term.type == "map" }:
+            # __map(key, value, ...): keys are values, not only names
             fill = term.fill.map(e -> ["data", e[1]] + emit(e[2]))
-            ["fcall", term?pos, 1 + fill.size * 2, "global", term?pos, "__map", "data", term.map.toObject] + fill + ["invoke", term?pos]
+            ["fcall", term?pos, fill.size * 2, "global", term?pos, "__map"] + fill + ["invoke", term?pos]
         { term.type == "class" }:
             ["fcall", term?pos, 2, "global", term?pos, "_bless", emit(term.methods), emit(term.class), "invoke", term?pos]
         { }:
@@ -796,6 +793,12 @@ compile = (text, ast ->
             {                  }: $max = mid
         return $min, pos - $min
 
+    # the key of a value in dataIndex: values that are == but of another type, like 1 and 1.0 or
+    # 99 and 'c', are different data
+    dataKey = v ->
+        { isList(v)   }: ["List"] + v.map(x -> dataKey(x))
+        { isObject(v) }: ["Object"] + Object.map(v, (k, x -> [k, dataKey(x)]))
+        {             }: [_type_name(v), v]
     builder_new = functions -> {
         functions = functions
         datas = Array.new
@@ -804,22 +807,21 @@ compile = (text, ast ->
         globalsIndex = HashMap.new
         functions = HashMap.new
         data = v, code ->
-            if not code:
+            if not code and not isFloat(v) and not isChar(v):
                 ref = encodeLiteral v
                 if ref: return ref
-            ref = this.dataIndex[v]
+            key = dataKey(v)
+            ref = this.dataIndex[key]
             if ref: return ref
             bin = { isList(v)   }: encodeList(v.map(v -> this.data(v)))
-                  { isObject(v) }: # a map literal can have integer keys, Object.map only knows names
-                      m = Map(v)
-                      encodeMap(m.keys.map(k -> [this.data(k), this.data(m[k])]).flatten)
+                  { isObject(v) }: encodeMap(Object.map(v, (k, v -> [this.data(k), this.data(v)])).flatten)
                   { isString(v) }: encodeString(v)
                   { isFloat(v)  }: encodeFloat(v)
                   { isNumber(v) }: encodeNumber(v)
                   {             }: Error("don't know how to encode: $(repr(v))").throw
             _, at = this.datas.add(bin)
             #print "data", at, repr(v)
-            this.dataIndex[v] = encodeInt(at - 1)
+            this.dataIndex[key] = encodeInt(at - 1)
         global = v ->
             assert isString(v)
             ref = this.globalsIndex[v]

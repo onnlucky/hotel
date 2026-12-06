@@ -165,6 +165,7 @@ TL_REF_TYPE(tlUndefined);
 TL_REF_TYPE(tlFloat);
 TL_REF_TYPE(tlNum);
 TL_REF_TYPE(tlChar);
+TL_REF_TYPE(tlKeySet);
 TL_REF_TYPE(tlSet);
 TL_REF_TYPE(tlList);
 TL_REF_TYPE(tlObject);
@@ -310,7 +311,7 @@ void tlListSet_(tlList* list, int at, tlHandle v);
 // ** object **
 int tlObjectSize(const tlObject* o);
 int tlObjectIsEmpty(const tlObject* o);
-tlSet* tlObjectKeys(const tlObject* o);
+tlKeySet* tlObjectKeys(const tlObject* o);
 tlHandle tlObjectGetInt(const tlObject* o, int key);
 tlHandle tlObjectGetSym(const tlObject* o, tlSym key);
 tlHandle tlObjectValueIter(const tlObject* o, int i);
@@ -318,15 +319,14 @@ tlHandle tlObjectKeyIter(const tlObject* o, int i);
 
 void tlObjectValueIterSet_(tlObject* o, int i, tlHandle v);
 void tlObjectSet_(tlObject* o, tlSym key, tlHandle v);
-tlObject* tlMapToObject_(tlMap* o);
 
-tlSet* tlSetEmpty();
-tlSet* tlSetNew(int size);
-tlHandle tlSetGet(tlSet* set, int at);
-int tlSetAdd_(tlSet* set, tlHandle key);
+tlKeySet* tlKeySetEmpty();
+tlKeySet* tlKeySetNew(int size);
+tlHandle tlKeySetGet(tlKeySet* set, int at);
+int tlKeySetAdd_(tlKeySet* set, tlHandle key);
 
 tlObject* tlObjectEmpty();
-tlObject* tlObjectNew(tlSet* keys);
+tlObject* tlObjectNew(tlKeySet* keys);
 tlObject* tlObjectCopy(tlObject* o);
 // TODO tlObject is String -> Value and not just that, String.intern == true
 tlObject* tlObjectFrom(const char* k1, tlHandle v1, ...);
@@ -342,15 +342,25 @@ tlObject* tlObjectSet(tlObject* o, tlHandle key, tlHandle v);
 tlObject* tlObjectDel(tlObject* o, tlHandle key);
 tlObject* tlObjectJoin(tlObject* lhs, tlObject* rhs);
 
+// ** set: an immutable set of values, compared by value **
+tlSet* tlSetEmpty();
+tlSet* tlSetFrom(const tlHandle* elements, int n, tlHandle* unhashable);
+tlSet* tlSetAdd(tlSet* set, tlHandle v, tlHandle* unhashable);
+tlSet* tlSetDel(tlSet* set, tlHandle v);
+int tlSetSize(tlSet* set);
+tlHandle tlSetGet(tlSet* set, int at);
+int tlSetIndexof(tlSet* set, tlHandle v);
+bool tlSetHas(tlSet* set, tlHandle v);
+tlList* tlSetToList(tlSet* set);
+
+// ** map: an immutable map, keys compared by value **
 tlMap* tlMapEmpty();
-tlMap* tlMapNew(tlSet* keys);
 tlMap* tlMapFromObject(tlObject* o);
 tlMap* tlMapFromPairs(tlList* ls);
 int tlMapSize(tlMap* map);
 tlHandle tlMapGet(tlMap* map, tlHandle key);
 tlHandle tlMapKeyIter(tlMap* map, int i);
 tlHandle tlMapValueIter(tlMap* map, int i);
-void tlMapValueIterSet_(tlMap* map, int i, tlHandle v);
 
 
 // ** creating and running vms **

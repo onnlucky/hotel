@@ -125,11 +125,12 @@ starts with an operator continues the expression above only when indented deeper
 'a'                                       # Char  ("abc"[1] == 'a')
 true false null undefined
 [1, 2, 3]                                 # List (immutable)
-[a=1, b=2]                                # Map (immutable, ordered keys)
-[1="a", -2="b", "x y"=3]                  # Map keys: names, "strings" or integers (|n| < 2**30); [=] is empty
+[a=1, b=2]                                # Map (immutable, keeps the order added, keys by value)
+[1="a", 2.5="b", "x y"=3]                 # Map keys: names, "strings", numbers; [=] is empty
 {x=1, y=2}                                # Object (immutable value object; o.x)
 {{ x, y }}                                # shorthand for {x=x, y=y}
-Array.new  HashMap.new  Set(1,2,3)  Buffer.new  Regex("[0-9]+")  # mutable / misc
+Set(1, 2, 3)                              # Set (immutable, keeps the order added, by value)
+Array.new  HashMap.new  Buffer.new  Regex("[0-9]+")  # mutable / misc
 ```
 - **Indexing is 1-based.** `list[1]` is the first, `list[-1]` the last.
 - **Slices are inclusive**: `"hello"[2:4] == "ell"`, `xs[2:]`, `xs[:-2]` (drop last).

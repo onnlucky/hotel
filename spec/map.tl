@@ -24,10 +24,52 @@ test "integer keys in a literal":
     assert isUndefined([1=n, {n}][n])
     assert [1=n, {n}]["n"] == 5
 
-test "integer keys in a literal are small integers":
-    assert try(eval("[1.5=1]"), "nope") == "nope"
-    assert try(eval("[1_073_741_824=1]"), "nope") == "nope"
+test "any number is a key in a literal, objects only take names":
+    m = [1.5="f", 1180591620717411303424="big", 1="int"]
+    assert m[1.5] == "f" and m[2**70] == "big" and m[1.0] == "int"
     assert try(eval("{1=1}"), "nope") == "nope"
+
+test "keys are compared by value":
+    m = Map([[1, 2], "list"], [[a=1], "map"])
+    assert m[[1, 2]] == "list" and m[[a=1]] == "map"
+    assert try(Map([Array.new, 1]), "mutable") == "mutable"
+    assert try([a=1].set(HashMap.new, 1), "mutable") == "mutable"
+
+test "entries keep the order they were added in":
+    m = [b=1, a=2, 3=3]
+    assert m.keys.toList == ["b", "a", 3]
+    assert m.values == [1, 2, 3]
+    assert m.set("a", 9).keys.toList == ["b", "a", 3]
+    assert m.set("z", 9).keys.toList == ["b", "a", 3, "z"]
+    assert m.del("a").keys.toList == ["b", 3]
+    assert [a=1, a=2].values == [2]
+
+test "equal maps are equal in any order":
+    assert [a=1, b=2] == [b=2, a=1]
+    assert [a=1, b=2].hash == [b=2, a=1].hash
+    assert [a=1] != [a=2]
+    assert Set([a=1], [a=1]).size == 1
+
+test "has, set, del":
+    m = [a=1]
+    assert m.has("a") and not m.has("b")
+    assert m.set("b", 2) == [a=1, b=2]
+    assert m == [a=1]
+    assert m.del("a") == [=]
+    assert m.del("x") == m
+
+test "Map() takes maps, objects, pairs and names":
+    assert Map(a=1, b=2) == [a=1, b=2]
+    assert Map([1, "one"], {x=1}, [y=2]) == [1="one", x=1, y=2]
+    assert Map() == [=]
+
+test "toObject needs names":
+    assert [a=1].toObject == {a=1}
+    assert try([1=1].toObject, "nope") == "nope"
+
+test "repr is the literal":
+    assert repr([b=1, "x y"=2, 1="one"]) == "[b=1,\"x y\"=2,1=\"one\"]"
+    assert repr([=]) == "[=]"
 
 test "== inside brackets is a list":
     a = 1

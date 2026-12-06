@@ -1,219 +1,364 @@
 // author: Onne Gorter, license: MIT (see license.txt)
 
-// a map implementation
-// a map maps keys to values, much like a list maps numbers to values
-// Maps are not used often, usually object is used.
-// Maps and Objects share a lot of code and their data structure is basically the same, with two big differences:
-// 1. in user land, objects are accessed using properties, maps using [] and .get() .slice() etc.
-// 2. keys in an object are limited to Symbols (interned Strings)
+// an immutable map: maps keys to values, its entries in the order they were added, keys compared
+// by value (see hashed.h); an Object is a different thing, with only names as keys
 
 #include "platform.h"
 #include "map.h"
+#include "hashed.h"
 
 #include "value.h"
 #include "set.h"
-#include "object.h"
+#include "args.h"
 
 tlKind* tlMapKind;
-
 static tlMap* _tl_emptyMap;
+
+tlSet* tlSetFrom(const tlHandle* elements, int n, tlHandle* unhashable);
+tlHashMap* tlHashMapNew();
+tlHandle tlHashMapSet(tlHashMap* map, tlHandle k, tlHandle v);
+
+static uint32_t* mapIndex(tlMap* map) {
+    return (uint32_t*)&map->data[map->size * 2];
+}
 
 tlMap* tlMapEmpty() { return _tl_emptyMap; }
 
-tlMap* tlMapNew(tlSet* keys) {
-    if (!keys) keys = tlSetEmpty();
-    tlMap* map = tlAlloc(tlMapKind, sizeof(tlMap) + sizeof(tlHandle) * tlSetSize(keys));
-    map->keys = keys;
-    assert(tlMapSize(map) == tlSetSize(keys));
-    return map;
-}
-tlMap* tlMapFromObject_(tlObject* o) {
-    assert(tlObjectIs(o));
-    set_kind(o, tlMapKind);
-    assert(tlMapIs(o));
-    return (tlMap*)o;
-}
-tlObject* tlObjectFromMap_(tlMap* map) {
-    assert(tlMapIs(map));
-    set_kind(map, tlObjectKind);
-    assert(tlObjectIs(map));
-    return (tlObject*)map;
-}
-tlMap* tlMapFromObject(tlObject* o) {
-    tlObject* map = tlClone(o);
-    return tlMapFromObject_(map);
-}
-tlObject* tlObjectFromMap(tlMap* map) {
-    for (int i = 0; i < tlMapSize(map); i++) assert(tlSymIs(map->keys->data[i]));
-    tlObject* o = tlClone(map);
-    set_kind(o, tlObjectKind);
-    assert(tlObjectIs(o));
-    return o;
-}
-
-int tlMapHash(tlMap* map, tlHandle* unhashable) {
-    return tlObjectHash((tlObject*)map, unhashable);
-}
-
 int tlMapSize(tlMap* map) {
-    return map->keys->size;
+    return map->size;
 }
-tlSet* tlMapKeys(tlMap* map) {
-    return map->keys;
+
+static int mapIndexof(tlMap* map, tlHandle key) {
+    return hashed_find(map->data, 2, map->size, map->len, mapIndex(map), key);
 }
-tlList* tlMapValues(tlMap* map) {
-    tlList* list = tlListNew(tlMapSize(map));
-    for (int i = 0; i < map->keys->size; i++) {
-        assert(map->data[i]);
-        tlListSet_(list, i, map->data[i]);
-    }
-    return list;
-}
+
 tlHandle tlMapGet(tlMap* map, tlHandle key) {
     assert(tlMapIs(map));
-    return tlObjectGet((tlObject*)map, key);
+    int at = mapIndexof(map, key);
+    if (at < 0) return null;
+    return map->data[at * 2 + 1];
 }
-tlMap* tlMapSet(tlMap* map, tlHandle key, tlHandle v) {
-    assert(tlMapIs(map));
-    map = (tlMap*)tlObjectSet((tlObject*)map, key, v);
-    assert(tlMapIs(map));
-    return map;
-}
-void tlMapSet_(tlMap* map, tlHandle key, tlHandle v) {
-    assert(tlMapIs(map));
-    tlObjectSet_((tlObject*)map, key, v);
-}
-tlMap* tlMapFromPairs(tlList* pairs) {
-    return tlMapFromObject_(tlObjectFromPairs(pairs));
-}
-tlHandle tlMapValueIter(tlMap* map, int i) {
-    assert(i >= 0);
-    if (i >= tlMapSize(map)) return null;
-    return map->data[i];
-}
+
 tlHandle tlMapKeyIter(tlMap* map, int i) {
     assert(i >= 0);
-    if (i >= tlMapSize(map)) return null;
-    return map->keys->data[i];
+    if (i >= map->size) return null;
+    return map->data[i * 2];
 }
 
-void tlMapValueIterSet_(tlMap* map, int i, tlHandle v) {
-    assert(i >= 0 && i < tlMapSize(map));
-    map->data[i] = v;
+tlHandle tlMapValueIter(tlMap* map, int i) {
+    assert(i >= 0);
+    if (i >= map->size) return null;
+    return map->data[i * 2 + 1];
 }
 
-//. object Map: an associative array mapping keys to values
-
-// called when map literals contain lookups or expressions to evaluate
-static tlHandle _Map_clone(tlTask* task, tlArgs* args) {
-    if (!tlMapIs(tlArgsGet(args, 0))) TL_THROW("Expected a Map");
-    tlMap* map = tlArgsGet(args, 0);
-    int size = tlMapSize(map);
-    map = tlClone(map);
-    int argc = 1;
-    for (int i = 0; i < size; i++) {
-        if (!map->data[i] || tlUndefinedIs(map->data[i])) {
-            map->data[i] = tlArgsGet(args, argc++);
+// a map of the n entries in kv (key, value, ...), the keys all different and hashable
+static tlMap* mapNew(const tlHandle* kv, int n) {
+    if (n == 0 && _tl_emptyMap) return _tl_emptyMap;
+    uint32_t len = hashed_len(n);
+    tlMap* map = tlAlloc(tlMapKind, sizeof(tlMap) + sizeof(tlHandle) * n * 2 + sizeof(uint32_t) * len);
+    map->size = n;
+    map->len = len;
+    memcpy(map->data, kv, sizeof(tlHandle) * n * 2);
+    for (int i = 0; i < n; i++) {
+        tlHandle v = map->data[i * 2 + 1];
+        if (!v || tlUndefinedIs(v)) map->data[i * 2 + 1] = tlNull;
+    }
+    if (len) {
+        uint32_t* index = mapIndex(map);
+        for (int i = 0; i < n; i++) {
+            uint32_t hash;
+            hashed_hash(map->data[i * 2], &hash, null);
+            hashed_insert(len, index, hash, i);
         }
     }
-    assert(argc == tlArgsSize(args));
     return map;
 }
 
-tlMap* tlHashMapToMap(tlHashMap*);
-static tlHandle _Map_call(tlTask* task, tlArgs* args) {
-    tlHandle a1 = tlArgsGet(args, 0);
-    if (tlHashMapIs(a1)) return tlHashMapToMap(a1);
-    if (tlObjectIs(a1)) return tlMapFromObject(a1);
-    TL_THROW("expect a object, map, or HashMap");
+// a map of the n entries in kv (key, value, ...); a key that is there more than once is at its
+// first place, with its last value; null if a key cannot be hashed, it is then set in unhashable
+tlMap* tlMapFrom(const tlHandle* kv, int n, tlHandle* unhashable) {
+    if (n == 0) return _tl_emptyMap;
+    int* keep = malloc(sizeof(int) * n);
+    int* last = malloc(sizeof(int) * n);
+    int count = hashed_unique(kv, 2, n, keep, last, unhashable);
+    if (count < 0) return null;
+    tlHandle* unique = malloc(sizeof(tlHandle) * count * 2);
+    for (int i = 0; i < count; i++) {
+        unique[i * 2] = kv[keep[i] * 2];
+        unique[i * 2 + 1] = kv[last[i] * 2 + 1];
+    }
+    return mapNew(unique, count);
 }
 
-//. hash: return the hash value of this #Map
+// a new map with key set to v: in its place if already there, else at the end
+tlMap* tlMapSet(tlMap* map, tlHandle key, tlHandle v, tlHandle* unhashable) {
+    uint32_t hash;
+    if (!hashed_hash(key, &hash, unhashable)) return null;
+    if (!v || tlUndefinedIs(v)) v = tlNull;
+    int at = mapIndexof(map, key);
+    if (at >= 0) {
+        tlMap* nmap = tlClone(map);
+        nmap->data[at * 2 + 1] = v;
+        return nmap;
+    }
+    tlHandle* kv = malloc(sizeof(tlHandle) * (map->size + 1) * 2);
+    memcpy(kv, map->data, sizeof(tlHandle) * map->size * 2);
+    kv[map->size * 2] = key;
+    kv[map->size * 2 + 1] = v;
+    return mapNew(kv, map->size + 1);
+}
+
+// a new map without key
+tlMap* tlMapDel(tlMap* map, tlHandle key) {
+    int at = mapIndexof(map, key);
+    if (at < 0) return map;
+    tlHandle* kv = malloc(sizeof(tlHandle) * map->size * 2);
+    int n = 0;
+    for (int i = 0; i < map->size; i++) {
+        if (i == at) continue;
+        kv[n * 2] = map->data[i * 2];
+        kv[n * 2 + 1] = map->data[i * 2 + 1];
+        n++;
+    }
+    return mapNew(kv, n);
+}
+
+tlSet* tlMapKeys(tlMap* map) {
+    tlHandle* keys = malloc(sizeof(tlHandle) * (map->size + 1));
+    for (int i = 0; i < map->size; i++) keys[i] = map->data[i * 2];
+    return tlSetFrom(keys, map->size, null);
+}
+
+tlList* tlMapValues(tlMap* map) {
+    tlList* list = tlListNew(map->size);
+    for (int i = 0; i < map->size; i++) tlListSet_(list, i, map->data[i * 2 + 1]);
+    return list;
+}
+
+tlMap* tlMapFromObject(tlObject* o) {
+    int n = tlObjectSize(o);
+    tlHandle* kv = malloc(sizeof(tlHandle) * (n + 1) * 2);
+    for (int i = 0; i < n; i++) {
+        kv[i * 2] = tlObjectKeyIter(o, i);
+        kv[i * 2 + 1] = tlObjectValueIter(o, i);
+    }
+    return mapNew(kv, n);
+}
+
+// an object of the map, null if a key is not a String
+tlObject* tlObjectFromMap(tlMap* map) {
+    tlList* pairs = tlListNew(map->size);
+    for (int i = 0; i < map->size; i++) {
+        tlHandle k = map->data[i * 2];
+        if (!tlStringIs(k)) return null;
+        tlListSet_(pairs, i, tlListFrom2(tlSymFromString(k), map->data[i * 2 + 1]));
+    }
+    return tlObjectFromPairs(pairs);
+}
+
+// a map of a list of [key, value] lists; null if one is not a pair, or a key cannot be hashed
+tlMap* tlMapFromPairs(tlList* pairs) {
+    int n = tlListSize(pairs);
+    tlHandle* kv = malloc(sizeof(tlHandle) * (n + 1) * 2);
+    for (int i = 0; i < n; i++) {
+        tlList* pair = tlListCast(tlListGet(pairs, i));
+        if (!pair || tlListSize(pair) != 2) return null;
+        kv[i * 2] = tlListGet(pair, 0);
+        kv[i * 2 + 1] = tlListGet(pair, 1);
+    }
+    return tlMapFrom(kv, n, null);
+}
+
+// the named arguments of args as a map, in the order they were given
+tlMap* tlArgsMap(tlArgs* args) {
+    tlList* names = tlArgsNames(args);
+    if (!names) return _tl_emptyMap;
+    int size = tlArgsRawSize(args);
+    tlHandle* kv = malloc(sizeof(tlHandle) * (size + 1) * 2);
+    int n = 0;
+    for (int i = 0; i < size; i++) {
+        tlHandle name = tlListGet(names, i);
+        if (!tlSymIs(name)) continue;
+        kv[n * 2] = name;
+        kv[n * 2 + 1] = tlArgsGetRaw(args, i);
+        n++;
+    }
+    return tlMapFrom(kv, n, null);
+}
+
+static tlHandle mapThrowUnhashable(tlTask* task, tlHandle unhashable) {
+    TL_THROW("a %s cannot be a key of a Map, it is mutable", tl_kind(unhashable)->name);
+}
+
+//. object Map: an immutable map from keys to values, its entries in the order they were added
+//. keys are compared by value: 1 and 1.0 are the same key, and so are [1, 2] and another [1, 2]
+//. `[a=1, 2="two", "x y"=3]` is a #Map literal, `[=]` the empty map
+
+//. Map(*maps, **entries): a #Map of the named arguments and the entries of each argument: a
+//. #Map, #Object, #HashMap or [key, value] #List
+//. > Map(a=1, b=2) == [a=1, b=2]
+//. > Map([1, "one"], [a=1]) == [1="one", a=1]
+static tlHandle _Map_call(tlTask* task, tlArgs* args) {
+    tlArray* kv = tlArrayNew();
+    for (int i = 0; i < tlArgsSize(args); i++) {
+        tlHandle a = tlArgsGet(args, i);
+        if (tlMapIs(a)) {
+            tlMap* m = tlMapAs(a);
+            for (int j = 0; j < m->size; j++) {
+                tlArrayAdd(kv, m->data[j * 2]);
+                tlArrayAdd(kv, m->data[j * 2 + 1]);
+            }
+        } else if (tlObjectIs(a)) {
+            tlObject* o = tlObjectAs(a);
+            for (int j = 0; j < tlObjectSize(o); j++) {
+                tlArrayAdd(kv, tlObjectKeyIter(o, j));
+                tlArrayAdd(kv, tlObjectValueIter(o, j));
+            }
+        } else if (tlHashMapIs(a)) {
+            tlMap* m = tlHashMapToMap(a);
+            for (int j = 0; j < m->size; j++) {
+                tlArrayAdd(kv, m->data[j * 2]);
+                tlArrayAdd(kv, m->data[j * 2 + 1]);
+            }
+        } else if (tlListIs(a) && tlListSize(a) == 2) {
+            tlArrayAdd(kv, tlListGet(a, 0));
+            tlArrayAdd(kv, tlListGet(a, 1));
+        } else {
+            TL_THROW("Map() expects Maps, Objects, HashMaps or [key, value] Lists, not: %s", tl_repr(a));
+        }
+    }
+    tlMap* named = tlArgsMap(args);
+    for (int j = 0; j < named->size; j++) {
+        tlArrayAdd(kv, named->data[j * 2]);
+        tlArrayAdd(kv, named->data[j * 2 + 1]);
+    }
+    int n = tlArraySize(kv) / 2;
+    tlHandle* data = malloc(sizeof(tlHandle) * (n + 1) * 2);
+    for (int i = 0; i < n * 2; i++) data[i] = tlArrayGet(kv, i);
+    tlHandle unhashable = null;
+    tlMap* map = tlMapFrom(data, n, &unhashable);
+    if (!map) return mapThrowUnhashable(task, unhashable);
+    return map;
+}
+
+static uint32_t mapHash(tlHandle v, tlHandle* unhashable) {
+    tlMap* map = tlMapAs(v);
+    // the entries in any order give the same hash
+    uint32_t hash = 0x3a9 + map->size;
+    for (int i = 0; i < map->size; i++) {
+        uint32_t hk, hv;
+        hashed_hash(map->data[i * 2], &hk, null);
+        if (!hashed_hash(map->data[i * 2 + 1], &hv, unhashable)) return 0;
+        hash += (hk * 31 + hv) * 0x9e3779b1;
+    }
+    return hash? hash : 1;
+}
+
+//. hash: the hash of this #Map, the same for maps with the same entries in another order
 static tlHandle _map_hash(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMap, map);
     tlHandle unhashable = null;
-    uint32_t hash = tlMapHash(map, &unhashable);
-    if (!hash) TL_THROW("cannot hash '%s'", tl_repr(unhashable));
+    uint32_t hash = mapHash(map, &unhashable);
+    if (unhashable) TL_THROW("cannot hash '%s'", tl_repr(unhashable));
     return tlINT(hash);
 }
 
-//. size: return the size of this #Map
+//. size: the count of entries
 static tlHandle _map_size(tlTask* task, tlArgs* args) {
-    tlMap* map = tlMapAs(tlArgsTarget(args));
-    return tlINT(tlMapSize(map));
+    TL_TARGET(tlMap, map);
+    return tlINT(map->size);
 }
-//. keys: return a #Set containing all keys of this #Map
+
+//. keys: a #Set of all keys, in order
 static tlHandle _map_keys(tlTask* task, tlArgs* args) {
-    tlMap* map = tlMapAs(tlArgsTarget(args));
+    TL_TARGET(tlMap, map);
     return tlMapKeys(map);
 }
-//. values: return a #List containing all values of this #Map
+
+//. values: a #List of all values, in order
 static tlHandle _map_values(tlTask* task, tlArgs* args) {
-    tlMap* map = tlMapAs(tlArgsTarget(args));
+    TL_TARGET(tlMap, map);
     return tlMapValues(map);
 }
-//. get(key, default): return the value for #key, or #default (or undefined) if it is missing
+
+//. get(key, default): the value for key, or #default (or undefined) if it is missing
 static tlHandle _map_get(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMap, map);
     tlHandle key = tlArgsGet(args, 0);
-    if (!key) TL_THROW("Excpected a key");
+    if (!key) TL_THROW("expected a key");
     tlHandle res = tlMapGet(map, key);
     if (!res && tlArgsSize(args) > 1) return tlArgsGet(args, 1);
     return tlOR_UNDEF(res);
 }
-//. set(key, value): return a new #Map with a new mapping from #key to #value
+
+//. has(key): true if this #Map has an entry for key
+static tlHandle _map_has(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlMap, map);
+    return tlBOOL(tlMapGet(map, tlArgsGet(args, 0)) != null);
+}
+
+//. set(key, value): a new #Map with key mapping to value
 static tlHandle _map_set(tlTask* task, tlArgs* args) {
-    tlMap* map = tlMapAs(tlArgsTarget(args));
+    TL_TARGET(tlMap, map);
     tlHandle key = tlArgsGet(args, 0);
-    if (!key) TL_THROW("Expected a key");
-    tlHandle val = tlArgsGet(args, 1);
-    if (!val || tlUndefinedIs(val)) val = tlNull;
-    tlMap* nmap = tlMapSet(map, key, val);
+    if (!key) TL_THROW("expected a key");
+    tlHandle unhashable = null;
+    tlMap* nmap = tlMapSet(map, key, tlArgsGet(args, 1), &unhashable);
+    if (!nmap) return mapThrowUnhashable(task, unhashable);
     return nmap;
 }
-//. toObject: return an object where all fields are the keys of this #Map
+
+//. del(*keys): a new #Map without those keys
+static tlHandle _map_del(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlMap, map);
+    for (int i = 0; i < tlArgsSize(args); i++) map = tlMapDel(map, tlArgsGet(args, i));
+    return map;
+}
+
+//. toObject: an #Object with the same entries, all keys must be Strings
 static tlHandle _map_toObject(tlTask* task, tlArgs* args) {
-    tlMap* map = tlMapAs(tlArgsTarget(args));
-    return tlObjectFromMap(map);
+    TL_TARGET(tlMap, map);
+    tlObject* o = tlObjectFromMap(map);
+    if (!o) TL_THROW("only a Map with all String keys can be an Object");
+    return o;
 }
+
+//. toMap: this #Map
+static tlHandle _map_toMap(tlTask* task, tlArgs* args) {
+    return tlArgsTarget(args);
+}
+
 const char* maptoString(tlHandle v, char* buf, int size) {
-    snprintf(buf, size, "<Map@%p %d>", v, tlMapSize(tlMapAs(v))); return buf;
+    snprintf(buf, size, "<Map@%p %d>", v, tlMapAs(v)->size); return buf;
 }
+
 static size_t mapSize(tlHandle v) {
-    return sizeof(tlMap) + sizeof(tlHandle) * tlMapAs(v)->keys->size;
-}
-
-static unsigned int mapHash(tlHandle v, tlHandle* unhashable) {
     tlMap* map = tlMapAs(v);
-    return tlMapHash(map, unhashable);
+    return sizeof(tlMap) + sizeof(tlHandle) * map->size * 2 + sizeof(uint32_t) * map->len;
 }
 
-static bool mapEquals(tlHandle _left, tlHandle _right) {
-    if (_left == _right) return true;
-
-    tlMap* left = tlMapAs(_left);
-    tlMap* right = tlMapAs(_right);
-    if (left->keys->size != right->keys->size) return false;
-
-    for (int i = 0; i < left->keys->size; i++) {
-        if (!tlHandleEquals(tlSetGet(left->keys, i), tlSetGet(right->keys, i))) return false;
-        if (!tlHandleEquals(left->data[i], right->data[i])) return false;
+static bool mapEquals(tlHandle left, tlHandle right) {
+    if (left == right) return true;
+    tlMap* l = tlMapAs(left);
+    tlMap* r = tlMapAs(right);
+    if (l->size != r->size) return false;
+    for (int i = 0; i < l->size; i++) {
+        tlHandle v = tlMapGet(r, l->data[i * 2]);
+        if (!v || !tlHandleEquals(l->data[i * 2 + 1], v)) return false;
     }
     return true;
 }
-static tlHandle mapCmp(tlHandle _left, tlHandle _right) {
-    if (_left == _right) return tlEqual;
 
-    tlMap* left = tlMapAs(_left);
-    tlMap* right = tlMapAs(_right);
-    int size = MIN(left->keys->size, right->keys->size);
-    for (int i = 0; i < size; i++) {
-        tlHandle cmp = tlHandleCompare(tlSetGet(left->keys, i), tlSetGet(right->keys, i));
-        if (cmp != tlEqual) return cmp;
-        cmp = tlHandleCompare(left->data[i], right->data[i]);
+static tlHandle mapCmp(tlHandle left, tlHandle right) {
+    if (mapEquals(left, right)) return tlEqual;
+    tlMap* l = tlMapAs(left);
+    tlMap* r = tlMapAs(right);
+    if (l->size != r->size) return tlCOMPARE((intptr_t)l->size - (intptr_t)r->size);
+    for (int i = 0; i < l->size * 2; i++) {
+        tlHandle cmp = tlHandleCompare(l->data[i], r->data[i]);
         if (cmp != tlEqual) return cmp;
     }
-    return tlCOMPARE(left->keys->size - right->keys->size);
+    return tlCOMPARE((intptr_t)mapHash(left, null) - (intptr_t)mapHash(right, null));
 }
 
 //. Map.each([fn]): for every key,value pair in the map call the passed in block or #fn
@@ -228,10 +373,13 @@ void map_init() {
         "size", _map_size,
         "get", _map_get,
         "call", _map_get,
+        "has", _map_has,
         "set", _map_set,
+        "del", _map_del,
         "keys", _map_keys,
         "values", _map_values,
         "toObject", _map_toObject,
+        "toMap", _map_toMap,
         "each", null,
         "map", null,
         null
@@ -248,6 +396,5 @@ void map_init() {
     INIT_KIND(tlMapKind);
 
     tl_register_global("Map", cls);
-    _tl_emptyMap = tlMapNew(tlSetEmpty());
+    _tl_emptyMap = mapNew(null, 0);
 }
-

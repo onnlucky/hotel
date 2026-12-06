@@ -11,6 +11,7 @@
 #include "object.h"
 #include "map.h"
 #include "set.h"
+#include "keyset.h"
 #include "frame.h"
 #include "task.h"
 #include "journal.h"
@@ -93,28 +94,27 @@ tlHandle tlHashMapSet(tlHashMap* map, tlHandle k, tlHandle v) {
     return h;
 }
 tlMap* tlHashMapToMap(tlHashMap* map) {
-    int size = lhashmap_size(map->map);
-    tlSet* keys = tlSetNew(size);
-    // TODO might drop a *last* one or so ... auch, grow/shrink keys instead
+    tlArray* kv = tlArrayNew();
     LHashMapIter* iter = lhashmapiter_new(map->map);
-    for (int i = 0; i < size; i++) {
+    while (true) {
         tlHandle k;
-        lhashmapiter_get(iter, &k, null);
+        tlHandle v;
+        lhashmapiter_get(iter, &k, &v);
         if (!k) break;
-        tlSetAdd_(keys, k);
+        if (v) {
+            tlArrayAdd(kv, k);
+            tlArrayAdd(kv, v);
+        }
         lhashmapiter_next(iter);
     }
-    tlMap* nmap = tlMapNew(keys);
-    for (int i = 0; i < size; i++) {
-        tlHandle k = tlSetGet(keys, i);
-        if (!k) break;
-        tlHandle v = tlHashMapGet(map, k);
-        tlMapSet_(nmap, k, v);
-    }
-    return nmap;
+    int n = tlArraySize(kv) / 2;
+    tlHandle* data = malloc(sizeof(tlHandle) * (n + 1) * 2);
+    for (int i = 0; i < n * 2; i++) data[i] = tlArrayGet(kv, i);
+    return tlMapFrom(data, n, null);
 }
+// an object of the entries of map, null if a key is not a String
 tlObject* tlHashMapToObject(tlHashMap* map) {
-    return tlObjectFromMap_(tlHashMapToMap(map));
+    return tlObjectFromMap(tlHashMapToMap(map));
 }
 
 static tlHandle addAllToMap(tlHashMap* hash, tlTask* task, tlArgs* args) {
@@ -352,7 +352,9 @@ static tlHandle _hashmap_toMap(tlTask* task, tlArgs* args) {
     return tlHashMapToMap(tlHashMapAs(tlArgsTarget(args)));
 }
 static tlHandle _hashmap_toObject(tlTask* task, tlArgs* args) {
-    return tlHashMapToObject(tlHashMapAs(tlArgsTarget(args)));
+    tlObject* o = tlHashMapToObject(tlHashMapAs(tlArgsTarget(args)));
+    if (!o) TL_THROW("only a HashMap with all String keys can be an Object");
+    return o;
 }
 
 void hashmap_init() {

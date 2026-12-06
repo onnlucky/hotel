@@ -6,7 +6,7 @@
 #include "object.h"
 
 #include "value.h"
-#include "set.h"
+#include "keyset.h"
 #include "array.h"
 #include "hashmap.h"
 #include "args.h"
@@ -114,14 +114,14 @@ tlObject* tlObjectEmpty() {
     assert(tlObjectIs(_tl_emptyObject));
     //return _tl_emptyObject;
     // TODO remove this, but we sometimes transform an fresh object into a Map
-    return tlObjectNew(tlSetEmpty());
+    return tlObjectNew(tlKeySetEmpty());
 }
 
-tlObject* tlObjectNew(tlSet* keys) {
+tlObject* tlObjectNew(tlKeySet* keys) {
     assert(keys);
-    tlObject* object = tlAlloc(tlObjectKind, sizeof(tlObject) + sizeof(tlHandle) * tlSetSize(keys));
+    tlObject* object = tlAlloc(tlObjectKind, sizeof(tlObject) + sizeof(tlHandle) * tlKeySetSize(keys));
     object->keys = keys;
-    assert(tlObjectSize(object) == tlSetSize(keys));
+    assert(tlObjectSize(object) == tlKeySetSize(keys));
     return object;
 }
 tlObject* tlObjectToObject_(tlObject* object) {
@@ -134,7 +134,7 @@ uint32_t tlObjectHash(tlObject* object, tlHandle* unhashable) {
     uint32_t hash = 212601863; // 11.hash + 1
     uint32_t size = object->keys->size;
     for (uint32_t i = 0; i < size; i++) {
-        uint32_t k = tlHandleHash(tlSetGet(object->keys, i), unhashable);
+        uint32_t k = tlHandleHash(tlKeySetGet(object->keys, i), unhashable);
         uint32_t v = tlHandleHash(object->data[i], unhashable);
         if (!k || !v) return 0;
         // rotate shift the hash then mix in the key, rotate, then value
@@ -151,7 +151,7 @@ uint32_t tlObjectHash(tlObject* object, tlHandle* unhashable) {
 int tlObjectSize(const tlObject* object) {
     return object->keys->size;
 }
-tlSet* tlObjectKeys(const tlObject* object) {
+tlKeySet* tlObjectKeys(const tlObject* object) {
     return object->keys;
 }
 tlList* tlObjectValues(const tlObject* object) {
@@ -171,9 +171,9 @@ void tlObjectDump(tlObject* object) {
 }
 
 tlHandle tlObjectGet(tlObject* object, tlHandle key) {
-    assert(tlObjectIs(object) || tlMapIs(object));
+    assert(tlObjectIs(object));
     if (tlStringIs(key)) key = tlSymFromString(key);
-    int at = tlSetIndexof(object->keys, key);
+    int at = tlKeySetIndexof(object->keys, key);
     if (at < 0) return null;
     assert(at < tlObjectSize(object));
     trace("keys get: %s = %s", tl_str(key), tl_str(object->data[at]));
@@ -181,21 +181,21 @@ tlHandle tlObjectGet(tlObject* object, tlHandle key) {
 }
 
 tlObject* tlObjectSet(tlObject* object, tlHandle key, tlHandle v) {
-    assert(tlObjectIs(object) || tlMapIs(object));
+    assert(tlObjectIs(object));
     if (tlStringIs(key)) key = tlSymFromString(key);
     trace("set object: %s = %s", tl_str(key), tl_str(v));
 
     int at = 0;
-    at = tlSetIndexof(object->keys, key);
+    at = tlKeySetIndexof(object->keys, key);
     if (at >= 0) {
         tlObject* nobject = tlClone(object);
         nobject->data[at] = v;
         return nobject;
     }
 
-    int size = tlSetSize(object->keys) + 1;
-    tlSet* keys = tlSetCopy(object->keys, size);
-    at = tlSetAdd_(keys, key);
+    int size = tlKeySetSize(object->keys) + 1;
+    tlKeySet* keys = tlKeySetCopy(object->keys, size);
+    at = tlKeySetAdd_(keys, key);
 
     tlObject* nobject = tlObjectNew(keys);
     int i;
@@ -212,8 +212,8 @@ tlObject* tlObjectSet(tlObject* object, tlHandle key, tlHandle v) {
 
 tlObject* tlObjectDel(tlObject* object, tlSym key) {
     int at = -1;
-    assert(tlSetIs(object->keys));
-    tlSet* nkeys = tlSetDel(object->keys, key, &at);
+    assert(tlKeySetIs(object->keys));
+    tlKeySet* nkeys = tlKeySetDel(object->keys, key, &at);
     if (at < 0) return object;
 
     int size = tlObjectSize(object);
@@ -223,7 +223,7 @@ tlObject* tlObjectDel(tlObject* object, tlSym key) {
     for (; i < at; i++) nobject->data[i] = object->data[i];
     i++;
     for (; i < size; i++) nobject->data[i - 1] = object->data[i];
-    assert(tlSetIs(object->keys));
+    assert(tlKeySetIs(object->keys));
     return nobject;
 }
 
@@ -232,12 +232,12 @@ tlObject* tlObjectMerge(tlObject* o1, tlObject* o2) {
     assert(tlObjectIs(o1));
     assert(tlObjectIs(o2));
 
-    tlSet* nkeys = tlSetUnion(o1->keys, o2->keys);
-    assert(tlSetIs(nkeys));
-    int size = tlSetSize(nkeys);
+    tlKeySet* nkeys = tlKeySetUnion(o1->keys, o2->keys);
+    assert(tlKeySetIs(nkeys));
+    int size = tlKeySetSize(nkeys);
     tlObject* object = tlObjectNew(nkeys);
     for (int i = 0; i < size; i++) {
-        tlSym k = tlSetGet(nkeys, i);
+        tlSym k = tlKeySetGet(nkeys, i);
         tlHandle v1 = tlObjectGet(o1, k);
         tlHandle v2 = tlObjectGet(o2, k);
         if (tlObjectIs(v1) && tlObjectIs(v2)) {
@@ -251,16 +251,16 @@ tlObject* tlObjectMerge(tlObject* o1, tlObject* o2) {
 
 tlHandle tlObjectGetSym(const tlObject* object, tlHandle key) {
     if (tlStringIs(key)) key = tlSymFromString(key);
-    int at = tlSetIndexof(object->keys, key);
+    int at = tlKeySetIndexof(object->keys, key);
     if (at < 0) return null;
     assert(at < tlObjectSize(object));
     trace("keys get: %s = %s", tl_str(key), tl_str(object->data[at]));
     return object->data[at];
 }
 void tlObjectSet_(tlObject* object, tlHandle key, tlHandle v) {
-    assert(tlObjectIs(object) || tlMapIs(object));
+    assert(tlObjectIs(object));
     if (tlStringIs(key)) key = tlSymFromString(key);
-    int at = tlSetIndexof(object->keys, key);
+    int at = tlKeySetIndexof(object->keys, key);
     //print("%s", tl_repr(object));
     //print("keys set_: %d at:%s = %s", at, tl_str(key), tl_str(v));
     assert(at >= 0 && at < tlObjectSize(object));
@@ -295,16 +295,15 @@ tlObject* tlObjectFromPairs(tlList* pairs) {
     int size = tlListSize(pairs);
     trace("%d", size);
 
-    tlSet* keys = tlSetNew(size);
+    tlKeySet* keys = tlKeySetNew(size);
     for (int i = 0; i < size; i++) {
         tlList* pair = tlListAs(tlListGet(pairs, i));
-        tlHandle name = tlListGet(pair, 0); // a Sym, or an Int for a map
-        assert(tlSymIs(name) || tlIntIs(name));
-        tlSetAdd_(keys, name);
+        tlSym name = tlSymAs(tlListGet(pair, 0));
+        tlKeySetAdd_(keys, name);
     }
     int realsize = size;
     for (int i = 0; i < size; i++) {
-        if (tlSetGet(keys, size - 1 - i)) break;
+        if (tlKeySetGet(keys, size - 1 - i)) break;
         realsize--;
     }
     if (realsize != size) keys->size = realsize;
@@ -312,7 +311,7 @@ tlObject* tlObjectFromPairs(tlList* pairs) {
     tlObject* o = tlObjectNew(keys);
     for (int i = 0; i < size; i++) {
         tlList* pair = tlListAs(tlListGet(pairs, i));
-        tlHandle name = tlListGet(pair, 0);
+        tlSym name = tlSymAs(tlListGet(pair, 0));
         tlHandle v = tlListGet(pair, 1);
         tlObjectSet_(o, name, v);
     }
@@ -335,13 +334,13 @@ tlObject* tlObjectFrom(const char* n1, tlHandle v1, ...) {
     }
     va_end(ap);
 
-    tlSet* keys = tlSetNew(size);
-    tlSetAdd_(keys, tlSYM(n1));
+    tlKeySet* keys = tlKeySetNew(size);
+    tlKeySetAdd_(keys, tlSYM(n1));
     va_start(ap, v1);
     while (true) {
         const char* n = va_arg(ap, const char*); if (!n) break;
         va_arg(ap, tlHandle);
-        tlSetAdd_(keys, tlSYM(n));
+        tlKeySetAdd_(keys, tlSYM(n));
     }
     va_end(ap);
 
@@ -374,13 +373,13 @@ tlObject* tlClassObjectFrom(const char* n1, tlNativeCb fn1, ...) {
     }
     va_end(ap);
 
-    tlSet* keys = tlSetNew(size);
-    tlSetAdd_(keys, tlSYM(n1));
+    tlKeySet* keys = tlKeySetNew(size);
+    tlKeySetAdd_(keys, tlSYM(n1));
     va_start(ap, fn1);
     while (true) {
         const char* n = va_arg(ap, const char*); if (!n) break;
         va_arg(ap, tlNativeCb);
-        tlSetAdd_(keys, tlSYM(n));
+        tlKeySetAdd_(keys, tlSYM(n));
     }
     va_end(ap);
 
@@ -421,8 +420,16 @@ tlObject* tlHashMapToObject(tlHashMap*);
 //. call(in): turn #in into an object
 static tlHandle _Object_from(tlTask* task, tlArgs* args) {
     tlHandle a1 = tlArgsGet(args, 0);
-    if (tlHashMapIs(a1)) return tlHashMapToObject(a1);
-    if (tlMapIs(a1)) return tlObjectFromMap(a1);
+    if (tlHashMapIs(a1)) {
+        tlObject* o = tlHashMapToObject(a1);
+        if (!o) TL_THROW("only a HashMap with all String keys can be an Object");
+        return o;
+    }
+    if (tlMapIs(a1)) {
+        tlObject* o = tlObjectFromMap(a1);
+        if (!o) TL_THROW("only a Map with all String keys can be an Object");
+        return o;
+    }
     if (tlObjectIs(a1)) return a1;
     TL_THROW("expect a Map, Object, or HashMap");
 }
@@ -460,11 +467,12 @@ static tlHandle _Object_size(tlTask* task, tlArgs* args) {
     return tlINT(tlObjectSize(object));
 }
 
-//. keys(object): return a set of its keys
+//. keys(object): return a #Set of its keys
 static tlHandle _Object_keys(tlTask* task, tlArgs* args) {
     tlObject* object = tlObjectCast(tlArgsGet(args, 0));
     if (!object) TL_THROW("Expected an Object");
-    return tlObjectKeys(object);
+    tlKeySet* keys = tlObjectKeys(object);
+    return tlSetFrom(keys->data, tlKeySetSize(keys), null);
 }
 
 //. values(object): return a list of its values
@@ -670,7 +678,7 @@ static bool objectEquals(tlHandle _left, tlHandle _right) {
     if (left->keys->size != right->keys->size) return false;
 
     for (int i = 0; i < left->keys->size; i++) {
-        if (!tlHandleEquals(tlSetGet(left->keys, i), tlSetGet(right->keys, i))) return false;
+        if (!tlHandleEquals(tlKeySetGet(left->keys, i), tlKeySetGet(right->keys, i))) return false;
         if (!tlHandleEquals(left->data[i], right->data[i])) return false;
     }
     return true;
@@ -682,7 +690,7 @@ static tlHandle objectCmp(tlHandle _left, tlHandle _right) {
     tlObject* right = tlObjectAs(_right);
     int size = MIN(left->keys->size, right->keys->size);
     for (int i = 0; i < size; i++) {
-        tlHandle cmp = tlHandleCompare(tlSetGet(left->keys, i), tlSetGet(right->keys, i));
+        tlHandle cmp = tlHandleCompare(tlKeySetGet(left->keys, i), tlKeySetGet(right->keys, i));
         if (cmp != tlEqual) return cmp;
         cmp = tlHandleCompare(left->data[i], right->data[i]);
         if (cmp != tlEqual) return cmp;
@@ -723,7 +731,7 @@ tlUserClass* tlUserClassFor(tlUserObject* oop) {
 }
 
 // merge base classes mutable and fields into a single class
-tlSet* collectFieldsAndMutable(tlTask* task, tlList* extends, tlSet* fields, bool* mutable) {
+tlKeySet* collectFieldsAndMutable(tlTask* task, tlList* extends, tlKeySet* fields, bool* mutable) {
     for (int i = 0; i < tlListSize(extends); i++) {
         tlUserClass* cls = tlUserClassCast(tlListGet(extends, i));
         if (!cls) {
@@ -732,7 +740,7 @@ tlSet* collectFieldsAndMutable(tlTask* task, tlList* extends, tlSet* fields, boo
         }
 
         if (cls->mutable) *mutable = true;
-        fields = tlSetUnion(fields, cls->fields);
+        fields = tlKeySetUnion(fields, cls->fields);
     }
     return fields;
 }
@@ -752,7 +760,7 @@ static tlHandle _UserClass_call(tlTask* task, tlArgs* args) {
     bool mutable = tl_bool(tlArgsGet(args, 1));
     tlHandle constructor = tlArgsGet(args, 2);
     tlList* extends = tlListCast(tlArgsGet(args, 3));
-    tlSet* fields = tlSetFromList(tlListCast(tlArgsGet(args, 4)));
+    tlKeySet* fields = tlKeySetFromList(tlListCast(tlArgsGet(args, 4)));
     tlObject* methods = tlObjectCast(tlArgsGet(args, 5));
     tlObject* classfields = tlObjectCast(tlArgsGet(args, 6));
     assert(constructor);
@@ -762,9 +770,9 @@ static tlHandle _UserClass_call(tlTask* task, tlArgs* args) {
     assert(classfields);
 
     // ensure the class has all fields and mutability from extended classes
-    tlSet* allfields = collectFieldsAndMutable(task, extends, fields, &mutable);
+    tlKeySet* allfields = collectFieldsAndMutable(task, extends, fields, &mutable);
     if (!allfields) return null; // above can throw
-    assert(tlSetSize(allfields) >= tlSetSize(fields));
+    assert(tlKeySetSize(allfields) >= tlKeySetSize(fields));
     trace("CLASS: %s fields=%s mutable=%d", tl_str(name), tl_repr(allfields), mutable);
 
     tlUserClass* cls = tlAlloc(tlUserClassKind, sizeof(tlUserClass));
@@ -783,7 +791,7 @@ static tlHandle _UserClass_call(tlTask* task, tlArgs* args) {
 static tlHandle _userclass_call(tlTask* task, tlArgs* args) {
     TL_TARGET(tlUserClass, cls);
     assert(cls->fields);
-    int fields = tlSetSize(cls->fields);
+    int fields = tlKeySetSize(cls->fields);
     tlKind* kind = cls->mutable? tlMutableUserObjectKind : tlUserObjectKind;
     tlUserObject* target = tlAlloc(kind, sizeof(tlUserObject) + sizeof(tlHandle) * fields);
     target->cls = cls;
@@ -824,15 +832,15 @@ static tlHandle _UserClass_setField(tlTask* task, tlArgs* args) {
     tlUserObject* oop = tlUserObjectCast(tlArgsGet(args, 0));
     assert(oop);
     assert(oop->cls);
-    assert(tlSetIs(oop->cls->fields));
+    assert(tlKeySetIs(oop->cls->fields));
     tlSym name = tlSymAs_(tlArgsGet(args, 1));
     tlHandle v = tlOR_NULL(tlArgsGet(args, 2));
 
     tlUserClass* cls = oop->cls;
     trace("setField: %s.%s = %s", tl_str(oop), tl_str(name), tl_str(v));
-    int field = tlSetIndexof(cls->fields, name);
+    int field = tlKeySetIndexof(cls->fields, name);
     if (field < 0) TL_THROW("not a field: '%s'", tl_str(name));
-    assert(field < tlSetSize(cls->fields));
+    assert(field < tlKeySetSize(cls->fields));
     oop->fields[field] = v;
     return v;
 }
@@ -872,8 +880,8 @@ static tlHandle _UserClass_super(tlTask* task, tlArgs* args) {
         tlUserClass* cls = tlUserClassCast(tlListGet(extends, i));
         if (!cls) continue;
 
-        if (tlSetIndexof(cls->fields, name) >= 0) {
-            int field = tlSetIndexof(oop->cls->fields, name);
+        if (tlKeySetIndexof(cls->fields, name) >= 0) {
+            int field = tlKeySetIndexof(oop->cls->fields, name);
             assert(field >= 0);
             return tlBLazyDataNew(tlOR_NULL(oop->fields[field]));
         }
@@ -900,9 +908,9 @@ static tlHandle _userobject__set(tlTask* task, tlArgs* args) {
     tlSym name = tlSymCast(tlArgsGet(args, 0));
     tlHandle v = tlOR_NULL(tlArgsGet(args, 1));
 
-    int field = tlSetIndexof(cls->fields, name);
+    int field = tlKeySetIndexof(cls->fields, name);
     if (field < 0) TL_THROW("not a field: '%s'", tl_str(name));
-    assert(field < tlSetSize(cls->fields));
+    assert(field < tlKeySetSize(cls->fields));
     oop->fields[field] = v;
     return v;
 }
@@ -915,9 +923,9 @@ static tlHandle _userclass_name(tlTask* task, tlArgs* args) {
 uint32_t tlUserObjectHash(tlUserObject* object, tlHandle* unhashable) {
     // if (object->hash) return object->hash;
     uint32_t hash = 4280703812; // 12.hash + 1
-    uint32_t size = tlSetSize(object->cls->fields);
+    uint32_t size = tlKeySetSize(object->cls->fields);
     for (uint32_t i = 0; i < size; i++) {
-        uint32_t k = tlHandleHash(tlSetGet(object->cls->fields, i), unhashable);
+        uint32_t k = tlHandleHash(tlKeySetGet(object->cls->fields, i), unhashable);
         uint32_t v = tlHandleHash(object->fields[i], unhashable);
         if (!k || !v) return 0;
         // rotate shift the hash then mix in the key, rotate, then value
@@ -941,12 +949,12 @@ tlHandle userobjectResolve(tlUserObject* oop, tlSym name) {
     tlHandle method = tlUserClassMethodResolve(oop->cls, name);
     if (method) return method;
 
-    int field = tlSetIndexof(oop->cls->fields, name);
+    int field = tlKeySetIndexof(oop->cls->fields, name);
     if (field < 0) {
         if (name != s__set) return null;
         return g_userobject_set;
     }
-    assert(field >= 0 && field < tlSetSize(oop->cls->fields));
+    assert(field >= 0 && field < tlKeySetSize(oop->cls->fields));
     return tlOR_NULL(oop->fields[field]);
 }
 
@@ -969,7 +977,7 @@ static bool userobjectEquals(tlHandle _left, tlHandle _right) {
     tlUserObject* right = tlUserObjectAs(_right);
     if (left->cls != right->cls) return false;
 
-    int size = tlSetSize(left->cls->fields);
+    int size = tlKeySetSize(left->cls->fields);
     for (int i = 0; i < size; i++) {
         if (!tlHandleEquals(left->fields[i], right->fields[i])) return false;
     }
@@ -987,7 +995,7 @@ static tlHandle userobjectCmp(tlHandle _left, tlHandle _right) {
 
     assert(left->cls == right->cls);
 
-    int size = tlSetSize(left->cls->fields);
+    int size = tlKeySetSize(left->cls->fields);
     for (int i = 0; i < size; i++) {
         tlHandle cmp = tlHandleCompare(left->fields[i], right->fields[i]);
         if (cmp != tlEqual) return cmp;
@@ -1007,10 +1015,10 @@ static void names_add_object(tlHashMap* res, tlObject* object, tlHandle kind) {
     }
 }
 
-static void names_add_set(tlHashMap* res, tlSet* set, tlHandle kind) {
+static void names_add_set(tlHashMap* res, tlKeySet* set, tlHandle kind) {
     if (!set) return;
-    for (int i = 0, l = tlSetSize(set); i < l; i++) {
-        tlHandle key = tlSetGet(set, i);
+    for (int i = 0, l = tlKeySetSize(set); i < l; i++) {
+        tlHandle key = tlKeySetGet(set, i);
         if (key && !tlHashMapGet(res, key)) tlHashMapSet(res, key, kind);
     }
 }
@@ -1085,12 +1093,12 @@ static tlHandle _fields_of(tlTask* task, tlArgs* args) {
     tlHandle v = tlArgsGet(args, 0);
     if (!v || !tlUserObjectIs(v)) return tlListEmpty();
     tlUserObject* oop = tlUserObjectAs(v);
-    tlSet* fields = oop->cls->fields;
-    int size = fields? tlSetSize(fields) : 0;
+    tlKeySet* fields = oop->cls->fields;
+    int size = fields? tlKeySetSize(fields) : 0;
     tlList* res = tlListNew(size);
     for (int i = 0; i < size; i++) {
         tlList* pair = tlListNew(2);
-        tlListSet_(pair, 0, tlStringFromSym(tlSetGet(fields, i)));
+        tlListSet_(pair, 0, tlStringFromSym(tlKeySetGet(fields, i)));
         tlListSet_(pair, 1, tlOR_NULL(oop->fields[i]));
         tlListSet_(res, i, pair);
     }
@@ -1299,8 +1307,8 @@ void object_init() {
         null
     );
     tl_register_global("Object", constructor);
-    _tl_emptyObject = tlObjectNew(tlSetEmpty());
-    assert(tlSetIs(tlSetEmpty()));
+    _tl_emptyObject = tlObjectNew(tlKeySetEmpty());
+    assert(tlKeySetIs(tlKeySetEmpty()));
     assert(tlObjectIs(tlObjectEmpty()));
 
 

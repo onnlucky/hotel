@@ -582,10 +582,10 @@ void window_init(tlVm* vm) {
     tlVmGlobalSet(vm, tlSYM("Window"), WindowStatic);
 
     // for key events
-    tlSet* keys = tlSetNew(3);
-    _s_key = tlSYM("key"); tlSetAdd_(keys, _s_key);
-    _s_input = tlSYM("input"); tlSetAdd_(keys, _s_input);
-    _s_modifiers = tlSYM("modifiers"); tlSetAdd_(keys, _s_modifiers);
+    tlKeySet* keys = tlKeySetNew(3);
+    _s_key = tlSYM("key"); tlKeySetAdd_(keys, _s_key);
+    _s_input = tlSYM("input"); tlKeySetAdd_(keys, _s_input);
+    _s_modifiers = tlSYM("modifiers"); tlKeySetAdd_(keys, _s_modifiers);
     _keyEventMap = tlObjectNew(keys);
 }
 

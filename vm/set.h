@@ -3,26 +3,18 @@
 
 #include "tl.h"
 
+// an immutable set of values, in the order they were added; see hashed.h
 struct tlSet {
     tlHead head;
-    intptr_t size;
+    uint32_t size;
+    uint32_t len;    // slots in the index after data, 0 if none
     tlHandle data[];
 };
 
-tlSet* tlSetFromList(tlList* list);
-
-tlSet* tlSetCopy(tlSet* set, int size);
-tlSet* tlSetDel(tlSet* set, tlSym key, int* at);
-
+tlSet* tlSetFromList(tlList* list, tlHandle* unhashable);
 tlSet* tlSetUnion(tlSet* s1, tlSet* s2);
 tlSet* tlSetIntersect(tlSet* s1, tlSet* s2);
 
-bool tlSetIntersects(tlSet* s1, tlSet* s2);
-
-int tlSetSize(tlSet* set);
-int tlSetIndexof(tlSet* set, tlHandle key);
-
-void set_init_first();
 void set_init();
 
 #endif

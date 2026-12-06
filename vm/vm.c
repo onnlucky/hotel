@@ -21,9 +21,10 @@
 #include "bin.h"
 #include "sym.h"
 #include "list.h"
-#include "set.h"
+#include "keyset.h"
 #include "object.h"
 #include "map.h"
+#include "set.h"
 
 // evaluator internals
 #include "frame.h"
@@ -790,7 +791,7 @@ void tl_init() {
     class_init_first();
     sym_init_first();
     string_init_first();
-    set_init_first();
+    keyset_init_first();
     native_init_first();
 
     // assert assumptions on memory layout, pointer size etc
@@ -807,11 +808,12 @@ void tl_init() {
 
     sym_string_init();
 
-    set_init();
+    keyset_init();
     object_init();
     list_init();
 
     class_init();
+    set_init();
     map_init();
     bin_init();
 

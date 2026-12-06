@@ -481,8 +481,7 @@ tlObject* readMap(tlBuffer* buf, int size, tlList* data, const char** error) {
         tlHandle v = readref(buf, data, null);
         if (!v) FAIL("unable to read value for map");
         trace("MAP: %s: %s", tl_str(key), tl_str(v));
-        if (tlStringIs(key)) key = tlSymFromString(key); // a map literal can also have integer keys
-        tlListSet_(pairs, i, tlListFrom2(key, v));
+        tlListSet_(pairs, i, tlListFrom2(tlSymFromString(key), v));
     }
     return tlObjectFromPairs(pairs);
 }
@@ -2322,13 +2321,19 @@ static tlHandle __object(tlTask* task, tlArgs* args) {
     return object;
 }
 
+// a map literal: __map(key, value, ...); code compiled before keys were values passes an object
+// with its keys first
+tlMap* tlMapFrom(const tlHandle* kv, int n, tlHandle* unhashable);
 static tlHandle __map(tlTask* task, tlArgs* args) {
-    tlObject* object = tlClone(tlObjectAs(tlArgsGet(args, 0)));
-    for (int i = 1; i < tlArgsSize(args); i += 2) {
-        tlObjectSet_(object, tlArgsGet(args, i), tlArgsGet(args, i + 1));
-    }
-    trace("%s", tl_repr(object));
-    return tlMapFromObject_(object);
+    int size = tlArgsSize(args);
+    int first = (size % 2 == 1 && tlObjectIs(tlArgsGet(args, 0)))? 1 : 0;
+    int n = (size - first) / 2;
+    tlHandle* kv = malloc(sizeof(tlHandle) * (n + 1) * 2);
+    for (int i = 0; i < n * 2; i++) kv[i] = tlArgsGet(args, first + i);
+    tlHandle unhashable = null;
+    tlMap* map = tlMapFrom(kv, n, &unhashable);
+    if (!map) TL_THROW("a %s cannot be a key of a Map, it is mutable", tl_kind(unhashable)->name);
+    return map;
 }
 
 static tlHandle __return(tlTask* task, tlArgs* args) {

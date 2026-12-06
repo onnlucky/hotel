@@ -6,7 +6,7 @@
 #include "mutable.h"
 
 #include "value.h"
-#include "set.h"
+#include "keyset.h"
 #include "object.h"
 #include "args.h"
 
@@ -84,7 +84,7 @@ send:;
             if (!key) return tlUndef();
             tlHandle val = tlArgsGet(args, 1);
             if (!val) val = tlNull;
-            int at = tlSetIndexof(mut->data->keys, key);
+            int at = tlKeySetIndexof(mut->data->keys, key);
             if (at >= 0) {
                 mut->data->data[at] = val;
             } else {

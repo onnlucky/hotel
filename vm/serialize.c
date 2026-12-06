@@ -10,6 +10,8 @@
 #include "sym.h"
 #include "buffer.h"
 #include "string.h"
+#include "set.h"
+#include "map.h"
 
 static tlHandle parsestring(tlBuffer* buf, char quote) {
     tlBufferSkipByte(buf);
@@ -168,6 +170,20 @@ tlHandle _from_repr(tlTask* task, tlArgs* args) {
     return res;
 }
 
+// true if str can be written as a name, like the key of a map literal [name=1]
+static bool isName(tlString* str) {
+    const char* s = tlStringData(str);
+    int len = tlStringSize(str);
+    if (len == 0) return false;
+    for (int i = 0; i < len; i++) {
+        char c = s[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c == '@') continue;
+        if (i > 0 && c >= '0' && c <= '9') continue;
+        return false;
+    }
+    return true;
+}
+
 static bool pprint(tlBuffer* buf, tlHandle h, bool askey, bool print, int depth) {
     if (depth > 20) return false; // TODO instead, detect cycles
     tlKind* kind = tl_kind(h);
@@ -199,16 +215,47 @@ static bool pprint(tlBuffer* buf, tlHandle h, bool askey, bool print, int depth)
         return false;
     }
 
-    if (kind == tlSetKind) {
-        tlSet* set = tlSetAs(h);
+    if (kind == tlKeySetKind) {
+        tlKeySet* set = tlKeySetAs(h);
         tlBufferWrite(buf, "<[", 2);
         for (int i = 0;; i++) {
-            tlHandle v = tlSetGet(set, i);
+            tlHandle v = tlKeySetGet(set, i);
             if (!v) break;
             if (i != 0) tlBufferWrite(buf, ",", 1);
             pprint(buf, v, false, print, depth + 1);
         }
         tlBufferWrite(buf, "]>", 2);
+        return false;
+    }
+
+    if (kind == tlSetKind) {
+        tlSet* set = tlSetAs(h);
+        tlBufferWrite(buf, "[|", 2);
+        for (int i = 0; i < tlSetSize(set); i++) {
+            if (i != 0) tlBufferWrite(buf, ",", 1);
+            pprint(buf, tlSetGet(set, i), false, print, depth + 1);
+        }
+        tlBufferWrite(buf, "|]", 2);
+        return false;
+    }
+
+    if (kind == tlMapKind) {
+        tlMap* map = tlMapAs(h);
+        int size = tlMapSize(map);
+        if (size == 0) { tlBufferWrite(buf, "[=]", 3); return false; }
+        tlBufferWrite(buf, "[", 1);
+        for (int i = 0; i < size; i++) {
+            if (i != 0) tlBufferWrite(buf, ",", 1);
+            tlHandle k = tlMapKeyIter(map, i);
+            if (tlStringIs(k) && isName(tlStringAs(k))) {
+                tlBufferWrite(buf, tlStringData(tlStringAs(k)), tlStringSize(tlStringAs(k)));
+            } else {
+                pprint(buf, k, false, print, depth + 1);
+            }
+            tlBufferWrite(buf, "=", 1);
+            pprint(buf, tlMapValueIter(map, i), false, print, depth + 1);
+        }
+        tlBufferWrite(buf, "]", 1);
         return false;
     }
 
@@ -219,7 +266,7 @@ static bool pprint(tlBuffer* buf, tlHandle h, bool askey, bool print, int depth)
         for (int i = 0;; i++) {
             tlHandle v = tlObjectValueIter(map, i);
             if (!v) break;
-            tlHandle k = tlSetGet(tlObjectKeys(map), i);
+            tlHandle k = tlKeySetGet(tlObjectKeys(map), i);
             if (pprint(buf, k, true, print, depth + 1)) {
                 tlBufferWrite(buf, "=", 1);
                 pprint(buf, v, false, print, depth + 1);

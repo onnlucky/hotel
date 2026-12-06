@@ -1235,7 +1235,7 @@ static tlHandle _io_launch(tlTask* task, tlArgs* args) {
     if (env) for (int i = 0;; i++) {
         tlString* str = tlStringCast(tlObjectValueIter(env, i));
         if (!str) break;
-        tlSym key = tlSetGet(tlObjectKeys(env), i);
+        tlSym key = tlKeySetGet(tlObjectKeys(env), i);
         setenv(tlSymData(key), tlStringData(str), 1);
     }
 
@@ -1695,28 +1695,28 @@ void evio_init() {
     _s_cwd = tlSYM("cwd");
 
     // for stat syscall
-    tlSet* keys = tlSetNew(12);
-    _s_dev = tlSYM("dev"); tlSetAdd_(keys, _s_dev);
-    _s_ino = tlSYM("ino"); tlSetAdd_(keys, _s_ino);
-    _s_mode = tlSYM("mode"); tlSetAdd_(keys, _s_mode);
-    _s_nlink = tlSYM("nlink"); tlSetAdd_(keys, _s_nlink);
-    _s_uid = tlSYM("uid"); tlSetAdd_(keys, _s_uid);
-    _s_gid = tlSYM("gid"); tlSetAdd_(keys, _s_gid);
-    _s_rdev = tlSYM("rdev"); tlSetAdd_(keys, _s_rdev);
-    _s_size = tlSYM("size"); tlSetAdd_(keys, _s_size);
-    _s_blksize = tlSYM("blksize"); tlSetAdd_(keys, _s_blksize);
-    _s_blocks = tlSYM("blocks"); tlSetAdd_(keys, _s_blocks);
-    _s_atime = tlSYM("atime"); tlSetAdd_(keys, _s_atime);
-    _s_mtime = tlSYM("mtime"); tlSetAdd_(keys, _s_mtime);
+    tlKeySet* keys = tlKeySetNew(12);
+    _s_dev = tlSYM("dev"); tlKeySetAdd_(keys, _s_dev);
+    _s_ino = tlSYM("ino"); tlKeySetAdd_(keys, _s_ino);
+    _s_mode = tlSYM("mode"); tlKeySetAdd_(keys, _s_mode);
+    _s_nlink = tlSYM("nlink"); tlKeySetAdd_(keys, _s_nlink);
+    _s_uid = tlSYM("uid"); tlKeySetAdd_(keys, _s_uid);
+    _s_gid = tlSYM("gid"); tlKeySetAdd_(keys, _s_gid);
+    _s_rdev = tlSYM("rdev"); tlKeySetAdd_(keys, _s_rdev);
+    _s_size = tlSYM("size"); tlKeySetAdd_(keys, _s_size);
+    _s_blksize = tlSYM("blksize"); tlKeySetAdd_(keys, _s_blksize);
+    _s_blocks = tlSYM("blocks"); tlKeySetAdd_(keys, _s_blocks);
+    _s_atime = tlSYM("atime"); tlKeySetAdd_(keys, _s_atime);
+    _s_mtime = tlSYM("mtime"); tlKeySetAdd_(keys, _s_mtime);
     _statMap = tlObjectNew(keys);
 
     // for rusage syscall
-    keys = tlSetNew(5);
-    _s_cpu = tlSYM("cpu"); tlSetAdd_(keys, _s_cpu);
-    _s_mem = tlSYM("mem"); tlSetAdd_(keys, _s_mem);
-    _s_pid = tlSYM("pid"); tlSetAdd_(keys, _s_pid);
-    _s_gcs = tlSYM("gcs"); tlSetAdd_(keys, _s_gcs);
-    _s_gcmem = tlSYM("gcmem"); tlSetAdd_(keys, _s_gcmem);
+    keys = tlKeySetNew(5);
+    _s_cpu = tlSYM("cpu"); tlKeySetAdd_(keys, _s_cpu);
+    _s_mem = tlSYM("mem"); tlKeySetAdd_(keys, _s_mem);
+    _s_pid = tlSYM("pid"); tlKeySetAdd_(keys, _s_pid);
+    _s_gcs = tlSYM("gcs"); tlKeySetAdd_(keys, _s_gcs);
+    _s_gcmem = tlSYM("gcmem"); tlKeySetAdd_(keys, _s_gcmem);
     _usageMap = tlObjectNew(keys);
 
     char buf[MAXPATHLEN + 1];

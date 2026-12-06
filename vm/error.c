@@ -10,8 +10,8 @@
 #include "object.h"
 #include "bcode.h"
 
-static tlSet* _errorKeys;
-static tlSet* _deadlockKeys;
+static tlKeySet* _errorKeys;
+static tlKeySet* _deadlockKeys;
 static tlSym _s_msg;
 static tlSym _s_stack;
 static tlSym _s_stacks;
@@ -225,16 +225,16 @@ void error_init() {
     tlObjectSet_(undefinedErrorClass, s_class, errorClass);
     tlObjectSet_(argumentErrorClass, s_class, errorClass);
 
-    _errorKeys = tlSetNew(3);
-    _s_msg = tlSYM("msg"); tlSetAdd_(_errorKeys, _s_msg);
-    _s_stack = tlSYM("stack"); tlSetAdd_(_errorKeys, _s_stack);
-    tlSetAdd_(_errorKeys, s_class);
+    _errorKeys = tlKeySetNew(3);
+    _s_msg = tlSYM("msg"); tlKeySetAdd_(_errorKeys, _s_msg);
+    _s_stack = tlSYM("stack"); tlKeySetAdd_(_errorKeys, _s_stack);
+    tlKeySetAdd_(_errorKeys, s_class);
 
-    _deadlockKeys = tlSetNew(4);
-    tlSetAdd_(_deadlockKeys, _s_msg);
-    tlSetAdd_(_deadlockKeys, _s_stack);
-    tlSetAdd_(_deadlockKeys, s_class);
-    _s_stacks = tlSYM("stacks"); tlSetAdd_(_deadlockKeys, _s_stacks);
+    _deadlockKeys = tlKeySetNew(4);
+    tlKeySetAdd_(_deadlockKeys, _s_msg);
+    tlKeySetAdd_(_deadlockKeys, _s_stack);
+    tlKeySetAdd_(_deadlockKeys, s_class);
+    _s_stacks = tlSYM("stacks"); tlKeySetAdd_(_deadlockKeys, _s_stacks);
 
     INIT_KIND(tlStackTraceKind);
 }

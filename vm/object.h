@@ -5,7 +5,7 @@
 
 struct tlObject {
     tlHead head;
-    tlSet* keys;
+    tlKeySet* keys;
     tlHandle data[];
 };
 
@@ -16,7 +16,7 @@ bool tlObjectKeyValueIter(const tlObject* object, int i, tlHandle* keyp, tlHandl
 struct tlClass {
     tlHead head;
     tlSym name;
-    tlSet* fields;
+    tlKeySet* fields;
     tlClass* super;
     tlList* mixins; // a list of tlClasses or objects, while they can extend the functionality, they cannot add state (fields)
     tlObject* methods;
@@ -49,7 +49,7 @@ struct tlUserClass {
     bool mutable;
     tlHandle constructor;
     tlList* extends;
-    tlSet* fields;
+    tlKeySet* fields;
     tlObject* methods;
     tlObject* classfields;
 };

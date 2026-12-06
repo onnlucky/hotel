@@ -145,11 +145,11 @@ tlObject* tlArgsObject(tlArgs* args) {
     assert(tlListSize(names) == tlArgsRawSize(args));
     int nsize = tlArgsNamedSize(args);
     int size = tlArgsRawSize(args);
-    tlSet* set = tlSetNew(nsize);
+    tlKeySet* set = tlKeySetNew(nsize);
     for (int i = 0; i < size; i++) {
         tlHandle name = tlListGet(names, i);
         if (!tlSymIs(name)) continue;
-        tlSetAdd_(set, tlSymAs(name));
+        tlKeySetAdd_(set, tlSymAs(name));
     }
 
     tlObject* object = tlObjectNew(set);
@@ -162,9 +162,8 @@ tlObject* tlArgsObject(tlArgs* args) {
     return object;
 }
 
-tlMap* tlArgsMap(tlArgs* args) {
-    return tlMapFromObject_(tlArgsObject(args));
-}
+
+tlMap* tlArgsMap(tlArgs* args); // in map.c
 
 tlHandle tlArgsGetRaw(tlArgs* args, int at) {
     if (at < 0 || at >= tlArgsRawSize(args)) return null;

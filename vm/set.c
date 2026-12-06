@@ -1,316 +1,357 @@
 // author: Onne Gorter, license: MIT (see license.txt)
 
-// a set for symbols
-
-// TODO either upgrade to anything that is hashable or remove
-
-#include "set.h"
+// an immutable set of values: kept in the order they were added, compared by value (see hashed.h)
 
 #include "platform.h"
+#include "set.h"
+#include "hashed.h"
+
 #include "value.h"
 
+tlKind* tlSetKind;
 static tlSet* _tl_set_empty;
 
+static uint32_t* setIndex(tlSet* set) {
+    return (uint32_t*)&set->data[set->size];
+}
+
 tlSet* tlSetEmpty() {
-    assert(_tl_set_empty);
     return _tl_set_empty;
 }
 
 int tlSetSize(tlSet* set) {
-    assert(tlSetIs(set));
     return set->size;
 }
 
-void tlSetAssert(tlSet* set) {
-#ifdef HAVE_ASSERT
-    assert(tlSetIs(set));
-    int size = tlSetSize(set);
-    intptr_t v1 = 0; intptr_t v2 = 0;
-    for (int i = 0; i < size; i++) {
-        v1 = (intptr_t)set->data[i];
-        assert(v1 < v2 || !v2);
-        if (v1) v2 = v1;
-    }
-#endif
-}
-
-tlSet* tlSetNew(int size) {
-    tlSet* set = tlAlloc(tlSetKind, sizeof(tlSet) + sizeof(tlHandle) * size);
-    set->size = size;
-    return set;
-}
-
-tlSet* tlSetFromList(tlList* list) {
-    tlSet* set = tlSetNew(tlListSize(list));
-    for (int i = 0; i < tlListSize(list); i++) {
-        tlSym e = tlSymAs(tlListGet(list, i));
-        tlSetAdd_(set, e);
-    }
-    tlSetAssert(set);
-    return set;
-}
-
-tlSet* tlSetFromArrayOrdered(tlArray* array) {
-    tlSet* set = tlSetNew(tlArraySize(array));
-    for (int i = 0; i < tlArraySize(array); i++) {
-        set->data[i] = tlArrayGet(array, i);
-    }
-    tlSetAssert(set);
-    return set;
-}
-
 tlHandle tlSetGet(tlSet* set, int at) {
-    if (at < 0 || at >= tlSetSize(set)) return null;
+    if (at < 0 || at >= set->size) return null;
     return set->data[at];
 }
 
-tlSet* tlSetCopy(tlSet* set, int size) {
-    assert(tlSetIs(set));
-    assert(size >= 0 || size == -1);
-    trace("%d", size);
-
-    int osize = tlSetSize(set);
-    if (size == -1) size = osize;
-
-    if (size == 0) return _tl_set_empty;
-
-    tlSet* nset = tlSetNew(size);
-
-    if (osize > size) osize = size;
-    memcpy(nset->data, set->data, sizeof(tlHandle) * osize);
-    tlSetAssert(nset);
-    return nset;
+int tlSetIndexof(tlSet* set, tlHandle v) {
+    return hashed_find(set->data, 1, set->size, set->len, setIndex(set), v);
 }
 
-int tlSetIndexof2(tlSet* set, tlHandle key) {
-    //tlSetAssert(set);
-    int size = tlSetSize(set);
-    if (key == null || size == 0) return -1;
-
-    int min = 0, max = size - 1;
-    do {
-        int mid = (min + max) / 2;
-        if (set->data[mid] > key) min = mid + 1; else max = mid;
-    } while (min < max);
-    if (min != max) return -1;
-    return min;
+bool tlSetHas(tlSet* set, tlHandle v) {
+    return tlSetIndexof(set, v) >= 0;
 }
 
-int tlSetIndexof(tlSet* set, tlHandle key) {
-    if (tlStringIs(key)) key = tlSymFromString(key);
-    int at = tlSetIndexof2(set, key);
-    if (at < 0 || set->data[at] != key) return -1;
-    return at;
-}
-
-tlSet* tlSetAdd(tlSet* set, tlHandle key, int* at) {
-    trace();
-    if (tlStringIs(key)) key = tlSymFromString(key);
-    *at = tlSetIndexof(set, key);
-    if (key == null || *at >= 0) return set;
-
-    trace("adding key: %s", tl_str(key));
-    int size = tlSetSize(set);
-    tlSet* nset = tlSetNew(size + 1);
-
-    int i = 0;
-    for (; i < size && set->data[i] > key; i++) nset->data[i] = set->data[i];
-    *at = i;
-    nset->data[i] = key;
-    for (; i < size; i++) nset->data[i + 1] = set->data[i];
-
-    //set_assert(nset);
-    return nset;
-}
-
-tlSet* tlSetDel(tlSet* set, tlSym key, int* at) {
-    *at = tlSetIndexof(set, key);
-    if (*at < 0) return set;
-
-    int size = tlSetSize(set);
-    tlSet* nset = tlSetNew(size - 1);
-
-    int i = 0;
-    for (; i < *at; i++) nset->data[i] = set->data[i];
-    i++;
-    for (; i < size; i++) nset->data[i - 1] = set->data[i];
-    //set_assert(nset);
-    return nset;
-}
-
-int tlSetAdd_(tlSet* set, tlHandle key) {
-    int size = tlSetSize(set);
-    if (tlStringIs(key)) key = tlSymFromString(key);
-    int at = tlSetIndexof2(set, key);
-    assert(at >= 0 && at < size);
-    trace("adding key: %s", tl_str(key));
-    if (set->data[at] == key) return at;
-    assert(!set->data[size - 1]);
-    for (int i = size - 2; i >= at; i--) set->data[i + 1] = set->data[i];
-    set->data[at] = key;
-    //set_assert(set);
-    return at;
-}
-
-static tlHandle _Set_from(tlTask* task, tlArgs* args) {
-    int size = tlArgsSize(args);
-    tlSet* set = tlSetNew(size);
-    for (int i = 0; i < size; i++) {
-        tlSetAdd_(set, tlArgsGet(args, i));
+// a set of the n elements, all different and hashable
+static tlSet* setNew(const tlHandle* elements, int n) {
+    if (n == 0 && _tl_set_empty) return _tl_set_empty;
+    uint32_t len = hashed_len(n);
+    tlSet* set = tlAlloc(tlSetKind, sizeof(tlSet) + sizeof(tlHandle) * n + sizeof(uint32_t) * len);
+    set->size = n;
+    set->len = len;
+    memcpy(set->data, elements, sizeof(tlHandle) * n);
+    if (len) {
+        uint32_t* index = setIndex(set);
+        for (int i = 0; i < n; i++) {
+            uint32_t hash;
+            hashed_hash(set->data[i], &hash, null);
+            hashed_insert(len, index, hash, i);
+        }
     }
     return set;
 }
 
+// a set of the n elements, the first of equal ones kept; null if one cannot be hashed, it is then
+// set in unhashable
+tlSet* tlSetFrom(const tlHandle* elements, int n, tlHandle* unhashable) {
+    if (n == 0) return _tl_set_empty;
+    int* keep = malloc(sizeof(int) * n);
+    int count = hashed_unique(elements, 1, n, keep, null, unhashable);
+    if (count < 0) return null;
+    if (count == n) return setNew(elements, n);
+    tlHandle* unique = malloc(sizeof(tlHandle) * count);
+    for (int i = 0; i < count; i++) unique[i] = elements[keep[i]];
+    return setNew(unique, count);
+}
+
+tlSet* tlSetFromList(tlList* list, tlHandle* unhashable) {
+    int n = tlListSize(list);
+    tlHandle* elements = malloc(sizeof(tlHandle) * (n + 1));
+    for (int i = 0; i < n; i++) elements[i] = tlListGet(list, i);
+    return tlSetFrom(elements, n, unhashable);
+}
+
+tlList* tlSetToList(tlSet* set) {
+    tlList* list = tlListNew(set->size);
+    for (int i = 0; i < set->size; i++) tlListSet_(list, i, set->data[i]);
+    return list;
+}
+
+// a new set, with v added at the end, unless already in it
+tlSet* tlSetAdd(tlSet* set, tlHandle v, tlHandle* unhashable) {
+    uint32_t hash;
+    if (!hashed_hash(v, &hash, unhashable)) return null;
+    if (tlSetHas(set, v)) return set;
+    tlHandle* elements = malloc(sizeof(tlHandle) * (set->size + 1));
+    memcpy(elements, set->data, sizeof(tlHandle) * set->size);
+    elements[set->size] = v;
+    return setNew(elements, set->size + 1);
+}
+
+// a new set without v
+tlSet* tlSetDel(tlSet* set, tlHandle v) {
+    int at = tlSetIndexof(set, v);
+    if (at < 0) return set;
+    tlHandle* elements = malloc(sizeof(tlHandle) * set->size);
+    int n = 0;
+    for (int i = 0; i < set->size; i++) if (i != at) elements[n++] = set->data[i];
+    return setNew(elements, n);
+}
+
+// all of s1, then those of s2 not in s1
+tlSet* tlSetUnion(tlSet* s1, tlSet* s2) {
+    if (s2->size == 0) return s1;
+    if (s1->size == 0) return s2;
+    tlHandle* elements = malloc(sizeof(tlHandle) * (s1->size + s2->size));
+    memcpy(elements, s1->data, sizeof(tlHandle) * s1->size);
+    int n = s1->size;
+    for (int i = 0; i < s2->size; i++) {
+        if (!tlSetHas(s1, s2->data[i])) elements[n++] = s2->data[i];
+    }
+    if (n == s1->size) return s1;
+    return setNew(elements, n);
+}
+
+// those of s1 also in s2, in the order of s1
+tlSet* tlSetIntersect(tlSet* s1, tlSet* s2) {
+    tlHandle* elements = malloc(sizeof(tlHandle) * (s1->size + 1));
+    int n = 0;
+    for (int i = 0; i < s1->size; i++) {
+        if (tlSetHas(s2, s1->data[i])) elements[n++] = s1->data[i];
+    }
+    if (n == s1->size) return s1;
+    return setNew(elements, n);
+}
+
+// those of s1 not in s2
+tlSet* tlSetDifference(tlSet* s1, tlSet* s2) {
+    tlHandle* elements = malloc(sizeof(tlHandle) * (s1->size + 1));
+    int n = 0;
+    for (int i = 0; i < s1->size; i++) {
+        if (!tlSetHas(s2, s1->data[i])) elements[n++] = s1->data[i];
+    }
+    if (n == s1->size) return s1;
+    return setNew(elements, n);
+}
+
+// turn a Set, List, Array or other collection with toList into a set, for union and friends
+static tlSet* setArg(tlTask* task, tlHandle v) {
+    if (tlSetIs(v)) return v;
+    if (tlListIs(v)) {
+        tlHandle unhashable = null;
+        tlSet* set = tlSetFromList(v, &unhashable);
+        if (!set) return null;
+        return set;
+    }
+    return null;
+}
+
+#define SET_ARG(name, v) \
+    tlSet* name = setArg(task, v); \
+    if (!name) TL_THROW("expected a Set or List of values that can be hashed")
+
+static tlHandle setThrowUnhashable(tlTask* task, tlHandle unhashable) {
+    TL_THROW("a %s cannot be in a Set, it is mutable", tl_kind(unhashable)->name);
+}
+
+//. object Set: an immutable set of values, in the order they were added
+//. two values that are == are the same element: 1 and 1.0, or [1, 2] and another [1, 2]
+
+//. Set(*values): a #Set of the values, the first of equal ones kept
+//. > Set(1, 2, 1).size == 2
+static tlHandle _Set_from(tlTask* task, tlArgs* args) {
+    int n = tlArgsSize(args);
+    tlHandle* elements = malloc(sizeof(tlHandle) * (n + 1));
+    for (int i = 0; i < n; i++) elements[i] = tlArgsGet(args, i);
+    tlHandle unhashable = null;
+    tlSet* set = tlSetFrom(elements, n, &unhashable);
+    if (!set) return setThrowUnhashable(task, unhashable);
+    return set;
+}
+
+//. size: the count of elements
+static tlHandle _set_size(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlSet, set);
+    return tlINT(set->size);
+}
+
+//. has(value): true if the value is an element of this #Set
 static tlHandle _set_has(tlTask* task, tlArgs* args) {
-    tlSet* set = tlSetAs(tlArgsTarget(args));
-    int at = tlSetIndexof(set, tlArgsGet(args, 0));
-    if (at < 0) return tlFalse;
-    return tlTrue;
+    TL_TARGET(tlSet, set);
+    return tlBOOL(tlSetHas(set, tlArgsGet(args, 0)));
 }
 
-static tlHandle _set_get(tlTask* task, tlArgs* args) {
-    tlSet* set = tlSetAs(tlArgsTarget(args));
-    int at = at_offset(tlArgsGet(args, 0), tlSetSize(set));
-    if (at < 0) return tlNull;
-    return tlOR_UNDEF(tlSetGet(set, at));
-}
-
+//. find(value): the position of value in this #Set, or null
 static tlHandle _set_find(tlTask* task, tlArgs* args) {
-    tlSet* set = tlSetAs(tlArgsTarget(args));
+    TL_TARGET(tlSet, set);
     int at = tlSetIndexof(set, tlArgsGet(args, 0));
     if (at < 0) return tlNull;
     return tlINT(at + 1);
 }
 
+//. get(at, default): the element at position at, in the order added; #default (or undefined)
+//. if at is outside the set
+static tlHandle _set_get(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlSet, set);
+    tlHandle v = tlArgsGet(args, 0);
+    if (!tlIntIs(v)) TL_THROW("expected a position, use has(value) to test an element");
+    int at = at_offset(v, set->size);
+    tlHandle res = at < 0? null : tlSetGet(set, at);
+    if (!res && tlArgsSize(args) > 1) return tlArgsGet(args, 1);
+    return tlOR_UNDEF(res);
+}
+
+//. slice(first, last): a #Set of the elements from position first to last
 static tlHandle _set_slice(tlTask* task, tlArgs* args) {
-    tlSet* set = tlSetAs(tlArgsTarget(args));
+    TL_TARGET(tlSet, set);
     int first = tl_int_or(tlArgsGet(args, 0), 1);
     int last = tl_int_or(tlArgsGet(args, 1), -1);
-
     int offset;
-    int len = sub_offset(first, last, tlSetSize(set), &offset);
-    if (len == 0) return tlSetEmpty();
-
-    tlSet* nset = tlSetNew(len);
-    for (int i = 0; i < len; i++) {
-        nset->data[i] = set->data[offset + i];
-    }
-    tlSetAssert(nset);
-    return nset;
+    int len = sub_offset(first, last, set->size, &offset);
+    if (len <= 0) return _tl_set_empty;
+    if (len == set->size) return set;
+    return setNew(set->data + offset, len);
 }
 
-static tlHandle _set_size(tlTask* task, tlArgs* args) {
-    tlSet* set = tlSetAs(tlArgsTarget(args));
-    return tlINT(tlSetSize(set));
-}
-
-static tlHandle _set_intersect(tlTask* task, tlArgs* args) {
+//. add(*values): a new #Set with the values added at the end, those not already in it
+static tlHandle _set_add(tlTask* task, tlArgs* args) {
     TL_TARGET(tlSet, set);
-    tlSet* set2 = tlSetCast(tlArgsGet(args, 0));
-    if (!set2) TL_THROW("expect a set as arg[1]");
-
-    return tlSetIntersect(set, set2);
-}
-
-tlSet* tlSetIntersect(tlSet* set, tlSet* set2) {
-    tlArray* res = tlArrayNew();
-    int i = 0;
-    int j = 0;
-    while (true) {
-        if (i >= set->size) return tlSetFromArrayOrdered(res);
-        if (j >= set2->size) return tlSetFromArrayOrdered(res);
-        tlHandle k = set->data[i];
-        tlHandle l = set2->data[j];
-        if (k == l) {
-            tlArrayAdd(res, k);
-            i++; j++;
-        } else if (k < l) {
-            j++;
-        } else {
-            i++;
-        }
+    for (int i = 0; i < tlArgsSize(args); i++) {
+        tlHandle unhashable = null;
+        set = tlSetAdd(set, tlArgsGet(args, i), &unhashable);
+        if (!set) return setThrowUnhashable(task, unhashable);
     }
+    return set;
 }
 
-bool tlSetIntersects(tlSet* set, tlSet* set2) {
-    int i = 0;
-    int j = 0;
-    while (true) {
-        if (i >= set->size) return false;
-        if (j >= set2->size) return false;
-        tlHandle k = set->data[i];
-        tlHandle l = set2->data[j];
-        if (k == l) {
-            return true;
-        } else if (k < l) {
-            j++;
-        } else {
-            i++;
-        }
-    }
+//. del(*values): a new #Set without the values
+static tlHandle _set_del(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlSet, set);
+    for (int i = 0; i < tlArgsSize(args); i++) set = tlSetDel(set, tlArgsGet(args, i));
+    return set;
 }
 
+//. union(other): a #Set of all elements of this one, then those of other not in it
+//. other can be a #Set or a #List
 static tlHandle _set_union(tlTask* task, tlArgs* args) {
     TL_TARGET(tlSet, set);
-    tlSet* set2 = tlSetCast(tlArgsGet(args, 0));
-    if (!set2) TL_THROW("expect a set as arg[1]");
-
-    return tlSetUnion(set, set2);
+    SET_ARG(other, tlArgsGet(args, 0));
+    return tlSetUnion(set, other);
 }
 
-tlSet* tlSetUnion(tlSet* s1, tlSet* s2) {
-    tlArray* res = tlArrayNew();
-    int i = 0;
-    int j = 0;
-    while (true) {
-        tlHandle k = i < s1->size? s1->data[i] : 0;
-        tlHandle l = j < s2->size? s2->data[j] : 0;
-        if (k == l) {
-            if (k == 0) return tlSetFromArrayOrdered(res);
-            tlArrayAdd(res, k);
-            i++; j++;
-        } else if (k > l) {
-            tlArrayAdd(res, k);
-            i++;
-        } else {
-            tlArrayAdd(res, l);
-            j++;
-        }
+//. intersect(other): a #Set of the elements of this one that are also in other
+static tlHandle _set_intersect(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlSet, set);
+    SET_ARG(other, tlArgsGet(args, 0));
+    return tlSetIntersect(set, other);
+}
+
+//. difference(other): a #Set of the elements of this one that are not in other
+static tlHandle _set_difference(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlSet, set);
+    SET_ARG(other, tlArgsGet(args, 0));
+    return tlSetDifference(set, other);
+}
+
+//. toList: a #List of the elements, in order
+static tlHandle _set_toList(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlSet, set);
+    return tlSetToList(set);
+}
+
+//. toSet: this #Set
+static tlHandle _set_toSet(tlTask* task, tlArgs* args) {
+    return tlArgsTarget(args);
+}
+
+static uint32_t setHash(tlHandle v, tlHandle* unhashable) {
+    tlSet* set = tlSetAs(v);
+    // the elements in any order give the same hash
+    uint32_t hash = 0x5e7 + set->size;
+    for (int i = 0; i < set->size; i++) {
+        uint32_t h;
+        hashed_hash(set->data[i], &h, null);
+        hash += h * 0x9e3779b1;
     }
+    return hash? hash : 1;
 }
 
-static tlHandle runSet(tlTask* task, tlHandle _fn, tlArgs* args) {
-    tlSet* set = tlSetAs(_fn);
-    int at = tlSetIndexof(set, tlArgsGet(args, 0));
-    if (at < 0) return tlNull;
-    return tlINT(at + 1);
+//. hash: the hash of this #Set, the same for sets with the same elements in another order
+static tlHandle _set_hash(tlTask* task, tlArgs* args) {
+    return tlINT(setHash(tlArgsTarget(args), null));
+}
+
+static bool setEquals(tlHandle left, tlHandle right) {
+    if (left == right) return true;
+    tlSet* l = tlSetAs(left);
+    tlSet* r = tlSetAs(right);
+    if (l->size != r->size) return false;
+    for (int i = 0; i < l->size; i++) {
+        if (!tlSetHas(r, l->data[i])) return false;
+    }
+    return true;
+}
+
+static tlHandle setCmp(tlHandle left, tlHandle right) {
+    if (setEquals(left, right)) return tlEqual;
+    tlSet* l = tlSetAs(left);
+    tlSet* r = tlSetAs(right);
+    if (l->size != r->size) return tlCOMPARE((intptr_t)l->size - (intptr_t)r->size);
+    for (int i = 0; i < l->size; i++) {
+        tlHandle cmp = tlHandleCompare(l->data[i], r->data[i]);
+        if (cmp != tlEqual) return cmp;
+    }
+    // same elements as each other in another order, but not equal: cannot happen
+    return tlCOMPARE((intptr_t)setHash(left, null) - (intptr_t)setHash(right, null));
+}
+
+static size_t setSize(tlHandle v) {
+    tlSet* set = tlSetAs(v);
+    return sizeof(tlSet) + sizeof(tlHandle) * set->size + sizeof(uint32_t) * set->len;
 }
 
 static const char* settoString(tlHandle v, char* buf, int size) {
-    snprintf(buf, size, "<Set@%p %d>", v, tlSetSize(tlSetAs(v))); return buf;
+    snprintf(buf, size, "<Set@%p %d>", v, tlSetAs(v)->size); return buf;
+}
+
+// a Set called as a function: the position of the value
+static tlHandle runSet(tlTask* task, tlHandle fn, tlArgs* args) {
+    int at = tlSetIndexof(tlSetAs(fn), tlArgsGet(args, 0));
+    if (at < 0) return tlNull;
+    return tlINT(at + 1);
 }
 
 static tlKind _tlSetKind = {
     .name = "Set",
+    .size = setSize,
+    .hash = setHash,
+    .equals = setEquals,
+    .cmp = setCmp,
     .run = runSet,
-    .toString = settoString
+    .toString = settoString,
 };
-tlKind* tlSetKind;
-
-void set_init_first() {
-    INIT_KIND(tlSetKind);
-}
 
 void set_init() {
-    _tl_set_empty = tlSetNew(0);
+    INIT_KIND(tlSetKind);
+    _tl_set_empty = setNew(null, 0);
     tlSetKind->klass = tlClassObjectFrom(
+        "hash", _set_hash,
         "size", _set_size,
         "has", _set_has,
         "find", _set_find,
         "get", _set_get,
-        "intersect", _set_intersect,
-        "union", _set_union,
         "slice", _set_slice,
+        "add", _set_add,
+        "del", _set_del,
+        "union", _set_union,
+        "intersect", _set_intersect,
+        "difference", _set_difference,
+        "toList", _set_toList,
+        "toSet", _set_toSet,
         "random", null,
         "each", null,
         "map", null,
@@ -324,4 +365,3 @@ void set_init() {
     tlObjectSet_(constructor, s__methods, tlSetKind->klass);
     tl_register_global("Set", constructor);
 }
-
