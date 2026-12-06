@@ -69,6 +69,32 @@ test "_trace_enter keeps the first three and the last three runs":
     assert r[7][7] == _trace_seq() - 1 and r[7][2][8][7][7] == _trace_seq()
     assert r[6][7] == r[7][7] - 2
 
+test "_trace_trap stops a task where a run starts, past its catch handlers":
+    state = Array.new([null, HashMap.new])
+    f = -> _trace_enter(state, 7)
+    _trace_trap([[7, 3]])
+    t = Task.new
+    t.run(->
+        catch: e -> "caught"
+        5.times: f()
+        "not trapped"
+    )
+    assert try(t.value, "trapped") == "trapped" # the task waiting for it can catch it
+    run = _trace_trapped()
+    assert run[3] == 3 and state[2][7][1] == 3
+    assert _trace_trapped() == null
+    _trace_trap(null)
+
+test "a function's code compiled again runs in the scope of the old one":
+    m = compiler.load("k = 10\ng = x, y ->\n    x * k + y\ng", _env)
+    g = m.frame.run
+    code = _module_code_at(m.module, 11) # where `x, y ->` starts
+    assert code
+    m2 = compiler.load("k = 1\ng = x, y ->\n    x * k - y\ng", _env)
+    h = _closure_with_code(g, _module_code_at(m2.module, 10))
+    argsOf = -> args
+    assert _call_with_args(h, argsOf(3, 4)) == 26 # the k of g: 3 * 10 - 4
+
 test "_trace_value records undefined as -point":
     run = Array.new([HashMap.new, null])
     assert isUndefined(_trace_value(run, 5, [1][5])) # out of range: undefined

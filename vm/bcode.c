@@ -674,7 +674,7 @@ tlHandle deserialize(tlBuffer* buf, tlBModule* mod, const char** error) {
         return direct;
     }
     trace("tl01 - %d", size);
-    if (size > 10000) FAIL("too many values");
+    if (size > 1000000) FAIL("too many values");
 
     tlHandle v = null;
     tlList* data = tlListNew(size);
@@ -2020,6 +2020,8 @@ static tlHandle handleBFrameThrow(tlTask* task, tlCodeFrame* frame, tlHandle err
 
     tlHandle handler = frame->handler;
     tlArgs* call = null;
+    // a trap of the live editor (_trace_trap) unwinds all the way, the script cannot catch it
+    if (error == tl_trace_trapped && task == tl_trace_trapped_task) return null;
     if (tlBClosureIs(handler)) {
         trace("invoke closure as exception handler: %s %s(%s)", tl_str(frame), tl_str(handler), tl_str(error));
         call = tlArgsNew(1);
@@ -2530,7 +2532,49 @@ static tlHandle runBLazyData(tlTask* task, tlHandle fn, tlArgs* args) {
     return tlBLazyDataAs(fn)->data;
 }
 
+//. _module_code_at(module, offset): the code of the function or block of module that starts at
+//. offset in its source (see the debuginfo the compiler writes), or null
+static tlHandle _module_code_at(tlTask* task, tlArgs* args) {
+    tlBModule* mod = tlBModuleCast(tlArgsGet(args, 0));
+    if (!mod) TL_THROW("expect a module as args[1]");
+    tlHandle offset = tlArgsGet(args, 1);
+    if (!tlIntIs(offset)) TL_THROW("expect an offset as args[2]");
+    for (int i = 0, l = tlListSize(mod->data); i < l; i++) {
+        tlHandle v = tlListGet(mod->data, i);
+        if (!tlBCodeIs(v)) continue;
+        tlBCode* code = tlBCodeAs(v);
+        if (code->debuginfo && code->debuginfo->offset == offset && code != mod->body) return code;
+    }
+    return tlNull;
+}
+
+//. _closure_with_code(fn, code): a function that runs code (see _module_code_at) in the scope fn
+//. runs in: the names around it are those of fn; code must be compiled in a scope laid out the
+//. same (the live editor recompiles the statement a function is in, changed only inside it)
+static tlHandle _closure_with_code(tlTask* task, tlArgs* args) {
+    tlBClosure* fn = tlBClosureCast(tlArgsGet(args, 0));
+    if (!fn) TL_THROW("expect a function as args[1]");
+    tlBCode* code = tlBCodeCast(tlArgsGet(args, 1));
+    if (!code) TL_THROW("expect code as args[2]");
+    return tlBClosureNew(code, fn->env);
+}
+
+//. _call_with_args(fn, args): call fn with args, an Args as a function gets it (its `args`), with
+//. its names, block and this
+static tlHandle _call_with_args(tlTask* task, tlArgs* args) {
+    tlBClosure* fn = tlBClosureCast(tlArgsGet(args, 0));
+    if (!fn) TL_THROW("expect a function as args[1]");
+    tlArgs* from = tlArgsCast(tlArgsGet(args, 1));
+    if (!from) TL_THROW("expect args as args[2]");
+    tlArgs* call = tlClone(from);
+    call->fn = fn;
+    return eval_args(task, call);
+}
+
 static const tlNativeCbs __bcode_natives[] = {
+    { "_module_code_at", _module_code_at },
+    { "_closure_with_code", _closure_with_code },
+    { "_call_with_args", _call_with_args },
     { "_Module_new", _Module_new },
     { "_module_run", _module_run },
     { "_module_links", _module_links },

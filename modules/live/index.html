@@ -156,6 +156,12 @@
   #stopbar .stop-outside { color: var(--muted); font: 12px ui-monospace, Menlo, monospace; }
   #stopbar .stop-sep { color: var(--muted); }
   #stopbar .stop-hint { color: var(--muted); font-size: 12px; margin-left: auto; }
+  #stopbar .stop-hint-inline { color: var(--muted); font-size: 12px; }
+  #stopbar .stop-focus { padding: 1px 8px; font-size: 12px; margin-left: 8px; }
+  #stopbar .focus-name { font-family: ui-monospace, Menlo, monospace; color: var(--accent); }
+  #stopbar .focus-value { font-family: ui-monospace, Menlo, monospace; color: var(--ok, inherit); }
+  .runs button.runs-focus { padding: 0 4px; margin: 0 2px; opacity: 0.45; }
+  .runs button.runs-focus:hover, .runs button.runs-focus.on { opacity: 1; color: var(--accent); }
   .tok-keyword { color: var(--kw); }
   .tok-string { color: var(--str); }
   .tok-number, .tok-atom { color: var(--num); }
@@ -441,7 +447,7 @@ const valueLines = EditorView.decorations.compute([results, "doc", room], state 
     const line = doc.lineAt(p.at).from, rank = rankOf(r, printed.has(doc.lineAt(p.at).number)), had = lines.get(line)
     if (had && (had.rank < rank || (had.rank === rank && had.from <= from))) return
     const status = (r.trace ? "trace" : r.status) + (r.print ? " live-print" : "") + (r.unrun ? " live-unrun" : "")
-    const stack = r.stack?.length && !v.spec.stale && !stopped
+    const stack = r.stack?.length && !v.spec.stale && !stopped && !focused
     const cls = `live-${p.kind} live-${status}${v.spec.stale ? " live-stale" : ""}${stack ? " live-stack" : ""}`
     const value = r.values && p.kind === "end" ? fitValues(r.values, roomAfter(state.field(room), doc.lineAt(p.at))) : r.value ?? ""
     const attributes = { "data-value": value }
@@ -507,14 +513,18 @@ function runOptions(count) {
 // args are the parameters of the run that shows, [{name, value}], drawn after the numbers as far as
 // there is room (see fitArgs)
 // stopped at an error, span is the runs that can be picked: null for a body on the stack (its frame
-// picks the run), else the numbers of its kept runs that are part of the error (see spanRuns)
+// picks the run), else the numbers of its kept runs that are part of the error (see spanRuns);
+// fixed: the run cannot be picked here (the frame, or the focus, picks it). focus is what focusing
+// on the run that shows needs, {path, body} (see enterFocus), on marks the focused body
 class RunsWidget extends WidgetType {
-  constructor(key, count, selected, args, span) {
+  constructor(key, count, selected, args, span, fixed, focus) {
     super(); this.key = key; this.count = count; this.selected = selected; this.args = args; this.stopped = !!stopped; this.span = span ?? null
+    this.fixed = !!fixed; this.focus = focus ?? null; this.on = !!(focus && focused && focused.body === focus.body)
   }
   eq(o) {
     return o.key === this.key && o.count === this.count && o.selected === this.selected && o.stopped === this.stopped &&
-      String(o.span) === String(this.span) &&
+      String(o.span) === String(this.span) && o.fixed === this.fixed && o.on === this.on &&
+      JSON.stringify(o.focus) === JSON.stringify(this.focus) &&
       o.args.length === this.args.length && o.args.every((a, i) => a.name === this.args[i].name && a.value === this.args[i].value)
   }
   toDOM() {
@@ -523,12 +533,14 @@ class RunsWidget extends WidgetType {
     wrap.append(el("span", "runs-count", this.count ? `${this.count}×` : "not run"))
     // stopped at an error the frame picks the run of a body on the stack (in the gutter): no buttons;
     // the other bodies pick from their runs that are part of the error
-    if (stopped && this.count > 1 && (!this.span || this.span.length < 2)) {
-      wrap.title += this.span ? " (the only run of it kept that led to the error)" : " (the run of the picked frame)"
+    this.withFocus(wrap)
+    if (this.count > 1 && (this.fixed || (this.span && this.span.length < 2))) {
+      wrap.title += this.on ? " (the run focused on, as it runs now)" : this.span ? " (the only run of it kept that led to the error)"
+        : focused ? " (the run the focused run is in)" : " (the run of the picked frame)"
       wrap.append(el("span", "runs-count", `run ${this.selected}`))
       return this.withArgs(wrap)
     }
-    if (stopped && this.count > 1) {
+    if (this.span && this.count > 1) {
       wrap.title += " (the runs of it kept that led to the error)"
       let prev = 0
       for (const n of this.span) {
@@ -560,6 +572,16 @@ class RunsWidget extends WidgetType {
       wrap.append(b)
     }
     return this.withArgs(wrap)
+  }
+  // ◎ focuses on the run that shows: it replays up to it, and runs it again as it is edited
+  withFocus(wrap) {
+    if (!this.focus || !this.count) return
+    const b = el("button", "runs-focus" + (this.on ? " on" : ""), "\u25ce")
+    b.title = this.on ? "focused on this run: it runs again as you edit (Esc to stop)"
+      : `focus on run ${this.selected}: replay up to it, then run it again as you edit it`
+    b.onmousedown = e => { e.preventDefault(); e.stopPropagation() }
+    b.onclick = () => { if (!this.on) enterFocus(this.focus.path, this.focus.body) }
+    wrap.append(b)
   }
   withArgs(wrap) {
     if (!this.args.length) return wrap
@@ -653,8 +675,14 @@ const runWidgets = StateField.define({
 // the run of body b that is picked from its runs (tally), or null; stopped at an error, the run of
 // the frame for a body on the stack (see stopPicks), else the last of its runs in the span of the
 // picked frame, or the one picked from those, and none if it has no run in the span
-function pickedRun(doc, b, tally) {
+// Focused, the bodies on the path to the focused run show the run on it, the focused body its re-run;
+// inside that run (inFocus) and the functions it called (rerun) pick their runs as usual
+function pickedRun(doc, b, tally, inFocus) {
   if (!tally || !tally.count) return null
+  if (focused && !inFocus && !tally.rerun) {
+    const n = focused.picks.get(b.id)
+    return n === undefined ? null : tally.runs.find(r => r.n === n) ?? null
+  }
   if (stopped) {
     const n = stopped.picks.get(b.id)
     if (n !== undefined) return tally.runs.find(r => r.n === n) ?? null
@@ -666,9 +694,10 @@ function pickedRun(doc, b, tally) {
   return tally.runs.find(r => r.n === n) ?? null
 }
 
-// visit(body, tally, run) every body that shows: those not inside another one, and in the picked
-// run of each, the bodies inside it, with their runs during that run (a block inside a function
-// shows what it did in the picked call of the function)
+// visit(body, tally, run, path, inFocus) every body that shows: those not inside another one, and
+// in the picked run of each, the bodies inside it, with their runs during that run (a block inside a
+// function shows what it did in the picked call of the function); path [[body, n]] to the run that
+// shows, inFocus if it is inside the focused run
 function eachShown(doc, traced, visit) {
   if (!traced) return
   const inside = new Map() // parent id -> bodies
@@ -676,17 +705,19 @@ function eachShown(doc, traced, visit) {
     if (!inside.has(b.parent)) inside.set(b.parent, [])
     inside.get(b.parent).push(b)
   }
-  const walk = (parent, tallies) => {
+  const walk = (parent, tallies, path, inFocus) => {
     for (const b of inside.get(parent) ?? []) {
       if (b.line < 1 || b.line > doc.lines) continue
       const tally = tallies.find(t => t.body === b.id) ?? null
-      const run = pickedRun(doc, b, tally)
+      const run = pickedRun(doc, b, tally, inFocus)
       if (stopped && !run && !stopped.picks.has(b.id)) continue
-      visit(b, tally, run)
-      if (run) walk(b.id, run.children)
+      if (focused && !run && !inFocus && !focused.picks.has(b.id)) continue
+      const here = run ? [...path, [b.id, run.n]] : path
+      visit(b, tally, run, here, inFocus)
+      if (run) walk(b.id, run.children, here, inFocus || (focused?.body === b.id))
     }
   }
-  walk(0, traced.runs)
+  walk(0, traced.runs, [], false)
 }
 
 // where the statements that ran end; what shows below it is kept until those statements run
@@ -718,29 +749,31 @@ function valuesFor(state, res) {
   })
   // a print that ran, but not in the run that shows (inside an `if`, say): it says how often it
   // printed, and opens the print log at its first line
-  for (const p of stopped ? [] : res.traced?.prints ?? []) {
+  for (const p of stopped || focused ? [] : res.traced?.prints ?? []) {
     if (printing.has(p.site) || p.line < 1 || p.end < p.line || p.end > doc.lines) continue
     const line = doc.line(p.line), from = line.from + Math.min(p.col, line.length), to = doc.line(p.end).to
     const value = `printed ${p.count}\u00d7, not in this run`
     const print = { site: p.site, seq: p.first, current: false }
     if (to > from) ranges.push(valueMark({ status: "ok", value, trace: true, unrun: true, label: `printed ${p.count}\u00d7`, print }, false).range(from, to))
   }
-  if (!stopped) state.field(results).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from, to)) })
+  if (!stopped && !focused) state.field(results).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from, to)) })
   return Decoration.set(ranges, true)
 }
 
 // the run pickers, after the first line of each multiline body
 function runWidgetsFor(state, res) {
   const doc = state.doc, ranges = []
-  eachShown(doc, res.traced, (b, tally, run) => {
+  eachShown(doc, res.traced, (b, tally, run, path, inFocus) => {
     if (b.inline) return
     const args = run ? run.values.filter(v => v.param).sort((x, y) => x.line - y.line || x.col - y.col).map(v => ({ name: v.name, value: v.value })) : []
     const span = stopped && !stopped.picks.has(b.id) ? spanRuns(tally).map(r => r.n) : null
-    const widget = new RunsWidget(bodyKey(doc, b), tally ? tally.count : 0, run ? run.n : 0, args, span)
+    const fixed = (stopped && stopped.picks.has(b.id)) || (focused && !inFocus && !tally?.rerun)
+    const focus = run && !inFocus && !tally?.rerun ? { path, body: b.id } : null
+    const widget = new RunsWidget(bodyKey(doc, b), tally ? tally.count : 0, run ? run.n : 0, args, span, fixed, focus)
     ranges.push(Decoration.widget({ widget, side: 1 }).range(doc.line(b.line).to))
   })
   const end = ranTo(doc, res)
-  if (!stopped) state.field(runWidgets).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from)) })
+  if (!stopped && !focused) state.field(runWidgets).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from)) })
   return Decoration.set(ranges, true)
 }
 
@@ -949,7 +982,8 @@ function stopEffects(state) {
 // modules shown, not to pick), and how to go back
 const stopBar = document.getElementById("stopbar")
 function showStopBar() {
-  stopBar.hidden = !stopped
+  stopBar.hidden = !stopped && !focused
+  if (focused) return showFocusBar()
   if (!stopped) return stopBar.replaceChildren()
   const parts = [el("span", "stop-msg", `\u2717 ${stopped.value}`)]
   const frames = [...stopped.stack].reverse()
@@ -967,16 +1001,81 @@ function showStopBar() {
   close.title = "back to running all statements (Escape)"
   close.onmousedown = e => e.preventDefault()
   close.onclick = () => exitStop(true)
+  const f = focusFrame()
+  if (f) {
+    const b = el("button", "stop-focus", `\u25ce focus ${f.function && f.function !== "<main>" ? f.function : "\u03bb"}`)
+    b.title = "focus on the call of this function: replay up to it, then run it again as you edit it"
+    b.onmousedown = e => e.preventDefault()
+    b.onclick = () => enterFocus(f.path, f.body)
+    parts.push(b)
+  }
   parts.push(el("span", "stop-hint", "values as they were when it threw \u00b7 Esc to go back"), close)
   stopBar.replaceChildren(...parts)
 }
-window.addEventListener("keydown", e => { if (e.key === "Escape" && stopped) exitStop(true) })
+window.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return
+  if (focused) exitFocus()
+  else if (stopped) exitStop(true)
+})
+
+// ---- focus: one run, run again as it is edited ----
+// Focusing on a run of a function or block (its ◎, or the focus button when stopped at an error)
+// replays the script up to where that run starts, then runs it again, from that state and with the
+// arguments it got, every time it is edited, showing the new run in place of the old: the runs it
+// is in show the run it is in, the functions it calls show what they did in it, nothing below runs.
+// Escape (or the bar's ×) ends it: the script runs from the top again.
+// focused: {path, body, picks, pos, name, result}: path [[body, n]] to the run, as traced has it;
+// picks body -> n of it; pos where the body starts in the document (it moves with edits); result
+// what the last run of it gave {status, value, id, open}
+let focused = null
+
+// the frame to focus on when stopped at an error: the nearest function at or around the picked frame
+function focusFrame() {
+  if (!stopped) return null
+  const bodies = shown?.res.traced?.bodies ?? []
+  const frames = stopped.stack.filter(f => f.inFile && f.body != null && f.n <= stopped.frame).sort((a, b) => b.n - a.n)
+  return frames.find(f => bodies.find(b => b.id === f.body)?.fn) ?? frames[0] ?? null
+}
+
+function enterFocus(path, body) {
+  const b = shown?.res.traced?.bodies.find(x => x.id === body)
+  if (!b || !path?.length) return
+  const doc = view.state.doc
+  clearTimeout(editTimer); clearTimeout(idleTimer)
+  stopped = null
+  const header = doc.line(b.line).text.trim()
+  focused = { path, body, picks: new Map(path.map(([id, n]) => [id, n])), pos: doc.line(b.line).from + b.col,
+    name: header.length > 40 ? header.slice(0, 39) + "\u2026" : header, result: null }
+  view.plugin(overlays)?.cancelHover()
+  showStopBar()
+  run("focus")
+}
+
+function exitFocus() {
+  if (!focused) return
+  focused = null
+  showStopBar()
+  run("all")
+}
+
+function showFocusBar() {
+  const r = focused.result, n = focused.path[focused.path.length - 1][1]
+  const parts = [el("span", "focus-name", `\u25ce ${focused.name}`), el("span", "stop-hint-inline", `run ${n}`)]
+  if (r) parts.push(el("span", r.status === "ok" ? "focus-value" : "stop-msg", r.status === "ok" ? `\u2192 ${r.value}` : `\u2717 ${r.value}`))
+  else parts.push(el("span", "stop-hint-inline", "replaying\u2026"))
+  const close = el("button", "", "\u00d7")
+  close.title = "stop focusing, run the script from the top (Escape)"
+  close.onmousedown = e => e.preventDefault()
+  close.onclick = () => exitFocus()
+  parts.push(el("span", "stop-hint", "runs again as you edit it \u00b7 Esc to run all"), close)
+  stopBar.replaceChildren(...parts)
+}
 
 // a click on the value of a statement that failed (drawn after its line) stops at its error
 const stopClicks = EditorView.domEventHandlers({
   mousedown(e, view) {
     const line = e.target.closest?.(".cm-line.live-stack")
-    if (!line || stopped || !shown) return false
+    if (!line || stopped || focused || !shown) return false
     const pos = view.posAtDOM(line), end = view.coordsAtPos(view.state.doc.lineAt(pos).to, -1)
     if (!end || e.clientX <= end.right + 4) return false
     const r = shown.res.results.find(x => String(x.from) === line.dataset.stmt)
@@ -1047,11 +1146,19 @@ async function run(mode, at) {
   const line = at ?? doc.lineAt(view.state.selection.main.head).number
   // any other run goes back from being stopped at an error (the server resumes, and runs all)
   if (mode !== "error" && stopped) { stopped = null; showStopBar() }
-  statusEl.textContent = "running"
+  const focusing = mode === "focus" || mode === "focusEdit"
+  if (!focusing && focused) { focused = null; showStopBar() }
+  const extra = {}
+  if (focusing) {
+    if (!focused) return
+    const l = doc.lineAt(Math.min(focused.pos, doc.length))
+    Object.assign(extra, { line: l.number, col: focused.pos - l.from, path: focused.path, body: focused.body })
+  }
+  statusEl.textContent = focusing ? "running the focused run" : "running"
   const started = performance.now()
   let res
   try {
-    res = await post("/run", { source: doc.toString(), line, mode })
+    res = await post("/run", { source: doc.toString(), line, mode, ...extra })
   } catch (e) {
     if (seq === latest) statusEl.textContent = "server not reachable"
     return
@@ -1060,6 +1167,10 @@ async function run(mode, at) {
   if (view.state.doc !== doc) return // edited meanwhile, a newer run is on its way
   shown = { doc, res }
   valueCache.clear()
+  if (focusing && focused) {
+    if (res.focus) focused.result = res.focus
+    else { focused = null; statusEl.title = res.focusError ?? "" }
+  }
   if (mode === "error" && stopped) {
     // the stack again, now that the statements below are undone (the values of its locals)
     const r = res.results.find(x => x.from === stopped.from && x.stack?.length)
@@ -1073,7 +1184,8 @@ async function run(mode, at) {
   showCached()
   showStopBar()
   const ms = Math.round(performance.now() - started)
-  statusEl.textContent = `${res.results.length} of ${res.total} statements, ${ms} ms`
+  statusEl.textContent = focusing && focused ? `focused run, ${ms} ms` : res.focusError ? `cannot focus: ${res.focusError}`
+    : `${res.results.length} of ${res.total} statements, ${ms} ms`
 }
 
 // rerun the edited statement soon after typing, everything below it after a pause
@@ -2134,6 +2246,15 @@ const view = new EditorView({
     keymap.of([{ key: "Mod-s", run: () => { save(); return true } }]),
     EditorView.updateListener.of(u => {
       if (!u.docChanged) return
+      if (focused) {
+        // the focused run runs again as written now
+        focused.pos = u.changes.mapPos(focused.pos)
+        if (!dirty) { dirty = true; showFile() }
+        keepSoon()
+        clearTimeout(editTimer); clearTimeout(idleTimer)
+        editTimer = setTimeout(() => run("focusEdit"), EDIT_DELAY)
+        return
+      }
       if (stopped) exitStop(false) // the edit runs again
       if (!dirty) { dirty = true; showFile() }
       keepSoon()
@@ -2141,7 +2262,7 @@ const view = new EditorView({
     }),
   ],
 })
-document.getElementById("restart").onclick = () => { clearTimeout(editTimer); clearTimeout(idleTimer); stopped = null; run("restart") }
+document.getElementById("restart").onclick = () => { clearTimeout(editTimer); clearTimeout(idleTimer); stopped = null; focused = null; run("restart") }
 saveButton.onclick = save
 showFile()
 offerKept()

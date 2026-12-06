@@ -109,4 +109,8 @@ tlBLazyData* tlBLazyDataNew(tlHandle data);
 
 void bcode_init();
 
+// what a task throws when the trap of _trace_trap catches a run (object.c); catch handlers let it pass
+extern tlHandle tl_trace_trapped;
+extern tlTask* tl_trace_trapped_task;
+
 #endif

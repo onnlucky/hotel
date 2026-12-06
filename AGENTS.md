@@ -79,6 +79,11 @@ object's fields as `[[name, value], …]`, without calling getters. `_trace_ente
 7th element numbers it among all runs as they start, `_trace_seq()` gives the last);
 `_trace_all(run, point, value)` takes `value` lazily, so it records and passes on all values of a
 call that returns several (multiple values only survive as a tail result, not as an argument).
+Focus in the live editor: `_trace_trap(path)` makes a task throw when a run starts (past its own
+catch handlers, `_trace_trapped()` gives the run); `trace.frame(n)` also gives the frame's `fn` and
+`args`; `_module_code_at(module, offset)` finds the code of a function by where it starts
+(`compiler.load(...).module`), `_closure_with_code(fn, code)` runs it in the scope of fn, and
+`_call_with_args(fn, args)` calls it with an `args` as a function got it.
 Undo journals (`vm/journal.c`): `j = _journal_new()`, `Task.new(journal=j)` (inherited by tasks it
 starts), `_journal_undo(j)`; they record `var` slots, `Array`s and `HashMap`s the first time a task
 changes them, so the live editor can put values back before re-running a statement.
@@ -137,6 +142,7 @@ Array.new  HashMap.new  Set(1,2,3)  Buffer.new  Regex("[0-9]+")  # mutable / mis
 - Integer `/ 0`, `// 0`, `% 0` throw.
 - `"a" + "b"` concatenates, but `"x" + 1` and `"ab" * 3` throw: use interpolation
   `"x$n"` or `"ab".times(3)`.
+- `and` and `or` bind equally, left to right: `true or false and false` is `false`; use parentheses.
 - `o?name` — safe call: `null`/missing instead of throwing.
 - `compare(a, b)` gives -1/0/1 total ordering.
 
@@ -154,7 +160,8 @@ lazy = &cond -> cond()            # lazy arg: passed as a thunk
 d = (x(=10) -> x)                 # default value (no space before `(`); `x(@Number)` annotates a type
 args, args[2:], args["name"], args.block   # inside any function: all args, rest, named, block
                                   # (`*rest` parses but is NOT implemented; use args[2:])
-obj.method                        # NO parens needed: this *calls* method
+obj.method                        # NO parens needed: this *calls* method (also a function stored
+                                  # in a field: read it with Object.get(obj, "fn"))
 obj.method(1)
 ```
 **Blocks** — a trailing `:` passes a block (available as `args.block`):

@@ -830,7 +830,8 @@ compile = (text, ast ->
             this.functions[name] = encodeInt(at - 1)
         code = v ->
             fn = functions[v]
-            return this.function(fn.name, fn.code, fn.locals, fn.args, {line=lineFromPos(fn.pos),text="",offset=0,pos=[]}, fn?scope)
+            # offset is where the function starts in the source, so it can be found (_module_code_at)
+            return this.function(fn.name, fn.code, fn.locals, fn.args, {line=lineFromPos(fn.pos),text="",offset=fn.pos or 0,pos=[]}, fn?scope)
         create = ->
             buf = Buffer.new
             buf.write("tl01")
@@ -888,6 +889,7 @@ SimpleDebugger = debugger, stream ->
 
 Module = m -> {
         links = -> _module_links(m)
+        module = -> m
         link = ls -> Module(_module_link(m, ls))
         frame = as ->
             _module_frame(m, as, args["link"])

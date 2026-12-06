@@ -1111,6 +1111,45 @@ static tlHandle _type_name(tlTask* task, tlArgs* args) {
 // every run gets the next number of this counter when it starts (see _trace_seq)
 static intptr_t traceSeq = 0;
 
+// a trap on a run (see _trace_trap): the path to it, a #List of [body, n] from the top, and the run
+// it caught; tl_trace_trapped is what the task throws when it is caught, which the catch handlers
+// of that task (tl_trace_trapped_task) let pass (see handleBFrameThrow)
+static tlList* traceTrap = null;
+static tlArray* traceTrapped = null;
+tlHandle tl_trace_trapped = null;
+tlTask* tl_trace_trapped_task = null;
+
+//. _trace_trap(path): stop at a run as it starts: when _trace_enter starts the run at path, a
+//. #List of [body, n] from a run at the top (n counted in the runs being traced now) to the run
+//. itself, the task throws, unwinding past all its catch handlers (a task waiting for it can catch
+//. it, `task.value`). Its errorStack then has the frame of
+//. that call, and the state is what it was when the call started; _trace_trapped() gives the run.
+//. _trace_trap(null) takes the trap away. The live editor replays a statement up to a run with it.
+static tlHandle _trace_trap(tlTask* task, tlArgs* args) {
+    traceTrap = tlListCast(tlArgsGet(args, 0));
+    traceTrapped = null;
+    return tlNull;
+}
+
+//. _trace_trapped(): the run the trap of _trace_trap caught, or null; once
+static tlHandle _trace_trapped(tlTask* task, tlArgs* args) {
+    tlArray* run = traceTrapped;
+    traceTrapped = null;
+    return tlOR_NULL(run);
+}
+
+// if run is the one at the path of the trap: its body and n, and those of the runs it is in
+static bool trapMatches(tlList* path, tlArray* run) {
+    for (int i = tlListSize(path) - 1; i >= 0; i--) {
+        tlList* step = tlListCast(tlListGet(path, i));
+        if (!step || tlListSize(step) < 2 || !run || tlArraySize(run) < 6) return false;
+        if (tlArrayGet(run, 4) != tlListGet(step, 0)) return false;
+        if (tlArrayGet(run, 2) != tlListGet(step, 1)) return false;
+        run = tlArrayCast(tlArrayGet(run, 3));
+    }
+    return run == null;
+}
+
 //. _trace_seq(): the number the last traced run got when it started (see _trace_enter); a run
 //. with a higher number started after now
 static tlHandle _trace_seq(tlTask* task, tlArgs* args) {
@@ -1161,6 +1200,12 @@ static tlHandle _trace_enter(tlTask* task, tlArgs* args) {
     tlArraySet(runs, 4, tlArrayGet(runs, 5));
     tlArraySet(runs, 5, tlArrayGet(runs, 6));
     tlArraySet(runs, 6, run);
+    if (traceTrap && trapMatches(traceTrap, run)) {
+        traceTrap = null;
+        traceTrapped = run;
+        tl_trace_trapped_task = task;
+        return tlTaskError(task, tl_trace_trapped);
+    }
     return run;
 }
 
@@ -1301,6 +1346,9 @@ void object_init() {
     tl_register_global("_trace_enter", tlNativeNew(_trace_enter, tlSYM("_trace_enter")));
     tl_register_global("_trace_value", tlNativeNew(_trace_value, tlSYM("_trace_value")));
     tl_register_global("_trace_seq", tlNativeNew(_trace_seq, tlSYM("_trace_seq")));
+    tl_register_global("_trace_trap", tlNativeNew(_trace_trap, tlSYM("_trace_trap")));
+    tl_register_global("_trace_trapped", tlNativeNew(_trace_trapped, tlSYM("_trace_trapped")));
+    tl_trace_trapped = tlSYM("trapped at a run (see _trace_trap)");
     tl_register_global("_trace_all", tlNativeNewLazy(_trace_all, tlSYM("_trace_all"), 0x4)); // value
 }
 

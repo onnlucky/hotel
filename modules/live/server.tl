@@ -402,7 +402,7 @@ instrument = text, ast, prev ->
             { lo != null }: lineOf(lo)
             {           }: lineOf(pos)
         )
-        bodies[id] = {line=lineOf(pos), col=pos - starts[lineOf(pos)], inline=firstLine == lineOf(pos), parent=$parent, names=Array.new}
+        bodies[id] = {line=lineOf(pos), col=pos - starts[lineOf(pos)], pos=pos, function=function or false, inline=firstLine == lineOf(pos), parent=$parent, names=Array.new}
         parent = { $parent > 0 }: ref(".t", pos)
                  {             }: ref("__state", pos)
         enter = {type="assign", to={type="local", name=".t", pos=pos},
@@ -705,9 +705,9 @@ tryInstrument = text, ast, prev ->
     instrument(text, ast, prev)
 
 # compile a statement with tracing, on top of frame prev: returns frame, bodies, points, the
-# print site of the statement itself (see instrument), whether it is a passive assignment, and the
-# name of its module: each compiled statement is a module of its own, `<live:N>`, so the frames of
-# an error tell which statement they are in (see errorFrames)
+# print site of the statement itself (see instrument), whether it is a passive assignment, the
+# name of its module and the module: each compiled statement is a module of its own, `<live:N>`,
+# so the frames of an error tell which statement they are in (see errorFrames)
 var $moduleId = 0
 compileStatement = text, prev ->
     ast = compiler.parse(text)
@@ -715,8 +715,9 @@ compileStatement = text, prev ->
     buf = compiler.compile(text, tree, buffer=true, link=prev)
     $moduleId += 1
     module = "<live:$($moduleId)>"
-    frame = compiler.load(buf, name=module, link=prev, TRACE_ENV, _env, resolveModule).frame(link=prev)
-    return frame, bodies, points, site, ast.body.size == 1 and passiveAssign(ast.body[1]), module
+    loaded = compiler.load(buf, name=module, link=prev, TRACE_ENV, _env, resolveModule)
+    frame = loaded.frame(link=prev)
+    return frame, bodies, points, site, ast.body.size == 1 and passiveAssign(ast.body[1]), module, loaded.module
 
 # the runs a statement recorded (HashMap body -> runs), with previews:
 # [{body, count, runs=[{n, values=[{point, value, id, open}], children=<the same, for the bodies inside>}]}]
@@ -976,8 +977,9 @@ explainAssert = text, prev ->
     "✗ " + shown.join(" ")
 
 # run one statement on top of the frame of the statement before it; shape gets the bodies and
-# points of its code, runs what its run recorded (see traceEnter), journal what it changed
-evalStatement = statement, prev, runs, shape, journal ->
+# points of its code, runs what its run recorded (see traceEnter), journal what it changed;
+# prepare, if given, is called with the bodies of its code before it runs (see focusEnter)
+evalStatement = statement, prev, runs, shape, journal, prepare ->
     catch: e ->
         TRACE_STATE[2] = null
         msg = messageOf(e)
@@ -988,8 +990,9 @@ evalStatement = statement, prev, runs, shape, journal ->
                  {              }: "error"
         task = shape.get("task", null)
         crash = task and try(errorFrames(task.errorStack), null)
-        return {source=statement.text, frame=prev, status=status, value=msg, id=null, crash=crash}
+        return {source=statement.text, frame=prev, status=status, value=msg, id=null, crash=crash, task=task}
     frame, bodies, points, site, passive, module = compileStatement(statement.text, prev)
+    if prepare: prepare(bodies)
     shape["bodies"] = bodies
     shape["points"] = points
     shape["module"] = module
@@ -1016,13 +1019,13 @@ evalStatement = statement, prev, runs, shape, journal ->
         return {source=statement.text, frame=frame, status="ok", value=previews.join(", "), values=previews, id=keep(all), open=true}
     {source=statement.text, frame=frame, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1])}
 
-runStatement = statement, prev, rerun ->
+runStatement = statement, prev, rerun, prepare ->
     runs = HashMap.new
     shape = HashMap.new
     log = newPrintLog()
     journal = newJournal()
     PRINTING[1] = log
-    res = evalStatement(statement, prev, runs, shape, journal)
+    res = evalStatement(statement, prev, runs, shape, journal, prepare)
     PRINTING[1] = null
     TRACE_STATE[2] = null
     # the values of the runs, also when the statement failed halfway; not journaled, keep writes
@@ -1096,9 +1099,200 @@ pauseAll = ->
 resumeAll = ->
     while PAUSED.size > 0: _env["_journal_resume"](PAUSED.pop)
 
+# ---- focus: re-running one run of a function or block ----
+# Focusing on a run of a body (from a frame of an error, or picked on the page) replays the
+# statement it ran in, with the code it ran with and the io of the tape, up to where that run
+# starts (_trace_trap): the state is then what it was when the call started, and the call itself,
+# its function and arguments, is kept. On every edit after, the body is compiled again and called
+# again with those arguments, under a journal of its own that is undone right after: the page shows
+# that run in place of the old one. The statements below are undone and all tasks paused, as when
+# stopped at an error. Any other run ends it: the statement runs again from the top.
+# $focus: {S, S0, old, replay, fn, args, parent, path, body, oldText, h0, e0, col, result}: S the
+# statement the run is in, S0 the one the body is in (S0 <= S, a function defined above), old the
+# result of S before the replay (what shows for it), replay that of the replay, fn and args the call
+# (fn in a list: a function in a field is called when read),
+# parent the run it is in (null at the top), path [[body, n]] to it as the page has it, body its id;
+# oldText the text of S0 when focused, h0 the line the body starts on in it, e0 its last line, col
+# where on h0 it starts; result what the last re-run gave (see focusRerun)
+var $focus = null
+
+indentOf = l ->
+    var $i = 0
+    while $i < l.size and (l[$i + 1] == ' ' or l[$i + 1] == '\t'): $i += 1
+    $i
+
+# the last line of the body starting on line h of lines: the lines after it indented deeper
+bodyEnd = lines, h ->
+    ind = indentOf(lines[h])
+    var $end = h
+    var $i = h + 1
+    while $i <= lines.size:
+        l = lines[$i]
+        if l.trim.size > 0:
+            if indentOf(l) <= ind: break
+            $end = $i
+        $i += 1
+    $end
+
+linesOf = text -> text.split("\n", trim=false, keepempty=true)
+
+# focus on the run at req.path (body ids and numbers as the page has them), of the body req.body
+# that starts at req.line, req.col; the statements ran up to the last. Returns null, or why not
+focusEnter = req, statements ->
+    path = req.path
+    if not isList(path) or path.size == 0: return "no run to focus on"
+    b1 = path[1][1]
+    n1 = path[1][2]
+    # the statement the run is in: where the top body ran its n1-th time
+    var $seen = 0
+    var $at = 0
+    cache.each: res, n ->
+        var $c = 0
+        res.traces.each: tr -> if tr.body == b1: $c = tr.count
+        if $seen + $c >= n1:
+            $at = n
+            break
+        $seen += $c
+    if $at == 0: return "that run is not there anymore"
+    S0 = statementAt(statements, req.line)
+    if S0 < 1 or S0 > $at: return "cannot find where that function starts"
+    old = cache[$at]
+    # the bodies of statement S get new ids when it is compiled again: the same by place
+    prepare = bodies ->
+        mapped = HashMap.new
+        old.bodies.each: id, b ->
+            bodies.each: nid, nb -> if nb.line == b.line and nb.col == b.col: mapped[id] = nid
+        trap = path.map(step, i ->
+            body = mapped.get(step[1], step[1])
+            { i == 1 }: [body, step[2] - $seen]
+            {        }: [body, step[2]]
+        ).toList
+        _env["_trace_trap"](trap)
+    while cache.size >= $at: undo(cache.pop)
+    prev = { cache.size > 0 }: cache[-1].frame
+           {                }: true
+    res = runStatement(statements[$at], prev, true, prepare)
+    hit = _env["_trace_trapped"]()
+    _env["_trace_trap"](null)
+    if not hit:
+        undo(res)
+        return "replaying did not reach that run again"
+    stack = res.task.errorStack
+    var $call = null
+    var $i = 0
+    while $i < stack.size and not $call:
+        $i += 1
+        f = stack.frame($i)
+        # (reading f.fn would call the function)
+        if f and isFunction(Object.get(f, "fn")): $call = f
+    if not $call:
+        undo(res)
+        return "cannot find the call of that run"
+    text = statements[S0].text
+    h0 = req.line - statements[S0].from + 1
+    pauseAll()
+    if JOURNALS and res?journal:
+        _env["_journal_pause"](res.journal)
+        PAUSED.add(res.journal)
+    $focus = {S=$at, S0=S0, old=old, replay=res, fn=[Object.get($call, "fn")], args=$call.args, parent=hit[4], path=path,
+              body=req.body, oldText=text, h0=h0, e0=bodyEnd(linesOf(text), h0), col=req.col, result=null}
+    null
+
+# end focusing: the replay is undone, the statements from S run again (see runUpTo)
+leaveFocus = ->
+    if not $focus: return
+    undo($focus.replay)
+    $focus = null
+
+# call the focused function or block again, compiled from the text it now has (line, col where it
+# starts), in the place it had: the text of the statement as when focused with the lines of the
+# body replaced (edits around the body apply when focus ends). Sets $focus.result: {status, value,
+# id, open, bodies, points, run, callees, h, e}: bodies and points of the body as compiled now (ids
+# of the new code, lines of the statement), run the runs of the body (one), callees those of the
+# functions it called that are not inside it, h and e its first and last line in the statement
+focusRerun = statements, line, col ->
+    f = $focus
+    S0 = statementAt(statements, line)
+    if S0 != f.S0: return {status="error", value="the focused function moved to another statement"}
+    lines = linesOf(statements[S0].text)
+    h = line - statements[S0].from + 1
+    if h < 1 or h > lines.size: return {status="error", value="the focused function is gone"}
+    e = bodyEnd(lines, h)
+    oldLines = linesOf(f.oldText)
+    hybrid = Array.new
+    var $offset = col
+    oldLines.each: l, i ->
+        if i < f.h0:
+            hybrid.add(l)
+            $offset += l.size + 1
+    lines.each: l, i -> if i >= h and i <= e: hybrid.add(l)
+    oldLines.each: l, i -> if i > f.e0: hybrid.add(l)
+    text = hybrid.toList.join("\n")
+    prev = { S0 > 1 }: cache[S0 - 1].frame
+           {        }: true
+    compiled = (
+        catch: err -> return {status="error", value=messageOf(err)}
+        frame, bodies, points, site, passive, name, module = compileStatement(text, prev)
+        {bodies=bodies, points=points, module=module}
+    )
+    if compiled?status: return compiled
+    var $id = null
+    compiled.bodies.each: id, b -> if b.pos == $offset: $id = id
+    code = _env["_module_code_at"](compiled.module, $offset)
+    if not $id or not code: return {status="error", value="cannot find the focused function in what is written"}
+    fn = _env["_closure_with_code"](f.fn[1], code)
+    journal = newJournal()
+    runs = HashMap.new
+    PRINTING[1] = newPrintLog()
+    TRACE_STATE[2] = runs
+    t = Task.new(QUOTA, depth=DEPTH, journal=journal, tape=$tape)
+    $current = t
+    t.run(->
+        v = _env["_call_with_args"](fn, f.args)
+        [v, preview(v, 2)]
+    )
+    out = focusValue(t)
+    PRINTING[1] = null
+    TRACE_STATE[2] = null
+    # the runs, before undoing what the call changed (the run it is in gets it as a child)
+    container = { f.parent }: f.parent[2]
+                {          }: runs
+    mine = HashMap.new
+    if container and container.get($id, null): mine[$id] = container[$id]
+    others = HashMap.new
+    runs.each: b, r -> if b != $id and b != f.body: others[b] = r
+    s = Task.new(QUOTA, depth=DEPTH)
+    s.run(-> [summarize(mine), summarize(others)])
+    sums = try(s.value, [[], []])
+    if JOURNALS: _env["_journal_undo"](journal)
+    Object.set(out, {newId=$id, bodies=compiled.bodies, points=compiled.points, run=sums[1], callees=sums[2], h=h, e=e})
+
+focusValue = t ->
+    catch: err ->
+        msg = messageOf(err)
+        status = { isLimit(msg) }: "limit"
+                 {              }: "error"
+        return {status=status, value=msg, id=null, open=false}
+    res = t.value
+    {status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1])}
+
+# what the page gets in focus: the statements up to S (S as it was), and the re-run in its place
+focusResponse = statements, error ->
+    f = $focus
+    entries = cache.toList + [f.old]
+    results = entries.map(res, n ->
+        st = statements[n]
+        {from=st.from, line=st.line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=null}
+    ).toList
+    r = f.result
+    focus = {path=f.path, body=f.body, status=r and r.status, value=r and r.value, id=r and r.id, open=(r and r?open) or false,
+             error=error or null, statement=statements[f.S].from}
+    {results=results, total=statements.size, traced=traced(statements, entries, f), names=topNames(), focus=focus}
+
 # req: {source, line, mode}; mode "edit" runs up to the statement on line, "all" runs
 # everything, "restart" runs everything from scratch, "error" stops at the statement on line (see
-# pauseAll)
+# pauseAll), "focus" focuses on a run (req.path, req.body, req.line, req.col: see focusEnter) and
+# "focusEdit" calls it again as now written (req.line, req.col: where it starts now; focusRerun)
 run = req ->
     statements = statementsOf(req.source or "")
     target = { req?mode == "edit" or req?mode == "error" }: statementAt(statements, req.line)
@@ -1112,21 +1306,42 @@ run = req ->
 
     $busy = true
     catch: e -> $busy = false; throw e
+    if req?mode == "focusEdit" and $focus:
+        $focus = Object.set($focus, {result=focusRerun(statements, req.line, req.col)})
+        $busy = false
+        return focusResponse(statements, null)
     resumeAll()
+    leaveFocus()
     if req?mode == "restart": restart()
+    if req?mode == "focus":
+        if runUpTo(statements, statements.size, version):
+            why = focusEnter(req, statements)
+            if not why:
+                $focus = Object.set($focus, {result=focusRerun(statements, req.line, req.col)})
+                $busy = false
+                return focusResponse(statements, null)
+            target = statements.size
+            # not focused: run as before, and say why
+            done = runUpTo(statements, target, version)
+            $busy = false
+            if not done: return {stale=true}
+            return Object.set(allResults(statements), {focusError=why})
     done = runUpTo(statements, target, version)
     if done and req?mode == "error":
         while cache.size > target: undo(cache.pop)
         pauseAll()
     $busy = false
     if not done: return {stale=true}
+    allResults(statements)
 
+# what the page gets after a run: the results of the statements that ran, and their runs
+allResults = statements ->
     results = Array.new
     cache.each: res, n ->
         stack = { res.status == "error" or res.status == "limit" }: try(stackFor(statements, n), null)
                 {                                                }: null
         results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=stack})
-    {results=results.toList, total=statements.size, traced=traced(statements), names=topNames()}
+    {results=results.toList, total=statements.size, traced=traced(statements, cache.toList, null), names=topNames()}
 
 # the print sites that ran, so each can open the print log, also when the run that shows did not
 # print there: [{site, line, col, end, count, first, last}], first and last the seq of its first
@@ -1155,15 +1370,47 @@ printSites = cache, points ->
 # inside it, during that run, in the same form; name is the name a value is assigned to, hidden
 # values (of parameters, marked param, and of functions defined in a body) are not shown after their
 # line (the parameters show after the run pickers), passive ones only on hover
-traced = statements ->
+# entries are the results of the statements (cache); focus (see $focus) puts the re-run of the
+# focused body in place of its run: the bodies and points inside it are those of the code as
+# written now, the functions it called show their runs in it (marked rerun)
+traced = statements, entries, focus ->
     bodies = Array.new
     points = HashMap.new
-    cache.each: res, n ->
+    r = focus and focus.result
+    rerun = r and r?newId
+    # the body of focus, its lines in its statement: old ones (h0..e0) and new (h..e)
+    # (`and` and `or` bind the same in hotel, left to right: parenthesized)
+    # (a point at where the body starts is a parameter of it, a body there the body itself)
+    after = b, point -> b.col > focus.col or (point and b.col == focus.col)
+    inOld = b, point -> rerun and ((b.line > focus.h0 and b.line <= focus.e0) or (b.line == focus.h0 and after(b, point)))
+    inNew = b, point -> (b.line > focus.h0 and b.line <= focus.h0 + r.e - r.h) or (b.line == focus.h0 and after(b, point))
+    delta = { rerun }: r.e - r.h - (focus.e0 - focus.h0)
+            {       }: 0
+    addBody = id, b, at, line, parent ->
+        names = (b?names or []).map(x -> {name=x.name, line=x.line - b.line + line + at, col=x.col})
+        bodies.add({id=id, line=line + at, col=b.col, inline=b.inline, fn=b?function or false, parent=parent, names=names.toList})
+    addPoint = id, p, at, shift ->
+        points[id] = {line=p.line + shift + at, col=p.col, end=p.end + shift + at, name=p?name, hidden=p?hidden or false, param=p?param or false, passive=p?passive or false, print=p?print or false, ret=p?ret or null, retOf=p?retOf or null, index=p?index or null}
+    entries.each: res, n ->
         at = statements[n].from - 1
+        here = rerun and n == focus.S0
         res.bodies.each: id, b ->
-            names = (b?names or []).map(x -> {name=x.name, line=x.line + at, col=x.col})
-            bodies.add({id=id, line=b.line + at, col=b.col, inline=b.inline, parent=b.parent, names=names.toList})
-        res.points.each: id, p -> points[id] = {line=p.line + at, col=p.col, end=p.end + at, name=p?name, hidden=p?hidden or false, param=p?param or false, passive=p?passive or false, print=p?print or false, ret=p?ret or null, retOf=p?retOf or null, index=p?index or null}
+            if here and id != focus.body and inOld(b, false): continue
+            shift = { here and b.line > focus.e0 }: delta
+                    {                            }: 0
+            addBody(id, b, at, b.line + shift, b.parent)
+        res.points.each: id, p ->
+            if here and inOld(p, true): continue
+            shift = { here and p.line > focus.e0 }: delta
+                    {                            }: 0
+            addPoint(id, p, at, shift)
+        if here:
+            r.bodies.each: id, b ->
+                if id == r.newId or not inNew(b, false): continue
+                parent = { b.parent == r.newId }: focus.body
+                         {                    }: b.parent
+                addBody(id, b, at, b.line, parent)
+            r.points.each: id, p -> if inNew(p, true): addPoint(id, p, at, 0)
     # a return shows all values it returned, previews in values; its value (to hover) is the list
     # of them when there are several
     placeReturn = p, v, more ->
@@ -1182,7 +1429,7 @@ traced = statements ->
         run.values.each: v ->
             p = points.get(v.point, null)
             if p and p.retOf: more[p.retOf][p.index] = v
-        {n=run.n, seq=run?seq or null, values=run.values.map(v ->
+        {n=run.n, seq=run?seq or null, rerun=run?rerun or false, values=run.values.map(v ->
                         p = points[v.point]
                         if not p or p.retOf: continue
                         # a print site shows what it printed in this run (its value is the entry)
@@ -1196,21 +1443,49 @@ traced = statements ->
     counts = HashMap.new(default=0)
     runs = HashMap.new: HashMap.new # body -> number -> run
     order = Array.new
-    cache.each: res ->
+    entries.each: res ->
         res.traces.each: tr ->
             if counts[tr.body] == 0: order.add(tr.body)
             offset = counts[tr.body]
-            tr.runs.each: r -> runs[tr.body][offset + r.n] = r
+            tr.runs.each: run -> runs[tr.body][offset + run.n] = run
             counts[tr.body] += tr.count
+    redone = HashMap.new
+    if rerun:
+        # the re-run in place of the run focused on, n as that run had
+        path = focus.path
+        again = r.run.get(1, null)
+        last = again and again.runs.get(-1, null)
+        first = runs[path[1][1]].get(path[1][2], null)
+        if last and first:
+            runs[path[1][1]][path[1][2]] = replaceRun(first, path, 2, Object.set(last, {n=path[-1][2], rerun=true}))
+        # the functions it called, with their runs in it
+        r.callees.each: c ->
+            if counts[c.body] == 0: order.add(c.body)
+            m = HashMap.new
+            c.runs.each: run -> m[run.n] = run
+            runs[c.body] = m
+            counts[c.body] = c.count
+            redone[c.body] = true
     top = order.map(body ->
         count = counts[body]
         kept = Array.new
         runs[body].keys.sort.each: n ->
-            r = runs[body][n]
-            kept.add(place(Object.set(r, {n=n})))
-        {body=body, count=count, runs=kept.toList}
+            run = runs[body][n]
+            kept.add(place(Object.set(run, {n=n})))
+        {body=body, count=count, runs=kept.toList, rerun=redone.has(body)}
     )
-    {bodies=bodies.toList, runs=top.toList, prints=printSites(cache, points)}
+    {bodies=bodies.toList, runs=top.toList, prints=printSites(entries, points)}
+
+# run (as summarize gives it) with the run at path[i:] inside it replaced by replacement
+replaceRun = run, path, i, replacement ->
+    if i > path.size: return replacement
+    step = path[i]
+    children = run.children.map(tally ->
+        if tally.body != step[1]: return tally
+        Object.set(tally, {runs=tally.runs.map(r -> { r.n == step[2] }: replaceRun(r, path, i + 1, replacement)
+                                                    {                }: r).toList})
+    ).toList
+    Object.set(run, {children=children})
 
 # what the statements that ran printed, in order, as lines {seq, site, text}; where a statement
 # printed too much to keep, a line {gap} says how many are left out. req: {seq}, the line to show:

@@ -175,6 +175,25 @@ shows what led to it.
 - `Out of quota` stops where the endless loop was; a thrown value that is not an Error
   (`throw "too long"`) has its stack as well.
 
+### Focusing on a run
+
+Any function or block that ran can be focused on, one run of it: its ◎ (after its first line,
+before the run numbers) focuses on the run that shows, and when stopped at an error the bar's
+**◎ focus** button focuses on the call of the nearest function on the stack (picking a frame first
+picks which one).
+
+- The script is replayed up to where that run starts: the statement it ran in runs again, with the
+  code it ran with and the io of the tape, and stops right as the run starts. Everything is then as
+  it was when the call started; the statements below are undone and all tasks paused.
+- Every edit runs that call again: the function or block as written now, with the arguments it got
+  then, from that state (what a run changes is undone before the next). It shows in place of the old
+  run, with the values inside it, the loops and blocks in it, and the functions it called; the bar
+  shows what it returned (`→ 28`) or the error it threw.
+- The functions and blocks the run is in show the run it is in; nothing else shows.
+- Only edits inside the focused function or block take effect; edits elsewhere (a function it calls,
+  the code around it) wait until focus ends. A recursive call inside it calls the old code.
+- Escape (or the bar's ×) ends focus: the script runs from the top again, with all edits.
+
 Re-running a statement puts back what it changed first: each statement runs with an undo journal
 that records the `var` slots, `Array`s and `HashMap`s it changes, and before a statement runs
 again the journals of it and of the statements below it are undone, newest first. So editing
@@ -238,6 +257,15 @@ uses to pick the runs of the bodies not on the stack. `/run`
 with mode `error` undoes the statements below the one on `line` and pauses the journals of all
 statements (`_journal_pause`, `vm/journal.c`: a task of a paused journal is parked where it would
 next run); any other run resumes them first.
+Focus (`/run` mode `focus`, see `focusEnter`): the run's path `[[body, n]]` finds the statement it
+ran in; that statement is undone and runs again with `_trace_trap(path)` (`vm/object.c`), which
+makes the task throw when `_trace_enter` starts that run, past the script's catch handlers. The
+frame of the call is the first in its `errorStack`; `frame(n)` gives its function and args. Mode
+`focusEdit` (`focusRerun`) puts the lines of the body as written now into the statement as it was,
+compiles that (the compiler records where each function starts, `_module_code_at` finds the new
+code), makes a function of the new code in the scope of the old one (`_closure_with_code`), calls it
+with the old args (`_call_with_args`) under a journal of its own, summarizes the runs, and undoes
+it; `traced` puts that run in place of the focused one.
 For tracing, `server.tl` compiles each statement from its parse tree (`compiler.parse`) after
 rewriting every body to start with `.t = __enter(parent, body)` and to pass its statements
 through `__trace(.t, point, value)`; those are the natives `_trace_enter` and `_trace_value` in
