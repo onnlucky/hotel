@@ -264,7 +264,12 @@ _join = sep ->
         $i += 1
     return $res
 
-_addAll = ls -> ls.each(e -> this.add(e))
+#. Array.addAll(ls): add all elements of a #List, #Array, #Set or other collection with each to
+#. this #Array; returns the array, like #cat does
+#. > Array.new.addAll([1, 2]).toList == [1, 2]
+_addAll = ls ->
+    ls.each(e -> this.add(e))
+    this
 
 #. String.split(on): return a #List with the #String broken up at every occurance of #on
 #. splitting on "" returns the characters, as strings: "abc".split("") == ["a", "b", "c"]

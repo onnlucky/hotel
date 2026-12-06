@@ -1,9 +1,10 @@
 test "addAll":
     res = Array.new
-    res.addAll([1,2,3,4])
+    assert res.addAll([1,2,3,4]) == res
     assert res.size == 4
     assert res[1] == 1
     assert res[-1] == 4
+    assert res.addAll(Set(5)).addAll(Array.new([6])).size == 6
 
 test "negative index":
     res = Array.new([1,2,3,4])
