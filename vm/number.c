@@ -19,9 +19,12 @@
 static const char* inttoString(tlHandle v, char* buf, int size) {
     snprintf(buf, size, "%zd", tlIntToInt(v)); return buf;
 }
-static unsigned int intHash(tlHandle v, tlHandle* unhashable) {
-    intptr_t i = tlIntToInt(v);
+// numbers that are == hash the same: 1, 1.0 and the char with code 1
+static unsigned int hashInt(intptr_t i) {
     return murmurhash2a(&i, sizeof(i));
+}
+static unsigned int intHash(tlHandle v, tlHandle* unhashable) {
+    return hashInt(tlIntToInt(v));
 }
 static bool intEquals(tlHandle left, tlHandle right) {
     return left == right;
@@ -160,7 +163,7 @@ static const char* chartoString(tlHandle v, char* buf, int size) {
     return buf;
 }
 static uint32_t charHash(tlHandle h, tlHandle* unhashable) {
-    return murmurhash2a((uint8_t*)&tlCharAs(h)->value, sizeof(int)) + 2;
+    return hashInt(tlCharAs(h)->value);
 }
 static bool charEquals(tlHandle left, tlHandle right) {
     return tl_double(left) == tl_double(right);
@@ -221,7 +224,10 @@ static const char* floattoString(tlHandle v, char* buf, int size) {
     snprintf(buf, size, "%.17g", tl_double(v)); return buf;
 }
 static uint32_t floatHash(tlHandle h, tlHandle* unhashable) {
-    return murmurhash2a((uint8_t*)&tlFloatAs(h)->value, sizeof(double)) + 3;
+    double d = tlFloatAs(h)->value;
+    if (d >= (double)TL_MIN_INT && d < -(double)TL_MIN_INT && d == (double)(intptr_t)d) return hashInt((intptr_t)d);
+    if (d == 0) d = 0; // -0.0 == 0.0
+    return murmurhash2a((uint8_t*)&d, sizeof(double)) + 3;
 }
 static bool floatEquals(tlHandle left, tlHandle right) {
     return tl_double(left) == tl_double(right);
@@ -499,8 +505,8 @@ static const char* numtoString(tlHandle v, char* buf, int size) {
     mp_toradix_n(&tlNumAs(v)->value, buf, 10, size); return buf;
 }
 static uint32_t numHash(tlHandle h, tlHandle* unhashable) {
-    // TODO this is broken
-    return murmurhash2a((uint8_t*)&tlNumAs(h)->value, sizeof(double));
+    mp_int* n = &tlNumAs(h)->value;
+    return murmurhash2a((uint8_t*)n->dp, n->used * sizeof(mp_digit)) + n->sign;
 }
 static bool numEquals(tlHandle left, tlHandle right) {
     return mp_cmp(&tlNumAs(left)->value, &tlNumAs(right)->value) == MP_EQ;

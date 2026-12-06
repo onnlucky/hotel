@@ -60,3 +60,11 @@ test "default block that throws stores nothing":
     m = HashMap.new: k -> throw "no $k"
     assert try(m["a"], "fallback") == "fallback"
     assert m.size == 0
+
+test "numbers that are equal are the same key":
+    h = HashMap.new
+    h[1] = "int"; h['c'] = "char"; h[2**70] = "big"; h[0] = "zero"
+    assert h[1.0] == "int" and h[99] == "char" and h[99.0] == "char"
+    assert h[2**70] == "big" and h[2**69 * 2] == "big"
+    assert h[-0.0] == "zero" and h[0.0] == "zero"
+    assert isUndefined(h[0.5])

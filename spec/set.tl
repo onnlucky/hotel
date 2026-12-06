@@ -34,3 +34,11 @@ test "find":
     assert at == ref("hello")
     assert at == 1 or at == 2 or at == 6 or at == 7
 
+
+test "IdentitySet has and del":
+    ids = IdentitySet.new
+    o = {x=1}
+    assert ids.add(o) == true and ids.add(o) == false
+    assert ids.has(o) and not ids.has({x=1}) and not ids.has(1)
+    assert ids.del(o) == true and ids.del(o) == false
+    assert ids.size == 0

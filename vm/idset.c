@@ -180,7 +180,7 @@ static tlHandle _idset_size(tlTask* task, tlArgs* args) {
 static tlHandle _idset_has(tlTask* task, tlArgs* args) {
     TL_TARGET(tlIdSet, set);
     tlHandle value = tlArgsGet(args, 0);
-    if (!tlRefIs(value) || !tlSymIs(value)) return tlFalse;
+    if (!tlRefIs(value) && !tlSymIs(value)) return tlFalse;
     return tlBOOL(tlIdSetHas(set, value));
 }
 
@@ -202,7 +202,7 @@ static tlHandle _idset_add(tlTask* task, tlArgs* args) {
 static tlHandle _idset_del(tlTask* task, tlArgs* args) {
     TL_TARGET(tlIdSet, set);
     tlHandle value = tlArgsGet(args, 0);
-    if (!tlRefIs(value) || !tlSymIs(value)) return false;
+    if (!tlRefIs(value) && !tlSymIs(value)) return tlFalse;
     return tlBOOL(tlIdSetDel(set, value));
 }
 
