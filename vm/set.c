@@ -359,6 +359,18 @@ void set_init() {
         "random", null,
         "each", null,
         "map", null,
+        "reduce", null,
+        "filter", null,
+        "sort", null,
+        "min", null,
+        "max", null,
+        "sum", null,
+        "mean", null,
+        "median", null,
+        "join", null,
+        "first", null,
+        "last", null,
+        "addAll", null,
         null
     );
     tlObject* constructor = tlClassObjectFrom(

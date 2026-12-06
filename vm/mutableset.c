@@ -409,6 +409,16 @@ void mutableset_init() {
         "each", null,
         "map", null,
         "reduce", null,
+        "filter", null,
+        "sort", null,
+        "min", null,
+        "max", null,
+        "sum", null,
+        "mean", null,
+        "median", null,
+        "join", null,
+        "first", null,
+        "last", null,
         null
     ), null);
     _tlMutableSetKind.cls = cls;

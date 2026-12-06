@@ -218,6 +218,28 @@ static tlHandle _array_toSet(tlTask* task, tlArgs* args) {
     return set;
 }
 
+//. has(element): true if element is in this list; #contains is the same
+static tlHandle _array_has(tlTask* task, tlArgs* args) {
+    tlArray* array = tlArrayAs(tlArgsTarget(args));
+    tlHandle needle = tlArgsGet(args, 0);
+    for (int i = 0; i < tlArraySize(array); i++) {
+        if (tlHandleEquals(needle, tlArrayGet(array, i))) return tlTrue;
+    }
+    return tlFalse;
+}
+
+//. first: the first element, undefined if empty
+static tlHandle _array_first(tlTask* task, tlArgs* args) {
+    tlArray* array = tlArrayAs(tlArgsTarget(args));
+    return tlOR_UNDEF(tlArrayGet(array, 0));
+}
+
+//. last: the last element, undefined if empty
+static tlHandle _array_last(tlTask* task, tlArgs* args) {
+    tlArray* array = tlArrayAs(tlArgsTarget(args));
+    return tlOR_UNDEF(tlArrayGet(array, tlArraySize(array) - 1));
+}
+
 //. mutable: a new #MutableList with the same elements
 static tlHandle _array_mutable(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
@@ -395,6 +417,10 @@ void array_init() {
         "toList", _array_toList,
         "toSet", _array_toSet,
         "mutable", _array_mutable,
+        "has", _array_has,
+        "contains", _array_has,
+        "first", _array_first,
+        "last", _array_last,
         "size", _array_size,
         "clear", _array_clear,
         "get", _array_get,
@@ -410,6 +436,7 @@ void array_init() {
         "reverse", _array_reverse,
         "toChar", _array_toChar,
         "addAll", null,
+        "prepend", null,
         "random", null,
         "each", null,
         "map", null,

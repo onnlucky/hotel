@@ -334,6 +334,7 @@ static tlHandle _list_reverse(tlTask* task, tlArgs* args) {
 }
 
 //. contains(element): returns true if element is found in the list, false otherwise
+//. has(element): true if the list contains element, the same as #contains
 static tlHandle _list_contains(tlTask* task, tlArgs* args) {
     TL_TARGET(tlList, list);
     tlHandle needle = tlArgsGet(args, 0);
@@ -440,6 +441,8 @@ void list_init() {
         "toChar", _list_toChar,
         "reverse", _list_reverse,
         "contains", _list_contains,
+        "has", _list_contains,
+        "addAll", null,
         "flatten", null,
         "join", null,
         "random", null,

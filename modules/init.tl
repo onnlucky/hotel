@@ -101,7 +101,15 @@ _find = element (#, [Number from=0] #) ->
         $at += 1
     return
 
-#. List.filter(predicate): return a list with only elements for which the predicate returns true
+# the elements filter kept, as the kind of collection filter was called on
+_filtered = from, arr ->
+    { isArray(from)      }: arr
+    { isSet(from)        }: arr.toSet
+    { isMutableSet(from) }: Set.mutable.addAll(arr)
+    {                    }: arr.toList
+
+#. List.filter(predicate): return a collection of the same kind with only the elements for which
+#. the predicate returns true: a #List of a #List, a #MutableList of a #MutableList, a #Set of a #Set
 #. [block] the predicate
 #. if called without arguments and without a block, all falsy values are removed
 #. > [1,2,3,4,5,6].filter(e -> e % 3 == 0) == [3,6]
@@ -111,13 +119,13 @@ _filter = predicate ->
     fn = predicate or asBool
 
     len = this.size
-    if len == 0: return []
+    if len == 0: return _filtered(this, Array.new)
 
     arr = Array.new
     var at = 0
     loop:
         at += 1
-        if at > len: return arr.toList
+        if at > len: return _filtered(this, arr)
         e = this[at]
         c = { block }: block(e, at)
             {       }: fn(e)
@@ -420,9 +428,42 @@ _install_method(Args, "filter", _filter)
 _install_method(Args, "flatten", _flatten)
 _install_method(Args, "join", _join)
 
+#. Set.sort: return a sorted #List of the elements
+#. [block] use passed in block as comparison function, otherwise sort small to large
+_set_sort = fn -> qsort(this.toList, args.block or fn or isSmaller)
+#. Set.first: the first element added, undefined if empty
+_first = -> this.get(1)
+#. Set.last: the last element added, undefined if empty
+_last = -> this.get(-1)
+
+#. List.addAll(ls): a new #List with all elements of ls added at the end, ls is any collection
+#. with each
+_list_addAll = ls ->
+    res = this.mutable
+    res.addAll(ls)
+    res.toList
+#. Set.addAll(ls): a new #Set with all elements of ls added, those not in it yet
+_set_addAll = ls ->
+    res = this.mutable
+    res.addAll(ls)
+    res.toSet
+
 _install(Set._methods, "random", _get_random)
 _install(Set._methods, "each", _each)
 _install(Set._methods, "map", _map)
+_install(Set._methods, "reduce", _reduce)
+_install(Set._methods, "filter", _filter)
+_install(Set._methods, "sort", _set_sort)
+_install(Set._methods, "min", _min)
+_install(Set._methods, "max", _max)
+_install(Set._methods, "sum", _sum)
+_install(Set._methods, "mean", _mean)
+_install(Set._methods, "median", _median)
+_install(Set._methods, "join", _join)
+_install(Set._methods, "first", _first)
+_install(Set._methods, "last", _last)
+_install(Set._methods, "addAll", _set_addAll)
+_install_method(List, "addAll", _list_addAll)
 _install_method(List, "random", _get_random)
 _install_method(List, "each", _each)
 _install_method(List, "map", _map)
@@ -466,6 +507,29 @@ _object_filter = (m, fn ->
     if not block: throw "filter expects a block or fn"
     HashMap.new(m).filter(fn).toObject
 )
+#. Map.filter(predicate|block): a new #Map with only the entries for which
+#. `block(key, value, at)` is true
+#. > [a=1, b=2].filter(k, v -> v > 1) == [b=2]
+_map_filter = (fn ->
+    block = args.block or fn
+    if not block: throw "filter expects a block or fn"
+    pairs = Array.new
+    this.each(k, v, n -> if block(k, v, n): pairs.add([k, v]))
+    _map_from_pairs(pairs)
+)
+#. Map.setAll(*maps): a new #Map with the entries of all maps set in it: #Maps, #Objects,
+#. #MutableMaps or [key, value] #Lists
+_map_setAll = (->
+    var $res = this
+    var $i = 1
+    while $i <= args.size:
+        $res = Map($res, args[$i])
+        $i += 1
+    $res
+)
+_install_method(Map, "filter", _map_filter)
+_install_method(Map, "setAll", _map_setAll)
+
 _install(Object, "each", _object_each)
 _install(Object, "map", _object_map)
 _install(Object, "filter", _object_filter)
@@ -479,12 +543,14 @@ _hashmap_map = (fn ->
     res.toList
 )
 
-#. HashMap.filter(predicate|block): keep only those elements for which the predicate returns true
+#. MutableMap.filter(predicate|block): a new #MutableMap with only the entries for which
+#. `block(key, value, at)` is true; it keeps the default or block of this one
 _hashmap_filter = (fn ->
     block = args.block or fn
     if not block: throw "filter expects a block or fn"
-    this.each(k, v, n -> if not block(k, v, n): this.del(k))
-    return this
+    res = this.mutable
+    this.each(k, v, n -> if not block(k, v, n): res.del(k))
+    return res
 )
 
 _install_method(HashMap, "map", _hashmap_map)
@@ -492,6 +558,8 @@ _install_method(HashMap, "filter", _hashmap_filter)
 
 # TODO perhaps these methods must lock the array?
 _install_method(Array, "addAll", _addAll)
+#. MutableList.prepend(value): add value at the start; returns the list
+_install_method(Array, "prepend", (v -> this.insert(1, v); this))
 _install_method(Array, "random", _get_random)
 _install_method(Array, "each", _each)
 _install_method(Array, "map", _map)
@@ -512,6 +580,16 @@ _install_method(MutableSet, "random", _get_random)
 _install_method(MutableSet, "each", _each)
 _install_method(MutableSet, "map", _map)
 _install_method(MutableSet, "reduce", _reduce)
+_install_method(MutableSet, "filter", _filter)
+_install_method(MutableSet, "sort", _set_sort)
+_install_method(MutableSet, "min", _min)
+_install_method(MutableSet, "max", _max)
+_install_method(MutableSet, "sum", _sum)
+_install_method(MutableSet, "mean", _mean)
+_install_method(MutableSet, "median", _median)
+_install_method(MutableSet, "join", _join)
+_install_method(MutableSet, "first", _first)
+_install_method(MutableSet, "last", _last)
 
 _install_method(IdentitySet, "each", _each)
 _install_method(IdentitySet, "map", _map)

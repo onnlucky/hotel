@@ -101,3 +101,16 @@ test "HashMap is the old name of MutableMap":
     h = HashMap.new([a=1], default=0)
     assert h isa MutableMap and isMutableMap(h) and isHashMap(h) and h["b"] == 0
     assert _type_name(h) == "MutableMap"
+
+test "filter and setAll":
+    m = [a=1, b=2, c=3]
+    assert m.filter(k, v -> v > 1) == [b=2, c=3]
+    assert m.filter(k, v -> v > 1).keys.toList == ["b", "c"]
+    assert m.setAll([d=4], {a=0}) == [a=0, b=2, c=3, d=4]
+    mm = Map.mutable(default=0, a=1, b=2)
+    f = mm.filter(k, v -> v > 1)
+    assert f isa MutableMap and f.toMap == [b=2] and f["x"] == 0 and mm.size == 2
+
+test "a MutableMap has keys as a Set and values":
+    mm = Map.mutable(a=1)
+    assert mm.keys == Set("a") and mm.values == [1]

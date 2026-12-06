@@ -342,18 +342,36 @@ static tlHandle _hashmap_del(tlTask* task, tlArgs* args) {
     return tlOR_UNDEF(val);
 }
 
-//. keys: get a list of all keys in the map
+//. keys: a #Set of all keys
 static tlHandle _hashmap_keys(tlTask* task, tlArgs* args) {
     tlHashMap* map = tlHashMapAs(tlArgsTarget(args));
-
     tlArray* array = tlArrayNew();
-
     LHashMapIter* iter = lhashmapiter_new(map->map);
     while (true) {
         tlHandle key;
-        lhashmapiter_get(iter, &key, null);
+        tlHandle value;
+        lhashmapiter_get(iter, &key, &value);
         if (!key) break;
-        tlArrayAdd(array, key);
+        if (value) tlArrayAdd(array, key);
+        lhashmapiter_next(iter);
+    }
+    int n = tlArraySize(array);
+    tlHandle* keys = malloc(sizeof(tlHandle) * (n + 1));
+    for (int i = 0; i < n; i++) keys[i] = tlArrayGet(array, i);
+    return tlSetFrom(keys, n, null);
+}
+
+//. values: a #List of all values, in the order of #keys
+static tlHandle _hashmap_values(tlTask* task, tlArgs* args) {
+    tlHashMap* map = tlHashMapAs(tlArgsTarget(args));
+    tlArray* array = tlArrayNew();
+    LHashMapIter* iter = lhashmapiter_new(map->map);
+    while (true) {
+        tlHandle key;
+        tlHandle value;
+        lhashmapiter_get(iter, &key, &value);
+        if (!key) break;
+        if (value) tlArrayAdd(array, value);
         lhashmapiter_next(iter);
     }
     return tlArrayToList(array);
@@ -432,6 +450,7 @@ void hashmap_init() {
         "has", _hashmap_has,
         "del", _hashmap_del,
         "keys", _hashmap_keys,
+        "values", _hashmap_values,
         "toMap", _hashmap_toMap,
         "toObject", _hashmap_toObject,
         "each", _hashmap_each,

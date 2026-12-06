@@ -331,6 +331,16 @@ static tlHandle _map_toMap(tlTask* task, tlArgs* args) {
     return tlArgsTarget(args);
 }
 
+// _map_from_pairs(pairs): a #Map of a #List or #MutableList of [key, value] lists
+static tlHandle _map_from_pairs(tlTask* task, tlArgs* args) {
+    tlHandle a = tlArgsGet(args, 0);
+    if (tlArrayIs(a)) a = tlArrayToList(a);
+    if (!tlListIs(a)) TL_THROW("expected a List of [key, value] Lists");
+    tlMap* map = tlMapFromPairs(a);
+    if (!map) TL_THROW("expected a List of [key, value] Lists, keys that can be hashed");
+    return map;
+}
+
 const char* maptoString(tlHandle v, char* buf, int size) {
     snprintf(buf, size, "<Map@%p %d>", v, tlMapAs(v)->size); return buf;
 }
@@ -386,6 +396,8 @@ void map_init() {
         "mutable", _map_mutable,
         "each", null,
         "map", null,
+        "filter", null,
+        "setAll", null,
         null
     ), tlMETHODS(
         "mutable", _Map_mutable,
@@ -403,5 +415,6 @@ void map_init() {
     INIT_KIND(tlMapKind);
 
     tl_register_global("Map", cls);
+    tl_register_global("_map_from_pairs", tlNativeNew(_map_from_pairs, tlSYM("_map_from_pairs")));
     _tl_emptyMap = mapNew(null, 0);
 }

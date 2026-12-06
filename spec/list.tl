@@ -152,3 +152,16 @@ test "Array is the old name of MutableList":
     assert a isa MutableList and isMutableList(a) and isArray(a)
     assert a.toList == [1, 2, 3]
     assert _type_name(a) == "MutableList"
+
+test "filter gives the kind it was called on":
+    assert [1, 2, 3].filter(x -> x > 1) == [2, 3]
+    m = List.mutable(1, 2, 3)
+    f = m.filter(x -> x > 1)
+    assert f isa MutableList and f.toList == [2, 3] and m.size == 3
+
+test "has, first, last, addAll, prepend on both":
+    assert [1, 2].has(2) and not [1, 2].has(3)
+    m = List.mutable(1, 2)
+    assert m.has(1) and m.contains(2) and m.first == 1 and m.last == 2
+    assert [1].addAll(Set(2, 3)) == [1, 2, 3]
+    assert m.prepend(0).toList == [0, 1, 2]

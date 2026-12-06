@@ -116,3 +116,16 @@ test "union, intersect, difference of a MutableSet give a MutableSet":
     assert m.intersect(Set(3, 1)).toList == [1, 3]
     assert m.difference([2]).toList == [1, 3]
     assert m.size == 3
+
+test "a Set filters, sorts, sums like a list":
+    s = Set(3, 1, 2)
+    assert s.filter(x -> x > 1) == Set(3, 2)
+    assert s.sort == [1, 2, 3] and s.sort((a, b -> a > b)) == [3, 2, 1]
+    assert s.sum == 6 and s.min == 1 and s.max == 3 and s.join(",") == "3,1,2"
+    assert s.first == 3 and s.last == 2
+    assert s.reduce((a, x -> a + x), initial=0) == 6
+    assert s.addAll([4, 1]) == Set(3, 1, 2, 4)
+    m = Set.mutable(3, 1, 2)
+    f = m.filter(x -> x > 1)
+    assert f isa MutableSet and f.toSet == Set(3, 2) and m.size == 3
+    assert m.sort == [1, 2, 3] and m.sum == 6 and m.first == 3
