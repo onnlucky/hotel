@@ -155,6 +155,15 @@ test "a Set filters, sorts, sums like a list":
     m.filterInPlace: x, at -> at == 2
     assert m.toList == [2]
 
+test "a Set is an instance of Set":
+    assert [|1|] isa Set and not ([|1|] isa List) and not ([1] isa Set)
+    assert [|1|].class == Set and Set.mutable(1).union([2]) isa Set
+    assert Set.mutable(1) isa MutableSet and not (Set.mutable(1) isa Set)
+    assert _type_name([|1|]) == "Set" and _names_of([|1|])["filter"] == "method"
+    assert [|2, 3|](3) == 2 and [|2, 3|](4) == null
+    # a field holding a Set gives the Set, it does not call it
+    assert {v=[|1|]}.v == [|1|]
+
 test "literal":
     assert [|1, 2, 3|] == Set(1, 2, 3)
     assert [|1, 2, 2, 1|].size == 2

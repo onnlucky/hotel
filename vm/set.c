@@ -337,32 +337,24 @@ static const char* settoString(tlHandle v, char* buf, int size) {
     snprintf(buf, size, "<Set@%p %d>", v, tlSetAs(v)->size); return buf;
 }
 
-// a Set called as a function: the position of the value
-static tlHandle runSet(tlTask* task, tlHandle fn, tlArgs* args) {
-    int at = tlSetIndexof(tlSetAs(fn), tlArgsGet(args, 0));
-    if (at < 0) return tlNull;
-    return tlINT(at + 1);
-}
-
 static tlKind _tlSetKind = {
     .name = "Set",
     .size = setSize,
     .hash = setHash,
     .equals = setEquals,
     .cmp = setCmp,
-    .run = runSet,
     .toString = settoString,
 };
 
 void set_init() {
-    INIT_KIND(tlSetKind);
-    _tl_set_empty = setNew(null, 0);
-    tlSetKind->klass = tlClassObjectFrom(
+    tlClass* cls = tlCLASS("Set", tlNATIVE(_Set_from, "Set"),
+    tlMETHODS(
         "hash", _set_hash,
         "size", _set_size,
         "has", _set_has,
         "find", _set_find,
         "indexOf", _set_find,
+        "call", _set_find,
         "get", _set_get,
         "slice", _set_slice,
         "add", _set_add,
@@ -396,13 +388,12 @@ void set_init() {
         "subsetOf", null,
         "disjoint", null,
         null
-    );
-    tlObject* constructor = tlClassObjectFrom(
-        "call", _Set_from,
+    ), tlMETHODS(
         "mutable", _Set_mutable,
-        "_methods", null,
         null
-    );
-    tlObjectSet_(constructor, s__methods, tlSetKind->klass);
-    tl_register_global("Set", constructor);
+    ));
+    _tlSetKind.cls = cls;
+    INIT_KIND(tlSetKind);
+    _tl_set_empty = setNew(null, 0);
+    tl_register_global("Set", cls);
 }

@@ -1829,6 +1829,7 @@ GIVES = HashMap.new
 ["size", "sum", "count", "find", "mean", "indexOf", "abs", "floor", "ceil", "round", "hash", "sqrt", "time"].each: n -> GIVES[n] = 0
 ["join", "toString", "trim", "upper", "lower", "replace", "readString", "repr", "escape", "unescape", "times"].each: n -> GIVES[n] = ""
 ["has", "startsWith", "endsWith", "isEmpty", "exists"].each: n -> GIVES[n] = true
+["toSet"].each: n -> GIVES[n] = [||]
 ["toMap"].each: n -> GIVES[n] = [a=1]
 ["toObject"].each: n -> GIVES[n] = {a=1}
 ["readBuffer", "toBuffer"].each: n -> GIVES[n] = Buffer.new
