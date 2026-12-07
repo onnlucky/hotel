@@ -51,6 +51,12 @@
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
   .cm-ref-pin { text-decoration: underline dotted color-mix(in srgb, var(--accent) 70%, transparent);
     text-underline-offset: 3px; }
+  /* the name at the cursor, everywhere it is that name (see analyzeNames); Cmd over a name that has
+     a definition underlines it as a link to there */
+  .live-name { background: color-mix(in srgb, var(--def) 13%, transparent); border-radius: 2px; }
+  .live-name-def { box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--def) 55%, transparent); }
+  .live-name-link { text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+  .live-name-link * { cursor: pointer; }
   /* with Cmd down the mouse goes through the hover overlay, to hover the lines below it */
   .overlay.passthrough { pointer-events: none; }
   .overlay-button { padding: 0 8px; font-size: 12px; line-height: 18px; }
@@ -243,7 +249,7 @@ import { basicSetup } from "codemirror"
 import { EditorView, ViewPlugin, Decoration, WidgetType, keymap, gutter, GutterMarker } from "@codemirror/view"
 import { StateField, StateEffect, EditorSelection, Prec, RangeSet } from "@codemirror/state"
 import { StreamLanguage, syntaxHighlighting, HighlightStyle, indentUnit } from "@codemirror/language"
-import { indentMore, indentLess } from "@codemirror/commands"
+import { indentMore, indentLess, moveLineUp, moveLineDown } from "@codemirror/commands"
 import { acceptCompletion } from "@codemirror/autocomplete"
 import { tags } from "@lezer/highlight"
 
@@ -2277,6 +2283,381 @@ async function hotelComplete(ctx) {
   return { from, options, validFor }
 }
 
+// ---- names: what each name in the code refers to ----
+// A pass over the text (not the parser, so it also works while a line is half typed). It finds the
+// scopes: the file, the body of every function and block (after `->` or `:`, on its line or on the
+// lines indented below it) and every `( )` that is not a call. In each it finds the names defined
+// (`x = `, `var x`, `a, var b = `, parameters), and for every other name the scope that defines it:
+// the innermost one around it that defines it before it, else one that defines it after it (a
+// function using a name defined below it), else it is global (`print`, a module). The fields of a
+// class or object (`len = ->` in a class, `{x=1}`, `this.x` parameters) and members (`p.len`,
+// `this.x`) are told apart by their name only: `.size` is every `.size` and every field `size`.
+// analyzeNames(text) gives [{from, to, name, key, def}] in order; names with the same key are the
+// same variable (or member).
+const NAME_KEYWORDS = new Set(["if", "unless", "else", "loop", "while", "return", "break", "continue",
+  "goto", "throw", "catch", "var", "class", "extend", "super", "this", "and", "or", "xor", "not", "isa",
+  "true", "false", "null", "undefined", "assert"])
+
+function nameTokens(text) {
+  const toks = [], n = text.length
+  const NAME = /[$@A-Za-z_][$@A-Za-z_0-9]*/y, NUM = /0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*(\.\d[\d_]*)?/y
+  const CHAR = /'(\\.|[^'\\\n])+'/y, OP = /\/\.|==|=|[-+*\/%<>!&|^~]+=?/y
+  let i = 0, line = 0
+  const modes = [] // "string", or a number: the open parens of a $( ) in a string
+  const at = (re, p) => { re.lastIndex = p; return re.exec(text) }
+  while (i < n) {
+    const ch = text[i]
+    if (modes.length && modes[modes.length - 1] === "string") {
+      if (ch === "\\") { i += 2; continue }
+      if (ch === "\n") line++
+      if (ch === '"') { modes.pop(); i++; continue }
+      if (ch === "$" && text[i + 1] === "$") { i += 2; continue }
+      if (ch === "$" && text[i + 1] === "(") {
+        toks.push({ t: "open", v: "(", from: i + 1, to: i + 2, line })
+        modes.push(0); i += 2; continue
+      }
+      if (ch === "$") {
+        const m = at(NAME, i + 1)
+        if (m) { toks.push({ t: "name", v: m[0], from: i + 1, to: i + 1 + m[0].length, line, interp: true }); i += 1 + m[0].length; continue }
+      }
+      i++; continue
+    }
+    if (ch === "\n") { line++; i++; continue }
+    if (ch === " " || ch === "\t" || ch === "\r") { i++; continue }
+    if (text.startsWith("###", i)) { // up to a line starting with ###
+      const end = /\n[ \t]*###/g; end.lastIndex = i + 3
+      const m = end.exec(text), stop = m ? m.index + m[0].length : n
+      for (let j = i; j < stop; j++) if (text[j] === "\n") line++
+      i = stop; continue
+    }
+    if (ch === "(" && text[i + 1] === "#") { // (# inline, nested #)
+      let depth = 0
+      for (; i < n; i++) {
+        if (text[i] === "\n") line++
+        if (text[i] === "(" && text[i + 1] === "#") { depth++; i++ }
+        else if (text[i] === "#" && text[i + 1] === ")") { i++; if (--depth === 0) { i++; break } }
+      }
+      continue
+    }
+    if (ch === "#") { while (i < n && text[i] !== "\n") i++; continue }
+    if (ch === '"') { toks.push({ t: "str", v: '"', from: i, to: i + 1, line }); modes.push("string"); i++; continue }
+    const top = modes.length ? modes[modes.length - 1] : null
+    if (ch === "(" || ch === "[" || ch === "{") {
+      if (typeof top === "number" && ch === "(") modes[modes.length - 1]++
+      const v = ch === "[" && text[i + 1] === "|" ? "[|" : ch
+      toks.push({ t: "open", v, from: i, to: i + v.length, line }); i += v.length; continue
+    }
+    if (ch === "|" && text[i + 1] === "]") { toks.push({ t: "close", v: "|]", from: i, to: i + 2, line }); i += 2; continue }
+    if (ch === ")" || ch === "]" || ch === "}") {
+      toks.push({ t: "close", v: ch, from: i, to: i + 1, line }); i++
+      if (typeof top === "number" && ch === ")") { if (top === 0) modes.pop(); else modes[modes.length - 1] = top - 1 }
+      continue
+    }
+    if (ch === "-" && text[i + 1] === ">") { toks.push({ t: "arrow", v: "->", from: i, to: i + 2, line }); i += 2; continue }
+    if (",;:.?".includes(ch)) { toks.push({ t: ch, v: ch, from: i, to: i + 1, line }); i++; continue }
+    let m
+    if ((m = at(NAME, i))) { toks.push({ t: "name", v: m[0], from: i, to: i + m[0].length, line }); i += m[0].length; continue }
+    if ((m = at(NUM, i))) { toks.push({ t: "num", v: m[0], from: i, to: i + m[0].length, line }); i += m[0].length; continue }
+    if (ch === "'" && (m = at(CHAR, i))) { toks.push({ t: "str", v: m[0], from: i, to: i + m[0].length, line }); i += m[0].length; continue }
+    if ((m = at(OP, i))) { toks.push({ t: "op", v: m[0], from: i, to: i + m[0].length, line }); i += m[0].length; continue }
+    i++
+  }
+  return toks
+}
+
+function analyzeNames(text) {
+  const toks = nameTokens(text)
+  const indents = text.split("\n").map(l => /^[ \t]*/.exec(l)[0].length)
+  toks.forEach((t, k) => { t.k = k })
+  const isName = t => t && t.t === "name" && t.v[0] !== "@" &&
+    (!NAME_KEYWORDS.has(t.v) || (t.v === "class" && toks[t.k + 1]?.t !== "name"))
+  const is = (t, type, v) => t && t.t === type && (v === undefined || t.v === v)
+
+  // matching brackets, for guards (`{ c }:`) and defaults (`x(=1)`)
+  const match = new Map(), open = []
+  toks.forEach((t, i) => {
+    if (t.t === "open") open.push(i)
+    else if (t.t === "close" && open.length) match.set(open.pop(), i)
+  })
+
+  // parameters `a, &b, c(=1), this.d ->` starting at j: {arrow, params: [{i, field}]} or null
+  function fargs(j) {
+    const params = []
+    for (;;) {
+      if (is(toks[j], "name", "var") && is(toks[j + 1], "name", "this") && is(toks[j + 2], ".") && toks[j + 3]?.t === "name") { params.push({ i: j + 3, field: true }); j += 4 }
+      else if (is(toks[j], "name", "this") && is(toks[j + 1], ".") && toks[j + 2]?.t === "name") { params.push({ i: j + 2, field: true }); j += 3 }
+      else if (is(toks[j], "op") && /^(&&?|\*)$/.test(toks[j].v) && isName(toks[j + 1])) { params.push({ i: j + 1 }); j += 2 }
+      else if (isName(toks[j])) { params.push({ i: j }); j++ }
+      else return null
+      while (is(toks[j], "open", "(") && toks[j].from === toks[j - 1].to && (is(toks[j + 1], "op", "=") || toks[j + 1]?.v?.[0] === "@")) {
+        if (!match.has(j)) return null
+        j = match.get(j) + 1
+      }
+      if (is(toks[j], "arrow")) return { arrow: j, params }
+      if (!is(toks[j], ",")) return null
+      j++
+    }
+  }
+
+  const scopes = [{ parent: -1 }]
+  const newScope = parent => { scopes.push({ parent }); return scopes.length - 1 }
+  const names = [] // {from, to, name, scope, def, member}
+  const add = (t, scope, def, member) => names.push({ from: t.from, to: t.to, name: t.v, scope, def, member })
+  // frames: {kind: "body" | "(" | "[" | "{", scope, indent, inline, members, call, guard}
+  const stack = [{ kind: "body", scope: 0, indent: -1, inline: false }]
+  const top = () => stack[stack.length - 1]
+  const done = new Set() // tokens already taken (parameters, names defined)
+  const arrows = new Map() // index of -> : the parameters before it
+  let start = true // at the start of a statement
+  let item = false // at the start of an item in a [ ], a call or { }
+  let line = -1
+
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i], prev = toks[i - 1], next = toks[i + 1]
+    if (t.line !== line) {
+      // a new line: leave the bodies (and brackets left open) it is not indented into
+      line = t.line
+      const indent = indents[t.line]
+      while (stack.length > 1) {
+        const f = top()
+        if (f.kind === "body" ? f.indent < indent : (f.indent < indent || t.t === "close")) break
+        stack.pop()
+      }
+      const f = top()
+      start = f.kind === "body" || (f.kind === "(" && !f.call)
+      item = !start
+    }
+    const f = top()
+    const wasStart = start, wasItem = item
+    start = item = false
+
+    if (t.t === "open") {
+      const frame = { kind: t.v === "[|" ? "[" : t.v, scope: f.scope, indent: indents[t.line] }
+      if (t.v === "(") {
+        frame.call = !!prev && prev.to === t.from && (prev.t === "name" || prev.t === "close" || prev.t === "str")
+        if (!frame.call) { frame.scope = newScope(f.scope); start = true } else item = true
+      } else if (t.v === "{") {
+        const close = match.get(i)
+        frame.guard = close !== undefined && is(toks[close + 1], ":")
+        frame.members = !frame.guard
+        // a class: { this.x -> body }, its body defines fields
+        frame.classArrow = is(toks[i + 1], "arrow") ? i + 1 : fargs(i + 1)?.arrow
+        item = frame.members
+      } else item = true
+      stack.push(frame)
+      continue
+    }
+    if (t.t === "close") {
+      const want = { ")": "(", "]": "[", "|]": "[", "}": "{" }[t.v]
+      const at = stack.findLastIndex((s, k) => k > 0 && s.kind === want)
+      if (at > 0) stack.length = at
+      continue
+    }
+    if (t.t === "arrow" || t.t === ":") {
+      if (t.t === ":" && f.kind === "[" && !is(prev, "close", "}")) continue // a slice xs[1:2]
+      const scope = newScope(f.scope)
+      for (const p of arrows.get(i) ?? []) add(toks[p.i], scope, true, p.field)
+      // a body on the lines below (indented deeper), or starting on this line: then the lines
+      // below that start where its first statement starts are part of it too
+      const endsLine = !next || next.line !== t.line
+      const indent = endsLine ? indents[t.line] : next.from - text.lastIndexOf("\n", next.from - 1) - 2
+      stack.push({ kind: "body", scope, indent, members: f.kind === "{" && f.classArrow === i })
+      start = true
+      continue
+    }
+    if (t.t === ";") { start = f.kind === "body" || (f.kind === "(" && !f.call); continue }
+    if (t.t === ",") { item = f.kind !== "body"; continue }
+
+    if (done.has(i)) continue
+    // a member: p.len, o?name
+    if (t.t === "name" && (is(prev, ".") || is(prev, "?")) && prev.to === t.from) { if (!NAME_KEYWORDS.has(t.v)) add(t, -1, false, true); continue }
+    // parameters, up to the -> they are for
+    if ((t.t === "name" && (isName(t) || t.v === "this" || t.v === "var")) || (t.t === "op" && /^(&&?|\*)$/.test(t.v))) {
+      const a = fargs(i)
+      if (a) {
+        if (!arrows.has(a.arrow)) arrows.set(a.arrow, a.params)
+        for (const p of a.params) done.add(p.i)
+        continue
+      }
+    }
+    if (t.t !== "name") continue
+    // names defined: `x = `, `var x`, `a, var b = `, `class name = ` (in a class)
+    if (wasStart && (f.kind === "body" || f.kind === "(")) {
+      let j = i, defined = []
+      if (t.v === "class" && f.members && isName(next)) j = i + 1
+      for (;;) {
+        if (is(toks[j], "name", "var") && isName(toks[j + 1])) j++
+        if (!isName(toks[j])) { defined = null; break }
+        defined.push(j++)
+        if (is(toks[j], ",")) { j++; continue }
+        if (is(toks[j], "op", "=")) break
+        if (toks[i].v === "var" && defined.length === 1 && j === i + 2) break // `var x` alone
+        defined = null; break
+      }
+      if (defined) {
+        for (const d of defined) { done.add(d); add(toks[d], f.members ? -1 : f.scope, true, !!f.members) }
+        continue
+      }
+    }
+    if (!isName(t)) continue
+    // an item in a call, list or object: `f(y=2)`, `[a=1]` are not names, `{x=1}` defines a field
+    if (wasItem && is(next, "op", "=")) {
+      if (f.kind === "{" && f.members) add(t, -1, true, true)
+      continue
+    }
+    add(t, f.scope, false, false)
+  }
+
+  // which name each refers to
+  const defs = new Map() // scope -> name -> [from]
+  for (const n of names) {
+    if (!n.def || n.member) continue
+    if (!defs.has(n.scope)) defs.set(n.scope, new Map())
+    const m = defs.get(n.scope)
+    if (!m.has(n.name)) m.set(n.name, [])
+    m.get(n.name).push(n.from)
+  }
+  const resolve = n => {
+    if (n.member) return "." + n.name
+    if (n.def) return n.scope + ":" + n.name
+    for (let s = n.scope; s >= 0; s = scopes[s].parent) if (defs.get(s)?.get(n.name)?.some(p => p < n.from)) return s + ":" + n.name
+    for (let s = n.scope; s >= 0; s = scopes[s].parent) if (defs.get(s)?.has(n.name)) return s + ":" + n.name
+    return "global:" + n.name
+  }
+  return names.sort((a, b) => a.from - b.from).map(n => ({ from: n.from, to: n.to, name: n.name, key: resolve(n), def: n.def }))
+}
+
+// the names of a document, worked out once per version of it
+const namesCache = new WeakMap()
+function namesOf(doc) {
+  let r = namesCache.get(doc)
+  if (!r) { r = analyzeNames(doc.toString()); namesCache.set(doc, r) }
+  return r
+}
+const nameAtPos = (state, pos) => namesOf(state.doc).find(n => n.from <= pos && pos <= n.to) ?? null
+const sameName = (state, n) => namesOf(state.doc).filter(m => m.key === n.key)
+const keyLabel = n => n.key.startsWith(".") ? n.key : n.name
+
+// all names that are the name the cursor is on are highlighted, where they are defined more so
+const nameMarksFor = state => {
+  const sel = state.selection.main
+  const n = nameAtPos(state, sel.head)
+  if (!n || (!sel.empty && (sel.from !== n.from || sel.to !== n.to))) return Decoration.none
+  return Decoration.set(sameName(state, n).map(m => Decoration.mark({ class: m.def ? "live-name live-name-def" : "live-name" }).range(m.from, m.to)))
+}
+const nameMarks = StateField.define({
+  create: nameMarksFor,
+  update: (d, tr) => tr.docChanged || tr.selection ? nameMarksFor(tr.state) : d,
+  provide: f => EditorView.decorations.from(f),
+})
+
+// where name n is defined: the last definition above it (a variable defined again, `x = x + 1`),
+// else the first; on a definition, the next one (so repeating goes through all of them). A member
+// goes to the next field of that name after it
+function definitionOf(state, n) {
+  const defs = sameName(state, n).filter(m => m.def)
+  if (defs.length === 0) return null
+  if (n.def || n.key.startsWith(".")) return defs.find(m => m.from > n.from) ?? defs[0]
+  return defs.filter(m => m.from < n.from).pop() ?? defs[0]
+}
+function jumpToDefinition(view, pos) {
+  const n = nameAtPos(view.state, pos)
+  if (!n) { statusEl.textContent = "not on a name"; return false }
+  const d = definitionOf(view.state, n)
+  if (!d) {
+    statusEl.textContent = n.key.startsWith(".") ? `no field ${n.name} defined in this file` : `${n.name} is not defined in this file`
+    return true
+  }
+  if (d.from === n.from) statusEl.textContent = `${keyLabel(n)} is defined only here`
+  const c = view.coordsAtPos(d.from), box = view.scrollDOM.getBoundingClientRect()
+  const visible = c && c.top >= box.top && c.bottom <= box.bottom
+  view.dispatch({ selection: EditorSelection.cursor(d.from),
+    effects: visible ? [] : [EditorView.scrollIntoView(d.from, { y: "center" })], userEvent: "select" })
+  view.focus()
+  return true
+}
+// renaming: all names that are the one at the cursor are selected, so typing replaces them all
+// (Escape goes back to one cursor). Only names this file defines; a member is every member and
+// field of that name (`.size` also selects `xs.size` of a list)
+function selectSameNames(view) {
+  const pos = view.state.selection.main.head, n = nameAtPos(view.state, pos)
+  if (!n) { statusEl.textContent = "not on a name"; return true }
+  const all = sameName(view.state, n)
+  if (!all.some(m => m.def)) { statusEl.textContent = `${keyLabel(n)} is not defined in this file, not renaming it`; return true }
+  const main = all.findIndex(m => m.from <= pos && pos <= m.to)
+  view.dispatch({ selection: EditorSelection.create(all.map(m => EditorSelection.range(m.from, m.to)), main), userEvent: "select" })
+  statusEl.textContent = `renaming ${all.length}× ${keyLabel(n)}: type the new name, Escape when done`
+  return true
+}
+
+// Cmd (Ctrl) down over a name that is defined in this file underlines it, as a link to its
+// definition; Cmd-click goes there
+const setNameLink = StateEffect.define()
+const nameLink = StateField.define({
+  create: () => Decoration.none,
+  update(d, tr) {
+    if (tr.docChanged) d = Decoration.none
+    for (const e of tr.effects) if (e.is(setNameLink)) d = e.value
+    return d
+  },
+  provide: f => EditorView.decorations.from(f),
+})
+const nameUnder = (view, e) => {
+  const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false)
+  if (pos === null) return null
+  const n = nameAtPos(view.state, pos)
+  if (!n) return null
+  const a = view.coordsAtPos(n.from, 1), b = view.coordsAtPos(n.to, -1)
+  return a && b && e.clientX >= a.left - 1 && e.clientX <= b.right + 1 ? n : null
+}
+const nameLinks = ViewPlugin.fromClass(class {
+  constructor(view) {
+    this.view = view
+    this.mouse = null
+    this.shown = null
+    this.onKey = e => { if (e.key === MOD_KEY) this.check(e.type === "keydown") }
+    this.onBlur = () => this.check(false)
+    window.addEventListener("keydown", this.onKey)
+    window.addEventListener("keyup", this.onKey)
+    window.addEventListener("blur", this.onBlur)
+  }
+  destroy() {
+    window.removeEventListener("keydown", this.onKey)
+    window.removeEventListener("keyup", this.onKey)
+    window.removeEventListener("blur", this.onBlur)
+  }
+  check(mod) {
+    const n = mod && this.mouse ? nameUnder(this.view, this.mouse) : null
+    const d = n && definitionOf(this.view.state, n)
+    const key = d ? `${n.from}:${n.to}` : null
+    if (key === this.shown) return
+    this.shown = key
+    this.view.dispatch({ effects: setNameLink.of(d ? Decoration.set([Decoration.mark({ class: "live-name-link" }).range(n.from, n.to)]) : Decoration.none) })
+  }
+}, {
+  eventHandlers: {
+    mousemove(e) { this.mouse = { clientX: e.clientX, clientY: e.clientY }; this.check(isMod(e)) },
+    mouseleave() { this.mouse = null; this.check(false) },
+    mousedown(e, view) {
+      if (e.button !== 0 || !isMod(e) || e.shiftKey || e.altKey) return false
+      const n = nameUnder(view, e)
+      if (!n) return false // Cmd-click elsewhere adds a cursor
+      e.preventDefault()
+      jumpToDefinition(view, n.from)
+      return true
+    },
+  },
+})
+
+// Cmd-Up/Down move the lines of the selection (as they are, not indented again), Cmd-I goes to the
+// definition of the name at the cursor, Cmd-R selects it everywhere to rename it
+const nameKeys = Prec.highest(keymap.of([
+  { key: "Mod-ArrowUp", run: moveLineUp },
+  { key: "Mod-ArrowDown", run: moveLineDown },
+  { key: "Mod-i", run: view => jumpToDefinition(view, view.state.selection.main.head) || true },
+  { key: "Mod-r", run: selectSameNames },
+]))
+
 // ---- the editor ----
 
 // Tab inserts spaces up to the next multiple of 4 (or indents the selected lines), Shift-Tab
@@ -2376,6 +2757,10 @@ const view = new EditorView({
   extensions: [
     basicSetup,
     tabKeys,
+    nameKeys,
+    nameMarks,
+    nameLink,
+    nameLinks,
     scopes,
     indentUnit.of(" ".repeat(INDENT)),
     hotel,
@@ -2394,7 +2779,6 @@ const view = new EditorView({
     framesGutter,
     stopClicks,
     overlays,
-    keymap.of([{ key: "Mod-s", run: () => { save(); return true } }]),
     EditorView.updateListener.of(u => {
       if (!u.docChanged) return
       if (focused) {
@@ -2415,6 +2799,12 @@ const view = new EditorView({
 })
 document.getElementById("restart").onclick = () => { clearTimeout(editTimer); clearTimeout(idleTimer); stopped = null; focused = null; run("restart") }
 saveButton.onclick = save
+// Cmd-S saves wherever the focus is (also in an overlay), instead of the browser saving the page
+window.addEventListener("keydown", e => {
+  if (!isMod(e) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s") return
+  e.preventDefault(); e.stopPropagation()
+  save()
+}, { capture: true })
 showFile()
 offerKept()
 showRuns()

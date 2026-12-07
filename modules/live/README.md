@@ -160,6 +160,18 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   pinned overlays have.
 - Restart runs the whole script from scratch. Tab indents to the next multiple of 4 spaces (or
   indents the selected lines), Shift-Tab dedents.
+- Cmd-Up and Cmd-Down (Ctrl on other systems) move the line, or the lines of the selection, up or
+  down, as they are (not indented again). Cmd-/ comments them out with `#`, or back in. Cmd-S saves,
+  also when an overlay has the focus.
+- The cursor on a name highlights it everywhere it is that same name, its definitions underlined:
+  a variable is told apart by scope (a parameter `n` of one function is not the `n` of another, a
+  name defined in an `if` block is not the one around it), a member or field (`p.len`, `this.x`,
+  `len = ->` in a class, `{x=1}`) only by its name. Cmd-click, or Cmd-I, goes to where it is
+  defined: the definition above it, or the next one when on a definition (a variable defined twice,
+  fields of that name in several classes). With Cmd down, a name that can be followed is underlined.
+- Cmd-R renames: it selects the name everywhere it is that name, so what you type replaces them all;
+  Escape goes back to one cursor. Only names the file defines; renaming a member also renames every
+  member of that name, `xs.size` too when a class has a field `size`.
 - Scripts run with the directory of the file as working directory, so `io.File("input.txt")`
   finds files next to it.
 
@@ -284,6 +296,11 @@ leave the state alone. Tracing is off while it runs. Buffers are not guarded.
 
 Files: `server.tl` splits the script into statements, runs and caches them and serves the
 page; `index.html` is the CodeMirror 6 editor (loaded from esm.sh, pinned by an import map).
+Names (highlighting, Cmd-I, Cmd-R) are worked out in the page by `analyzeNames`, a pass over the
+text rather than the parser, so it also works on a half-typed line: it finds the scopes (bodies after
+`->` and `:`, on their line or indented below, `( )` that is not a call), the names each defines
+(`x =`, `var x`, `a, b =`, parameters) and gives every name the key of what it refers to, the
+innermost scope that defines it before it, else after it, else `global:`.
 Completion: the page sends the receiver text (`m["x"]`) and the locals at the cursor (names with
 the ids of their traced values) to `/complete`; the server parses the receiver and walks the parse
 tree with `sample`, looking names up in the locals, the cached frame of the statements above the
