@@ -34,6 +34,7 @@ struct tlTask {
     tlHandle errorValue; // the last value thrown, and errorStack its #StackTrace (see tlTaskError)
     tlHandle errorStack;
     tlHandle caughtHandler; // the handler that caught the last error (see tlTaskError)
+    bool errorTraced; // a traced run recorded the error unwinding now (see tlTraceUnwind)
     bool read; // check if the task.value has been seen, if not, we log a message
     bool background; // if running will it hold off exit? like unix daemon processes
     void* data;

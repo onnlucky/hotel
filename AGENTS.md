@@ -79,6 +79,9 @@ object's fields as `[[name, value], …]`, without calling getters. `_trace_ente
 7th element numbers it among all runs as they start, `_trace_seq()` gives the last);
 `_trace_all(run, point, value)` takes `value` lazily, so it records and passes on all values of a
 call that returns several (multiple values only survive as a tail result, not as an argument).
+An error that unwinds a frame whose local `.t` is a run is recorded in that run (its 9th element:
+offset -> `[error, origin]`, see `tlTraceUnwind`), so the live editor shows errors where they were
+thrown, caught ones too.
 Focus in the live editor: `_trace_trap(path)` makes a task throw when a run starts (past its own
 catch handlers, `_trace_trapped()` gives the run); `trace.frame(n)` also gives the frame's `fn` and
 `args`; `_module_code_at(module, offset)` finds the code of a function by where it starts

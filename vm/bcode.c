@@ -1902,6 +1902,20 @@ tlHashMap* tlCodeFrameLocals(tlFrame* _frame) {
     return res;
 }
 
+// the value of the local called name of the function or block a frame runs (a lazy frame: of the
+// one it is in), a var as its value; null when it has none or it is not set yet
+tlHandle tlCodeFrameLocal(tlFrame* _frame, tlSym name) {
+    tlCodeFrame* frame = tlCodeFrameAs(_frame);
+    tlBCode* code = tlBClosureAs(frame->locals->args->fn)->code;
+    int size = code->localnames? tlListSize(code->localnames) : 0;
+    for (int i = 0; i < size; i++) {
+        if (tlListGet(code->localnames, i) != name) continue;
+        bool var = code->localvars && tl_bool(tlListGet(code->localvars, i));
+        return var? tlEnvGetVar(frame->locals, i) : tlEnvGet(frame->locals, i);
+    }
+    return null;
+}
+
 // get stack frame info from a single beval frame
 void tlCodeFrameGetInfo(tlFrame* frame, tlString** file, tlString** function, tlInt* line) {
     tlCodeFrameGetInfoAt(frame, tlCodeFrameAs(frame)->pc, file, function, line);
@@ -2051,6 +2065,7 @@ static tlHandle resumeBFrame(tlTask* task, tlFrame* _frame, tlHandle value, tlHa
     trace("running resuming from a frame: %s value=%s, error=%s", tl_str(_frame), tl_str(value), tl_str(error));
     tlCodeFrame* frame = tlCodeFrameAs(_frame);
     if (error) {
+        tlTraceUnwind(task, _frame, error);
         if (frame->handler) return handleBFrameThrow(task, frame, error);
         return null;
     }

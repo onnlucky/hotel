@@ -6,7 +6,7 @@ starttest = title ->
 
 endtest = ->
     title = $_test
-    pass = _results.filter(r -> r.pass).size
+    pass = _results.count(r -> r.pass) # (filter would drop the failed ones from _results)
     total = _results.size
     _results.each: r ->
         if not r.pass: print "FAIL:", r.name, r.msg

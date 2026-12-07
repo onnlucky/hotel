@@ -172,6 +172,25 @@ go to the terminal.
 A statement that fails shows its error after it, underlined: clicking it stops at that error and
 shows what led to it.
 
+Inside functions and blocks an error shows where it happened, in red, in the run that shows, like a
+value (`→ too big: 10`):
+
+- Where it was thrown (a `throw`, a failing `assert`, a call of a native that failed, `Out of quota`)
+  in red; the calls it came out of on its way up, in the runs of the functions that called it,
+  fainter (`deep(n - 1)` in every run of a recursive `deep`). A statement that caught it (`v =
+  try(f(), 0)`, `catch:`) shows its value as usual.
+- Also errors that were caught: a function that threw in its run 10 of 20, caught by a `try` around
+  the call, shows it in that run.
+- The run pickers show the runs that threw in red. Runs that threw are kept besides the first three
+  and the last three (as runs that printed are), and the first three of them that are not among
+  those show between them (`1 2 3 … 10 … 18 19 20`).
+- Clicking an error of the statement that failed stops at that error, with the frame of that run
+  picked (when stopped there, it picks that frame). Clicking one that was caught focuses on that run
+  (or on the run of the function it is in): it runs again, and the bar shows the error it throws.
+- A statement without a value of its own (a loop, an `if` with a block) shows an error only when it
+  was thrown there (the loop itself failed); otherwise the block inside it shows it. `break` and
+  `continue` are not errors.
+
 - A bar above the editor shows the error and the frames of its stack, from the statement (1) to
   where it threw (the highest number); frames in modules (`_map (<init>:70)`) show between them
   but cannot be picked. Hovering a frame lists its locals.
@@ -276,6 +295,15 @@ of each site, which `traced` sends as `prints` for the sites that ran. A run (fr
 as well. `/value` gives the value of a variable for hovering it, `/eval` the value of a member
 expression (`evalHover`). `print` used as a value is
 `valuePrint`, logged without a site. `/prints` sends the logs of the statements, in order.
+Errors inside bodies: when an error unwinds a frame of the bytecode (`resumeBFrame`, `vm/bcode.c`),
+`tlTraceUnwind` (`vm/object.c`) looks for a run in its local `.t`, and records the error in the run's
+9th element, a HashMap of the offset of the call the frame was at -> `[error, origin]`; origin is
+true for the first traced frame since it was thrown (`task->errorTraced`, reset by `tlTaskError`
+unless the handler that caught it throws it again). It keeps the run like `keepRuns` does. A lazy
+frame (`try(f(x))`, the value a body ends in, see `_trace_all`) records in the run of the body it is
+in. `instrument` keeps where each statement of a body starts (`ERROR_SITES`, with a point of its own
+for a statement that has none, only for errors); `summarize` puts an error at the point of the
+statement its offset is in, unless that statement has a value, and marks the run `threw`.
 Errors: each statement is compiled as a module of its own, `<live:N>`, so a frame tells which
 statement it is in. `Task.errorStack` of the statement's task is the stack of where it threw (for any
 value thrown); `StackTrace.frame(n)` gives each frame's file, line, offset (where the call it was at

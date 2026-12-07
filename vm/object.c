@@ -1195,8 +1195,10 @@ static tlHandle _same(tlTask* task, tlArgs* args) {
 
 // _trace_enter(parent, body): the live editor calls this when the body of a traced function or
 // block starts. Returns the run that starts: an #Array [values, children, n, parent, body, runs,
-// seq, versions], seq the number of this run among all runs, in the order they started (see
+// seq, versions, errors], seq the number of this run among all runs, in the order they started (see
 // _trace_seq), versions null or a #HashMap point -> #_mutable_version of a mutable value recorded,
+// errors null or a #HashMap offset -> [error, origin] of the errors that unwound the run (see
+// tlTraceUnwind),
 // values a #HashMap of point -> value (see _trace_value), children a #HashMap of body -> runs of
 // the bodies inside it (or null), n its number in runs, parent the run it is in (null at the top),
 // runs where it is counted. parent is the run of the enclosing body, or the state: an #Array
@@ -1235,6 +1237,7 @@ static tlHandle _trace_enter(tlTask* task, tlArgs* args) {
     tlArrayAdd(run, runs);
     tlArrayAdd(run, tlINT(++traceSeq));
     tlArrayAdd(run, tlNull);
+    tlArrayAdd(run, tlNull);
     if (count <= 3) tlArraySet(runs, count, run);
     tlArraySet(runs, 4, tlArrayGet(runs, 5));
     tlArraySet(runs, 5, tlArrayGet(runs, 6));
@@ -1246,6 +1249,57 @@ static tlHandle _trace_enter(tlTask* task, tlArgs* args) {
         return tlTaskError(task, tl_trace_trapped);
     }
     return run;
+}
+
+// how many runs of a body (and of each run of the body it is in) are kept besides the first three
+// and the last three, because they printed or threw (the live editor's PRINT_RUNS)
+#define KEEP_RUNS 200
+
+// keep run, and the runs it is in, in the kept runs of their bodies (see _trace_enter), so the
+// live editor can show them: as its keepRuns does for a run that printed
+static void traceKeep(tlArray* run) {
+    while (run && tlArraySize(run) >= 6) {
+        tlArray* runs = tlArrayCast(tlArrayGet(run, 5));
+        tlHandle n = tlArrayGet(run, 2);
+        if (!runs || tlArraySize(runs) < 8) return;
+        tlHashMap* kept = tlHashMapCast(tlArrayGet(runs, 7));
+        if (!kept) {
+            kept = tlHashMapNew();
+            tlArraySet(runs, 7, kept);
+        }
+        if (!tlHashMapGet(kept, n)) {
+            if (tlHashMapSize(kept) >= KEEP_RUNS) return;
+            tlHashMapSet(kept, n, run);
+        }
+        run = tlArrayCast(tlArrayGet(run, 3));
+    }
+}
+
+static tlSym s_dot_t = null;
+
+// an error unwinds a code frame (bcode.c): when the frame is of a traced function or block (its
+// local `.t` is a run, see _trace_enter), the run records the error, at the offset of the call the
+// frame was at, in its errors: [error, origin], origin true for the first traced run the error
+// unwinds (where it was thrown, as far as the script goes), false for the runs it passes on through
+// (a call that threw, as the run it called did). The run is kept (see traceKeep). A lazy frame (a
+// lazy argument, `try(f(x))`) records in the run of the body it is in. Not break, continue, or a
+// trap of _trace_trap; the first error at an offset stays
+void tlTraceUnwind(tlTask* task, tlFrame* frame, tlHandle error) {
+    if (!s_dot_t || error == s_break || error == s_continue || error == tl_trace_trapped) return;
+    tlArray* run = tlArrayCast(tlCodeFrameLocal(frame, s_dot_t));
+    if (!run || tlArraySize(run) < 9) return;
+    int offset = tlCodeFrameOffsetAt(frame, tlCodeFramePc(frame));
+    if (offset < 0) return;
+    tlHashMap* errors = tlHashMapCast(tlArrayGet(run, 8));
+    if (!errors) {
+        errors = tlHashMapNew();
+        tlArraySet(run, 8, errors);
+    }
+    bool origin = !task->errorTraced;
+    task->errorTraced = true;
+    if (tlHashMapGet(errors, tlINT(offset))) return;
+    tlHashMapSet(errors, tlINT(offset), tlListFrom2(error, tlBOOL(origin)));
+    traceKeep(run);
 }
 
 // keep version for point in the versions of run (see _trace_enter)
@@ -1417,6 +1471,7 @@ void object_init() {
     tl_register_global("_trace_trap", tlNativeNew(_trace_trap, tlSYM("_trace_trap")));
     tl_register_global("_trace_trapped", tlNativeNew(_trace_trapped, tlSYM("_trace_trapped")));
     tl_trace_trapped = tlSYM("trapped at a run (see _trace_trap)");
+    s_dot_t = tlSYM(".t");
     tl_register_global("_trace_all", tlNativeNewLazy(_trace_all, tlSYM("_trace_all"), 0x4)); // value
 }
 

@@ -472,8 +472,10 @@ static bool inHandler(tlTask* task) {
 // throw error: an Error gets a stack when it has none, and any other value thrown (but break and
 // continue) gets one kept next to it in errorStack, so it is known where a thrown string came from;
 // the same value thrown again in the handler that caught it keeps the stack of where it was first
-// thrown
+// thrown. A traced run of the live editor records the error as it unwinds (see tlTraceUnwind)
 tlHandle tlTaskError(tlTask* task, tlHandle error) {
+    // a new error, not the one caught thrown again in its handler: no traced run has seen it yet
+    if (error != task->errorValue || !inHandler(task)) task->errorTraced = false;
     tlStackTrace* stack = tlErrorAttachStack(task, error, task->stack);
     if (!stack && error != s_break && error != s_continue) {
         if (error == task->errorValue && task->errorStack && inHandler(task)) {

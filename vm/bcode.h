@@ -96,6 +96,7 @@ bool tlCodeFrameIsLazy(tlFrame* frame);
 void tlCodeFrameGetInfoAt(tlFrame* frame, int pc, tlString** file, tlString** function, tlInt* line);
 int tlCodeFrameOffsetAt(tlFrame* frame, int pc);
 tlHashMap* tlCodeFrameLocals(tlFrame* frame);
+tlHandle tlCodeFrameLocal(tlFrame* frame, tlSym name);
 
 int tlBCodePosOpsForPc(tlBCode* code, int pc);
 tlHandle tlBCallGetExtra(tlArgs* call, int at, tlBCode* code);
@@ -112,5 +113,7 @@ void bcode_init();
 // what a task throws when the trap of _trace_trap catches a run (object.c); catch handlers let it pass
 extern tlHandle tl_trace_trapped;
 extern tlTask* tl_trace_trapped_task;
+// an error unwinds a code frame: a traced run records where (object.c, see _trace_enter)
+void tlTraceUnwind(tlTask* task, tlFrame* frame, tlHandle error);
 
 #endif

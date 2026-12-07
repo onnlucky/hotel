@@ -95,6 +95,43 @@ test "a function's code compiled again runs in the scope of the old one":
     argsOf = -> args
     assert _call_with_args(h, argsOf(3, 4)) == 26 # the k of g: 3 * 10 - 4
 
+# compile source with its local `t` named `.t`, as the live editor names the run of a body
+tracedCode = source, env ->
+    rename = x ->
+        { isList(x) }: return x.map(rename).toList
+        { isObject(x) }:
+            if x?type == "local" and x?name == "t": return Object.set(x, {name=".t"})
+            var $o = x
+            Object.each(x): k, v -> if isList(v) or isObject(v): $o = Object.set($o, k, rename(v))
+            return $o
+        {}: return x
+    buf = compiler.compile(source, rename(compiler.parse(source)), buffer=true)
+    compiler.load(buf, env, _env).frame.run
+
+test "an error that unwinds a traced run is recorded in it where it was at":
+    state = Array.new([null, HashMap.new])
+    env = {enter=_trace_enter, state=state}
+    f = tracedCode("f = n ->\n    t = enter(state, 7)\n    if n > 3: throw \"big: \$n\"\n    n\nf", env)
+    g = tracedCode("g = n ->\n    t = enter(state, 8)\n    f(n) + 1\ng", Object.set(env, {f=f}))
+    assert [1, 5, 2, 3, 4].map(n -> try(g(n), 0)) == [2, 0, 3, 4, 0]
+    fruns = state[2][7]
+    grun = state[2][8][2] # (its first run, n = 1)
+    # the runs that threw are kept besides the first and last three
+    assert fruns[1] == 5 and fruns[8].keys == [|2, 5|]
+    # [error, origin] by the offset of the call each was at: thrown in f, passed on by g
+    e = fruns[8][2][9]
+    assert e.size == 1 and e.values.first == ["big: 5", true]
+    assert state[2][8][8][2][9].values.first == ["big: 5", false]
+    # a run that did not throw has none
+    assert fruns[2][9] == null and grun[9] == null
+
+test "break and continue are not recorded as errors":
+    state = Array.new([null, HashMap.new])
+    f = tracedCode("f = ->\n    [1, 2, 3].each: x ->\n        t = enter(state, 9)\n        if x == 1: continue\n        break\n    1\nf", {enter=_trace_enter, state=state})
+    assert f() == 1
+    runs = state[2][9]
+    assert runs[1] == 2 and runs[2][9] == null and runs[3][9] == null
+
 test "_trace_value records undefined as -point":
     run = Array.new([HashMap.new, null])
     assert isUndefined(_trace_value(run, 5, [1][5])) # out of range: undefined

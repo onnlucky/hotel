@@ -109,6 +109,11 @@
   .row.unrun > .val { color: var(--muted); font-style: italic; }
   /* values inside functions and blocks, from the run picked for that body */
   .cm-line.live-trace::after { color: var(--trace); }
+  /* an error inside a function or block: where it was thrown, and fainter, the calls it came out of */
+  .cm-line.live-trace.live-error::after { color: var(--err); font-style: normal; }
+  .cm-line.live-trace.live-passed::after { opacity: 0.55; }
+  .runs button.threw { color: var(--err); }
+  .runs button.threw.on { color: var(--err); background: color-mix(in srgb, var(--err) 12%, transparent); border-color: color-mix(in srgb, var(--err) 35%, transparent); }
   .runs { margin-left: 1.5em; font: 11px/1 -apple-system, BlinkMacSystemFont, sans-serif;
     color: var(--muted); white-space: nowrap; user-select: none; cursor: default; }
   .runs-count { margin-right: 3px; }
@@ -446,12 +451,22 @@ const valueLines = EditorView.decorations.compute([results, "doc", room], state 
     if (!p) return
     const line = doc.lineAt(p.at).from, rank = rankOf(r, printed.has(doc.lineAt(p.at).number)), had = lines.get(line)
     if (had && (had.rank < rank || (had.rank === rank && had.from <= from))) return
-    const status = (r.trace ? "trace" : r.status) + (r.print ? " live-print" : "") + (r.unrun ? " live-unrun" : "")
+    const status = (r.trace ? "trace" + (r.status === "error" ? ` live-error${r.origin ? "" : " live-passed"}` : "") : r.status) +
+      (r.print ? " live-print" : "") + (r.unrun ? " live-unrun" : "")
     const stack = r.stack?.length && !v.spec.stale && !stopped && !focused
-    const cls = `live-${p.kind} live-${status}${v.spec.stale ? " live-stale" : ""}${stack ? " live-stack" : ""}`
+    // an error inside a function or block: it stops at it (or picks its frame when stopped there),
+    // or focuses on the run that threw it when it was caught
+    const jump = r.jump && !v.spec.stale && !focused && (r.jump.stop ? !stopped || stopped.from === r.jump.stop : !stopped) ? r.jump : null
+    const cls = `live-${p.kind} live-${status}${v.spec.stale ? " live-stale" : ""}${stack || jump ? " live-stack" : ""}`
     const value = r.values && p.kind === "end" ? fitValues(r.values, roomAfter(state.field(room), doc.lineAt(p.at))) : r.value ?? ""
     const attributes = { "data-value": value }
     if (stack) { attributes["data-stmt"] = String(r.from); attributes.title = "click to see what led to this error" }
+    if (r.trace && r.status === "error") {
+      const what = r.origin ? "thrown here" : "the call here threw it"
+      attributes.title = !jump ? what : jump.stop ? `${what}: click to see what led to it` : `${what}, and caught: click to focus on this run, to run it again`
+      if (jump?.stop) { attributes["data-stmt"] = String(jump.stop); attributes["data-frame"] = String(jump.frame) }
+      if (jump?.focus) attributes["data-focus"] = JSON.stringify(jump.focus)
+    }
     lines.set(line, { rank, from, deco: Decoration.line({ class: cls, attributes }).range(line) })
   })
   return Decoration.set([...lines.values()].map(l => l.deco), true)
@@ -510,6 +525,9 @@ function runOptions(count) {
   return res
 }
 
+// threw are the numbers of the kept runs that threw an error: their numbers are red, and the first
+// MORE_THREW of them that are not among the first and last three show between those
+const MORE_THREW = 3
 // args are the parameters of the run that shows, [{name, value}], drawn after the numbers as far as
 // there is room (see fitArgs)
 // stopped at an error, span is the runs that can be picked: null for a body on the stack (its frame
@@ -517,14 +535,15 @@ function runOptions(count) {
 // fixed: the run cannot be picked here (the frame, or the focus, picks it). focus is what focusing
 // on the run that shows needs, {path, body} (see enterFocus), on marks the focused body
 class RunsWidget extends WidgetType {
-  constructor(key, count, selected, args, span, fixed, focus) {
+  constructor(key, count, selected, args, span, fixed, focus, threw) {
     super(); this.key = key; this.count = count; this.selected = selected; this.args = args; this.stopped = !!stopped; this.span = span ?? null
     this.fixed = !!fixed; this.focus = focus ?? null; this.on = !!(focus && focused && focused.body === focus.body)
+    this.threw = threw ?? []
   }
   eq(o) {
     return o.key === this.key && o.count === this.count && o.selected === this.selected && o.stopped === this.stopped &&
       String(o.span) === String(this.span) && o.fixed === this.fixed && o.on === this.on &&
-      JSON.stringify(o.focus) === JSON.stringify(this.focus) &&
+      JSON.stringify(o.focus) === JSON.stringify(this.focus) && String(o.threw) === String(this.threw) &&
       o.args.length === this.args.length && o.args.every((a, i) => a.name === this.args[i].name && a.value === this.args[i].value)
   }
   toDOM() {
@@ -546,9 +565,7 @@ class RunsWidget extends WidgetType {
       for (const n of this.span) {
         if (n > prev + 1) wrap.append(el("span", "runs-gap", "…"))
         prev = n
-        const b = el("button", n === this.selected ? "on" : "", String(n))
-        b.title = `show run ${n}`
-        b.onmousedown = e => { e.preventDefault(); e.stopPropagation() }
+        const b = this.runButton(n, `show run ${n}`)
         b.onclick = () => { stopped.choices.set(this.key, n); showRuns() }
         wrap.append(b)
       }
@@ -557,21 +574,28 @@ class RunsWidget extends WidgetType {
     if (this.count < 2) return this.withArgs(wrap)
     let prev = 0
     const options = runOptions(this.count)
-    // a run picked by number (from the print log) shows between the others
-    if (this.selected && !options.some(o => o[1] === this.selected)) {
-      options.push([{ n: this.selected }, this.selected])
-      options.sort((a, b) => a[1] - b[1])
-    }
+    // a run picked by number (from the print log) shows between the others, as do the first runs
+    // that threw an error (MORE_THREW of them)
+    const more = this.threw.filter(n => !options.some(o => o[1] === n)).slice(0, MORE_THREW)
+    if (this.selected && !options.some(o => o[1] === this.selected) && !more.includes(this.selected)) more.push(this.selected)
+    for (const n of more) options.push([{ n }, n])
+    options.sort((a, b) => a[1] - b[1])
     for (const [choice, n] of options) {
       if (n > prev + 1) wrap.append(el("span", "runs-gap", "…"))
       prev = n
-      const b = el("button", n === this.selected ? "on" : "", String(n))
-      b.title = typeof choice === "object" ? `show run ${n}` : `show the ${CHOICES.find(c => c[0] === choice)[1]} run`
-      b.onmousedown = e => { e.preventDefault(); e.stopPropagation() }
+      const b = this.runButton(n, typeof choice === "object" ? `show run ${n}` : `show the ${CHOICES.find(c => c[0] === choice)[1]} run`)
       b.onclick = () => { bodyChoices.set(this.key, choice); showRuns() }
       wrap.append(b)
     }
     return this.withArgs(wrap)
+  }
+  // the button that picks run n; red when that run threw an error
+  runButton(n, title) {
+    const threw = this.threw.includes(n)
+    const b = el("button", (n === this.selected ? "on" : "") + (threw ? " threw" : ""), String(n))
+    b.title = title + (threw ? " (it threw an error)" : "")
+    b.onmousedown = e => { e.preventDefault(); e.stopPropagation() }
+    return b
   }
   // ◎ focuses on the run that shows: it replays up to it, and runs it again as it is edited
   withFocus(wrap) {
@@ -720,6 +744,22 @@ function eachShown(doc, traced, visit) {
   walk(0, traced.runs, [], false)
 }
 
+// what clicking an error inside a run (of body b, at path [[body, n]]) does: when the run is on the
+// stack of a statement that failed, at the line of the error, it stops at that error with the frame
+// of this run picked {stop, frame}; else (it was caught) it focuses on the run of the function
+// it is in {focus: {path, body}}, so it runs again and shows how it threw
+function errorJump(res, b, path, v) {
+  const key = JSON.stringify(path)
+  for (const r of res.results) {
+    const f = r.stack?.find(f => f.inFile && f.body === b.id && f.line >= v.line && f.line <= v.end && JSON.stringify(f.path) === key)
+    if (f) return { stop: r.from, frame: f.n }
+  }
+  const bodies = res.traced?.bodies ?? []
+  let i = path.length - 1
+  while (i > 0 && !bodies.find(x => x.id === path[i][0])?.fn) i--
+  return { focus: { path: path.slice(0, i + 1), body: path[i][0] } }
+}
+
 // where the statements that ran end; what shows below it is kept until those statements run
 const ranTo = (doc, res) => res.results.reduce((end, r) => r.line >= 1 && r.line <= doc.lines ? doc.line(r.line).to : end, -1)
 
@@ -736,12 +776,17 @@ function valuesFor(state, res) {
   }
   const printing = new Set() // print sites that show what they printed
   for (const r of res.results) if (r.print) printing.add(r.print.site)
-  eachShown(doc, res.traced, (b, tally, run) => {
+  eachShown(doc, res.traced, (b, tally, run, path, inFocus) => {
     if (!run) return
     const label = tally.count > 1 ? `run ${run.n} of ${tally.count}` : ""
     for (const v of run.values) {
       if (v.hidden || v.line < 1 || v.end < v.line || v.end > doc.lines) continue
       const line = doc.line(v.line), from = line.from + Math.min(v.col, line.length), to = doc.line(v.end).to
+      if (v.error) {
+        const jump = inFocus || tally.rerun ? null : errorJump(res, b, path, v)
+        if (to > from) ranges.push(valueMark({ status: "error", value: v.value, id: v.id, open: false, trace: true, label, origin: v.origin, jump }, false).range(from, to))
+        continue
+      }
       if (v.print) printing.add(v.print.site)
       if (to > from) ranges.push(valueMark({ status: "ok", value: v.value, id: v.id, open: v.open, trace: true, label, print: v.print ?? null, passive: v.passive,
         values: v.values ?? null }, false).range(from, to))
@@ -769,7 +814,8 @@ function runWidgetsFor(state, res) {
     const span = stopped && !stopped.picks.has(b.id) ? spanRuns(tally).map(r => r.n) : null
     const fixed = (stopped && stopped.picks.has(b.id)) || (focused && !inFocus && !tally?.rerun)
     const focus = run && !inFocus && !tally?.rerun ? { path, body: b.id } : null
-    const widget = new RunsWidget(bodyKey(doc, b), tally ? tally.count : 0, run ? run.n : 0, args, span, fixed, focus)
+    const threw = tally ? tally.runs.filter(r => r.threw).map(r => r.n) : []
+    const widget = new RunsWidget(bodyKey(doc, b), tally ? tally.count : 0, run ? run.n : 0, args, span, fixed, focus, threw)
     ranges.push(Decoration.widget({ widget, side: 1 }).range(doc.line(b.line).to))
   })
   const end = ranTo(doc, res)
@@ -874,10 +920,11 @@ function stopPicks(stack, k) {
 }
 const topFrame = stack => Math.max(0, ...stack.filter(f => f.inFile).map(f => f.n))
 
-function enterStop(r) {
+// stop at the error of statement result r, at frame k (where it threw when not given)
+function enterStop(r, k) {
   if (!r?.stack?.length) return
   clearTimeout(editTimer); clearTimeout(idleTimer)
-  const k = topFrame(r.stack)
+  k = k ?? topFrame(r.stack)
   stopped = stopAt({ from: r.from, line: r.line, value: r.value, status: r.status, stack: r.stack }, k)
   view.plugin(overlays)?.cancelHover()
   showRuns()
@@ -1071,17 +1118,34 @@ function showFocusBar() {
   stopBar.replaceChildren(...parts)
 }
 
-// a click on the value of a statement that failed (drawn after its line) stops at its error
+// a click on the value of a statement that failed (drawn after its line) stops at its error; on an
+// error inside a function or block it stops there with the frame of that run picked (or picks it,
+// when stopped there already), or focuses on the run when the error was caught
 const stopClicks = EditorView.domEventHandlers({
   mousedown(e, view) {
     const line = e.target.closest?.(".cm-line.live-stack")
-    if (!line || stopped || focused || !shown) return false
+    if (!line || focused || !shown) return false
     const pos = view.posAtDOM(line), end = view.coordsAtPos(view.state.doc.lineAt(pos).to, -1)
     if (!end || e.clientX <= end.right + 4) return false
-    const r = shown.res.results.find(x => String(x.from) === line.dataset.stmt)
+    const d = line.dataset
+    // an error inside a function or block (see errorJump)
+    if (d.focus) {
+      if (stopped) return false
+      const f = JSON.parse(d.focus)
+      e.preventDefault()
+      enterFocus(f.path, f.body)
+      return true
+    }
+    if (stopped) {
+      if (!d.frame || String(stopped.from) !== d.stmt) return false
+      e.preventDefault()
+      pickFrame(Number(d.frame))
+      return true
+    }
+    const r = shown.res.results.find(x => String(x.from) === d.stmt)
     if (!r) return false
     e.preventDefault()
-    enterStop(r)
+    enterStop(r, d.frame ? Number(d.frame) : null)
     return true
   },
 })

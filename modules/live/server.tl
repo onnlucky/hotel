@@ -388,6 +388,33 @@ copy = req ->
 var $traceId = 0
 newTraceId = -> $traceId += 1
 
+# body -> [[first position, point, errorOnly]] of its statements, in order: where an error shows
+# that unwound a run of the body at an offset (see errorPoint and tlTraceUnwind in vm/object.c)
+ERROR_SITES = HashMap.new
+
+# [point, errorOnly] of the statement of body at offset, or null
+errorPoint = body, offset ->
+    sites = ERROR_SITES.get(body, null)
+    if not sites: return null
+    var $found = null
+    sites.each: site ->
+        if site[1] > offset: break
+        $found = site
+    if not $found: return null
+    [$found[2], $found[3]]
+
+# the first position in a parse tree, looking inside everything
+firstPos = t ->
+    var $lo = null
+    visit = t ->
+        { isList(t) }: t.each: x -> visit(x)
+        { isObject(t) }:
+            if isNumber(t?pos) and ($lo == null or t.pos < $lo): $lo = t.pos
+            Object.each(t): k, v -> visit(v)
+        {}: null
+    visit(t)
+    $lo
+
 # statements whose value is not traced: definitions, guards, loops and other calls with a block
 # (the statements inside them are), multiple assignment (it would lose all but the first value)
 # and the control flow names; and print, which shows what it printed instead (see printing)
@@ -542,21 +569,40 @@ instrument = text, ast, prev ->
             if not isObject(p) or p?type == "field" or not isString(p?name) or not isNumber(p?pos): continue
             addName(p.name, p.pos)
             kept.add(hiddenTrace(p.name, p.pos, true))
+        ERROR_SITES[id] = Array.new
         traced = body.map(stm, n ->
             # the value a body ends in is what it returns, maybe several values (a call of a
             # function that does `return 1, 2`): traced with __traceAll, which keeps them all.
             # Without it (a tl without the native) the call that ends a function is not traced,
             # through __trace only its first value would be left
             last = n == body.size and traceKind(stm) == "whole"
-            if last and not TRACE_ALL and function and isObject(stm) and (stm?type == "call" or stm?type == "method" or stm?type == "safemethod"):
-                return [walk(stm)]
-            traceStatement(stm, walk(stm), guard and pos, last and TRACE_ALL)
+            plain = last and not TRACE_ALL and function and isObject(stm) and (stm?type == "call" or stm?type == "method" or stm?type == "safemethod")
+            out = { plain }: (w = walk(stm); $stmPoint = null; [w])
+                  {       }: traceStatement(stm, walk(stm), guard and pos, last and TRACE_ALL)
+            addSite(stm, guard and pos)
+            out
         ).flatten
         $parent = outer
         [enter] + kept.toList + traced
 
+    # where an error that unwinds a run of the body being rewritten shows (see errorPoint): the
+    # statement it was in, at the point of its value; a statement that has no value (a loop, a call
+    # with a block, a multiple assignment) gets a point of its own, for errors only
+    var $stmPoint = null # the point traceStatement made for the statement, if any
+    addSite = stm, fallback ->
+        at = firstPos(stm) or fallback
+        if not isNumber(at): return
+        var $point = $stmPoint
+        if not $point:
+            lo, hi = span(stm)
+            from = lo or at
+            $point = newTraceId()
+            points[$point] = {line=lineOf(from), col=from - starts[lineOf(from)], end=lineOf(hi or from), name=null, hidden=false, errorOnly=true}
+        ERROR_SITES[$parent].add([at, $point, not $stmPoint])
+
     # the statement as a list of statements, usually just the one
     traceStatement = stm, walked, fallback, all ->
+        $stmPoint = null # walked has rewritten the bodies inside it, with points of their own
         kind = traceKind(stm)
         to = assignedName(stm)
         if to: addName(to.name, to?pos)
@@ -575,6 +621,7 @@ instrument = text, ast, prev ->
                {                       }: null
         line = lineOf(lo); col = lo - starts[lineOf(lo)]; end = lineOf(hi)
         points[id] = {line=line, col=col, end=end, name=name, hidden=false, passive=kind == "value" and passiveAssign(stm)}
+        $stmPoint = id
         wrap = v, at -> {type="call", target=ref("__trace", lo), args=[{v=ref(".t", lo)}, {v=at}, {v=v}], pos=lo}
         if kind == "return":
             # every value returned is traced: the first at the point of the return, the others at
@@ -866,9 +913,11 @@ summarize = all ->
     all.each: body, runs ->
         count = runs[1]
         kept = Array.new
-        printed = runs.get(8, null) # runs kept as they printed (or are on the stack of an error)
-        wanted = [1, 2, 3, count - 2, count - 1, count] + ({ printed }: printed.keys.sort
-                                             {         }: [])
+        # runs kept as they printed or threw (see keepRuns, tlTraceUnwind), or are on the stack of an error
+        printed = runs.get(8, null)
+        # (not `[...] + ({ printed }: ...` over two lines: the parser drops guards there)
+        extra = (printed and printed.keys.sort.toList) or []
+        wanted = [1, 2, 3, count - 2, count - 1, count] + extra
         wanted.each: n ->
             if n < 1 or n > count or kept.find(k -> k.n == n): continue
             run = { printed and printed.has(n) }: printed[n]
@@ -891,9 +940,38 @@ summarize = all ->
                     previews = x.map(e, n -> preview(e, null, changedSince(e, recorded and recorded[n])))
                     shown.add({point=key, value=previews.join(", "), values=previews, id=keep(x), open=true})
                 {}: shown.add({point=key.abs, value=preview(v, null, changedSince(v, recorded)), id=keep(v), open=isContainer(v)})
-            kept.add({n=n, seq=run.get(7, null), values=shown.toList, children=summarize(run[2])})
+            # the errors that unwound the run, at the statements that threw them (or passed them on)
+            # (a statement can have several: the frame of its body and a lazy one, `try(f())`, or
+            # the last statement of a body, see _trace_all; it was thrown there if either says so)
+            errors = HashMap.new
+            (run.get(9, null) or HashMap.new).each: offset, entry ->
+                site = errorPoint(run[5], offset)
+                if not site: continue
+                point = site[1]; only = site[2]
+                had = errors.get(point, null)
+                errors[point] = [entry[1], entry[2] or (had and had[2]) or false, only]
+            # the run threw when an error stopped one of its statements (one that has a value caught
+            # it: `try(f(), 0)`); a statement without a value of its own (a loop, `if`) shows it only
+            # where it was thrown, else the block inside it shows it
+            var $threw = false
+            errors.each: point, e ->
+                if run[1].has(point) or run[1].has(-point): continue
+                $threw = true
+                if e[3] and not e[2]: continue
+                shown.add({point=point, value=errorText(e[1]), id=keep(e[1]), open=false, error=true, origin=e[2]})
+            threw = $threw
+            kept.add({n=n, seq=run.get(7, null), values=shown.toList, children=summarize(run[2]), threw=threw})
         res.add({body=body, count=count, runs=kept.toList})
     res.toList
+
+# the text of an error, as a statement that failed shows it: its message, on one line
+errorText = e ->
+    text = { isString(e)                        }: e
+           { isObject(e) and isString(e?msg)    }: e.msg
+           {                                    }: preview(e)
+    line = text.replace("\n", "⏎")
+    { line.size <= PREVIEW * 2 }: line
+    {                          }: line[:PREVIEW * 2 - 3] + "..."
 
 # ---- running statements ----
 
@@ -1573,9 +1651,11 @@ traced = statements, entries, focus ->
         run.values.each: v ->
             p = points.get(v.point, null)
             if p and p.retOf: more[p.retOf][p.index] = v
-        {n=run.n, seq=run?seq or null, rerun=run?rerun or false, values=run.values.map(v ->
+        {n=run.n, seq=run?seq or null, rerun=run?rerun or false, threw=run?threw or false, values=run.values.map(v ->
                         p = points[v.point]
                         if not p or p.retOf: continue
+                        # an error thrown there (origin), or passed on by a call that threw
+                        if v?error: return {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=false, name=null, hidden=false, error=true, origin=v.origin}
                         # a print site shows what it printed in this run (its value is the entry)
                         e = { p.print }: handles.get(v.id, null)
                             {         }: null
