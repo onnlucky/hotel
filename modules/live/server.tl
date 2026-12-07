@@ -504,6 +504,21 @@ instrument = text, ast, prev ->
     bodies = HashMap.new
     points = HashMap.new
     var $parent = 0 # the body being rewritten
+    textLines = text.split("\n", trim=false, keepempty=true)
+    # the line and column of the guard whose body starts at pos, when the body is on lines of its
+    # own (`{ c }:`, the body below it), else null: the position of a guard is where its body starts
+    # (see the grammar), the guard is the line above it that is not blank or a comment
+    guardHead = pos ->
+        var $line = lineOf(pos)
+        if text[starts[$line] + 1:pos].trim.size > 0: return null
+        while $line > 1:
+            $line -= 1
+            l = textLines.get($line, "")
+            if l.trim.size == 0 or l.trim.startsWith("#"): continue
+            var $col = 0
+            while $col < l.size and (l[$col + 1] == ' ' or l[$col + 1] == '\t'): $col += 1
+            return [$line, $col]
+        null
 
     # first and last position in a statement, not looking inside the bodies it contains
     span = stm ->
@@ -561,7 +576,10 @@ instrument = text, ast, prev ->
             { lo != null }: lineOf(lo)
             {           }: lineOf(pos)
         )
-        bodies[id] = {line=lineOf(pos), col=pos - starts[lineOf(pos)], pos=pos, function=function or false, inline=firstLine == lineOf(pos), parent=$parent, names=Array.new}
+        # a guard with its body below it shows on the line of the guard, as a block does
+        head = guard and guardHead(pos)
+        bodies[id] = { head }: {line=head[1], col=head[2], pos=pos, function=false, inline=false, parent=$parent, names=Array.new}
+                     {      }: {line=lineOf(pos), col=pos - starts[lineOf(pos)], pos=pos, function=function or false, inline=firstLine == lineOf(pos), parent=$parent, names=Array.new}
         parent = { $parent > 0 }: ref(".t", pos)
                  {             }: ref("__state", pos)
         enter = {type="assign", to={type="local", name=".t", pos=pos},
@@ -644,6 +662,10 @@ instrument = text, ast, prev ->
                 {v=wrap(a.v, at)}
             ))]
         { kind == "value"  }: [Object.set(walked, "value", wrap(walked.value, id))]
+        # `a, b = f()`: all values f gives, which pass on to the names (the names in multi, see place)
+        { kind == "multi"  }:
+            points[id] = Object.set(points[id], {multi=(stm?multi or []).map(t -> (isObject(t) and (t?type == "local" or t?type == "newvar") and t.name) or null).toList})
+            [Object.set(walked, "value", {type="call", target=ref("__traceAll", lo), args=[{v=ref(".t", lo)}, {v=id}, {v=walked.value}], pos=lo})]
         { all              }: [{type="call", target=ref("__traceAll", lo), args=[{v=ref(".t", lo)}, {v=id}, {v=walked}], pos=lo}]
         {                  }: [wrap(walked, id)]
 
@@ -662,10 +684,6 @@ instrument = text, ast, prev ->
         if isList(t): return t.map(x -> walk(x))
         if not isObject(t): return t
         ty = t?type
-        # `a, b = f()`: all values f gives, which pass on to the names (the names in multi, see place)
-        { kind == "multi"  }:
-            points[id] = Object.set(points[id], {multi=(stm?multi or []).map(t -> (isObject(t) and (t?type == "local" or t?type == "newvar") and t.name) or null).toList})
-            [Object.set(walked, "value", {type="call", target=ref("__traceAll", lo), args=[{v=ref(".t", lo)}, {v=id}, {v=walked.value}], pos=lo})]
         { ty == "function" or ty == "block" or ty == "scope" }:
             return Object.set(walkFields(t, "body"), "body", traceBody(t.body, t?pos, false, ty == "function", t?as))
         { ty == "guards" }:
@@ -1468,7 +1486,9 @@ focusRerun = statements, line, col ->
     if compiled?status: return compiled
     var $id = null
     compiled.bodies.each: id, b -> if b.pos == $offset: $id = id
-    code = _env["_module_code_at"](compiled.module, $offset)
+    # a guard with its body below it is where the guard is, its code where the body starts (see guardHead)
+    if not $id: compiled.bodies.each: id, b -> if b.line == f.h0 and b.col == col: $id = id
+    code = $id and _env["_module_code_at"](compiled.module, compiled.bodies[$id].pos)
     if not $id or not code: return focusFailed("cannot find the focused function in what is written")
     fn = _env["_closure_with_code"](f.fn[1], code)
     journal = newJournal()
@@ -1656,6 +1676,20 @@ traced = statements, entries, focus ->
         if p.ret == 1: return {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=null, hidden=false, ret=true, values=previews}
         list = all.map(x -> x and handles.get(x.id, null)).toList
         {line=p.line, col=p.col, end=p.end, value=previews.join(", "), id=keep(list), open=true, name=null, hidden=false, ret=true, values=previews}
+    # the values of the names a multiple assignment assigned (`name, ins = parse(line)`), hidden: to
+    # hover them, and to complete on them
+    namesOf = run ->
+        out = Array.new
+        run.values.each: v ->
+            p = points.get(v.point, null)
+            if not p or not p?multi or v?error: continue
+            all = { v?values }: handles.get(v.id, [])
+                  {          }: [handles.get(v.id, null)]
+            p.multi.each: name, i ->
+                if not name or i > all.size: continue
+                x = all[i]
+                out.add({line=p.line, col=p.col, end=p.end, value=preview(x), id=keep(x), open=isContainer(x), name=name, hidden=true})
+        out.toList
     place = run ->
         # the later values of each return, by the point of the return and their index
         more = HashMap.new: HashMap.new
@@ -1673,23 +1707,10 @@ traced = statements, entries, focus ->
                         { p.ret }: placeReturn(p, v, more.get(v.point, null))
                         { e and isObject(e) and isString(e?text) }:
                             {line=p.line, col=p.col, end=p.end, value=printPreview(e.text), id=keep(e.text), open=false, name=null, hidden=false, print={site=e.site, seq=e.seq}}
+                        { p.assert }: {line=p.line, col=p.col, end=p.end, value="✓", id=null, open=false, name=null, hidden=false, assert=true}
                         {}: {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=p.name, hidden=p.hidden, param=p.param, passive=p.passive, values=v?values or null}
                     ).toList + namesOf(run), children=run.children.map(c -> {body=c.body, count=c.count, runs=c.runs.map(place)})}
     counts = HashMap.new(default=0)
-    # the values of the names a multiple assignment assigned (`name, ins = parse(line)`), hidden: to
-    # hover them, and to complete on them
-    namesOf = run ->
-        out = Array.new
-        run.values.each: v ->
-            p = points.get(v.point, null)
-            if not p or not p?multi or v?error: continue
-            all = { v?values }: handles.get(v.id, [])
-                  {          }: [handles.get(v.id, null)]
-            p.multi.each: name, i ->
-                if not name or i > all.size: continue
-                x = all[i]
-                out.add({line=p.line, col=p.col, end=p.end, value=preview(x), id=keep(x), open=isContainer(x), name=name, hidden=true})
-        out.toList
     runs = HashMap.new: HashMap.new # body -> number -> run
     order = Array.new
     entries.each: res ->
@@ -1707,9 +1728,12 @@ traced = statements, entries, focus ->
         first = runs[path[1][1]].get(path[1][2], null)
         if last and first:
             runs[path[1][1]][path[1][2]] = replaceRun(first, path, 2, Object.set(last, {n=path[-1][2], rerun=true}))
-                        { p.assert }: {line=p.line, col=p.col, end=p.end, value="✓", id=null, open=false, name=null, hidden=false, assert=true}
-        # the functions it called, with their runs in it
+        # the functions it called, with their runs in it; but a function the focused run is in
+        # (a block in a recursive function that calls it) keeps the run with the focused run in it
+        onPath = Set.mutable
+        path.each: step -> onPath.add(step[1])
         r.callees.each: c ->
+            if onPath.has(c.body): continue
             if counts[c.body] == 0: order.add(c.body)
             m = HashMap.new
             c.runs.each: run -> m[run.n] = run

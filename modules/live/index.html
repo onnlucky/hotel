@@ -119,6 +119,11 @@
   .runs { margin-left: 1.5em; font: 11px/1 -apple-system, BlinkMacSystemFont, sans-serif;
     color: var(--muted); white-space: nowrap; user-select: none; cursor: default; }
   .runs-count { margin-right: 3px; }
+  /* a body that did not run in the run that shows: hovering `not run` offers the runs it ran in */
+  .runs-elsewhere { display: none; margin-left: 4px; }
+  .runs:hover .runs-elsewhere { display: inline; }
+  /* focused, runs outside the focus: picking one leaves focus */
+  .runs-elsewhere.leave button { border: 1px dashed var(--line); }
   /* the parameters of the run that shows, after its run pickers, as much as fits */
   .runs-args { margin-left: 1.2em; font: italic 12px/1 ui-monospace, Menlo, monospace; color: var(--trace); }
   .runs-args .arg-name { color: var(--muted); }
@@ -535,23 +540,46 @@ const MORE_THREW = 3
 // stopped at an error, span is the runs that can be picked: null for a body on the stack (its frame
 // picks the run), else the numbers of its kept runs that are part of the error (see spanRuns);
 // fixed: the run cannot be picked here (the frame, or the focus, picks it). focus is what focusing
-// on the run that shows needs, {path, body} (see enterFocus), on marks the focused body
+// on the run that shows needs, {path, body} (see enterFocus), on marks the focused body. elsewhere
+// is for a body that did not run in the run that shows: the runs around it that it ran in (see
+// ranIn), [{label, title, picks: [[body key, n]]}], shown when hovering `not run`
 class RunsWidget extends WidgetType {
-  constructor(key, count, selected, args, span, fixed, focus, threw) {
+  constructor(key, count, selected, args, span, fixed, focus, threw, elsewhere) {
     super(); this.key = key; this.count = count; this.selected = selected; this.args = args; this.stopped = !!stopped; this.span = span ?? null
     this.fixed = !!fixed; this.focus = focus ?? null; this.on = !!(focus && focused && focused.body === focus.body)
     this.threw = threw ?? []
+    this.elsewhere = elsewhere ?? []
   }
   eq(o) {
     return o.key === this.key && o.count === this.count && o.selected === this.selected && o.stopped === this.stopped &&
       String(o.span) === String(this.span) && o.fixed === this.fixed && o.on === this.on &&
       JSON.stringify(o.focus) === JSON.stringify(this.focus) && String(o.threw) === String(this.threw) &&
+      JSON.stringify(o.elsewhere) === JSON.stringify(this.elsewhere) &&
       o.args.length === this.args.length && o.args.every((a, i) => a.name === this.args[i].name && a.value === this.args[i].value)
   }
   toDOM() {
     const wrap = el("span", "runs")
     wrap.title = this.count ? `ran ${this.count} time${this.count === 1 ? "" : "s"}; showing run ${this.selected}` : "did not run"
     wrap.append(el("span", "runs-count", this.count ? `${this.count}×` : "not run"))
+    if (!this.count && this.elsewhere.length) {
+      const leave = this.elsewhere[0].leave
+      wrap.title = "did not run in the run that shows; the numbers pick a run around it that it ran in" +
+        (leave ? ", outside the focus: picking one leaves focus" : "")
+      const more = el("span", "runs-elsewhere" + (leave ? " leave" : ""), leave ? "ran outside focus " : "ran in ")
+      for (const e of this.elsewhere) {
+        const b = el("button", "", leave ? `${e.label} \u2197` : e.label)
+        b.title = e.title
+        b.onmousedown = ev => { ev.preventDefault(); ev.stopPropagation() }
+        b.onclick = () => {
+          for (const [key, n] of e.picks) bodyChoices.set(key, { n })
+          if (e.leave) exitFocus()
+          else showRuns()
+        }
+        more.append(b)
+      }
+      wrap.append(more)
+      return wrap
+    }
     // stopped at an error the frame picks the run of a body on the stack (in the gutter): no buttons;
     // the other bodies pick from their runs that are part of the error
     this.withFocus(wrap)
@@ -717,13 +745,16 @@ function pickedRun(doc, b, tally, inFocus) {
     return runs.find(r => r.n === chosen) ?? runs[runs.length - 1] ?? null
   }
   const n = runNumber(bodyChoice(doc, b), tally.count)
-  return tally.runs.find(r => r.n === n) ?? null
+  // a run picked by number (`ran in`, the print log) that is not kept any more: as the header picks
+  return tally.runs.find(r => r.n === n) ?? tally.runs.find(r => r.n === runNumber(runChoice, tally.count)) ?? null
 }
 
-// visit(body, tally, run, path, inFocus) every body that shows: those not inside another one, and
+// visit(body, tally, run, path, inFocus, ups) every body that shows: those not inside another one, and
 // in the picked run of each, the bodies inside it, with their runs during that run (a block inside a
 // function shows what it did in the picked call of the function); path [[body, n]] to the run that
-// shows, inFocus if it is inside the focused run
+// shows, inFocus if it is inside the focused run (or a run of a function it called), ups the bodies
+// around it [{b, tally, free}], outermost first, free if another run of it can be picked in focus.
+// Focused, a body that did not run shows when the body around it shows (`not run`), not at the top
 function eachShown(doc, traced, visit) {
   if (!traced) return
   const inside = new Map() // parent id -> bodies
@@ -731,19 +762,22 @@ function eachShown(doc, traced, visit) {
     if (!inside.has(b.parent)) inside.set(b.parent, [])
     inside.get(b.parent).push(b)
   }
-  const walk = (parent, tallies, path, inFocus) => {
+  const walk = (parent, tallies, path, inFocus, ups) => {
     for (const b of inside.get(parent) ?? []) {
       if (b.line < 1 || b.line > doc.lines) continue
       const tally = tallies.find(t => t.body === b.id) ?? null
       const run = pickedRun(doc, b, tally, inFocus)
       if (stopped && !run && !stopped.picks.has(b.id)) continue
-      if (focused && !run && !inFocus && !focused.picks.has(b.id)) continue
+      if (focused && !run && !inFocus && !focused.picks.has(b.id) && !ups.length) continue
       const here = run ? [...path, [b.id, run.n]] : path
-      visit(b, tally, run, here, inFocus)
-      if (run) walk(b.id, run.children, here, inFocus || (focused?.body === b.id))
+      visit(b, tally, run, here, inFocus, ups)
+      // inside the focused run, and inside the runs of the functions it called (rerun), the bodies
+      // pick their runs as usual
+      if (run) walk(b.id, run.children, here, inFocus || focused?.body === b.id || !!(focused && tally?.rerun),
+        [...ups, { b, tally, free: !focused || inFocus || !!tally?.rerun }])
     }
   }
-  walk(0, traced.runs, [], false)
+  walk(0, traced.runs, [], false, [])
 }
 
 // what clicking an error inside a run (of body b, at path [[body, n]]) does: when the run is on the
@@ -807,17 +841,58 @@ function valuesFor(state, res) {
   return Decoration.set(ranges, true)
 }
 
+// where body b ran, when it did not run in the run that shows: the kept runs of the nearest body
+// around it (ups, see eachShown) that b ran in, during one of them, as [[body, n]] from that body
+// down to the one b is in (a run of b's parent, or a run of its grandparent and a run of the
+// parent in that, …), at most RAN_IN of them, and free: whether those can be picked in focus (else
+// picking them leaves focus). The server keeps the first three runs a body ran in (see traceRanIn
+// in vm/object.c), besides the first three and the last three
+const RAN_IN = 5
+function ranIn(b, ups) {
+  for (let i = ups.length - 1; i >= 0; i--) {
+    const below = ups.slice(i + 1).map(u => u.b.id), found = []
+    // the first path down from run r of the outer body, through the bodies below, to a run b is in
+    const search = (tallies, k, path) => {
+      if (k === below.length) return tallies.find(t => t.body === b.id)?.count ? path : null
+      for (const r of [...tallies.find(t => t.body === below[k])?.runs ?? []].sort((x, y) => x.n - y.n)) {
+        const p = search(r.children, k + 1, [...path, [below[k], r.n]])
+        if (p) return p
+      }
+      return null
+    }
+    for (const r of [...ups[i].tally?.runs ?? []].sort((x, y) => x.n - y.n)) {
+      const p = search(r.children, 0, [[ups[i].b.id, r.n]])
+      if (p) found.push(p)
+      if (found.length >= RAN_IN) break
+    }
+    if (found.length) return { paths: found, free: ups[i].free }
+  }
+  return { paths: [], free: true }
+}
+
 // the run pickers, after the first line of each multiline body
 function runWidgetsFor(state, res) {
   const doc = state.doc, ranges = []
-  eachShown(doc, res.traced, (b, tally, run, path, inFocus) => {
+  const bodies = new Map((res.traced?.bodies ?? []).map(x => [x.id, x]))
+  const describe = x => `the ${x.fn ? "function" : "block"} on line ${x.line}`
+  eachShown(doc, res.traced, (b, tally, run, path, inFocus, ups) => {
     if (b.inline) return
+    // not run in the run that shows: the runs around it it did run in, to pick from; focused, those
+    // outside the focus leave it (they are runs as they were before focusing)
+    const found = tally?.count || stopped ? { paths: [] } : ranIn(b, ups)
+    const leave = !!focused && !found.free
+    const elsewhere = found.paths.map(p => ({
+      label: p.map(([, n]) => n).join("\u203a"), leave,
+      title: (leave ? "leave focus and show " : "show ") + p.map(([id, n]) => `run ${n} of ${describe(bodies.get(id))}`).join(", in it ") +
+        ", where this ran" + (leave ? " (as it ran before focusing)" : ""),
+      picks: p.map(([id, n]) => [bodyKey(doc, bodies.get(id)), n]),
+    }))
     const args = run ? run.values.filter(v => v.param).sort((x, y) => x.line - y.line || x.col - y.col).map(v => ({ name: v.name, value: v.value })) : []
     const span = stopped && !stopped.picks.has(b.id) ? spanRuns(tally).map(r => r.n) : null
     const fixed = (stopped && stopped.picks.has(b.id)) || (focused && !inFocus && !tally?.rerun)
     const focus = run && !inFocus && !tally?.rerun ? { path, body: b.id } : null
     const threw = tally ? tally.runs.filter(r => r.threw).map(r => r.n) : []
-    const widget = new RunsWidget(bodyKey(doc, b), tally ? tally.count : 0, run ? run.n : 0, args, span, fixed, focus, threw)
+    const widget = new RunsWidget(bodyKey(doc, b), tally ? tally.count : 0, run ? run.n : 0, args, span, fixed, focus, threw, elsewhere)
     ranges.push(Decoration.widget({ widget, side: 1 }).range(doc.line(b.line).to))
   })
   const end = ranTo(doc, res)

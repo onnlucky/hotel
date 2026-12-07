@@ -41,6 +41,13 @@ statement shows its value too, after its line, from one *run* of that body:
   first · second · second last · last**, last by default) picks one for all bodies; the numbers after the first
   line of a multiline body (`25× 1 2 3 … 23 24 25`) pick one for just that body. `not run` marks a
   body that did not run.
+- Hovering `not run` shows the runs it did run in, of the body it is in (`not run  ran in 5 12`),
+  or when that has none, of the body around that one and the run in it (`ran in 5›2`): clicking one
+  picks those runs, so a `catch:` handler or a rarely taken `if` shows what it did. Besides the first
+  three and last three, the first three runs a body ran in are kept for this. A run picked this way
+  that is no longer kept (after an edit) shows the run the header picks.
+- A guard with its body on the lines below it (`{ ins.t == "rel" }:`) has its numbers (or
+  `not run`) on the line of the guard, like a block; a guard on one line (`{ n < 0 }: "neg"`) has none.
 - After the numbers, the parameters of the run that shows: `25× 1 2 3 … 23 24 25  n = 24, acc = [1, 2…`,
   as many as fit before the right edge of the editor (and the value after the line). A parameter
   shows when all of its value fits, or at least 3 characters of it and an ellipsis; the ones after
@@ -232,9 +239,17 @@ picks which one).
   it was when the call started; the statements below are undone and all tasks paused.
 - Every edit runs that call again: the function or block as written now, with the arguments it got
   then, from that state (what a run changes is undone before the next). It shows in place of the old
-  run, with the values inside it, the loops and blocks in it, and the functions it called; the bar
-  shows what it returned (`→ 28`) or the error it threw.
-- The functions and blocks the run is in show the run it is in; nothing else shows.
+  run, with the values inside it, the loops and blocks in it, and the functions it called (with
+  the blocks and guards inside those, picking their runs as usual); the bar shows what it returned
+  (`→ 28`) or the error it threw.
+- A function or block that did not run shows `not run` as usual, its hover offering the runs it ran
+  in: inside the focused run (a loop in it) these just show, focus stays; outside it (the other
+  branches of a guard the focused run is in, or other runs of the focused body) they read `ran outside
+  focus 4 ↗ 12 ↗`, with dashed buttons: picking one ends focus and shows that run, as it ran before
+  focusing.
+- The functions and blocks the run is in show the run it is in; nothing else shows. A function the
+  run is in that it also calls (a guard or block in a recursive function) keeps showing the run it is
+  in, not the calls it made.
 - Only edits inside the focused function or block take effect; edits elsewhere (a function it calls,
   the code around it) wait until focus ends. A recursive call inside it calls the old code.
 - Escape (or the bar's ×) ends focus: the script runs from the top again, with all edits.
@@ -295,7 +310,10 @@ of each site, which `traced` sends as `prints` for the sites that ran. A run (fr
 `[values, children, n, parent, body, runs, seq]`, seq numbering all runs in the order they started
 (`_trace_seq()` is the last one); a print walks up from its run to record the path of
 `[body, n]` to it (`keepRuns`), and keeps those runs in `runs[8]` (n -> run), which `summarize` sends
-as well. `/value` gives the value of a variable for hovering it, `/eval` the value of a member
+as well. When a body starts its first run inside a run of the body it is in, `_trace_enter` keeps
+that run too (`traceRanIn`), for the first three runs the body ran in, counted per statement in the
+9th element of the runs of the outermost run; the page's `ranIn` finds them for `not run`. `/value`
+gives the value of a variable for hovering it, `/eval` the value of a member
 expression (`evalHover`). `print` used as a value is
 `valuePrint`, logged without a site. `/prints` sends the logs of the statements, in order.
 Errors inside bodies: when an error unwinds a frame of the bytecode (`resumeBFrame`, `vm/bcode.c`),

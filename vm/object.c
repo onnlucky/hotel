@@ -1193,6 +1193,36 @@ static tlHandle _same(tlTask* task, tlArgs* args) {
     return tlBOOL(tlArgsGet(args, 0) == tlArgsGet(args, 1));
 }
 
+static void traceKeep(tlArray* run);
+
+// how many runs of the body a body is in are kept because the body ran in them (see traceRanIn)
+#define RAN_IN_RUNS 3
+
+// body starts its first run in run parent: keep parent (and the runs it is in, see traceKeep) when
+// it is one of the first RAN_IN_RUNS runs body ran in, counted in the runs of the outermost run
+// parent is in (slot 8: a #HashMap body -> how many runs it ran in), so per statement
+static void traceRanIn(tlArray* parent, tlHandle body) {
+    tlArray* top = parent;
+    while (true) {
+        tlArray* up = tlArrayCast(tlArrayGet(top, 3));
+        if (!up || tlArraySize(up) < 6) break;
+        top = up;
+    }
+    tlArray* runs = tlArrayCast(tlArrayGet(top, 5));
+    if (!runs || tlArraySize(runs) < 8) return;
+    while (tlArraySize(runs) < 9) tlArrayAdd(runs, tlNull);
+    tlHashMap* ranIn = tlHashMapCast(tlArrayGet(runs, 8));
+    if (!ranIn) {
+        ranIn = tlHashMapNew();
+        tlArraySet(runs, 8, ranIn);
+    }
+    tlHandle had = tlHashMapGet(ranIn, body);
+    int n = had? tl_int(had) : 0;
+    if (n >= RAN_IN_RUNS) return;
+    tlHashMapSet(ranIn, body, tlINT(n + 1));
+    traceKeep(parent);
+}
+
 // _trace_enter(parent, body): the live editor calls this when the body of a traced function or
 // block starts. Returns the run that starts: an #Array [values, children, n, parent, body, runs,
 // seq, versions, errors], seq the number of this run among all runs, in the order they started (see
@@ -1204,7 +1234,8 @@ static tlHandle _same(tlTask* task, tlArgs* args) {
 // runs where it is counted. parent is the run of the enclosing body, or the state: an #Array
 // [null, children] with children null when nothing is traced. runs is an #Array [count, first,
 // second, third, third last, second last, last, kept], kept null or a #HashMap n -> run of other
-// runs the live editor keeps (those that printed). Natives, as they run for every call of every
+// runs the live editor keeps (those that printed, threw, or that a body inside them ran in, see
+// traceRanIn), and the runs of an outermost body can have a 9th element (see traceRanIn). Natives, as they run for every call of every
 // traced body.
 static tlHandle _trace_enter(tlTask* task, tlArgs* args) {
     tlArray* parent = tlArrayCast(tlArgsGet(args, 0));
@@ -1226,6 +1257,9 @@ static tlHandle _trace_enter(tlTask* task, tlArgs* args) {
     }
     int count = tl_int(tlArrayGet(runs, 0)) + 1;
     tlArraySet(runs, 0, tlINT(count));
+    // its first run in the run it is in: the run it is in is kept when it is one of the first
+    // RAN_IN_RUNS runs the body ran in, so the live editor can show where a body that seldom runs ran
+    if (count == 1 && tlHashMapIs(tlArrayGet(parent, 0))) traceRanIn(parent, body);
 
     // a new run every time: one that drops out of the last two can still be running (recursion)
     tlArray* run = tlArrayNew();
