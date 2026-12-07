@@ -1810,16 +1810,19 @@ printLog = req ->
 # /complete answers what can be typed at the cursor: names (`Ha`), members (`m.`, `m["x"].`) or
 # keys (`m["`). It never runs the script's code: the receiver is parsed and walked by `sample`,
 # which only reads values (names, fields, indexes, first, last, keys, values) and knows what kind
-# of value other methods give (`xs.filter(..)` is like xs, `s.split(..)` a list of strings).
+# of value other methods give (`xs.filter(..)` is like xs but immutable, `s.split(..)` a list of
+# strings).
 # Names come from the locals the page sends (the function or block the cursor is in, from the run
 # it shows), then the frame of the statements above the cursor, then the globals and modules.
 
 COMPLETE_QUOTA = 200_000
 
-# what a method gives when it cannot be read: "same" is like the receiver (a list stays a list of
-# the same things), "item" is one of its items; otherwise a sample value of the type it gives
+# what a method gives when it cannot be read: "same" is like the receiver but immutable (a
+# MutableList gives a List of the same things), "this" is the receiver itself, "item" is one of its
+# items; otherwise a sample value of the type it gives
 GIVES = HashMap.new
-["filter", "sort", "reverse", "randomize", "slice", "toList", "toArray", "clone"].each: n -> GIVES[n] = "same"
+["filter", "sort", "reverse", "randomize", "slice", "union", "intersect", "difference"].each: n -> GIVES[n] = "same"
+["filterInPlace", "sortInPlace", "reverseInPlace", "randomizeInPlace", "unionInPlace", "intersectInPlace", "differenceInPlace", "clone"].each: n -> GIVES[n] = "this"
 ["random", "min", "max", "pop", "remove", "median", "reduce"].each: n -> GIVES[n] = "item"
 ["map", "flatten", "keys", "values", "toList", "list"].each: n -> GIVES[n] = []
 ["split", "lines", "chars"].each: n -> GIVES[n] = [""]
@@ -1858,6 +1861,15 @@ anItem = v ->
     if isMapLike(v): v.each: k, x -> return x
     if isSet(v) or isMutableSet(v): v.each: x -> return x
     undefined
+
+# what a computing method (filter, sort, ...) gives of a mutable collection: the immutable kind;
+# sort of a set gives a list, as of a Set
+immutableOf = v, name ->
+    { isArray(v) }: v.toList
+    { (isMutableSet(v) or isSet(v)) and name == "sort" }: v.toList
+    { isMutableSet(v) }: v.toSet
+    { isHashMap(v) }: v.toMap
+    {}: v
 
 orNull = v ->
     if isUndefined(v): return null
@@ -1926,7 +1938,9 @@ sampleMethod = node, scope ->
     v = r.v
     gives = GIVES.get(name, undefined)
     byName = ->
-        { gives == "same" and (isDefined(v) or r.cls) }: return r
+        { gives == "this" and (isDefined(v) or r.cls) }: return r
+        { gives == "same" and isDefined(v) }: return known(immutableOf(v, name), r.base)
+        { gives == "same" and r.cls }: return r
         { gives == "item" and isDefined(v) }: return known(anItem(v), null)
         { isDefined(gives) and gives != "same" and gives != "item" }: return known(gives, null)
         {}: return UNKNOWN

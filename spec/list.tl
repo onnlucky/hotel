@@ -153,16 +153,31 @@ test "Array is the old name of MutableList":
     assert a.toList == [1, 2, 3]
     assert _type_name(a) == "MutableList"
 
-test "filter gives a new List, and changes a MutableList in place":
+test "filter, sort, reverse, randomize and slice give a new List, also of a MutableList":
     l = [1, 2, 3]
     assert l.filter(x -> x > 1) == [2, 3] and l == [1, 2, 3]
     m = List.mutable(1, null, 2, 3)
-    assert m.filter == m and m.toList == [1, 2, 3]
-    assert m.filter(x -> x > 1) == m and m.toList == [2, 3]
-    m.filter: x, at -> at == 1
+    f = m.filter
+    assert f == [1, 2, 3] and isList(f) and m.size == 4
+    s = List.mutable(3, 1, 2)
+    assert s.sort == [1, 2, 3] and isList(s.sort) and s.toList == [3, 1, 2]
+    assert s.sort((a, b -> a > b)) == [3, 2, 1]
+    assert s.reverse == [2, 1, 3] and isList(s.reverse) and s.toList == [3, 1, 2]
+    assert s.randomize.sort == [1, 2, 3] and isList(s.randomize) and s.toList == [3, 1, 2]
+    assert s[2:] == [1, 2] and isList(s[2:]) and isList(s.slice(1, 2))
+
+test "the InPlace methods change a MutableList":
+    m = List.mutable(1, null, 2, 3)
+    assert m.filterInPlace == m and m.toList == [1, 2, 3]
+    assert m.filterInPlace(x -> x > 1) == m and m.toList == [2, 3]
+    m.filterInPlace: x, at -> at == 1
     assert m.toList == [2]
     s = List.mutable(3, 1, 2)
-    assert s.sort == s and s.toList == [1, 2, 3]
+    assert s.sortInPlace == s and s.toList == [1, 2, 3]
+    assert s.sortInPlace((a, b -> a > b)).toList == [3, 2, 1]
+    assert s.reverseInPlace == s and s.toList == [1, 2, 3]
+    assert s.randomizeInPlace == s and s.toList.sort == [1, 2, 3]
+    assert try([1, 2].filterInPlace, "none") == "none"
 
 test "has, first, last, addAll, prepend on both":
     assert [1, 2].has(2) and not [1, 2].has(3)

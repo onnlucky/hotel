@@ -149,10 +149,14 @@ Buffer.new  Regex("[0-9]+")               # misc
   names for `MutableList` and `MutableMap`; write `List.mutable` and `Map.mutable` instead.
 - Set elements and Map keys compare by value (`1 == 1.0`, `[1, 2]` equals another `[1, 2]`);
   mutable collections cannot be in a Set or be a Map key. MutableMap keys are in hash order.
-- `map` gives a List (on a Set and a MutableList too). On a List, Set or Map, `filter` and `sort`
-  give a new one; **on a MutableList, MutableSet or MutableMap they change it in place** and return
-  it, as do MutableSet `union intersect difference` and MutableList `reverse randomize`. MutableMap
-  `sort` gives a Map (hash order), and `map`, `slice`, `flatten` and the set operators give new ones.
+- A method a mutable shares with its immutable kind does the same and gives the immutable kind:
+  `filter sort reverse randomize slice union intersect difference map flatten` and the set
+  operators never change the receiver (`xs.filter(..)` of a MutableList is a List, `sort` of a Set or
+  MutableSet is a List, of a MutableMap a Map). Their in-place versions end in `InPlace`:
+  MutableList `filterInPlace sortInPlace reverseInPlace randomizeInPlace`, MutableSet `filterInPlace
+  sortInPlace unionInPlace intersectInPlace differenceInPlace`, MutableMap `filterInPlace`; they
+  return the receiver. Methods only mutables have (`add addAll prepend set del remove insert splice
+  pop clear`) change it in place.
 - **Indexing is 1-based.** `list[1]` is the first, `list[-1]` the last.
 - **Slices are inclusive**: `"hello"[2:4] == "ell"`, `xs[2:]`, `xs[:-2]` (drop last).
 - Out-of-range index returns `undefined` (not an error).
@@ -291,7 +295,7 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   collections are truthy, so use `isEmpty`. `find(x)` gives `position, element`, `indexOf(x)` the position.
 - Set/MutableSet: `has union intersect difference subsetOf disjoint` plus the list methods; MutableSet
   `add del clear` return the set. Operators `a | b`, `a & b`, `a - b` on two sets (Set or MutableSet)
-  give union, intersection, difference, of the left one's kind.
+  give union, intersection, difference as a new Set (`var s = Set.mutable(..); s -= x` makes s a Set).
 - Map/MutableMap: `keys` (a Set) `values each map filter find reduce min max sort any all count
   isEmpty toList has get set del`, and Map `first last`. Blocks get `(key, value, at)`; `find`,
   `first`, `last`, `min`, `max` give `key, value` (`k, v = counts.max`); `min`/`max`/`sort`

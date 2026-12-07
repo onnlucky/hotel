@@ -47,9 +47,9 @@ test "splice":
     assert res[2] == "hello"
     assert res[3] == 5
 
-test "reverse":
+test "reverseInPlace":
     res = Array.new([1,2,3,4,5])
-    res.reverse
+    res.reverseInPlace
     print res[1], res[2], res[3], res[4], res[5]
     assert res[1] == 5
     assert res[2] == 4
@@ -59,24 +59,24 @@ test "reverse":
     assert res[-1] == 1
     assert res[-2] == 2
 
-test "reverse 2":
+test "reverseInPlace 2":
     res = Array.new
-    res.reverse
+    res.reverseInPlace
     assert isUndefined(res[1])
 
     res.add(1)
-    res.reverse
+    res.reverseInPlace
     assert res[1] == 1
     assert isUndefined(res[2])
 
     res.add(2)
-    res.reverse
+    res.reverseInPlace
     assert res[1] == 2
     assert res[2] == 1
     assert isUndefined(res[3])
 
     res.add(3)
-    res.reverse
+    res.reverseInPlace
     assert res[1] == 3
     assert res[2] == 1
     assert res[3] == 2

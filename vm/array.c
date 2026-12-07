@@ -317,8 +317,19 @@ static tlHandle _array_pop(tlTask* task, tlArgs* args) {
     return tlOR_UNDEF(tlArrayPop(array));
 }
 
-//. reverse: change the order in the array, such that the first elements are the last elements
+//. reverse: a new #List of the elements in reverse order; the list itself does not change (see
+//. #reverseInPlace)
+//. > xs = List.mutable(1, 2, 3); xs.reverse == [3, 2, 1] and xs.toList == [1, 2, 3]
 static tlHandle _array_reverse(tlTask* task, tlArgs* args) {
+    tlArray* array = tlArrayAs(tlArgsTarget(args));
+    int size = tlArraySize(array);
+    tlList* res = tlListNew(size);
+    for (int i = 0; i < size; i++) tlListSet_(res, i, array->data[size - i - 1]);
+    return res;
+}
+
+//. reverseInPlace: reverse the order of the elements in place; returns this list
+static tlHandle _array_reverseInPlace(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
     if (!arrayRecord(task, array)) return null;
     int size = tlArraySize(array);
@@ -386,7 +397,7 @@ static tlHandle _array_splice(tlTask* task, tlArgs* args) {
     return array;
 }
 
-//. slice(left, right): return a new list, from the range between left and right
+//. slice(left, right): a new #List of the elements from position left to right; also `xs[2:4]`
 static tlHandle _array_slice(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
 
@@ -395,7 +406,9 @@ static tlHandle _array_slice(tlTask* task, tlArgs* args) {
 
     int offset;
     int len = sub_offset(first, last, tlArraySize(array), &offset);
-    return tlArraySub(array, offset, len);
+    tlList* res = tlListNew(len);
+    for (int i = 0; i < len; i++) tlListSet_(res, i, array->data[offset + i]);
+    return res;
 }
 
 // TODO by lack of better name; akin to int.toChar ...
@@ -443,6 +456,7 @@ void array_init() {
         "slice", _array_slice,
         "splice", _array_splice,
         "reverse", _array_reverse,
+        "reverseInPlace", _array_reverseInPlace,
         "toChar", _array_toChar,
         "addAll", null,
         "prepend", null,
@@ -451,6 +465,7 @@ void array_init() {
         "map", null,
         "find", null,
         "filter", null,
+        "filterInPlace", null,
         "reduce", null,
         "min", null,
         "max", null,
@@ -458,7 +473,9 @@ void array_init() {
         "mean", null,
         "median", null,
         "sort", null,
+        "sortInPlace", null,
         "randomize", null,
+        "randomizeInPlace", null,
         "flatten", null,
         "join", null,
         "any", null,

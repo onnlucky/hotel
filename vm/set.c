@@ -159,7 +159,7 @@ static tlSet* setArg(tlTask* task, tlHandle v) {
     if (!name) TL_THROW("expected a Set, MutableSet or List of values that can be hashed")
 
 // set op other for the operators: '|' union, '&' intersect, '-' difference; set is a Set or a
-// MutableSet, the result is of the same kind
+// MutableSet, the result is a new Set
 tlHandle tlSetOperation(tlTask* task, int op, tlHandle set, tlHandle other) {
     if (tlMutableSetIs(set)) return tlMutableSetOperation(task, op, set, other);
     SET_ARG(s2, other);

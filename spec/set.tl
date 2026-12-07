@@ -109,18 +109,28 @@ test "mutable gives a copy":
     assert m.size == 3 and m2.size == 4
     assert m isa MutableSet and not (m isa Set)
 
-test "union, intersect, difference change a MutableSet in place":
+test "union, intersect, difference of a MutableSet give a new Set":
     m = Set.mutable(1, 2, 3)
-    assert m.union([4, 1]) == m and m.toList == [1, 2, 3, 4]
-    assert m.intersect(Set(3, 1, 4)) == m and m.toList == [1, 3, 4]
-    assert m.difference([3]) == m and m.toList == [1, 4]
-    assert m.difference(Set.mutable(1)).toList == [4]
-    assert m.intersect(m).toList == [4] and m.difference(m).isEmpty
+    assert m.union([4, 1]) == [|1, 2, 3, 4|] and isSet(m.union([4]))
+    assert m.intersect(Set(3, 1, 4)) == [|1, 3|] and isSet(m.intersect([1]))
+    assert m.difference([3]) == [|1, 2|] and isSet(m.difference([1]))
+    assert m.toList == [1, 2, 3]
+    assert m[2:] == [|2, 3|] and isSet(m[2:])
 
-test "set operators give a new MutableSet":
+test "unionInPlace, intersectInPlace, differenceInPlace change a MutableSet":
+    m = Set.mutable(1, 2, 3)
+    assert m.unionInPlace([4, 1]) == m and m.toList == [1, 2, 3, 4]
+    assert m.intersectInPlace(Set(3, 1, 4)) == m and m.toList == [1, 3, 4]
+    assert m.differenceInPlace([3]) == m and m.toList == [1, 4]
+    assert m.differenceInPlace(Set.mutable(1)).toList == [4]
+    assert m.intersectInPlace(m).toList == [4] and m.differenceInPlace(m).isEmpty
+    assert try([|1|].unionInPlace([2]), "none") == "none"
+
+test "set operators give a new Set":
     m = Set.mutable(1, 2)
     u = m | [|3|]
-    assert u isa MutableSet and u.toList == [1, 2, 3] and m.toList == [1, 2]
+    assert isSet(u) and u.toList == [1, 2, 3] and m.toList == [1, 2]
+    assert isSet(m & [|1|]) and isSet(m - [|1|])
     var v = Set.mutable(1, 2)
     w = v
     v -= [|1|]
@@ -136,10 +146,13 @@ test "a Set filters, sorts, sums like a list":
     assert s.addAll([4, 1]) == Set(3, 1, 2, 4)
     m = Set.mutable(3, 1, 2)
     assert m.sum == 6 and m.first == 3
-    assert m.sort == m and m.toList == [1, 2, 3]
-    assert m.sort((a, b -> a > b)).toList == [3, 2, 1]
-    assert m.filter(x -> x > 1) == m and m.toList == [3, 2]
-    m.filter: x, at -> at == 2
+    assert m.sort == [1, 2, 3] and m.sort((a, b -> a > b)) == [3, 2, 1]
+    assert m.filter(x -> x > 1) == [|3, 2|] and isSet(m.filter(x -> x > 1))
+    assert m.toList == [3, 1, 2]
+    assert m.sortInPlace == m and m.toList == [1, 2, 3]
+    assert m.sortInPlace((a, b -> a > b)).toList == [3, 2, 1]
+    assert m.filterInPlace(x -> x > 1) == m and m.toList == [3, 2]
+    m.filterInPlace: x, at -> at == 2
     assert m.toList == [2]
 
 test "literal":
@@ -171,7 +184,7 @@ test "operators":
     assert [2, 3, 4, 1] == (b | a).toList
     assert a | [||] == a
     both = a.mutable | b
-    assert both isa MutableSet
+    assert isSet(both) and both == [|1, 2, 3, 4|]
     assert [|2, 3|] == (a.mutable & b).toSet
     assert [|1|] == (a.mutable - b.mutable).toSet
     assert a | b.mutable == [|1, 2, 3, 4|]
@@ -201,9 +214,9 @@ test "any, all, count, isEmpty and indexOf":
     assert s.indexOf(2) == 2 and s.indexOf(9) == null
     assert s.mutable.indexOf(3) == 3 and s.mutable.count(x -> x < 3) == 2
 
-test "slice of a MutableSet":
+test "slice of a MutableSet gives a Set":
     m = Set.mutable(1, 2, 3, 4)
-    assert m.slice(2, 3) isa MutableSet
+    assert isSet(m.slice(2, 3))
     assert m.slice(2, 3).toSet == [|2, 3|]
     assert m.slice(-2).toSet == [|3, 4|]
     assert m.slice(5).isEmpty

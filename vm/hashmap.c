@@ -467,6 +467,7 @@ void hashmap_init() {
         "each", _hashmap_each,
         "map", null,
         "filter", null,
+        "filterInPlace", null,
         "any", null,
         "all", null,
         "count", null,

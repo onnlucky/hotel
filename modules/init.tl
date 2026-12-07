@@ -122,28 +122,34 @@ _kept = coll, block, fn ->
 #. > ["hello",null].filter == ["hello"]
 _filter = predicate ->
     arr = _kept(this, args.block, predicate or asBool)
-    { isSet(this) }: arr.toSet
-    {             }: arr.toList
+    { isSet(this) or isMutableSet(this) }: arr.toSet
+    {                                   }: arr.toList
 
-#. MutableList.filter(predicate): remove the elements for which the predicate is not true, in
-#. place; returns this list
+#. MutableList.filter(predicate): a new #List with only the elements for which the predicate is
+#. true; this list does not change (see #filterInPlace)
+#. > xs = List.mutable(1, 2, 3); xs.filter(e -> e > 1) == [2, 3] and xs.size == 3
+#. MutableSet.filter(predicate): a new #Set with only the elements for which the predicate is
+#. true; this set does not change (see #filterInPlace)
+
+#. MutableList.filterInPlace(predicate): remove the elements for which the predicate is not true;
+#. returns this list
 #. [block] the predicate, called as `block(e, at)`
 #. if called without arguments and without a block, all falsy values are removed
-#. > List.mutable(1, 2, 3).filter(e -> e > 1).toList == [2, 3]
+#. > xs = List.mutable(1, 2, 3); xs.filterInPlace(e -> e > 1); xs.toList == [2, 3]
 _mutablelist_filter = predicate ->
     arr = _kept(this, args.block, predicate or asBool)
     if arr.size == this.size: return this
     this.clear
     this.addAll(arr)
 
-#. MutableSet.filter(predicate): remove the elements for which the predicate is not true, in
-#. place; returns this set
+#. MutableSet.filterInPlace(predicate): remove the elements for which the predicate is not true;
+#. returns this set
 #. [block] the predicate, called as `block(e, at)`
-#. > Set.mutable(1, 2, 3).filter(e -> e > 1).toSet == [|2, 3|]
+#. > s = Set.mutable(1, 2, 3); s.filterInPlace(e -> e > 1); s.toSet == [|2, 3|]
 _mutableset_filter = predicate ->
     arr = _kept(this, args.block, predicate or asBool)
     if arr.size == this.size: return this
-    this.intersect(arr)
+    this.intersectInPlace(arr)
 
 #. List.reduce([fn]): reduce a list to a single value using a function
 #. [block] either using the passed in block or #fn
@@ -232,6 +238,13 @@ qsort = list, smallerfn ->
 #. List.sort: return a sorted list
 #. [block] use passed in block as comparison function, otherwise sort small to large
 _sort = fn -> qsort(this, args.block or fn or isSmaller)
+#. MutableList.sort: a new sorted #List; this list does not change (see #sortInPlace)
+#. [block] use passed in block as comparison function, otherwise sort small to large
+_mutablelist_sort = fn -> qsort(this.toList, args.block or fn or isSmaller)
+#. MutableList.sortInPlace: sort the elements in place; returns this list
+#. [block] use passed in block as comparison function, otherwise sort small to large
+#. > xs = List.mutable(3, 1, 2); xs.sortInPlace; xs.toList == [1, 2, 3]
+_mutablelist_sortInPlace = fn -> qsort(this, args.block or fn or isSmaller)
 
 randomize = arr ->
     size = arr.size
@@ -245,6 +258,8 @@ randomize = arr ->
     arr
 
 #. List.randomize: return a randomized list (shuffle the list)
+#. MutableList.randomize: a new #List of the elements shuffled; this list does not change (see
+#. #randomizeInPlace)
 _randomize = -> randomize(Array.new(this)).toList
 
 #. Number: given a string, it parses it to a number or returns null
@@ -492,9 +507,11 @@ _install_method(Args, "join", _join)
 #. Set.sort: return a sorted #List of the elements
 #. [block] use passed in block as comparison function, otherwise sort small to large
 _set_sort = fn -> qsort(this.toList, args.block or fn or isSmaller)
-#. MutableSet.sort: put the elements in sorted order, in place; returns this set
+#. MutableSet.sort: a sorted #List of the elements, like #Set.sort; this set does not change (see
+#. #sortInPlace)
+#. MutableSet.sortInPlace: put the elements in sorted order, in place; returns this set
 #. [block] use passed in block as comparison function, otherwise sort small to large
-#. > Set.mutable(3, 1, 2).sort.toList == [1, 2, 3]
+#. > s = Set.mutable(3, 1, 2); s.sortInPlace; s.toList == [1, 2, 3]
 _mutableset_sort = fn ->
     sorted = qsort(this.toList, args.block or fn or isSmaller)
     if sorted == this.toList: return this
@@ -814,7 +831,7 @@ _object_map = (m, fn ->
 _object_filter = (m, fn ->
     block = args.block or fn
     if not block: throw "filter expects a block or fn"
-    HashMap.new(m).filter(fn).toObject
+    HashMap.new(m).filterInPlace(block).toObject
 )
 #. Map.filter(predicate|block): a new #Map with only the entries for which
 #. `block(key, value, at)` is true
@@ -864,9 +881,11 @@ _hashmap_map = (fn ->
     res.toList
 )
 
-#. MutableMap.filter(predicate|block): remove the entries for which `block(key, value, at)` is
-#. not true, in place; returns this map
-#. > m = Map.mutable(a=1, b=2); m.filter(k, v -> v > 1); m.toMap == [b=2]
+#. MutableMap.filter(predicate|block): a new #Map of the entries for which `block(key, value, at)`
+#. is true; this map does not change (see #filterInPlace)
+#. MutableMap.filterInPlace(predicate|block): remove the entries for which `block(key, value, at)`
+#. is not true; returns this map
+#. > m = Map.mutable(a=1, b=2); m.filterInPlace(k, v -> v > 1); m.toMap == [b=2]
 _hashmap_filter = (fn ->
     block = args.block or fn
     if not block: throw "filter expects a block or fn"
@@ -877,7 +896,8 @@ _hashmap_filter = (fn ->
 )
 
 _install_method(HashMap, "map", _hashmap_map)
-_install_method(HashMap, "filter", _hashmap_filter)
+_install_method(HashMap, "filter", _map_filter)
+_install_method(HashMap, "filterInPlace", _hashmap_filter)
 _install_method(HashMap, "any", _map_any)
 _install_method(HashMap, "all", _map_all)
 _install_method(HashMap, "count", _map_count)
@@ -897,18 +917,19 @@ _install_method(Array, "random", _get_random)
 _install_method(Array, "each", _each)
 _install_method(Array, "map", _map)
 _install_method(Array, "find", _find)
-_install_method(Array, "filter", _mutablelist_filter)
+_install_method(Array, "filter", _filter)
+_install_method(Array, "filterInPlace", _mutablelist_filter)
 _install_method(Array, "reduce", _reduce)
 _install_method(Array, "min", _min)
 _install_method(Array, "max", _max)
 _install_method(Array, "sum", _sum)
 _install_method(Array, "mean", _mean)
 _install_method(Array, "median", _median)
-#. MutableList.sort: sort the elements in place; returns this list
-#. [block] use passed in block as comparison function, otherwise sort small to large
-_install_method(Array, "sort", _sort)
-#. MutableList.randomize: shuffle the elements in place; returns this list
-_install_method(Array, "randomize", (-> randomize(this)))
+_install_method(Array, "sort", _mutablelist_sort)
+_install_method(Array, "sortInPlace", _mutablelist_sortInPlace)
+_install_method(Array, "randomize", _randomize)
+#. MutableList.randomizeInPlace: shuffle the elements in place; returns this list
+_install_method(Array, "randomizeInPlace", (-> randomize(this)))
 _install_method(Array, "flatten", _flatten)
 _install_method(Array, "join", _join)
 _install_method(Array, "any", _any)
@@ -921,8 +942,10 @@ _install_method(MutableSet, "random", _get_random)
 _install_method(MutableSet, "each", _each)
 _install_method(MutableSet, "map", _map)
 _install_method(MutableSet, "reduce", _reduce)
-_install_method(MutableSet, "filter", _mutableset_filter)
-_install_method(MutableSet, "sort", _mutableset_sort)
+_install_method(MutableSet, "filter", _filter)
+_install_method(MutableSet, "filterInPlace", _mutableset_filter)
+_install_method(MutableSet, "sort", _set_sort)
+_install_method(MutableSet, "sortInPlace", _mutableset_sort)
 _install_method(MutableSet, "min", _min)
 _install_method(MutableSet, "max", _max)
 _install_method(MutableSet, "sum", _sum)

@@ -352,7 +352,7 @@ tlHandle tlMutableSetOperation(tlTask* task, int op, tlMutableSet* set, tlHandle
     if (op == '|') {
         ADD_ALL(res, set);
         ADD_ALL(res, from);
-        return res;
+        return tlMutableSetToSet(res);
     }
     tlHandle other = asSet(task, from);
     if (!other) TL_THROW("expected a List, Array, Set or MutableSet, not: %s", tl_repr(from));
@@ -360,7 +360,7 @@ tlHandle tlMutableSetOperation(tlTask* task, int op, tlMutableSet* set, tlHandle
     for (intptr_t i = 0; i < set->size; i++) {
         if (has(other, set->data[i]) == (op == '&')) tlMutableSetAdd(task, res, set->data[i], null);
     }
-    return res;
+    return tlMutableSetToSet(res);
 }
 
 // keep the elements of set that are (keep is true) or are not in other, in place
@@ -378,31 +378,51 @@ static tlHandle keepIn(tlTask* task, tlMutableSet* set, tlHandle from, bool keep
     return set;
 }
 
-//. union(other): add the elements of other not in this set yet, at the end; returns this set
-//. other can be a #List, #MutableList, #Set or #MutableSet; `set | other` gives a new set instead
-//. > s = Set.mutable(1, 2); s.union([2, 3]); s.toList == [1, 2, 3]
+//. union(other): a new #Set of the elements of this set and then those of other, like `set | other`;
+//. this set does not change (see #unionInPlace). other can be a #List, #MutableList, #Set or
+//. #MutableSet
+//. > s = Set.mutable(1, 2); s.union([2, 3]) == [|1, 2, 3|] and s.size == 2
 static tlHandle _mutableset_union(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlMutableSet, set);
+    return tlMutableSetOperation(task, '|', set, tlArgsGet(args, 0));
+}
+
+//. intersect(other): a new #Set of the elements also in other, like `set & other`; this set does
+//. not change (see #intersectInPlace)
+static tlHandle _mutableset_intersect(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlMutableSet, set);
+    return tlMutableSetOperation(task, '&', set, tlArgsGet(args, 0));
+}
+
+//. difference(other): a new #Set of the elements not in other, like `set - other`; this set does
+//. not change (see #differenceInPlace)
+static tlHandle _mutableset_difference(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlMutableSet, set);
+    return tlMutableSetOperation(task, '-', set, tlArgsGet(args, 0));
+}
+
+//. unionInPlace(other): add the elements of other not in this set yet, at the end; returns this set
+//. > s = Set.mutable(1, 2); s.unionInPlace([2, 3]); s.toList == [1, 2, 3]
+static tlHandle _mutableset_unionInPlace(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
     if (!writable(task, set)) return null;
     ADD_ALL(set, tlArgsGet(args, 0));
     return set;
 }
 
-//. intersect(other): remove the elements that are not in other; returns this set
-//. `set & other` gives a new set instead
-static tlHandle _mutableset_intersect(tlTask* task, tlArgs* args) {
+//. intersectInPlace(other): remove the elements that are not in other; returns this set
+static tlHandle _mutableset_intersectInPlace(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
     return keepIn(task, set, tlArgsGet(args, 0), true);
 }
 
-//. difference(other): remove the elements that are in other; returns this set
-//. `set - other` gives a new set instead
-static tlHandle _mutableset_difference(tlTask* task, tlArgs* args) {
+//. differenceInPlace(other): remove the elements that are in other; returns this set
+static tlHandle _mutableset_differenceInPlace(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
     return keepIn(task, set, tlArgsGet(args, 0), false);
 }
 
-//. slice(first, last): a new #MutableSet of the elements from position first to last
+//. slice(first, last): a new #Set of the elements from position first to last
 static tlHandle _mutableset_slice(tlTask* task, tlArgs* args) {
     TL_TARGET(tlMutableSet, set);
     compact(set);
@@ -412,7 +432,7 @@ static tlHandle _mutableset_slice(tlTask* task, tlArgs* args) {
     int len = sub_offset(first, last, set->size, &offset);
     tlMutableSet* res = tlMutableSetNew();
     for (int i = 0; i < len; i++) tlMutableSetAdd(task, res, set->data[offset + i], null);
-    return res;
+    return tlMutableSetToSet(res);
 }
 
 //. toSet: an immutable #Set of the elements
@@ -460,6 +480,9 @@ void mutableset_init() {
         "union", _mutableset_union,
         "intersect", _mutableset_intersect,
         "difference", _mutableset_difference,
+        "unionInPlace", _mutableset_unionInPlace,
+        "intersectInPlace", _mutableset_intersectInPlace,
+        "differenceInPlace", _mutableset_differenceInPlace,
         "toSet", _mutableset_toSet,
         "toList", _mutableset_toList,
         "mutable", _mutableset_mutable,
@@ -468,7 +491,9 @@ void mutableset_init() {
         "map", null,
         "reduce", null,
         "filter", null,
+        "filterInPlace", null,
         "sort", null,
+        "sortInPlace", null,
         "min", null,
         "max", null,
         "sum", null,

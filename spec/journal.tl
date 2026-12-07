@@ -13,7 +13,7 @@ test "undo puts back an Array":
         xs.add(4)
         xs[1] = 10
         xs.remove(2)
-        xs.reverse
+        xs.reverseInPlace
     )
     assert repr(xs.toList) == repr([4, 3, 10])
     assert _journal_size(j) == 1

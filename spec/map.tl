@@ -111,8 +111,10 @@ test "filter and setAll":
     assert m.filter(k, v -> v > 1).keys.toList == ["b", "c"]
     assert m.setAll([d=4], {a=0}) == [a=0, b=2, c=3, d=4]
     mm = Map.mutable(default=0, a=1, b=2)
-    assert mm.filter(k, v -> v > 1) == mm and mm.toMap == [b=2] and mm["x"] == 0
-    mm.filter: k, v -> false
+    f = mm.filter(k, v -> v > 1)
+    assert f == [b=2] and isMap(f) and mm.size == 2
+    assert mm.filterInPlace(k, v -> v > 1) == mm and mm.toMap == [b=2] and mm["x"] == 0
+    mm.filterInPlace: k, v -> false
     assert mm.isEmpty
 
 test "a MutableMap has keys as a Set and values":
