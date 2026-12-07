@@ -5,8 +5,9 @@ top-level statement next to it:
 
 - on the line below the statement, when that line is empty (`↳ 42`) and your cursor is not on
   it (so it never gets in the way of typing there);
-- a top-level `assert` shows a green `✓` when it passes, so every edit rechecks all asserts
-  below it. When it fails, its expression is split at the loosest top-level operator and each
+- an `assert` shows a green `✓` when it passes, so every edit rechecks all asserts
+  below it; inside a function or block, in the run that shows (failing there, it shows its error
+  in red, see below). When it fails, its expression is split at the loosest top-level operator and each
   part is evaluated again, in red: `assert 1 + x == 2` with `x = 2` shows `✗ 3 == 2`, and
   `assert a == b and c == d` shows `✗ true and false`;
 - after the statement (`→ 5`) for errors, short expressions that are not an assignment
@@ -50,7 +51,9 @@ statement shows its value too, after its line, from one *run* of that body:
 - A function defined in one statement and called in the statements below it counts the runs of
   all those statements, in order.
 - Not traced: the value of a statement with a block (a loop, `if`; the statements in the block
-  are), multiple assignment and a guard statement (its branches are).
+  are) and a guard statement (its branches are).
+- A multiple assignment shows all the values it got (`name, ins = parse(line)` shows
+  `→ "FQR", {t="rel", ...}`), and hovering each name shows its value.
 - The value a function or block ends in is what it returns, so all of its values show: a body
   ending in `divmod(a, b)` shows `→ 3, 2`, as does a top-level statement `divmod(17, 5)`, fitted
   like the values of a `return` (below).

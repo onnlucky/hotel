@@ -111,6 +111,8 @@
   .cm-line.live-trace::after { color: var(--trace); }
   /* an error inside a function or block: where it was thrown, and fainter, the calls it came out of */
   .cm-line.live-trace.live-error::after { color: var(--err); font-style: normal; }
+  /* an assert inside a function or block that passed: a check, as at the top level */
+  .cm-line.live-trace.live-pass::after { color: var(--ok); }
   .cm-line.live-trace.live-passed::after { opacity: 0.55; }
   .runs button.threw { color: var(--err); }
   .runs button.threw.on { color: var(--err); background: color-mix(in srgb, var(--err) 12%, transparent); border-color: color-mix(in srgb, var(--err) 35%, transparent); }
@@ -451,7 +453,7 @@ const valueLines = EditorView.decorations.compute([results, "doc", room], state 
     if (!p) return
     const line = doc.lineAt(p.at).from, rank = rankOf(r, printed.has(doc.lineAt(p.at).number)), had = lines.get(line)
     if (had && (had.rank < rank || (had.rank === rank && had.from <= from))) return
-    const status = (r.trace ? "trace" + (r.status === "error" ? ` live-error${r.origin ? "" : " live-passed"}` : "") : r.status) +
+    const status = (r.trace ? "trace" + (r.status === "error" ? ` live-error${r.origin ? "" : " live-passed"}` : r.status === "pass" ? " live-pass" : "") : r.status) +
       (r.print ? " live-print" : "") + (r.unrun ? " live-unrun" : "")
     const stack = r.stack?.length && !v.spec.stale && !stopped && !focused
     // an error inside a function or block: it stops at it (or picks its frame when stopped there),
@@ -788,7 +790,7 @@ function valuesFor(state, res) {
         continue
       }
       if (v.print) printing.add(v.print.site)
-      if (to > from) ranges.push(valueMark({ status: "ok", value: v.value, id: v.id, open: v.open, trace: true, label, print: v.print ?? null, passive: v.passive,
+      if (to > from) ranges.push(valueMark({ status: v.assert ? "pass" : "ok", value: v.value, id: v.id, open: v.open, trace: true, label, print: v.print ?? null, passive: v.passive,
         values: v.values ?? null }, false).range(from, to))
     }
   })

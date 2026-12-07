@@ -420,6 +420,9 @@ firstPos = t ->
 # and the control flow names; and print, which shows what it printed instead (see printing)
 NOT_TRACED = [|"break", "continue", "goto", "return", "print"|]
 
+# an assert: `assert x` or `assert(x, "why")`; one that passes shows a check, as at the top level
+isAssertCall = t -> isObject(t) and t?type == "call" and isObject(t?target) and t.target?type == "ref" and t.target?name == "assert"
+
 # a call of the global print: `print x` or `print(x)`
 isPrintCall = t -> isObject(t) and t?type == "call" and isObject(t?target) and t.target?type == "ref" and t.target?name == "print"
 
@@ -451,7 +454,9 @@ traceKind = stm ->
         if v == null: return null
         if isObject(v) and (v?type == "function" or v?type == "block" or v?type == "class"): return null
         return "value"
-    { t == "multiassign" or t == "guards" or t == "function" or t == "block" or t == "class" }: return null
+    # all values of a multiple assignment are kept (see _trace_all), a tl without it does not trace it
+    { t == "multiassign" }: return (TRACE_ALL and "multi") or null
+    { t == "guards" or t == "function" or t == "block" or t == "class" }: return null
     { t == "ref" and NOT_TRACED.has(stm.name) }: return null
     { t == "call" and stm.target?type == "ref" and NOT_TRACED.has(stm.target.name) }:
         if stm.target.name == "return" and (stm?args or []).size >= 1 and not stm.args.find(a -> a?n): return "return"
@@ -620,7 +625,7 @@ instrument = text, ast, prev ->
         name = { to and kind == "value" }: to.name
                {                       }: null
         line = lineOf(lo); col = lo - starts[lineOf(lo)]; end = lineOf(hi)
-        points[id] = {line=line, col=col, end=end, name=name, hidden=false, passive=kind == "value" and passiveAssign(stm)}
+        points[id] = {line=line, col=col, end=end, name=name, hidden=false, passive=kind == "value" and passiveAssign(stm), assert=isAssertCall(stm)}
         $stmPoint = id
         wrap = v, at -> {type="call", target=ref("__trace", lo), args=[{v=ref(".t", lo)}, {v=at}, {v=v}], pos=lo}
         if kind == "return":
@@ -657,6 +662,10 @@ instrument = text, ast, prev ->
         if isList(t): return t.map(x -> walk(x))
         if not isObject(t): return t
         ty = t?type
+        # `a, b = f()`: all values f gives, which pass on to the names (the names in multi, see place)
+        { kind == "multi"  }:
+            points[id] = Object.set(points[id], {multi=(stm?multi or []).map(t -> (isObject(t) and (t?type == "local" or t?type == "newvar") and t.name) or null).toList})
+            [Object.set(walked, "value", {type="call", target=ref("__traceAll", lo), args=[{v=ref(".t", lo)}, {v=id}, {v=walked.value}], pos=lo})]
         { ty == "function" or ty == "block" or ty == "scope" }:
             return Object.set(walkFields(t, "body"), "body", traceBody(t.body, t?pos, false, ty == "function", t?as))
         { ty == "guards" }:
@@ -669,7 +678,10 @@ instrument = text, ast, prev ->
     # but a statement that ends in a value keeps all its values in TRACE_TOP (see evalStatement)
     tree = Object.set(ast, "body", ast.body.map(stm, n ->
         walked = walk(stm)
-        if n < ast.body.size or not TRACE_ALL or traceKind(stm) != "whole" or (rewritePrint and isPrintCall(stm)): return walked
+        kind = traceKind(stm)
+        if n < ast.body.size or not TRACE_ALL or (kind != "whole" and kind != "multi") or (rewritePrint and isPrintCall(stm)): return walked
+        # `a, b = f()` shows all values f gave
+        if kind == "multi": return Object.set(walked, "value", {type="call", target=ref("__traceAll", 0), args=[{v=ref("__top", 0)}, {v=1}, {v=walked.value}], pos=0})
         {type="call", target=ref("__traceAll", 0), args=[{v=ref("__top", 0)}, {v=1}, {v=walked}], pos=0}
     ))
     # a statement that ends in a print shows what that printed
@@ -1611,7 +1623,7 @@ traced = statements, entries, focus ->
         names = (b?names or []).map(x -> {name=x.name, line=x.line - b.line + line + at, col=x.col})
         bodies.add({id=id, line=line + at, col=b.col, inline=b.inline, fn=b?function or false, parent=parent, names=names.toList})
     addPoint = id, p, at, shift ->
-        points[id] = {line=p.line + shift + at, col=p.col, end=p.end + shift + at, name=p?name, hidden=p?hidden or false, param=p?param or false, passive=p?passive or false, print=p?print or false, ret=p?ret or null, retOf=p?retOf or null, index=p?index or null}
+        points[id] = {line=p.line + shift + at, col=p.col, end=p.end + shift + at, name=p?name, hidden=p?hidden or false, param=p?param or false, passive=p?passive or false, print=p?print or false, ret=p?ret or null, retOf=p?retOf or null, index=p?index or null, assert=p?assert or false, multi=p?multi or null}
     entries.each: res, n ->
         at = statements[n].from - 1
         here = rerun and n == focus.S0
@@ -1662,8 +1674,22 @@ traced = statements, entries, focus ->
                         { e and isObject(e) and isString(e?text) }:
                             {line=p.line, col=p.col, end=p.end, value=printPreview(e.text), id=keep(e.text), open=false, name=null, hidden=false, print={site=e.site, seq=e.seq}}
                         {}: {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=p.name, hidden=p.hidden, param=p.param, passive=p.passive, values=v?values or null}
-                    ), children=run.children.map(c -> {body=c.body, count=c.count, runs=c.runs.map(place)})}
+                    ).toList + namesOf(run), children=run.children.map(c -> {body=c.body, count=c.count, runs=c.runs.map(place)})}
     counts = HashMap.new(default=0)
+    # the values of the names a multiple assignment assigned (`name, ins = parse(line)`), hidden: to
+    # hover them, and to complete on them
+    namesOf = run ->
+        out = Array.new
+        run.values.each: v ->
+            p = points.get(v.point, null)
+            if not p or not p?multi or v?error: continue
+            all = { v?values }: handles.get(v.id, [])
+                  {          }: [handles.get(v.id, null)]
+            p.multi.each: name, i ->
+                if not name or i > all.size: continue
+                x = all[i]
+                out.add({line=p.line, col=p.col, end=p.end, value=preview(x), id=keep(x), open=isContainer(x), name=name, hidden=true})
+        out.toList
     runs = HashMap.new: HashMap.new # body -> number -> run
     order = Array.new
     entries.each: res ->
@@ -1681,6 +1707,7 @@ traced = statements, entries, focus ->
         first = runs[path[1][1]].get(path[1][2], null)
         if last and first:
             runs[path[1][1]][path[1][2]] = replaceRun(first, path, 2, Object.set(last, {n=path[-1][2], rerun=true}))
+                        { p.assert }: {line=p.line, col=p.col, end=p.end, value="✓", id=null, open=false, name=null, hidden=false, assert=true}
         # the functions it called, with their runs in it
         r.callees.each: c ->
             if counts[c.body] == 0: order.add(c.body)
