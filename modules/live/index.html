@@ -38,6 +38,10 @@
     background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
     box-shadow: 0 4px 16px rgb(0 0 0 / 0.12); font: 13px/1.45 ui-monospace, Menlo, monospace; }
   .overlay.pinned { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+  /* the gap between the hovered line and its overlay belongs to the overlay, so moving the mouse
+     into it does not pass over the next line (which would open that line's overlay instead) */
+  .overlay:not(.pinned)::before { content: ""; position: absolute; left: -1px; right: -1px; top: -5px; height: 5px; }
+  .overlay.up:not(.pinned)::before { top: auto; bottom: -5px; }
   .overlay.stale .overlay-body { opacity: 0.45; }
   .overlay-head { display: flex; align-items: center; gap: 8px; padding: 3px 4px 3px 10px;
     border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
@@ -69,7 +73,7 @@
   .overlay-menu-item { display: block; width: 100%; text-align: left; border: none; border-radius: 0;
     background: none; padding: 4px 14px; font-size: 13px; }
   .overlay-menu-item:hover { background: color-mix(in srgb, var(--accent) 15%, transparent); }
-  .overlay-body { padding: 4px 10px 6px 24px; max-height: min(60vh, 480px); overflow: auto; }
+  .overlay-body { padding: 4px 10px 6px 24px; max-height: min(60vh, 480px); overflow: auto; } /* see measure */
   .node { padding-left: 16px; }
   .row { white-space: nowrap; padding: 1px 0; }
   /* a Graphics or Image (see graphics.js), on a checkerboard where it is transparent */
@@ -1350,22 +1354,26 @@ function scheduleRuns() {
 
 // ---- value overlays ----
 // Resting the mouse on a statement (its code or its value) or a variable opens an overlay with the
-// value as a tree, next to the mouse (below the line, so it does not cover what is hovered), to
-// copy it (as text, hotel code or json) or pin it. With Cmd (Ctrl) down it opens at once and follows
-// the mouse. Moving into it keeps it open; any click in it pins it. Pinned, it stays attached to its
+// value as a tree, next to the mouse (below the line, or above it when it fits there and not below,
+// so it does not cover what is hovered), to copy it (as text, hotel code or json) or pin it. With
+// Cmd (Ctrl) down it opens at once and follows the mouse. Moving into it keeps it open; any click in
+// it but on copy (or copy as) pins it, and still does what it was on. Pinned, it stays attached to its
 // statement while editing and scrolling, follows the value when the statement reruns and keeps
 // what was expanded; it can be dragged by its header and has a close button.
 
+// true when it is on the clipboard
 async function copyText(text) {
-  try { return await navigator.clipboard.writeText(text) } catch (e) {}
+  try { await navigator.clipboard.writeText(text); return true } catch (e) {}
   // fallback for browsers that refuse the clipboard api
   const area = el("textarea")
   area.value = text
   area.style.position = "fixed"; area.style.opacity = "0"
   document.body.append(area)
   area.select()
-  document.execCommand("copy")
+  let ok = false
+  try { ok = document.execCommand("copy") } catch (e) {}
   area.remove()
+  return ok
 }
 
 const el = (tag, cls, text) => {
@@ -1420,8 +1428,12 @@ class ValueOverlay {
     this.body = el("div", "overlay-body")
     this.body.onclick = () => { this.menu.hidden = true }
     this.dom.append(head, this.menu, this.body)
-    // any click pins it (before what the click does, so the header can be dragged right away)
-    this.dom.addEventListener("mousedown", () => { if (!this.pinned) manager.pin(this) }, true)
+    // any click pins it (before what the click does, so the header can be dragged right away),
+    // except copying: that leaves a hover overlay a hover overlay
+    const copying = [this.copyButton, this.moreButton, this.menu]
+    this.dom.addEventListener("mousedown", e => {
+      if (!this.pinned && !copying.some(c => c.contains(e.target))) manager.pin(this)
+    }, true)
     this.dom.onmousedown = e => e.stopPropagation() // keep the editor from starting a selection
     this.dom.onmouseenter = () => { manager.keepHover(this); manager.setActive(this) }
     this.dom.onmouseleave = () => { manager.setActive(null); if (this === manager.hover) manager.leaveHover() }
@@ -1433,7 +1445,6 @@ class ValueOverlay {
 
   updateHead() {
     this.dom.classList.toggle("pinned", this.pinned)
-    this.closeButton.hidden = !this.pinned
     this.hint.hidden = this.pinned
   }
 
@@ -1509,8 +1520,8 @@ class ValueOverlay {
   async copy(format) {
     const r = this.result
     if (r.print && this.printed) {
-      await copyText(this.printed.lines.filter(l => !l.gap).map(l => l.text + "\n").join(""))
-      return this.flash("copied")
+      const ok = await copyText(this.printed.lines.filter(l => !l.gap).map(l => l.text + "\n").join(""))
+      return this.flash(ok ? "copied" : "copy failed")
     }
     let text = r.value ?? ""
     if (r.id) {
@@ -1518,7 +1529,7 @@ class ValueOverlay {
       if (res.error) return this.flash(res.error)
       text = res.text
     }
-    await copyText(text)
+    if (!await copyText(text)) return this.flash("copy failed")
     this.flash(format === "text" ? "copied" : `copied ${format === "json" ? "JSON" : "code"}`)
   }
 
@@ -1716,6 +1727,8 @@ const overlays = ViewPlugin.fromClass(class {
     this.warm = false      // an overlay opened since the hover went cold
     this.warmAt = null     // where hovering last happened, while warm
     this.onScroll = () => this.cancelHover()
+    // an overlay that changes size (its value loads, a node opens) may need another place
+    this.resized = new ResizeObserver(() => this.measure())
     // a click outside the overlays makes the hover cold (clicks in the editor do too, see below)
     this.onWindowDown = e => { if (!e.target.closest?.(".overlay")) this.cancelHover() }
     window.addEventListener("mousedown", this.onWindowDown, { capture: true })
@@ -1813,19 +1826,23 @@ const overlays = ViewPlugin.fromClass(class {
   add(o, anchor) {
     o.anchor = anchor
     this.view.scrollDOM.append(o.dom)
+    this.resized.observe(o.dom)
     this.sync()
     this.measure()
   }
 
-  // put o next to mouse point p: below the line p is on (measure does it)
+  // put o next to mouse point p: below or above the line p is on (measure does it, again whenever
+  // it changes size, as its value loads or a drawing comes in, until it is pinned or the mouse is
+  // in it). The line is kept in document coordinates, x as the mouse was
   placeAt(o, p) {
-    const top = this.view.documentTop, block = this.view.lineBlockAtHeight(p.y - top)
-    o.place = { x: p.x, top: block.top + top, bottom: block.bottom + top }
+    const block = this.view.lineBlockAtHeight(p.y - this.view.documentTop)
+    o.place = { x: p.x, top: block.top, bottom: block.bottom }
   }
 
   // every overlay at its offset (dx, dy) from where its anchor is drawn, so it moves along with
   // the text; one that is placed next to the mouse gets its offset from there: below the hovered
-  // line (above it when there is no room below), starting a little left of the mouse
+  // line when it fits, else above it when it fits there, else where there is the most room, with
+  // its body made short enough to fit; starting a little left of the mouse
   measure() {
     this.view.requestMeasure({
       key: this,
@@ -1833,19 +1850,29 @@ const overlays = ViewPlugin.fromClass(class {
         const scroller = view.scrollDOM, box = scroller.getBoundingClientRect()
         const toX = cx => cx - box.left + scroller.scrollLeft, toY = cy => cy - box.top + scroller.scrollTop
         const contentLeft = toX(view.contentDOM.getBoundingClientRect().left)
+        // what of the editor shows, in the window
+        const shownTop = Math.max(box.top, 0) + 4, shownBottom = Math.min(box.bottom, window.innerHeight) - 4
         return this.all().map(o => {
           const a = o.anchor >= 0 && o.anchor <= view.state.doc.length && view.coordsAtPos(o.anchor, 1)
           if (!a) return null
           const ax = toX(a.left), ay = toY(a.top)
-          if (o.place) {
-            const w = o.dom.offsetWidth, h = o.dom.offsetHeight, p = o.place
-            let y = toY(p.bottom) + HOVER.gap
-            if (p.bottom + HOVER.gap + h > box.bottom - 4 && p.top - HOVER.gap - h >= box.top) y = toY(p.top) - HOVER.gap - h
+          let bodyMax, up
+          if (o.place && o !== this.active) {
+            const p = o.place, lineTop = p.top + view.documentTop, lineBottom = p.bottom + view.documentTop
+            // the height it would have unconstrained: its body as high as its css allows
+            const chrome = o.dom.offsetHeight - o.body.offsetHeight
+            const h = chrome + Math.min(o.body.scrollHeight, window.innerHeight * 0.6, 480) // as .overlay-body allows
+            const below = shownBottom - lineBottom - HOVER.gap, above = lineTop - HOVER.gap - shownTop
+            up = h > below && (h <= above || above > below)
+            const room = up ? above : below
+            bodyMax = h > room ? Math.max(room - chrome, 3 * view.defaultLineHeight) : null
+            const height = bodyMax === null ? h : chrome + bodyMax
+            const y = up ? toY(lineTop) - HOVER.gap - height : toY(lineBottom) + HOVER.gap
+            const w = o.dom.offsetWidth
             const x = Math.max(contentLeft, Math.min(toX(p.x) - 16, scroller.scrollLeft + scroller.clientWidth - w - 8))
             o.dx = x - ax; o.dy = y - ay
-            o.place = null
           }
-          return { o, x: ax + o.dx, y: ay + o.dy }
+          return { o, x: ax + o.dx, y: ay + o.dy, bodyMax, up }
         })
       },
       write: positions => {
@@ -1855,6 +1882,9 @@ const overlays = ViewPlugin.fromClass(class {
           p.o.dom.style.display = ""
           p.o.dom.style.left = p.x + "px"
           p.o.dom.style.top = p.y + "px"
+          if (p.up === undefined) continue
+          p.o.body.style.maxHeight = p.bodyMax === null ? "" : p.bodyMax + "px"
+          p.o.dom.classList.toggle("up", p.up)
         }
       },
     })
@@ -1866,8 +1896,12 @@ const overlays = ViewPlugin.fromClass(class {
     this.hover?.dom.classList.toggle("passthrough", on)
   }
 
+  // pinned it stays where it is and as wide as it is: only the hint goes, and the buttons stay
+  // under the mouse (pinning happens on mousedown, the click has to land on the button pressed)
   pin(o) {
     if (o === this.hover) { this.hover = null; clearTimeout(this.hideTimer); this.hideTimer = null }
+    o.place = null
+    o.dom.style.minWidth = o.dom.getBoundingClientRect().width + "px"
     o.dom.classList.remove("passthrough")
     o.pinned = true
     o.updateHead()
@@ -1878,6 +1912,7 @@ const overlays = ViewPlugin.fromClass(class {
 
   close(o) {
     o.dom.remove()
+    this.resized.unobserve(o.dom)
     this.pins = this.pins.filter(p => p !== o)
     if (this.active === o) this.active = null
     this.showRefs()
@@ -2057,6 +2092,7 @@ const overlays = ViewPlugin.fromClass(class {
     this.clearHide()
     if (!this.hover) return
     this.hover.dom.remove()
+    this.resized.unobserve(this.hover.dom)
     this.hover = null
     this.showRefs()
   }
@@ -2070,6 +2106,7 @@ const overlays = ViewPlugin.fromClass(class {
 
   destroy() {
     for (const o of this.all()) o.dom.remove()
+    this.resized.disconnect()
     this.view.scrollDOM.removeEventListener("scroll", this.onScroll)
     window.removeEventListener("keydown", this.onKey)
     window.removeEventListener("keyup", this.onKeyUp)

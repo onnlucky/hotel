@@ -18,7 +18,10 @@ top-level statement next to it:
   blocks too (`k = 7`); hovering still shows the value;
 - otherwise only in the overlay. Resting the mouse on a variable or member (0.3s), a statement
   on one line (0.65s, its code or its value) or a multiline statement (1.1s) opens its overlay,
-  right below the line under the mouse. Once one has opened, the others open almost at once
+  right below the line under the mouse; above it when it does not fit below but does above, and
+  when it fits neither way on the side with the most room, its body made short enough to fit
+  (below when both have as much). It is placed again as its value loads, until the mouse is in
+  it. Once one has opened, the others open almost at once
   (0.05s, 0.09s, 0.15s), also after it closed, until Escape (or typing), a click outside an
   overlay, scrolling or moving the mouse far away (300px) closes it and ends that. Moving the mouse off what it shows
   closes it shortly after, unless the mouse moves into the overlay.
@@ -154,10 +157,10 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   selections only see your code, and they stay put while the cursor moves.
 - Overlays show the value as a tree you can drill into. **copy** copies the value as text
   (strings as they are, anything else as hotel code); the ▾ next to it copies it as hotel code
-  or as JSON. Any click in an overlay pins it (`click to pin` in its header): it stays
-  attached to its statement while you edit and scroll, follows the value when the statement
-  reruns, and keeps what you expanded. Drag it by its header; close it with ×, which only
-  pinned overlays have.
+  or as JSON; neither pins it. Any other click in an overlay pins it (`click to pin` in its
+  header): it stays attached to its statement while you edit and scroll, follows the value when
+  the statement reruns, and keeps what you expanded. The click still does what it was on (open a
+  node, say): pinning keeps the header's buttons where they are. Drag it by its header; close it with ×.
 - Restart runs the whole script from scratch. Tab indents to the next multiple of 4 spaces (or
   indents the selected lines), Shift-Tab dedents.
 - Cmd-Up and Cmd-Down (Ctrl on other systems) move the line, or the lines of the selection, up or
