@@ -126,6 +126,22 @@ test "guards as a value inside an expression":
     assert lazy(({ x == 1 }: "one"
                  {        }: "other")) == "other"
 
+test "guards in parentheses need not line up":
+    x = 2
+    # inside ( ) the layout is free: these are one guards expression, not two statements
+    assert [1] + ({ x == 2 }: [2]
+                      {        }: []) == [1, 2]
+    assert [1] + ({ x == 3 }: [3]
+        {        }: [0]) == [1, 0]
+    v = ({ x == 1 }: "one"
+               { x == 2 }: "two"
+         {        }: "other")
+    assert v == "two"
+    # guards and other statements in ( ) are still a scope
+    w = ({ x == 2 }: "two"
+         x + 1)
+    assert w == 3
+
 test "guards without a branch taken give null":
     x = 2
     var ran = false

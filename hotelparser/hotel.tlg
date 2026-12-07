@@ -127,6 +127,7 @@ literal*: "true" | "false" | "null" | "undefined"
   opname: ("isa"|"not"|"and"|"or"|"xor") !letter
     ref*: pos=pos !opname !reserved name=name type=<ref>
   vparen: "(".. pos=pos e=mexpr ..")" -> process_paren(e, pos)
+        | "(".. pos=pos guards=pglist ..")" type=<guards>
         | "(".. pos=pos body=body ..")" type=<scope>
    value: class
         | object
@@ -212,6 +213,9 @@ opassign: pos=pos to=intro .op=op "="!"=".. @"a value" value=expr type=<assignop
         | "{"..                  "}".":".. pos=pos body=bodynl
    glist: setindent g=guard gs=(.. indent guard)*           -> prepend(gs, g)
   guards: pos=pos guards=glist type=<guards>
+// guards alone in ( ), where the layout is free: the lines after the first need not line up with it
+// (else a guard on a line of its own would be a statement of its own, and the scope the last one)
+  pglist: CI g=guard gs=(.. guard)*                         -> prepend(gs, g)
 
 // TODO keep track of indent
   ifexpr: &("if" !letter) e=mcall &eostm                                   -> e

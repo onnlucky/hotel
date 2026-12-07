@@ -218,6 +218,8 @@ kind = { x == 1 }: "one"
 ```
 Guards also work inside parentheses or a list (`[{ x == 1 }: "one"]`), but not directly as a
 call argument. With no `{}` branch and nothing true their value is `null`.
+Elsewhere the `{ }:` lines must line up; in parentheses holding only guards they need not
+(`xs + ({ c }: a` then `{ }: b)` on the next line at any column).
 `if`, `and`, `or` and `while` are ordinary functions taking lazy arguments and blocks, but native
 (`vm/controlflow.c`, `tlNativeNewLazy`): an `if` costs 2 calls (itself and its block), guards about
 2, which counts against a `Task.new(limit)` quota. Their hotel versions are in

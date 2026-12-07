@@ -915,7 +915,6 @@ summarize = all ->
         kept = Array.new
         # runs kept as they printed or threw (see keepRuns, tlTraceUnwind), or are on the stack of an error
         printed = runs.get(8, null)
-        # (not `[...] + ({ printed }: ...` over two lines: the parser drops guards there)
         extra = (printed and printed.keys.sort.toList) or []
         wanted = [1, 2, 3, count - 2, count - 1, count] + extra
         wanted.each: n ->
