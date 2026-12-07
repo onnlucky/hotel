@@ -106,6 +106,13 @@ static tlHandle _or(tlTask* task, tlArgs* args) {
     return tlForce(task, tlArgsGet(args, 1));
 }
 
+//. xor(left, right): `left xor right`, true if exactly one of #left and #right is true, else false;
+//. unlike `and` and `or` it always evaluates both
+//. > (true xor false) == true
+static tlHandle _xor(tlTask* task, tlArgs* args) {
+    return tlBOOL(tl_bool(tlArgsGet(args, 0)) != tl_bool(tlArgsGet(args, 1)));
+}
+
 // while
 typedef struct WhileFrame {
     tlFrame frame;
@@ -164,6 +171,7 @@ static const tlNativeCbs __controlflow_natives[] = {
     { "continue", _continue },
     { "loop",  _loop },
     { "multi", _multiple_return },
+    { "xor",   _xor },
     { 0, 0 },
 };
 

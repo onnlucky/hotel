@@ -193,7 +193,10 @@ opassign: pos=pos to=intro .op=op "="!"=".. @"a value" value=expr type=<assignop
     expr: "!". pos=pos rhs=logical &eoexpr type=<async>
         | e=logical &eoexpr                                                      -> e
 
- logical: l=not rs=(opnl pos=pos op=("or"|"and"|"xor").. r=not)*                    -> process_expr(l, rs)
+// `and` binds tighter than `xor`, and `xor` tighter than `or`: `a or b and c` is `a or (b and c)`
+ logical: l=lxor rs=(opnl pos=pos op="or".. r=lxor)*                                -> process_expr(l, rs)
+    lxor: l=land rs=(opnl pos=pos op="xor".. r=land)*                               -> process_expr(l, rs)
+    land: l=not rs=(opnl pos=pos op="and".. r=not)*                                 -> process_expr(l, rs)
      not: pos=pos type="not".. rhs=not | compare
  compare: l=bitwise rs=(opnl pos=pos op=("<="|"<"|">="|">"|"=="|"!="|"isa").. r=bitwise)* -> process_expr(l, rs)
  bitwise: l=shift rs=(opnl pos=pos op=("&"|"|"|"^").. r=shift)*                     -> process_expr(l, rs)

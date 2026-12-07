@@ -257,3 +257,29 @@ test "a line starting with an operator only continues the expression above when 
         + 2) == 3
     assert f(true
         and false) == false
+
+test "and binds tighter than or, as in most languages":
+    assert true or false and false
+    assert false and true or true
+    assert not (false or true and false)
+    # the right side of `or` is only evaluated when the left is falsy
+    var $called = false
+    check = -> $called = true; true
+    assert true or false and check()
+    assert $called == false
+    # comparisons and not still bind tighter than both
+    assert 1 == 2 or not false and 3 > 2
+
+test "xor is true when exactly one side is, and sits between or and and":
+    assert true xor false
+    assert false xor true
+    assert not (true xor true)
+    assert not (false xor false)
+    assert null xor 0
+    assert true xor true and false
+    assert true or true xor true
+    # unlike and and or, xor evaluates both sides
+    var $called = false
+    check = -> $called = true; true
+    assert not (true xor check())
+    assert $called
