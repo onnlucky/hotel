@@ -10,6 +10,7 @@
 #include "array.h"
 #include "hashmap.h"
 #include "mutableset.h"
+#include "graphics.h"
 #include "journal.h"
 #include "args.h"
 #include "string.h"
@@ -1173,16 +1174,20 @@ static tlHandle _trace_seq(tlTask* task, tlArgs* args) {
     return tlINT(traceSeq);
 }
 
-// how many times a MutableList, MutableMap or MutableSet changed so far, -1 for other values
+// how many times a MutableList, MutableMap, MutableSet or Image changed so far, how many operations a
+// Graphics has (it only grows, so this tells how it was then), -1 for other values
 static intptr_t mutableVersion(tlHandle v) {
     if (tlArrayIs(v)) return tlArrayVersion(tlArrayAs(v));
     if (tlHashMapIs(v)) return tlHashMapVersion(tlHashMapAs(v));
     if (tlMutableSetIs(v)) return tlMutableSetVersion(tlMutableSetAs(v));
+    if (tlGraphicsIs(v)) return tlGraphicsSize(tlGraphicsAs(v));
+    if (tlImageIs(v)) return tlImageVersion(tlImageAs(v));
     return -1;
 }
 
-// _mutable_version(value): a number that changes whenever value (a MutableList, MutableMap or
-// MutableSet) changes, null for other values; the live editor tells if a traced value changed since
+// _mutable_version(value): a number that changes whenever value (a MutableList, MutableMap,
+// MutableSet, Image or Graphics) changes, null for other values; for a Graphics the number of its
+// operations, see Graphics.toJSON; the live editor tells if a traced value changed since
 static tlHandle _mutable_version(tlTask* task, tlArgs* args) {
     intptr_t version = mutableVersion(tlArgsGet(args, 0));
     return version < 0? tlNull : tlINT(version);

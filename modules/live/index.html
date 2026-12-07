@@ -72,6 +72,9 @@
   .overlay-body { padding: 4px 10px 6px 24px; max-height: min(60vh, 480px); overflow: auto; }
   .node { padding-left: 16px; }
   .row { white-space: nowrap; padding: 1px 0; }
+  /* a Graphics or Image (see graphics.js), on a checkerboard where it is transparent */
+  .drawing { display: block; margin: 4px 0 4px -14px; border: 1px solid var(--line);
+    background: repeating-conic-gradient(color-mix(in srgb, var(--muted) 18%, var(--bg)) 0 25%, var(--bg) 0 50%) 0 0 / 12px 12px; }
   .row.open-able { cursor: pointer; }
   .row .tw { display: inline-block; width: 16px; margin-left: -16px; color: var(--muted); }
   .row .key { color: var(--def); }
@@ -222,6 +225,7 @@
 </main>
 <!-- every package is loaded once: esm.sh "*" leaves its dependencies as bare imports, which this map
      pins to one version each (two copies of @codemirror/state or view break codemirror) -->
+<script src="graphics.js"></script>
 <script type="importmap">
 {
   "imports": {
@@ -1371,6 +1375,9 @@ const el = (tag, cls, text) => {
   return e
 }
 
+// the preview of a Graphics or Image (see atomText in server.tl), `~` when it changed since
+const isDrawing = value => typeof value === "string" && /^~?<(Graphics|Image) \d+x\d+>$/.test(value)
+
 class ValueOverlay {
   constructor(manager, pinned) {
     this.manager = manager
@@ -1444,6 +1451,29 @@ class ValueOverlay {
     this.copyButton.title = r.print ? "copy all output" : "copy the value"
     if (r.print) return this.renderPrints(r.print, render)
     this.body.replaceChildren(this.node(null, r.value ?? "", r.open ? r.id : null, "", r.status, render))
+    if (r.id && isDrawing(r.value)) this.renderDrawing(r.id, render)
+    else this.drawing = null
+  }
+
+  // a Graphics or Image: drawn below its value (by graphics.js), a Graphics as it was then; while
+  // the new one loads the last one stays (dimmed), so a pinned one does not flicker on a rerun
+  async renderDrawing(id, render) {
+    const holder = el("div")
+    if (this.drawing) { this.drawing.style.opacity = "0.5"; holder.append(this.drawing) }
+    this.body.append(holder)
+    const res = await post("/graphics", { id })
+    if (render !== this.renders) return // the value changed meanwhile
+    if (res.error) {
+      this.drawing = null
+      holder.replaceChildren(el("div", "row unrun", res.error))
+    } else {
+      const canvas = el("canvas", "drawing")
+      try { hotelGraphics.draw(canvas, res, hotelGraphics.fit(res, 440, 120)) }
+      catch (e) { holder.replaceChildren(el("div", "row error", "cannot draw: " + e.message)); return }
+      this.drawing = canvas
+      holder.replaceChildren(canvas)
+    }
+    this.manager.measure()
   }
 
   // what print printed: all output of the script, a line per call of print in the order they ran;

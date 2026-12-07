@@ -112,7 +112,7 @@ readOnlyFn = vmNative("_journal_readonly")
 readOnlyNow = -> isDefined(readOnlyFn) and readOnlyFn()
 READ_ONLY = isDefined(readOnlyFn)
 
-isMutable = v -> isMutableList(v) or isMutableMap(v) or isMutableSet(v)
+isMutable = v -> isMutableList(v) or isMutableMap(v) or isMutableSet(v) or _type_name(v) == "Image"
 
 keyText = k ->
     if isName(k): return k
@@ -278,6 +278,11 @@ preview = v, max, changed ->
            {             }: ""
     size + mark + out.join + "..."
 
+# a Graphics or Image, the page draws it (graphics.js); how many operations a Graphics had, by id
+isDrawing = v -> isDefined(v) and v != null and (_type_name(v) == "Graphics" or _type_name(v) == "Image")
+drawnUpto = HashMap.new
+MAX_DRAWN = 300_000 # operations of a drawing the page gets
+
 # values that can be inspected get an id, the page asks for their children by id
 handles = HashMap.new
 var $nextId = 0
@@ -287,11 +292,24 @@ register = v ->
     handles[$nextId] = v
     $nextId
 
-# every value a statement produced gets an id too, so it can be copied
-keep = v ->
+# every value a statement produced gets an id too, so it can be copied; a Graphics also keeps how
+# many operations it had then (version, else now), to draw it as it was (see drawing)
+keep = v, version ->
     $nextId += 1
     handles[$nextId] = v
+    if isDrawing(v): drawnUpto[$nextId] = { isNumber(version) }: version
+                                          {                   }: mutableVersion(v)
     $nextId
+
+# the drawing of the value with req.id as json ({width, height, ops, images}, see Graphics.toJSON), a
+# Graphics as it was when it was kept (see keep)
+drawing = req ->
+    v = handles.get(req?id, undefined)
+    if not isDrawing(v): return json.toString({error="not a drawing"})
+    if _type_name(v) == "Image": return v.toJSON
+    upto = drawnUpto.get(req.id, null)
+    if isNumber(upto) and upto > MAX_DRAWN: return json.toString({error="$upto operations, too many to show"})
+    v.toJSON(upto)
 
 inspect = req ->
     v = handles[req.id]
@@ -968,7 +986,7 @@ summarize = all ->
                 { key > 0 and isNumber(run[1].get(-key, null)) }:
                     previews = x.map(e, n -> preview(e, null, changedSince(e, recorded and recorded[n])))
                     shown.add({point=key, value=previews.join(", "), values=previews, id=keep(x), open=true})
-                {}: shown.add({point=key.abs, value=preview(v, null, changedSince(v, recorded)), id=keep(v), open=isContainer(v)})
+                {}: shown.add({point=key.abs, value=preview(v, null, changedSince(v, recorded)), id=keep(v, recorded), open=isContainer(v)})
             # the errors that unwound the run, at the statements that threw them (or passed them on)
             # (a statement can have several: the frame of its body and a lazy one, `try(f())`, or
             # the last statement of a body, see _trace_all; it was thrown there if either says so)
@@ -1309,6 +1327,7 @@ restart = ->
     newTape()
     cache.clear
     handles.clear
+    drawnUpto.clear
     $ranTo = 0
 
 runUpTo = statements, target, version ->
@@ -2216,6 +2235,8 @@ server.serve: conn ->
     { url == "/run"     }: req = conn.body; autosave(req); reply(conn, JSON, json.toString(run(req)))
     { url == "/prints"  }: reply(conn, JSON, json.toString(printLog(conn.body)))
     { url == "/inspect" }: reply(conn, JSON, json.toString(inspect(conn.body)))
+    { url == "/graphics" }: reply(conn, JSON, drawing(conn.body))
+    { url == "/graphics.js" }: reply(conn, "text/javascript; charset=utf-8", io.File("$here/graphics.js").readString)
     { url == "/copy"    }: reply(conn, JSON, json.toString(copy(conn.body)))
     { url == "/eval"    }: reply(conn, JSON, json.toString(evalHover(conn.body)))
     { url == "/value"   }: reply(conn, JSON, json.toString(valueOf(conn.body)))

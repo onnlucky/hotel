@@ -191,6 +191,29 @@ a lot keeps its first and last 5000 lines (`… 10000 lines` between them). A st
 again drops what it printed before. Prints from a task a statement started that runs on after it
 go to the terminal.
 
+Drawings: a `Graphics` or an `Image` shows as `<Graphics 300x200>`, and its overlay draws it:
+
+```hotel
+g = Graphics.new(300, 200)
+g.color("tomato").arc(80, 100, 50).fill
+g.color(0, 0, 1).setLineWidth(6).moveTo(150, 40).lineTo(280, 160).stroke
+img = Image.fromGrid(["#..#", ".##."], ["#"="navy"])   # a pixel per character
+g.image(img, 200, 20, 64, 32)                         # drawn larger, its pixels stay sharp
+```
+
+- A Graphics shows as it was there: hovering line 2 shows the circle without the line, a value
+  inside a function or block shows the drawing as far as it got in that run (the 3rd run of a loop
+  that draws a dot each time shows 3 dots). That works because a Graphics only records what is
+  drawn: it is drawn in the page, by `graphics.js`, and a number of operations tells how far it got.
+- An Image shows its pixels as they are now (`~` when they changed since), at least 120 pixels wide;
+  a Graphics at most 440, on a checkerboard where it is transparent.
+- Editing a statement that draws puts back what it drew (the journal keeps the number of operations
+  of a Graphics and the pixels of an Image), so it is drawn again, not twice.
+- They are the methods of gtl's Graphics that draw (`color moveTo lineTo arc rectangle fill stroke
+  fillText image ...`), none that read back. `g.writeHTML("picture.html")` writes a page that draws
+  it, `img.writePNG("picture.png")` a PNG (not compressed), so a script that draws is useful outside
+  the editor too. See `/doc Graphics` and `/doc Image` in the repl.
+
 A statement that fails shows its error after it, underlined: clicking it stops at that error and
 shows what led to it.
 
@@ -295,7 +318,8 @@ before it, a mutable field, `io.effect` or print (`_journal_readonly()`) throws,
 leave the state alone. Tracing is off while it runs. Buffers are not guarded.
 
 Files: `server.tl` splits the script into statements, runs and caches them and serves the
-page; `index.html` is the CodeMirror 6 editor (loaded from esm.sh, pinned by an import map).
+page; `index.html` is the CodeMirror 6 editor (loaded from esm.sh, pinned by an import map);
+`graphics.js` draws a Graphics on a canvas, for the page and for `Graphics.writeHTML`.
 Names (highlighting, Cmd-I, Cmd-R) are worked out in the page by `analyzeNames`, a pass over the
 text rather than the parser, so it also works on a half-typed line: it finds the scopes (bodies after
 `->` and `:`, on their line or indented below, `( )` that is not a call), the names each defines
@@ -320,6 +344,14 @@ operations; `time()` and `localtime()` use the tape in C, and `random` keeps its
 journal. `_journal_stats(j)` tells the server what a statement replayed, for the gutter marks.
 The module caches (`_modules` of init.tl, the server's own) are `_journal_exempt`: undoing the
 statement that first used a module does not unload it.
+Drawings: `Graphics` and `Image` are natives in `vm/graphics.c`. A Graphics keeps its operations as
+Lists `[name, args...]` that only grow, its arguments checked and filled in; `_mutable_version(g)` is
+their number, which tracing keeps with a traced value (as for a MutableList), and `keep(v, version)`
+keeps for the page (`drawnUpto`). `/graphics` gives `g.toJSON(upto)`: `{width, height, ops, images}`,
+the pixels of the images it draws in base64 (an Image drawn shares its pixels until either changes,
+so it shows as it was drawn). The page draws a value whose preview is `<Graphics WxH>` or `<Image
+WxH>` with `hotelGraphics.draw`. A journal keeps the number of operations of a Graphics (undo drops
+the newer ones) and the pixels of an Image.
 Printing: `instrument` rewrites `print a, b` to `__print(.t, site, a, b)`, the site a point of
 its own (unless the script names something `print`); `__print` adds `{seq, site, text}` to the log of
 the statement running (`PRINTING`) and traces the entry at its site; the log also counts the calls

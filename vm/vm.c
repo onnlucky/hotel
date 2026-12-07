@@ -26,6 +26,7 @@
 #include "map.h"
 #include "set.h"
 #include "mutableset.h"
+#include "graphics.h"
 
 // evaluator internals
 #include "frame.h"
@@ -861,6 +862,7 @@ void tl_init() {
 
     idset_init();
     mutableset_init();
+    graphics_record_init();
     weakmap_init();
 
     assert(!tlArgsIs(0));

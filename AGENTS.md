@@ -44,7 +44,7 @@ make BUILD=debug         # -O0 for stepping in a debugger; the default is -O2, B
 
 | Path | What |
 |---|---|
-| `vm/` | The C VM: values (`string.c`, `list.c`, `map.c`, `hashmap.c`, `array.c`, `number.c`, …), bytecode interpreter (`bcode.c`), tasks (`task.c`), io/event loop (`evio.c`), VM setup and global natives (`vm.c`), `tl.c` = `main()` |
+| `vm/` | The C VM: values (`string.c`, `list.c`, `map.c`, `hashmap.c`, `array.c`, `number.c`, …), bytecode interpreter (`bcode.c`), tasks (`task.c`), io/event loop (`evio.c`), VM setup and global natives (`vm.c`), `Graphics` and `Image` (`graphics.c`), `tl.c` = `main()` |
 | `include/tl.h` | Public C API for natives (`tlArgs`, `TL_THROW`, `tlMETHODS`, …) |
 | `modules/init.tl` | Boot script: defines the std lib in hotel itself (`if`, `while`, `try`, `List.map/filter/sort/…`, `String.split`, `toString`, module resolution, `eval`) then runs the main script or the REPL |
 | `modules/compiler.tl` | Compiler from parse tree to bytecode (written in hotel) |
@@ -302,6 +302,13 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
 - MutableList: `add` (returns the list, and the index as second result), `addAll`, `remove(at)`,
   `toList`, `clear`, `cat`.
 - Strings: `size split(on, trim=true, keepempty=false) find replace upper lower trim startsWith endsWith reverse each map times`; `"x".eval` evaluates code.
+- Drawing: `g = Graphics.new(w, h)` has the drawing methods of gtl's Graphics (`color moveTo lineTo arc
+  rectangle fill stroke fillText image ...`, each returns `g`) but records them instead of drawing,
+  nothing reads back; the live editor draws it in an overlay, `g.writeHTML(file)` writes a page.
+  `Image.new(w, h)`, `img.set(x, y, color)`, `Image.fromData(buffer, w, h, format="rgba")`,
+  `Image.fromGrid(lines, ["#"="black"])`, `img.writePNG(file)`; draw one with `g.image(img, x, y, w, h)`.
+  Coordinates start at 0. Colors: `r, g, b, a` from 0 to 1, `[r, g, b]`, `"#f80"`, `"tomato"`.
+  gtl (`graphics/`) replaces both globals with its cairo versions, which lack `set`/`fromGrid`.
 - `Regex` is **POSIX ERE** — no `\d`/`\w`; use `[0-9]`, `[a-z]`. `Regex("([0-9]+)").match(s)[1]`, `.find(s)`.
 
 ### Typical AoC script
