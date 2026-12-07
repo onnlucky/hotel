@@ -158,3 +158,12 @@ test "toList, any, all, count and isEmpty":
     assert m.count(k, v -> v > 1) == 2
     assert [a=null, b=1].count == 1
     assert [=].isEmpty and not m.isEmpty
+
+test "toString":
+    assert [=].toString == "[=]"
+    assert [a=1, 2="b", "x y"=[3], _c$=null].toString == "[a=1, 2=\"b\", \"x y\"=[3], _c\$=null]"
+    assert Map.mutable(a=[|1|]).toString == "[a=[|1|]]"
+    assert toString([a=1]) == "[a=1]"
+    m = Map.mutable()
+    m["self"] = m
+    assert m.toString == "[self=<circular>]"

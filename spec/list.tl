@@ -184,3 +184,17 @@ test "any, all, count, isEmpty and indexOf":
     m = List.mutable(1, 2, 3)
     assert m.any(x -> x == 3) and m.all(x -> x < 4) and m.count(x -> x > 1) == 2
     assert m.indexOf(2) == 2 and not m.isEmpty and List.mutable.isEmpty
+
+test "toString":
+    assert [].toString == "[]"
+    assert [1, "a", 'c', [2, 3], null, true].toString == "[1, \"a\", 'c', [2, 3], null, true]"
+    assert toString([1, 2]) == "[1, 2]"
+    assert [[1, 2], [3]].join(" ") == "[1, 2] [3]"
+    assert [[|1|].mutable, [a=1].mutable, {x=1}].toString == "[[|1|], [a=1], {x=1}]"
+    P = { this.x -> toString = -> "P($(this.x))" }
+    Q = { this.a, this.b -> }
+    assert [P(1), Q(2, "b")].toString == "[P(1), Q(2, \"b\")]"
+    xs = [1, 2].mutable
+    assert xs.toString == "[1, 2]"
+    xs.add(xs)
+    assert xs.toString == "[1, 2, <circular>]"

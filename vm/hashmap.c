@@ -471,6 +471,7 @@ void hashmap_init() {
         "all", null,
         "count", null,
         "isEmpty", null,
+        "toString", null,
         "find", null,
         "reduce", null,
         "min", null,

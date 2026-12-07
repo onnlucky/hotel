@@ -397,6 +397,53 @@ toString = o ->
     if s: return s
     repr(o)
 
+# a map key as written in a literal: a name as it is, other keys as values
+_key_text = (k, seen ->
+    if isString(k) and k.size > 0 and Regex("^[a-zA-Z_][a-zA-Z0-9_\$]*\$").match(k): return k
+    _value_text(k, seen)
+)
+
+# a value as hotel code, inside the text of a collection; seen holds the collections around it
+_value_text = (v, seen ->
+    if isString(v) or isChar(v): return repr(v)
+    collection = isList(v) or isArray(v) or isSet(v) or isMutableSet(v) or isMap(v) or isHashMap(v)
+    if collection or isObject(v):
+        if seen.any(s -> _same(s, v)): return "<circular>"
+        seen = seen.cat([v])
+        text = x -> _value_text(x, seen)
+        { isList(v) or isArray(v)   }: return "[" + v.map(text).join(", ") + "]"
+        { isSet(v) or isMutableSet(v) }: return "[|" + v.map(text).join(", ") + "|]"
+        { isMap(v) or isHashMap(v) }:
+            if v.size == 0: return "[=]"
+            return "[" + v.map(k, x -> _key_text(k, seen) + "=" + text(x)).join(", ") + "]"
+        s = v?toString
+        if isString(s): return s
+        return "{" + Object.keys(v).filter(k -> k != "class").map(k -> _key_text(k, seen) + "=" + text(Object.get(v, k))).join(", ") + "}"
+    s = v?toString
+    if isString(s): return s
+    if _is_user_object(v) and not _names_of(v).has("toString"):
+        return _type_name(v) + "(" + _fields_of(v).map(kv -> _value_text(kv[2], seen)).join(", ") + ")"
+    repr(v)
+)
+
+#. List.toString: the list as hotel code, `[1, "a", [2, 3]]`; elements with a toString of their
+#. own show what it gives, a list inside itself shows as <circular>
+#. > [1, "a", [2, 3]].toString == "[1, \"a\", [2, 3]]"
+#. Set.toString: the set as hotel code, `[|1, 2|]`
+#. > [|1, 2|].toString == "[|1, 2|]"
+#. Map.toString: the map as hotel code, `[a=1, 2="b"]`, the empty map as `[=]`
+#. > [a=1, 2="b"].toString == "[a=1, 2=\"b\"]"
+#. MutableList.toString: the elements as hotel code, like List.toString: `[1, 2]`
+#. MutableSet.toString: the elements as hotel code, like Set.toString: `[|1, 2|]`
+#. MutableMap.toString: the entries as hotel code, like Map.toString: `[a=1]`
+_collection_toString = -> _value_text(this, [])
+_install_method(List, "toString", _collection_toString)
+_install_method(Array, "toString", _collection_toString)
+_install(Set._methods, "toString", _collection_toString)
+_install_method(MutableSet, "toString", _collection_toString)
+_install_method(Map, "toString", _collection_toString)
+_install_method(HashMap, "toString", _collection_toString)
+
 #. String():
 #. call with numbers, interprets them as letters (unicode points)
 #. call with binaries or buffers, interprets them as utf8 letters

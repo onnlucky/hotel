@@ -392,6 +392,7 @@ void set_init() {
         "all", null,
         "count", null,
         "isEmpty", null,
+        "toString", null,
         "subsetOf", null,
         "disjoint", null,
         null

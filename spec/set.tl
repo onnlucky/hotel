@@ -209,3 +209,9 @@ test "slice of a MutableSet":
     assert m.slice(5).isEmpty
     m.del(2)
     assert m.slice(1, 2).toSet == [|1, 3|]
+
+test "toString":
+    assert [||].toString == "[||]"
+    assert [|1, "a", [2]|].toString == "[|1, \"a\", [2]|]"
+    assert [|2, 1|].mutable.toString == "[|2, 1|]"
+    assert toString([|1|]) == "[|1|]"

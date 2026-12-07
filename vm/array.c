@@ -465,6 +465,7 @@ void array_init() {
         "all", null,
         "count", null,
         "isEmpty", null,
+        "toString", null,
         "indexOf", null,
         null
     ), tlMETHODS(
