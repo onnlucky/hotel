@@ -1165,6 +1165,97 @@ messageOf = e ->
     if isObject(e) and isString(e?msg): return e.msg
     return toString(e)
 
+# a parse error says where in the statement it is, `parse error: what at: line:col`: [message
+# without the place, {line, col}] (line in the statement, col from 1), or null
+PARSE_ERROR = Regex("^(parse error: .*) at: ([0-9]+):([0-9]+)\$")
+parseErrorAt = msg ->
+    m = isString(msg) and PARSE_ERROR.match(msg)
+    if not m: return null
+    [m[1], {line=Number(m[2]), col=Number(m[3])}]
+
+# A parse error is often a missing `->`, `:`, `,` or closing bracket close to where the parser got
+# stuck (a missing `->` after `f = a, b` stops it at the first comma). Each is tried there, and the
+# first that makes the statement parse is the hint: {line, col, insert, label}, insert (with the
+# space it needs, ` ->`) goes before
+# column col of line (both from 1, in the statement; col past the end of the line is at its end)
+CLOSING = Regex("a closing '(.)'")
+parses = text ->
+    catch: e -> return false
+    compiler.parse(text)
+    true
+repairHint = text, at, msg ->
+    lines = text.split("\n", trim=false, keepempty=true)
+    if at.line < 1 or at.line > lines.size: return null
+    # the end of a line, before spaces after it
+    lineEnd = n ->
+        l = lines[n]
+        var $c = l.size
+        while $c > 0 and (l[$c] == ' ' or l[$c] == '\t'): $c -= 1
+        $c + 1
+    var $last = lines.size
+    while $last > 1 and lines[$last].trim.size == 0: $last -= 1
+    # an error with nothing before it on its line (an unclosed bracket, found where the next line
+    # starts) is at the end of the line before it that is not blank
+    var $eline = at.line
+    var $ecol = at.col
+    if lines[$eline][:$ecol - 1].trim.size == 0 and $eline > 1:
+        $eline -= 1
+        while $eline > 1 and lines[$eline].trim.size == 0: $eline -= 1
+        $ecol = lineEnd($eline)
+    line = lines[$eline]
+    # the error position, back over the spaces before it: right after the token before it
+    var $back = min($ecol, line.size + 1)
+    while $back > 1 and (line[$back - 1] == ' ' or line[$back - 1] == '\t'): $back -= 1
+    # after the token at the error position
+    var $after = $ecol
+    while $after <= line.size and line[$after] != ' ' and line[$after] != ',' and line[$after] != ')' and line[$after] != ']' and line[$after] != '}': $after += 1
+    tries = List.mutable()
+    m = isString(msg) and CLOSING.match(msg)
+    want = (m and m[1]) or null
+    if want:
+        tries.add([$eline, $ecol, want])
+        tries.add([$eline, lineEnd($eline), want])
+        tries.add([$last, lineEnd($last), want])
+    # a `->` only for a line with an indented body below it (`1 + ->` parses too)
+    indent = l ->
+        var $i = 0
+        while $i < l.size and (l[$i + 1] == ' ' or l[$i + 1] == '\t'): $i += 1
+        $i
+    var $next = $eline + 1
+    while $next <= lines.size and lines[$next].trim.size == 0: $next += 1
+    if $next <= lines.size and indent(lines[$next]) > indent(line): tries.add([$eline, lineEnd($eline), " ->"])
+    tries.add([$eline, $back, ":"])
+    tries.add([$eline, lineEnd($eline), ":"])
+    tries.add([$eline, $after, ","])
+    [")", "]", "}", "\""].each: c -> if c != want: tries.add([$last, lineEnd($last), c])
+    tries.each: t ->
+        n = t[1]
+        c = t[2]
+        ins = t[3]
+        l = lines[n]
+        changed = lines.mutable
+        changed[n] = l[:c - 1] + ins + l[c:]
+        fixed = changed.join("\n")
+        if parses(fixed): return {line=n, col=c, insert=ins, label="missing `$(ins.trim)`?"}
+    null
+
+# A line that stops halfway (`z = 1 +`, or `seed +` in a body) gets its error where the value it
+# wants would start (at `1`, or at the start of the function the body is in): if adding a value at
+# the end of a line, from the error's line on, makes the statement parse, the error is at the end of
+# that line instead: {line, col} in the statement, or null
+unfinishedAt = text, at ->
+    lines = text.split("\n", trim=false, keepempty=true)
+    at.line.to(lines.size): n ->
+        l = lines[n]
+        var $c = l.size
+        while $c > 0 and (l[$c] == ' ' or l[$c] == '\t'): $c -= 1
+        if $c == 0: continue
+        [" x", "x"].each: v ->
+            changed = lines.mutable
+            changed[n] = l[:$c] + v
+            if parses(changed.join("\n")): return {line=n, col=$c + 1}
+    null
+
 # a top-level assert shows a check when it passes (it has no value); failing, it throws
 isAssert = text -> text.startsWith("assert ") or text.startsWith("assert(")
 
@@ -1286,6 +1377,16 @@ evalStatement = statement, prev, runs, shape, journal, prepare ->
             return {source=statement.text, frame=prev, status="fail", value=explained, id=null}
         status = { isLimit(msg) }: "limit"
                  {              }: "error"
+        # a parse error shows on the line it is in, the place marked (see allResults)
+        parsed = parseErrorAt(msg)
+        if parsed:
+            hint = try(repairHint(statement.text, parsed[2], msg), null)
+            unfinished = not hint and try(unfinishedAt(statement.text, parsed[2]), null)
+            shown = { hint       }: "parse error: $(hint.label)"
+                    { unfinished }: "parse error: missing $(parsed[1]["parse error: ".size + 1:])"
+                    {            }: parsed[1]
+            at = unfinished or parsed[2]
+            return {source=statement.text, frame=prev, status="error", value=shown, id=null, errorAt=at, hint=hint}
         task = shape.get("task", null)
         crash = task and try(errorFrames(task.errorStack), null)
         return {source=statement.text, frame=prev, status=status, value=msg, id=null, crash=crash, task=task}
@@ -1662,7 +1763,12 @@ allResults = statements ->
     cache.each: res, n ->
         stack = { res.status == "error" or res.status == "limit" }: try(stackFor(statements, n), null)
                 {                                                }: null
-        results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=stack})
+        # where a parse error is, in the document: {line, col}, col from 1
+        at = res?errorAt
+        errorAt = at and {line=statements[n].from + at.line - 1, col=at.col}
+        h = res?hint
+        hint = h and {line=statements[n].from + h.line - 1, col=h.col, insert=h.insert}
+        results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
     # stopped at a statement that ran out of quota: where, and the quota it had
     what = { cache.size > 0 and cache[-1].value == "Out of time" }: "time"
            {                                                    }: "quota"
