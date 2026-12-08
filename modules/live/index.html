@@ -9,14 +9,14 @@
     --bg: #fbfaf7; --fg: #24292f; --muted: #6e7781; --line: #e4e1da; --panel: #f3f1ec;
     --ok: #1a7f37; --err: #cf222e; --limit: #bc4c00; --accent: #0969da;
     --kw: #8250df; --str: #0a3069; --num: #0550ae; --cmt: #8c959f; --def: #953800;
-    --trace: #5a7fa8; --out: #0b7a75;
+    --trace: #5a7fa8; --out: #0b7a75; --focus: #e3b341;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #16181c; --fg: #e6edf3; --muted: #8b949e; --line: #2d333b; --panel: #1e2228;
       --ok: #3fb950; --err: #f85149; --limit: #db6d28; --accent: #58a6ff;
       --kw: #d2a8ff; --str: #a5d6ff; --num: #79c0ff; --cmt: #6e7681; --def: #ffa657;
-      --trace: #7d9cc0; --out: #56d4c9;
+      --trace: #7d9cc0; --out: #56d4c9; --focus: #d29922;
     }
   }
   * { box-sizing: border-box; }
@@ -214,7 +214,11 @@
   #stopbar .stop-focus { padding: 1px 8px; font-size: 12px; margin-left: 8px; }
   #stopbar .focus-name { font-family: ui-monospace, Menlo, monospace; color: var(--accent); }
   #stopbar .focus-value { font-family: ui-monospace, Menlo, monospace; color: var(--ok, inherit); }
-  .runs button.runs-focus { padding: 0 4px; margin: 0 2px; opacity: 0.45; }
+  .runs button.runs-focus { padding: 1px 5px; margin: 0 2px; font-size: 13px; opacity: 0.45; }
+  /* the lines of the function or block focused on: a bar next to the code */
+  .cm-focus-gutter { width: 3px; }
+  .cm-focus-gutter .cm-gutterElement { padding: 0; }
+  .cm-focus-gutter .live-focus-line { background: var(--focus); }
   .runs button.runs-focus:hover, .runs button.runs-focus.on { opacity: 1; color: var(--accent); }
   .tok-keyword { color: var(--kw); }
   .tok-string { color: var(--str); }
@@ -1268,9 +1272,43 @@ function enterFocus(path, body) {
   focused = { path, body, picks: new Map(path.map(([id, n]) => [id, n])), pos: doc.line(b.line).from + b.col,
     name: header.length > 40 ? header.slice(0, 39) + "\u2026" : header, result: null }
   view.plugin(overlays)?.cancelHover()
+  view.dispatch({ effects: setFocusAt.of(focused.pos) })
   showStopBar()
   run("focus")
 }
+
+// where the focused function or block starts, kept in the state so it moves with edits as they
+// happen; the gutter marks it and the lines indented below it (while focused is set)
+const setFocusAt = StateEffect.define()
+const focusAt = StateField.define({
+  create: () => null,
+  update(at, tr) {
+    for (const e of tr.effects) if (e.is(setFocusAt)) return e.value
+    return at === null ? null : tr.changes.mapPos(at)
+  },
+})
+class FocusMark extends GutterMarker { get elementClass() { return "live-focus-line" } }
+const focusMark = new FocusMark()
+let focusMarksMemo = null
+function focusMarks(state) {
+  const at = state.field(focusAt)
+  if (!focused || at === null) return RangeSet.empty
+  if (focusMarksMemo?.doc === state.doc && focusMarksMemo.at === at) return focusMarksMemo.marks
+  const doc = state.doc, start = doc.lineAt(Math.min(at, doc.length))
+  const indent = t => /^\s*/.exec(t)[0].length, base = indent(start.text)
+  let end = start.number
+  for (let n = start.number + 1; n <= doc.lines; n++) {
+    const t = doc.line(n).text
+    if (t.trim() === "") continue
+    if (indent(t) <= base) break
+    end = n
+  }
+  const marks = []
+  for (let n = start.number; n <= end; n++) marks.push(focusMark.range(doc.line(n).from))
+  focusMarksMemo = { doc, at, marks: RangeSet.of(marks) }
+  return focusMarksMemo.marks
+}
+const focusGutter = gutter({ class: "cm-focus-gutter", markers: v => focusMarks(v.state) })
 
 function exitFocus() {
   if (!focused) return
@@ -2053,6 +2091,9 @@ const overlays = ViewPlugin.fromClass(class {
 
   add(o, anchor) {
     o.anchor = anchor
+    // invisible (so not under the mouse) until measure has placed it: an overlay the mouse enters
+    // stays where it is, and one shown at its anchor first would cover the line it is for
+    o.dom.style.visibility = "hidden"
     this.view.scrollDOM.append(o.dom)
     this.resized.observe(o.dom)
     this.sync()
@@ -2108,6 +2149,7 @@ const overlays = ViewPlugin.fromClass(class {
         for (const p of positions) {
           if (!p) continue
           p.o.dom.style.display = ""
+          p.o.dom.style.visibility = ""
           p.o.dom.style.left = p.x + "px"
           p.o.dom.style.top = p.y + "px"
           if (p.up === undefined) continue
@@ -2156,6 +2198,8 @@ const overlays = ViewPlugin.fromClass(class {
   //   line, as the whole function or block. An empty line showing the value of the statement above
   //   it (`↳ 42`) is that statement.
   hoverTarget(p) {
+    // over a run picker or ◎ the mouse is after the button, not the value
+    if (document.elementFromPoint(p.x, p.y)?.closest(".runs button")) return null
     const pos = this.view.posAtCoords(p, false)
     if (pos === null) return null
     const state = this.view.state, doc = state.doc, line = doc.lineAt(pos)
@@ -3223,10 +3267,12 @@ const view = new EditorView({
     notRunLines,
     parseErrorMarks,
     cachedGutter,
+    focusAt,
     runWidgets,
     fitArgs,
     frameMarks,
     framesGutter,
+    focusGutter,
     stopClicks,
     overlays,
     EditorView.updateListener.of(u => {

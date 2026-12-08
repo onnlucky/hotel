@@ -914,13 +914,18 @@ static tlHandle _Path_stat(tlTask* task, tlArgs* args) {
 }
 
 TL_REF_TYPE(tlDir);
+// a directory being read: each closes it once it read all of it, close does it earlier, and the
+// garbage collector does when neither did (an each that stopped early, a read that never ended);
+// an open DIR holds a file descriptor, and there are only a few hundred of those
 struct tlDir {
     tlLock lock;
     DIR* p;
 };
+static void dirFinalizer(tlHandle handle);
 tlKind _tlDirKind = {
     .name = "Dir",
     .locked = true,
+    .finalizer = dirFinalizer,
 };
 tlKind* tlDirKind;
 
@@ -943,21 +948,35 @@ static tlHandle _Dir_open(tlTask* task, tlArgs* args) {
     return tlDirNew(dir);
 }
 
+static void dirFinalizer(tlHandle handle) {
+    tlDir* dir = tlDirAs(handle);
+    if (dir->p) closedir(dir->p);
+    dir->p = null;
+}
+
 static tlHandle _dir_close(tlTask* task, tlArgs* args) {
     tlDir* dir = tlDirAs(tlArgsTarget(args));
     trace("closedir: %p", dir);
-    if (closedir(dir->p)) TL_THROW("closedir: failed: %s", strerror(errno));
+    if (!dir->p) return tlNull;
+    DIR* p = dir->p;
+    dir->p = null;
+    if (closedir(p)) TL_THROW("closedir: failed: %s", strerror(errno));
     return tlNull;
 }
 
 static tlHandle _dir_read(tlTask* task, tlArgs* args) {
     tlDir* dir = tlDirAs(tlArgsTarget(args));
+    if (!dir->p) return tlNull;
 
     struct dirent dp;
     struct dirent *dpp;
     if (readdir_r(dir->p, &dp, &dpp)) TL_THROW("readdir: failed: %s", strerror(errno));
     trace("readdir: %p", dpp);
-    if (!dpp) return tlNull;
+    if (!dpp) {
+        closedir(dir->p);
+        dir->p = null;
+        return tlNull;
+    }
     return tlStringFromCopy(dp.d_name, 0);
 }
 
@@ -978,11 +997,17 @@ static tlHandle resumeDirEach(tlTask* task, tlFrame* _frame, tlHandle value, tlH
 
     tlDirEachFrame* frame = (tlDirEachFrame*)_frame;
 again:;
+    if (!frame->dir->p) {
+        tlTaskPopFrame(task, _frame);
+        return tlNull;
+    }
     struct dirent dp;
     struct dirent *dpp;
     if (readdir_r(frame->dir->p, &dp, &dpp)) TL_THROW("readdir: failed: %s", strerror(errno));
     trace("readdir: %p", dpp);
     if (!dpp) {
+        closedir(frame->dir->p);
+        frame->dir->p = null;
         tlTaskPopFrame(task, _frame);
         return tlNull;
     }
@@ -1666,6 +1691,7 @@ void evio_init() {
     _tlDirKind.klass = tlClassObjectFrom(
         "read", _dir_read,
         "each", _dir_each,
+        "close", _dir_close,
         null
     );
     _tlChildKind.klass = tlClassObjectFrom(

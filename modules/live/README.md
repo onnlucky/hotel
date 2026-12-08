@@ -357,7 +357,9 @@ value (`→ too big: 10`):
 Any function or block that ran can be focused on, one run of it: its ◎ (after its first line,
 before the run numbers) focuses on the run that shows, and when stopped at an error the bar's
 **◎ focus** button focuses on the call of the nearest function on the stack (picking a frame first
-picks which one).
+picks which one). A yellow bar in the gutter, next to the code, marks the lines of the focused
+function or block (its first line and the lines indented below it, as they are edited). Hovering
+the ◎ or a run number opens no value overlay.
 
 - The script is replayed up to where that run starts: the statement it ran in runs again, with the
   code it ran with and the io of the tape, and stops right as the run starts. Everything is then as
