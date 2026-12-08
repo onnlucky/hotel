@@ -773,3 +773,10 @@ test "default arguments of a class, also expressions using arguments before them
     p.inc
     assert p.get == 12
     assert P(5).y == 15 and P(5, 0).y == 0 and P(5, 0, "q").s == "q0"
+
+test "a method can make an object of its own class, also when nothing after the class uses it":
+    code = "class P(x, y):\n    len = -> x + y\n    add = d -> P(x + d, y + d)\n    static origin = -> P(0, 0)\n"
+    code.eval
+    P = (code + "P\n").eval
+    assert P(1, 2).add(1) == P(2, 3)
+    assert P.origin.add(1).len == 2

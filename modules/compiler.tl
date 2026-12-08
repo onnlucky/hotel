@@ -631,9 +631,11 @@ compile = (text, ast ->
             outerscope.addOpenClass({
                 methods = methods.toMap
                 classfields = classfields.map(k, v -> v?function).filter
+                # a method that names its own class (`add = d -> Point(x + d, y + d)`) closes the
+                # class while that method is being closed: skip what is closed or closing already
                 close = ->
-                    this.methods.each(k, v -> closefn(v))
-                    this.classfields.each(v -> closefn(v))
+                    this.methods.each(k, v -> if functions[v]?open: closefn(v))
+                    this.classfields.each(v -> if functions[v]?open: closefn(v))
             }, name)
 
             mfill = methods.map(k, v -> [k, {type="function", function=v}])
