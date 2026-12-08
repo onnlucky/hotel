@@ -156,6 +156,9 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   A statement that runs out of quota (15M calls) stops the run: the statements below it do not
   run, as each could take as long again. A bar above the editor says so, and its button runs it
   again with twice the quota; the quota stays doubled until the server stops.
+- A `return` that returns from the script (at the top level, also in a block or guard there,
+  not in a function or `( )`) ends the run there, as `tl` ends the script: the statement shows
+  what it returned, the lines below are dimmed and do not run.
 - The values are drawn passively: they are not part of the text, so the cursor, clicks and
   selections only see your code, and they stay put while the cursor moves.
 - Overlays show the value as a tree you can drill into. **copy** copies the value as text

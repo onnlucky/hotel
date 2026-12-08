@@ -580,6 +580,16 @@ instrument = text, ast, prev ->
 
     var walk = null
 
+    # whether a return here returns from the statement, so from the script: not inside a function
+    # or a ( ) scope, also inside a block or guard (a non-local return); such a return calls
+    # __returned first (see RETURNED)
+    var $home = true
+    isReturn = t -> isObject(t) and ((t?type == "ref" and t?name == "return") or (t?type == "call" and isObject(t?target) and t.target?type == "ref" and t.target?name == "return"))
+    markReturn = stm, out ->
+        if not $home or not isReturn(stm): return out
+        pos = firstPos(stm) or 0
+        [{type="call", target=ref("__returned", pos), args=[], pos=pos}] + out
+
     # rewrite every field of t, but skip one
     walkFields = t, skip ->
         var $res = t
@@ -624,7 +634,7 @@ instrument = text, ast, prev ->
             out = { plain }: (w = walk(stm); $stmPoint = null; [w])
                   {       }: traceStatement(stm, walk(stm), guard and pos, last and TRACE_ALL)
             addSite(stm, guard and pos)
-            out
+            markReturn(stm, out)
         ).flatten
         $parent = outer
         [enter] + kept.toList + traced
@@ -706,7 +716,17 @@ instrument = text, ast, prev ->
         if not isObject(t): return t
         ty = t?type
         { ty == "function" or ty == "block" or ty == "scope" }:
-            return Object.set(walkFields(t, "body"), "body", traceBody(t.body, t?pos, false, ty == "function", t?as))
+            home = $home
+            if ty != "block": $home = false
+            res = Object.set(walkFields(t, "body"), "body", traceBody(t.body, t?pos, false, ty == "function", t?as))
+            $home = home
+            return res
+        { ty == "class" }:
+            home = $home
+            $home = false
+            res = walkFields(t, null)
+            $home = home
+            return res
         { ty == "guards" }:
             guards = t.guards.map(g -> Object.set(walkFields(g, "body"), "body", traceBody(g.body, g?pos, true, false, null)))
             return Object.set(t, "guards", guards)
@@ -718,11 +738,11 @@ instrument = text, ast, prev ->
     tree = Object.set(ast, "body", ast.body.map(stm, n ->
         walked = walk(stm)
         kind = traceKind(stm)
-        if n < ast.body.size or not TRACE_ALL or (kind != "whole" and kind != "multi") or (rewritePrint and isPrintCall(stm)): return walked
+        if n < ast.body.size or not TRACE_ALL or (kind != "whole" and kind != "multi") or (rewritePrint and isPrintCall(stm)): return markReturn(stm, [walked])
         # `a, b = f()` shows all values f gave
-        if kind == "multi": return Object.set(walked, "value", {type="call", target=ref("__traceAll", 0), args=[{v=ref("__top", 0)}, {v=1}, {v=walked.value}], pos=0})
-        {type="call", target=ref("__traceAll", 0), args=[{v=ref("__top", 0)}, {v=1}, {v=walked}], pos=0}
-    ))
+        if kind == "multi": return [Object.set(walked, "value", {type="call", target=ref("__traceAll", 0), args=[{v=ref("__top", 0)}, {v=1}, {v=walked.value}], pos=0})]
+        [{type="call", target=ref("__traceAll", 0), args=[{v=ref("__top", 0)}, {v=1}, {v=walked}], pos=0}]
+    ).flatten)
     # a statement that ends in a print shows what that printed
     last = tree.body.get(-1, null)
     if rewritePrint and isPrintCall(ast.body.get(-1, null)) and isObject(last):
@@ -912,11 +932,18 @@ scriptPrint = run, site -> printed(run, site, args.slice(3), args)
 # print passed as a value, not called by name
 valuePrint = -> printed(null, null, args.slice, args)
 
+# a return that returns from the script (see markReturn in instrument) calls __returned just before:
+# the statement it is in ends the run, as the script ends there (see stopsRun)
+RETURNED = Array.new([false])
+scriptReturned = -> RETURNED[1] = true; null
+
 TRACE_ENV = { TRACE_ALL    }: {__state=TRACE_STATE, __enter=_env["_trace_enter"], __trace=traceValueFn,
-                               __traceAll=_env["_trace_all"], __top=TRACE_TOP, __print=scriptPrint, print=valuePrint}
+                               __traceAll=_env["_trace_all"], __top=TRACE_TOP, __print=scriptPrint, print=valuePrint,
+                               __returned=scriptReturned}
             { TRACE_NATIVE }: {__state=TRACE_STATE, __enter=_env["_trace_enter"], __trace=traceValueFn,
-                               __print=scriptPrint, print=valuePrint}
-            {}: {__state=TRACE_STATE, __enter=traceEnter, __trace=traceValueFn, __print=scriptPrint, print=valuePrint}
+                               __print=scriptPrint, print=valuePrint, __returned=scriptReturned}
+            {}: {__state=TRACE_STATE, __enter=traceEnter, __trace=traceValueFn, __print=scriptPrint, print=valuePrint,
+                 __returned=scriptReturned}
 
 # globals of the script are those of String.eval: the boot environment (_env), else a module,
 # which evaluating its name loads; looked up once
@@ -1273,6 +1300,7 @@ evalStatement = statement, prev, runs, shape, journal, prepare ->
     TRACE_STATE[2] = runs
     top = HashMap.new
     TRACE_TOP[1] = top
+    RETURNED[1] = false
     t.run(->
         v = frame.run
         [v, preview(v)]
@@ -1280,13 +1308,15 @@ evalStatement = statement, prev, runs, shape, journal, prepare ->
     res = t.value
     TRACE_STATE[2] = null
     TRACE_TOP[1] = HashMap.new
+    returned = RETURNED[1]
+    RETURNED[1] = false
     if isAssert(statement.text): return {source=statement.text, frame=frame, status="pass", value="✓", id=null}
     # a statement that ends in several values (a call of a function that returns `1, 2`) shows them all
     if isNumber(top.get(-1, null)) and isList(top.get(1, null)):
         all = top[1]
         previews = all.map(e -> preview(e))
-        return {source=statement.text, frame=frame, status="ok", value=previews.join(", "), values=previews, id=keep(all), open=true}
-    {source=statement.text, frame=frame, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1])}
+        return {source=statement.text, frame=frame, status="ok", value=previews.join(", "), values=previews, id=keep(all), open=true, returned=returned}
+    {source=statement.text, frame=frame, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1]), returned=returned}
 
 runStatement = statement, prev, rerun, prepare ->
     runs = HashMap.new
@@ -1338,6 +1368,9 @@ restart = ->
 # define. The page offers to run it again with twice the quota (mode "moreQuota").
 outOfQuota = res -> res.status == "limit" and res.value == "Out of quota"
 
+# the statements below one that ran out of quota or returned from the script (see RETURNED) do not run
+stopsRun = res -> outOfQuota(res) or (res?returned or false)
+
 runUpTo = statements, target, version ->
     # how many statements at the top are unchanged since they ran (one that ran out of a smaller
     # quota than there is now runs again)
@@ -1352,7 +1385,7 @@ runUpTo = statements, target, version ->
     if not JOURNALS and target > $same and $ranTo > $same + 1:
         restart()
 
-    while cache.size < target and not (cache.size > 0 and outOfQuota(cache[-1])):
+    while cache.size < target and not (cache.size > 0 and stopsRun(cache[-1])):
         prev = { cache.size > 0 }: cache[-1].frame
                {                }: true
         res = runStatement(statements[cache.size + 1], prev, cache.size + 1 <= $ranTo)
@@ -1627,7 +1660,10 @@ allResults = statements ->
     # stopped at a statement that ran out of quota: where, and the quota it had
     quotaStop = { cache.size > 0 and outOfQuota(cache[-1]) }: {from=statements[cache.size].from, line=statements[cache.size].line, quota=cache[-1].quota}
                 {                                          }: null
-    {results=results.toList, total=statements.size, traced=traced(statements, cache.toList, null), names=topNames(), quotaStop=quotaStop}
+    # the script returned in the last statement that ran: where
+    returned = { cache.size > 0 and (cache[-1]?returned or false) }: {from=statements[cache.size].from, line=statements[cache.size].line}
+               {                                                 }: null
+    {results=results.toList, total=statements.size, traced=traced(statements, cache.toList, null), names=topNames(), quotaStop=quotaStop, returned=returned}
 
 # the print sites that ran, so each can open the print log, also when the run that shows did not
 # print there: [{site, line, col, end, count, first, last}], first and last the seq of its first

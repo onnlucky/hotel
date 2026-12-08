@@ -175,6 +175,7 @@
   #stopbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px 16px;
     border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--err) 7%, var(--bg)); font-size: 13px; }
   #stopbar[hidden] { display: none; }
+  .cm-line.live-notrun { opacity: 0.45; }
   #stopbar.quota { background: color-mix(in srgb, var(--limit) 9%, var(--bg)); }
   #stopbar.quota .stop-msg { color: var(--limit); }
   #stopbar .quota-more { padding: 1px 8px; font-size: 12px; margin-left: 8px; }
@@ -854,7 +855,7 @@ function valuesFor(state, res) {
     const print = { site: p.site, seq: p.first, current: false }
     if (to > from) ranges.push(valueMark({ status: "ok", value, trace: true, unrun: true, label: `printed ${p.count}\u00d7`, print }, false).range(from, to))
   }
-  if (!stopped && !focused && !res.quotaStop) state.field(results).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from, to)) })
+  if (!stopped && !focused && !stopsBelow(res)) state.field(results).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from, to)) })
   return Decoration.set(ranges, true)
 }
 
@@ -913,7 +914,7 @@ function runWidgetsFor(state, res) {
     ranges.push(Decoration.widget({ widget, side: 1 }).range(doc.line(b.line).to))
   })
   const end = ranTo(doc, res)
-  if (!stopped && !focused && !res.quotaStop) state.field(runWidgets).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from)) })
+  if (!stopped && !focused && !stopsBelow(res)) state.field(runWidgets).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from)) })
   return Decoration.set(ranges, true)
 }
 
@@ -1293,6 +1294,33 @@ const cachedMarks = StateField.define({
     return marks
   },
 })
+// the lines below a statement that returned from the script (as `tl` ends the script there) or
+// ran out of quota did not run: they are dimmed, and their old values are dropped
+const stopsBelow = res => res.quotaStop || res.returned
+const setNotRun = StateEffect.define()
+const notRunLines = StateField.define({
+  create: () => Decoration.none,
+  update(lines, tr) {
+    lines = lines.map(tr.changes)
+    for (const e of tr.effects) if (e.is(setNotRun)) lines = e.value
+    return lines
+  },
+  provide: f => EditorView.decorations.from(f),
+})
+function notRunFor(state, res) {
+  const stop = stopsBelow(res), doc = state.doc
+  // a run that stopped short of the end (up to the statement being edited) keeps what was dimmed
+  if (!stop && res.results.length < res.total) return state.field(notRunLines)
+  if (!stop || stop.line < 1 || stop.line >= doc.lines) return Decoration.none
+  // (the blank lines right after it may show its value)
+  let first = stop.line + 1
+  while (first <= doc.lines && doc.line(first).text.trim() === "") first++
+  const ranges = []
+  for (let n = first; n <= doc.lines; n++) ranges.push(notRunLine.range(doc.line(n).from))
+  return Decoration.set(ranges)
+}
+const notRunLine = Decoration.line({ class: "live-notrun" })
+
 const cachedGutter = gutter({ class: "cm-cached-gutter", markers: v => v.state.field(cachedMarks) })
 
 // marks for the statements that ran; those below them are kept until they run again
@@ -1302,7 +1330,7 @@ function cachedFor(state, res) {
     if (!r.effects || r.from < 1 || r.from > doc.lines) continue
     ranges.push(new CachedMarker(r.effects).range(doc.line(r.from).from))
   }
-  if (!res.quotaStop) state.field(cachedMarks).between(end + 1, doc.length, (from, to, m) => { if (from > end) ranges.push(m.range(from)) })
+  if (!stopsBelow(res)) state.field(cachedMarks).between(end + 1, doc.length, (from, to, m) => { if (from > end) ranges.push(m.range(from)) })
   return RangeSet.of(ranges, true)
 }
 
@@ -1361,11 +1389,12 @@ async function run(mode, at) {
     } else stopped = null
   }
   view.dispatch({ effects: [setResults.of(valuesFor(view.state, res)), setRunWidgets.of(runWidgetsFor(view.state, res)),
-    setScopes.of(scopesFor(view.state, res)), setCached.of(cachedFor(view.state, res)), ...stopEffects(view.state)] })
+    setScopes.of(scopesFor(view.state, res)), setCached.of(cachedFor(view.state, res)), setNotRun.of(notRunFor(view.state, res)), ...stopEffects(view.state)] })
   showCached()
   showStopBar()
   const ms = Math.round(performance.now() - started)
   statusEl.textContent = focusing && focused ? `focused run, ${ms} ms` : res.focusError ? `cannot focus: ${res.focusError}`
+    : res.returned ? `returned on line ${res.returned.line}, ${res.results.length} of ${res.total} statements, ${ms} ms`
     : `${res.results.length} of ${res.total} statements, ${ms} ms`
 }
 
@@ -2865,6 +2894,7 @@ const view = new EditorView({
     flashed,
     refs,
     cachedMarks,
+    notRunLines,
     cachedGutter,
     runWidgets,
     fitArgs,
