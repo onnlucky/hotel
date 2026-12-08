@@ -176,6 +176,18 @@
     border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--err) 7%, var(--bg)); font-size: 13px; }
   #stopbar[hidden] { display: none; }
   .cm-line.live-notrun { opacity: 0.45; }
+  .live-parse-error { text-decoration: underline wavy var(--err); text-underline-offset: 2px;
+    background: color-mix(in srgb, var(--err) 16%, transparent); border-radius: 2px; }
+  /* exactly as wide as the text it inserts: the dashed line is an outline, which takes no room */
+  .live-parse-hint { cursor: pointer; }
+  .live-parse-hint > span { color: var(--err); background: color-mix(in srgb, var(--err) 12%, transparent);
+    outline: 1px dashed color-mix(in srgb, var(--err) 60%, transparent); outline-offset: -1px; border-radius: 2px; }
+  .live-parse-hint:hover > span { background: color-mix(in srgb, var(--err) 25%, transparent); }
+  .live-parse-error-end { display: inline-block; width: 0.6em; height: 1.1em; vertical-align: text-bottom;
+    background: color-mix(in srgb, var(--err) 30%, transparent); border-bottom: 2px solid var(--err); }
+  /* CodeMirror puts a <br> after a widget that ends a line (for the cursor; ours stays before them),
+     which would push the value shown after the line onto the next one */
+  .live-parse-hint + br, .live-parse-error-end + br { display: none; }
   #stopbar.quota { background: color-mix(in srgb, var(--limit) 9%, var(--bg)); }
   #stopbar.quota .stop-msg { color: var(--limit); }
   #stopbar .quota-more { padding: 1px 8px; font-size: 12px; margin-left: 8px; }
@@ -328,6 +340,9 @@ function placement(state, from, to, result, traced) {
   const first = doc.lineAt(from), last = doc.lineAt(to)
   if (result.passive && (result.trace || result.status === "ok")) return null
   if (result.trace) return { at: last.to, kind: "end" }
+  // a parse error shows on the line it is in, or that of the fix it hints (marked there, see parseErrorMarks)
+  const errorLine = result.hint?.line ?? result.errorAt?.line
+  if (errorLine >= first.number && errorLine <= last.number) return { at: doc.line(errorLine).to, kind: "end" }
   const assignment = isAssignment(first.text), multiline = first.number !== last.number
   const endAt = multiline && traced && traced.has(last.number) ? first.to : last.to
   if (result.status !== "ok") return { at: endAt, kind: "end" } // errors, limits, passing asserts
@@ -826,7 +841,9 @@ function valuesFor(state, res) {
   for (const r of res.results) {
     if (r.from < 1 || r.line < r.from || r.line > doc.lines) continue
     const from = doc.line(r.from).from, to = doc.line(r.line).to
-    if (to > from) ranges.push(valueMark(r, false).range(from, to))
+    // a parse error on the line being typed in waits (see holdParseErrors): what showed stays
+    if (r.held) state.field(results).between(from, to, (f, t, v) => { ranges.push(v.range(f, t)) })
+    else if (to > from) ranges.push(valueMark(r, false).range(from, to))
   }
   const printing = new Set() // print sites that show what they printed
   for (const r of res.results) if (r.print) printing.add(r.print.site)
@@ -1325,6 +1342,79 @@ function notRunFor(state, res) {
 }
 const notRunLine = Decoration.line({ class: "live-notrun" })
 
+// where a parse error is: the character marked (a mark at the end of its line when it is past it);
+// or, when inserting something there makes it parse (a missing `->`, `:`, `,` or closing bracket,
+// see repairHint in server.tl), that shown where it is missing; those below the statements that
+// ran are kept until they run again, as values are
+class ParseErrorEnd extends WidgetType {
+  toDOM() { const s = document.createElement("span"); s.className = "live-parse-error-end"; return s }
+  eq() { return true }
+}
+// the hint: what to insert, its spaces plain and the rest marked; a click inserts it (which drops
+// the hint, as any edit of its line does, see parseErrorMarks). It is drawn after the cursor at its place (side 1), so a cursor at the end of
+// the line stays before it, and what is typed there goes before it
+class ParseHint extends WidgetType {
+  constructor(text) { super(); this.text = text }
+  toDOM(view) {
+    const s = document.createElement("span"), lead = /^\s*/.exec(this.text)[0], mark = document.createElement("span")
+    s.className = "live-parse-hint"
+    s.title = `missing ${this.text.trim()}? click to insert it`
+    mark.textContent = this.text.slice(lead.length)
+    s.append(lead, mark)
+    s.onmousedown = e => {
+      e.preventDefault(); e.stopPropagation()
+      const pos = view.posAtDOM(s)
+      // the cursor goes there first, so undoing the insert leaves it there
+      view.dispatch({ selection: { anchor: pos } })
+      view.dispatch({ changes: { from: pos, insert: this.text }, selection: { anchor: pos + this.text.length },
+        userEvent: "input.complete" })
+      view.focus()
+    }
+    return s
+  }
+  eq(o) { return o.text === this.text }
+}
+const parseErrorMark = Decoration.mark({ class: "live-parse-error" })
+const parseErrorEnd = Decoration.widget({ widget: new ParseErrorEnd(), side: 1 })
+const setParseErrors = StateEffect.define()
+const parseErrorMarks = StateField.define({
+  create: () => Decoration.none,
+  update(marks, tr) {
+    marks = marks.map(tr.changes)
+    if (tr.docChanged) {
+      // an edit (typing, a cut, undo or redo) takes those off the lines it touches at once (a mark
+      // over text it removed is gone already, a widget would stay); the run after it puts back what
+      // is still wrong
+      const doc = tr.state.doc, touched = []
+      tr.changes.iterChangedRanges((fa, ta, from, to) => touched.push([doc.lineAt(from).from, doc.lineAt(to).to]))
+      marks = marks.update({ filter: (from, to) => !touched.some(([a, b]) => from <= b && to >= a) })
+    }
+    for (const e of tr.effects) if (e.is(setParseErrors)) marks = e.value
+    return marks
+  },
+  provide: f => EditorView.decorations.from(f),
+})
+function parseErrorsFor(state, res) {
+  const doc = state.doc, ranges = [], end = ranTo(doc, res)
+  for (const r of res.results) {
+    if (r.held) continue
+    const h = r.hint
+    if (h && h.line >= 1 && h.line <= doc.lines) {
+      const line = doc.line(h.line), pos = line.from + Math.min(Math.max(0, h.col - 1), line.length)
+      ranges.push(Decoration.widget({ widget: new ParseHint(h.insert), side: 1, hint: true }).range(pos))
+      continue
+    }
+    const at = r.errorAt
+    if (!at || at.line < 1 || at.line > doc.lines) continue
+    const line = doc.line(at.line), pos = Math.min(line.from + Math.max(0, at.col - 1), line.to)
+    // at a character: that is marked; at the end of the line, also before spaces there: a spot
+    if (line.text.slice(pos - line.from).trim() !== "") ranges.push(parseErrorMark.range(pos, pos + 1))
+    else ranges.push(parseErrorEnd.range(pos))
+  }
+  if (!stopsBelow(res)) state.field(parseErrorMarks).between(end + 1, doc.length, (from, to, m) => { if (from > end) ranges.push(m.range(from, to)) })
+  return Decoration.set(ranges, true)
+}
+
 const cachedGutter = gutter({ class: "cm-cached-gutter", markers: v => v.state.field(cachedMarks) })
 
 // marks for the statements that ran; those below them are kept until they run again
@@ -1378,6 +1468,7 @@ async function run(mode, at) {
   }
   if (seq !== latest || res.stale) return
   if (view.state.doc !== doc) return // edited meanwhile, a newer run is on its way
+  if (!focusing) holdParseErrors(res)
   shown = { doc, res }
   valueCache.clear()
   if (focusing && focused) {
@@ -1393,7 +1484,7 @@ async function run(mode, at) {
     } else stopped = null
   }
   view.dispatch({ effects: [setResults.of(valuesFor(view.state, res)), setRunWidgets.of(runWidgetsFor(view.state, res)),
-    setScopes.of(scopesFor(view.state, res)), setCached.of(cachedFor(view.state, res)), setNotRun.of(notRunFor(view.state, res)), ...stopEffects(view.state)] })
+    setScopes.of(scopesFor(view.state, res)), setCached.of(cachedFor(view.state, res)), setNotRun.of(notRunFor(view.state, res)), setParseErrors.of(parseErrorsFor(view.state, res)), ...stopEffects(view.state)] })
   showCached()
   showStopBar()
   const ms = Math.round(performance.now() - started)
@@ -1405,6 +1496,30 @@ async function run(mode, at) {
 // rerun the edited statement soon after typing, everything below it after a pause
 const EDIT_DELAY = 150, IDLE_DELAY = 1000
 let editTimer = null, idleTimer = null
+
+// A parse error on the line being typed in is most likely just not finished yet: it shows only once
+// that line has not been edited for HOLD_PARSE_ERROR ms, or the cursor leaves it. Until then its
+// statement keeps what it showed (stale); the rest of the run shows at once
+const HOLD_PARSE_ERROR = 5000
+let lastEdit = 0, heldLine = 0, heldTimer = null
+const parseErrorLine = r => r.hint?.line ?? r.errorAt?.line
+function holdParseErrors(res) {
+  clearTimeout(heldTimer); heldTimer = null; heldLine = 0
+  const wait = lastEdit + HOLD_PARSE_ERROR - Date.now()
+  if (wait <= 0) return
+  const line = view.state.doc.lineAt(view.state.selection.main.head).number
+  let any = false
+  res.results = res.results.map(r => r.status === "error" && parseErrorLine(r) === line ? (any = true, { ...r, held: true }) : r)
+  if (!any) return
+  heldLine = line
+  heldTimer = setTimeout(releaseParseErrors, wait)
+}
+function releaseParseErrors() {
+  clearTimeout(heldTimer); heldTimer = null; heldLine = 0
+  if (!shown || shown.doc !== view.state.doc) return // edited since: the next run decides
+  shown.res.results = shown.res.results.map(r => r.held ? { ...r, held: false } : r)
+  view.dispatch({ effects: [setResults.of(valuesFor(view.state, shown.res)), setParseErrors.of(parseErrorsFor(view.state, shown.res))] })
+}
 function scheduleRuns() {
   clearTimeout(editTimer); clearTimeout(idleTimer)
   editTimer = setTimeout(() => run("edit"), EDIT_DELAY)
@@ -2899,6 +3014,7 @@ const view = new EditorView({
     refs,
     cachedMarks,
     notRunLines,
+    parseErrorMarks,
     cachedGutter,
     runWidgets,
     fitArgs,
@@ -2907,7 +3023,9 @@ const view = new EditorView({
     stopClicks,
     overlays,
     EditorView.updateListener.of(u => {
+      if (heldLine && !u.docChanged && u.selectionSet && u.state.doc.lineAt(u.state.selection.main.head).number !== heldLine) releaseParseErrors()
       if (!u.docChanged) return
+      if (u.transactions.some(t => t.isUserEvent("input") || t.isUserEvent("delete") || t.isUserEvent("undo") || t.isUserEvent("redo"))) lastEdit = Date.now()
       if (focused) {
         // the focused run runs again as written now
         focused.pos = u.changes.mapPos(focused.pos)

@@ -226,7 +226,15 @@ g.image(img, 200, 20, 64, 32)                         # drawn larger, its pixels
   the editor too. See `/doc Graphics` and `/doc Image` in the repl.
 
 A statement that fails shows its error after it, underlined: clicking it stops at that error and
-shows what led to it.
+shows what led to it. A parse error shows on the line it is in, and the place where the parser got
+stuck is marked. When inserting a `->`, `:`, `,` or a closing bracket or quote close to that place
+makes the statement parse, that is shown instead, dashed, where it is missing: `findOp = seed, a, b`
+with an indented body gets a dashed `->` at the end of its line and "missing `->`?", where the
+parser stopped at the `,`. Clicking the dashed text inserts it (with the space before it, if any);
+typing at the end of the line goes before it. A line that stops halfway (`z = 1 +`, or `seed +` in a
+function body) shows "missing a value" at its end, not where that value (or the function) started.
+A parse error on the line being typed in waits until that line has not been edited for 5 seconds,
+or the cursor leaves it; meanwhile the statement keeps what it showed, dimmed.
 
 Inside functions and blocks an error shows where it happened, in red, in the run that shows, like a
 value (`→ too big: 10`):
