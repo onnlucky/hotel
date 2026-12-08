@@ -210,6 +210,25 @@
   .tok-comment { color: var(--cmt); font-style: italic; }
   .tok-definition { color: var(--def); }
   .tok-operator { color: var(--muted); }
+  /* the command palette (Cmd-K): every command, dimmed where it does not apply */
+  #palette { position: fixed; z-index: 30; top: 56px; left: 50%; transform: translateX(-50%); width: min(560px, 92vw);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 32px rgb(0 0 0 / 0.22); overflow: hidden; }
+  #palette[hidden] { display: none; }
+  #palette input { width: 100%; border: none; border-bottom: 1px solid var(--line); background: var(--bg); color: var(--fg);
+    font: 15px -apple-system, BlinkMacSystemFont, sans-serif; padding: 10px 14px; outline: none; }
+  #palette-list { max-height: min(60vh, 440px); overflow: auto; padding: 4px 0; }
+  .palette-item { display: flex; align-items: baseline; gap: 10px; padding: 5px 14px; cursor: pointer; font-size: 14px; }
+  .palette-item.on { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+  .palette-item.off { opacity: 0.42; }
+  .palette-title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .palette-why { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+  .palette-item:not(.on) .palette-why { display: none; }
+  .palette-keys kbd, .palette-shortcut { font: 11px ui-monospace, Menlo, monospace; color: var(--muted); }
+  .palette-keys kbd { display: inline-block; min-width: 16px; text-align: center; padding: 0 3px; margin-left: 2px;
+    border: 1px solid var(--line); border-radius: 3px; background: var(--bg); }
+  .palette-keys kbd.typed { color: var(--accent); border-color: var(--accent); }
+  .palette-shortcut { min-width: 44px; text-align: right; }
+  .palette-empty { padding: 8px 14px; color: var(--muted); font-size: 13px; }
   /* completion: the list, and the docs next to it */
   .cm-tooltip.cm-tooltip-autocomplete { background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
     box-shadow: 0 4px 16px rgb(0 0 0 / 0.12); }
@@ -239,6 +258,7 @@
     <button data-choice="last">last</button>
   </span>
   <button id="restart" title="run the whole script from scratch, reading files and drawing random numbers fresh">Restart<span class="restart-why"></span></button>
+  <button id="commands" title="all commands (Cmd/Ctrl-K)">Commands</button>
   <button id="save" title="save (Cmd/Ctrl-S)">Save</button>
 </header>
 <div id="stopbar" hidden></div>
@@ -248,6 +268,7 @@
 <!-- every package is loaded once: esm.sh "*" leaves its dependencies as bare imports, which this map
      pins to one version each (two copies of @codemirror/state or view break codemirror) -->
 <script src="graphics.js"></script>
+<script src="edits.js"></script>
 <script type="importmap">
 {
   "imports": {
@@ -275,7 +296,8 @@ import { basicSetup } from "codemirror"
 import { EditorView, ViewPlugin, Decoration, WidgetType, keymap, gutter, GutterMarker } from "@codemirror/view"
 import { StateField, StateEffect, EditorSelection, Prec, RangeSet } from "@codemirror/state"
 import { StreamLanguage, syntaxHighlighting, HighlightStyle, indentUnit } from "@codemirror/language"
-import { indentMore, indentLess, moveLineUp, moveLineDown } from "@codemirror/commands"
+import { indentMore, indentLess, moveLineUp, moveLineDown, toggleComment } from "@codemirror/commands"
+import { openSearchPanel, gotoLine } from "@codemirror/search"
 import { acceptCompletion } from "@codemirror/autocomplete"
 import { tags } from "@lezer/highlight"
 
@@ -2898,56 +2920,15 @@ const nameLinks = ViewPlugin.fromClass(class {
 const nameKeys = Prec.highest(keymap.of([
   { key: "Mod-ArrowUp", run: moveLineUp },
   { key: "Mod-ArrowDown", run: moveLineDown },
-  { key: "Mod-i", run: view => jumpToDefinition(view, view.state.selection.main.head) || true },
+  { key: "Mod-i", run: view => { lastNav = "definition"; return jumpToDefinition(view, view.state.selection.main.head) || true } },
   { key: "Mod-j", run: joinLines },
 ]))
 
 // ---- brackets and quotes ----
 
-// the brackets of text (a line, or more): code, strings with their $( ) parts, 'c' chars, # and
-// (# #) comments. open: the brackets still open at the end, as {ch, at} ('"' for a string, "$(" for
-// a $( ) in one), unmatched: the closing brackets that close nothing, comment: where the last line
-// comment starts (-1 if none)
+// the brackets of text: see scanBrackets in edits.js
 const OPENS = { ")": "(", "]": "[", "}": "{" }
-function scanBrackets(text) {
-  const open = []
-  let unmatched = 0, comment = -1
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i], top = open.length ? open[open.length - 1].ch : null
-    if (top === '"') {
-      if (ch === "\\") i++
-      else if (ch === '"') open.pop()
-      else if (ch === "$" && text[i + 1] === "$") i++
-      else if (ch === "$" && text[i + 1] === "(") { open.push({ ch: "$(", at: i }); i++ }
-      continue
-    }
-    if (ch === '"') open.push({ ch, at: i })
-    else if (ch === "'") { const m = /'(\\.|[^'\\\n])'/y; m.lastIndex = i; if (m.exec(text)) i = m.lastIndex - 1 }
-    else if (ch === "(" && text[i + 1] === "#") {
-      const close = text.indexOf("#)", i + 2), eol = text.indexOf("\n", i)
-      if (close >= 0 && (eol < 0 || close < eol)) { i = close + 1; continue }
-      comment = i
-      if (eol < 0) break
-      i = eol
-    } else if (ch === "#") {
-      comment = i
-      const eol = text.indexOf("\n", i)
-      if (eol < 0) break
-      i = eol
-    } else if (ch === "(" || ch === "[" || ch === "{") open.push({ ch, at: i })
-    else if (OPENS[ch]) {
-      const want = OPENS[ch]
-      // close the bracket it belongs to, the ones open inside it count as not closed (but not
-      // past the start of a string: that ) is just unmatched)
-      let j = open.length - 1
-      while (j >= 0 && open[j].ch !== want && !(want === "(" && open[j].ch === "$(") && open[j].ch !== '"') j--
-      if (j < 0 || open[j].ch === '"') { unmatched++; continue }
-      unmatched += open.length - 1 - j
-      open.length = j
-    }
-  }
-  return { open, unmatched, comment }
-}
+const scanBrackets = hotelEdits.scanBrackets
 // how wrong the brackets and quotes of a line are: the ones not closed, and not opened
 const bracketScore = text => { const s = scanBrackets(text); return s.unmatched + s.open.length }
 
@@ -3158,6 +3139,23 @@ async function saveAs() {
   if (res.saved) { file = res.file; path = res.path; dirty = false; showFile(); keep() }
   statusEl.textContent = res.error ?? `saved ${res.saved}`
 }
+// save, have the server replace itself with a fresh tl (same binary, file and port, see reload in
+// server.tl), and reload the page once the new one answers: for working on the editor or tl itself.
+// The server's boot id tells the new one from the old one, so no guessing how long a restart takes
+async function saveAndReload() {
+  const boot = await fetch("/boot").then(r => r.text()).catch(() => null)
+  const res = await post("/reload", { source: view.state.doc.toString() }).catch(e => ({ error: String(e) }))
+  if (!res.reloading) { statusEl.textContent = `save and reload: ${res.error ?? "the server did not reload"}`; return }
+  dirty = false; showFile(); keep()
+  statusEl.textContent = "saved, reloading the editor\u2026"
+  const until = Date.now() + 15000
+  while (Date.now() < until) {
+    await new Promise(r => setTimeout(r, 250))
+    const now = await fetch("/boot").then(r => r.ok ? r.text() : null).catch(() => null)
+    if (now && now !== boot) { location.reload(); return }
+  }
+  statusEl.textContent = "the editor did not come back: see the terminal where tl runs"
+}
 const view = new EditorView({
   parent: document.getElementById("editor"),
   doc: loaded.source,
@@ -3237,6 +3235,251 @@ if (SAFARI && performance.getEntriesByType("navigation")[0]?.type === "reload") 
   hint.onclick = () => { hint.hidden = true }
   setTimeout(() => { hint.hidden = true }, 15 * 1000)
 }
+// ---- commands: the palette (Cmd-K) ----
+
+// every command, also those that do not apply where the cursor is (dimmed, saying why). keys: what to
+// type in the palette to run it at once (Cmd-K j n goes to the next use of the name at the cursor),
+// shortcut: its own key. Cmd-. runs the last command that went somewhere (nav) again, so after
+// Cmd-K j n, Cmd-. goes on to the use after that; the palette then shows it first, as "Repeat: …" with keys "."
+const modKey = k => MAC ? "⌘" + k : "Ctrl-" + k
+const nameHere = state => nameAtPos(state, state.selection.main.head)
+const notOnName = "the cursor is not on a name"
+const needsDefinition = state => { const n = nameHere(state); return !n ? notOnName : definitionOf(state, n) ? null : `${keyLabel(n)} is not defined in this file` }
+const needsUses = state => { const n = nameHere(state); return !n ? notOnName : sameName(state, n).length > 1 ? null : `${keyLabel(n)} is used only here` }
+const needsErrors = state => errorLines(state).length ? null : "there are no errors"
+const needsClipboard = () => navigator.clipboard?.readText ? null : "this browser does not let the page read the clipboard"
+const COMMANDS = [
+  { id: "save", title: "Save", keys: "ss", shortcut: modKey("S"), run: () => save() },
+  { id: "saveAs", title: "Save as…", keys: "sn", run: () => saveAs() },
+  { id: "reload", title: "Save and reload: restart tl and this page", keys: "sr", run: () => saveAndReload() },
+  { id: "restart", title: "Restart: run the whole script from scratch", keys: "rs", run: () => restartEl.click() },
+  { id: "rename", title: "Rename", keys: "rn", shortcut: modKey("R"), when: needsDefinition, run: selectSameNames },
+  { id: "format", title: state => state.selection.main.empty ? "Format the file" : "Format the selected lines", keys: "fm", run: formatCode },
+  { id: "paste", title: "Paste", keys: "pp", shortcut: modKey("V"), when: needsClipboard, run: view => pasteFromClipboard(view, "plain") },
+  { id: "pasteIndent", title: "Paste and indent", keys: "pi", when: needsClipboard, run: view => pasteFromClipboard(view, "indent") },
+  { id: "pasteTranslate", title: "Paste and translate from Python, JavaScript, Rust or Go", keys: "pt", when: needsClipboard, run: view => pasteFromClipboard(view, "translate") },
+  { id: "definition", title: "Jump to definition", keys: "jd", shortcut: modKey("I"), nav: true, when: needsDefinition, run: view => jumpToDefinition(view, view.state.selection.main.head) },
+  { id: "nextUse", title: "Jump to next use", keys: "jn", nav: true, when: needsUses, run: view => jumpUse(view, 1) },
+  { id: "prevUse", title: "Jump to previous use", keys: "jp", nav: true, when: needsUses, run: view => jumpUse(view, -1) },
+  { id: "nextError", title: "Jump to next error", keys: "je", nav: true, when: needsErrors, run: view => jumpError(view, 1) },
+  { id: "prevError", title: "Jump to previous error", keys: "jE", nav: true, when: needsErrors, run: view => jumpError(view, -1) },
+  { id: "join", title: "Join lines", keys: "jl", shortcut: modKey("J"), run: joinLines },
+  { id: "comment", title: "Comment or uncomment lines", keys: "tc", shortcut: modKey("/"), run: toggleComment },
+  { id: "up", title: "Move lines up", keys: "mu", shortcut: modKey("↑"), run: moveLineUp },
+  { id: "down", title: "Move lines down", keys: "md", shortcut: modKey("↓"), run: moveLineDown },
+  { id: "find", title: "Find and replace", keys: "fr", shortcut: modKey("F"), run: openSearchPanel },
+  { id: "line", title: "Go to line", keys: "gl", shortcut: MAC ? "⌥⌘G" : "Ctrl-Alt-G", run: gotoLine },
+]
+const titleOf = (c, state) => typeof c.title === "function" ? c.title(state) : c.title
+let lastNav = null // the id of the last command that went somewhere, for Cmd-.
+// the palette's first entry once something went somewhere: "." does it again, as Cmd-. does
+function repeatCommand() {
+  const c = lastNav && COMMANDS.find(c => c.id === lastNav)
+  return c && { id: "repeat", title: state => "Repeat: " + titleOf(c, state), keys: ".", shortcut: modKey("."), when: c.when, run: c.run }
+}
+const commandsNow = () => { const r = repeatCommand(); return r ? [r, ...COMMANDS] : COMMANDS }
+function runCommand(c) {
+  const why = c.when?.(view.state)
+  if (why) { statusEl.textContent = `${titleOf(c, view.state)}: ${why}`; return }
+  view.focus()
+  if (c.nav) lastNav = c.id
+  c.run(view)
+}
+
+// the cursor to pos, scrolling only when it is not in view
+function goTo(view, pos) {
+  const c = view.coordsAtPos(pos), box = view.scrollDOM.getBoundingClientRect()
+  const visible = c && c.top >= box.top && c.bottom <= box.bottom
+  view.dispatch({ selection: EditorSelection.cursor(pos), effects: visible ? [] : [EditorView.scrollIntoView(pos, { y: "center" })], userEvent: "select" })
+  view.focus()
+}
+// the next (dir 1) or previous (-1) use of the name at the cursor, round to the first or last; the
+// cursor keeps its place in the name
+function jumpUse(view, dir) {
+  const state = view.state, pos = state.selection.main.head, n = nameAtPos(state, pos)
+  if (!n) { statusEl.textContent = notOnName; return true }
+  const all = sameName(state, n)
+  const k = all.findIndex(m => m.from === n.from), next = all[(k + dir + all.length) % all.length]
+  goTo(view, Math.min(next.to, next.from + (pos - n.from)))
+  statusEl.textContent = `${keyLabel(n)}: ${(k + dir + all.length) % all.length + 1} of ${all.length}${next.def ? ", defined here" : ""}`
+  return true
+}
+// the lines with an error: statements that failed, where errors inside functions were thrown, parse errors
+function errorLines(state) {
+  const doc = state.doc, lines = new Set()
+  state.field(results).between(0, doc.length, (from, to, v) => {
+    const r = v.spec.result
+    if (v.spec.stale || r.unrun) return
+    const at = r.hint?.line ?? r.errorAt?.line
+    if (at >= 1 && at <= doc.lines) lines.add(at)
+    else if ((r.status === "error" || r.status === "limit") && !r.trace) lines.add(doc.lineAt(from).number)
+    else if (r.trace && r.status === "error" && r.origin) lines.add(doc.lineAt(to).number)
+  })
+  return [...lines].sort((a, b) => a - b)
+}
+function jumpError(view, dir) {
+  const lines = errorLines(view.state), here = view.state.doc.lineAt(view.state.selection.main.head).number
+  if (!lines.length) { statusEl.textContent = "there are no errors"; return true }
+  const at = dir > 0 ? lines.find(l => l > here) ?? lines[0] : lines.findLast(l => l < here) ?? lines[lines.length - 1]
+  const line = view.state.doc.line(at)
+  goTo(view, line.from + indentOf(line.text).length)
+  statusEl.textContent = `error ${lines.indexOf(at) + 1} of ${lines.length}`
+  return true
+}
+
+// formats the file, or the lines of the selection with the bodies of the statements in them (see
+// format in edits.js)
+function formatCode(view) {
+  const { state } = view, doc = state.doc, sel = state.selection.main
+  let from = 1, to = doc.lines
+  if (!sel.empty) {
+    from = doc.lineAt(sel.from).number
+    to = doc.lineAt(sel.to).number
+    if (to > from && sel.to === doc.line(to).from) to--
+    const selected = to, code = []
+    for (let l = from; l <= to; l++) if (hotelEdits.codeOf(doc.line(l).text).trim()) code.push(indentOf(doc.line(l).text).length)
+    const least = code.length ? Math.min(...code) : 0
+    while (to < doc.lines && (!doc.line(to + 1).text.trim() || indentOf(doc.line(to + 1).text).length > least)) to++
+    while (to > selected && !doc.line(to).text.trim()) to--
+  }
+  const r = hotelEdits.format(doc.toString(), from, to)
+  if (r.error) { statusEl.textContent = `not formatted: ${r.error}`; return true }
+  const changes = []
+  r.lines.forEach((text, i) => {
+    const line = doc.line(i + 1)
+    if (text === null) changes.push({ from: line.from, to: Math.min(doc.length, line.to + 1) })
+    else if (text !== line.text) changes.push({ from: line.from, to: line.to, insert: text })
+  })
+  if (!changes.length) { statusEl.textContent = "nothing to format"; return true }
+  view.dispatch({ changes, userEvent: "input.format" })
+  statusEl.textContent = `formatted ${changes.length} line${changes.length === 1 ? "" : "s"}`
+  return true
+}
+
+// pasting from the clipboard: as it is, re-indented to where it goes, or translated to hotel first.
+// Re-indented, its lines keep their indentation relative to each other, the first goes where the
+// cursor is: at the indentation typed before it, or after the text on the line, or at the start of
+// an empty line one level deeper than a line above it that ends in `:` or `->`, else as deep as the
+// lines around it (the shallower of the two; at the end of the file, at the top level)
+function expectedIndent(state, lineNumber) {
+  const doc = state.doc, code = l => hotelEdits.codeOf(doc.line(l).text)
+  let above = lineNumber - 1, below = lineNumber + 1
+  while (above >= 1 && !code(above).trim()) above--
+  while (below <= doc.lines && !code(below).trim()) below++
+  if (above < 1) return ""
+  const indent = indentOf(doc.line(above).text)
+  if (hotelEdits.opensBody(code(above))) return indent + " ".repeat(INDENT)
+  if (below > doc.lines) return ""
+  const next = indentOf(doc.line(below).text)
+  return next.length < indent.length ? next : indent
+}
+function pasteIndented(view, text) {
+  const { state } = view, sel = state.selection.main, line = state.doc.lineAt(sel.from)
+  const before = line.text.slice(0, sel.from - line.from)
+  let from = sel.from, indent, inline = false
+  if (before.trim()) { inline = true; indent = indentOf(line.text) }
+  else { from = line.from; indent = before.length ? before : expectedIndent(state, line.number) }
+  let insert = hotelEdits.reindent(text, indent, inline)
+  const end = from + insert.length
+  // whole lines (ending in a line break): what was after the cursor keeps its indentation
+  if (!inline && before.length && insert.endsWith("\n") && state.doc.sliceString(sel.to, line.to).trim()) insert += before
+  view.dispatch({ changes: { from, to: sel.to, insert }, selection: EditorSelection.cursor(end), scrollIntoView: true, userEvent: "input.paste" })
+}
+async function pasteFromClipboard(view, how) {
+  let text
+  try { text = await navigator.clipboard.readText() } // (called right away, within the key press or click)
+  catch (e) { statusEl.textContent = `could not read the clipboard: ${e.message ?? e}`; return }
+  if (!text) { statusEl.textContent = "the clipboard has no text"; return }
+  if (how === "plain") { view.dispatch(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: "input.paste" }); return }
+  if (how === "translate") {
+    let r = null
+    try { r = hotelEdits.translate(text) } catch (e) { console.error(e) }
+    if (r) { pasteIndented(view, r.text); statusEl.textContent = `translated from ${r.lang}: a start, check it`; return }
+    statusEl.textContent = "not Python, JavaScript, Rust or Go, as far as I can tell: pasted as it is, indented"
+  }
+  pasteIndented(view, text)
+}
+
+// the palette: typing filters the commands by their title, or runs one when it is its keys
+const paletteEl = document.createElement("div")
+paletteEl.id = "palette"
+paletteEl.hidden = true
+paletteEl.innerHTML = `<input placeholder="a command, or its keys" autocomplete="off" spellcheck="false" aria-label="command"><div id="palette-list" role="listbox"></div>`
+document.body.append(paletteEl)
+const paletteInput = paletteEl.querySelector("input"), paletteList = paletteEl.querySelector("#palette-list")
+let paletteFrom = null, paletteItems = [], paletteAt = 0
+const fuzzy = (q, text) => { let i = 0; for (const ch of text.toLowerCase()) if (ch === q[i]) i++; return i === q.length }
+function openPalette() {
+  paletteFrom = view.state
+  paletteInput.value = ""
+  paletteEl.hidden = false
+  showPalette()
+  paletteInput.focus()
+}
+function closePalette(refocus = true) {
+  if (paletteEl.hidden) return
+  paletteEl.hidden = true
+  if (refocus) view.focus()
+}
+function showPalette() {
+  const q = paletteInput.value.trim(), lower = q.toLowerCase().replace(/\s+/g, "")
+  const all = commandsNow().map(c => ({ c, title: titleOf(c, paletteFrom), why: c.when?.(paletteFrom) ?? null }))
+  const byKeys = q ? all.filter(it => it.c.keys?.startsWith(q)) : []
+  paletteItems = [...byKeys, ...all.filter(it => !byKeys.includes(it) && (!lower || fuzzy(lower, it.title)))]
+  paletteAt = Math.max(0, paletteItems.findIndex(it => !it.why))
+  paletteList.replaceChildren(...paletteItems.map((it, k) => {
+    const row = el("div", "palette-item" + (it.why ? " off" : ""))
+    row.setAttribute("role", "option")
+    row.title = it.why ?? ""
+    const keys = el("span", "palette-keys")
+    for (const [i, ch] of [...(it.c.keys ?? "")].entries()) keys.append(el("kbd", byKeys.includes(it) && i < q.length ? "typed" : "", ch))
+    row.append(el("span", "palette-title", it.title), el("span", "palette-why", it.why ?? ""), keys, el("span", "palette-shortcut", it.c.shortcut ?? ""))
+    row.onmousedown = e => e.preventDefault() // the input keeps the focus
+    row.onmousemove = () => { if (paletteAt !== k) { paletteAt = k; markPalette() } }
+    row.onclick = () => choose(it.c)
+    return row
+  }))
+  if (!paletteItems.length) paletteList.append(el("div", "palette-empty", "no command like that"))
+  markPalette()
+}
+function markPalette() {
+  ;[...paletteList.children].forEach((row, k) => row.classList.toggle("on", k === paletteAt))
+  paletteList.children[paletteAt]?.scrollIntoView({ block: "nearest" })
+}
+function choose(c) { closePalette(); runCommand(c) }
+paletteInput.addEventListener("input", () => {
+  const exact = commandsNow().find(c => c.keys === paletteInput.value.trim())
+  if (exact) choose(exact)
+  else showPalette()
+})
+paletteInput.addEventListener("keydown", e => {
+  if (e.key === "Escape") { e.preventDefault(); closePalette() }
+  else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault()
+    if (paletteItems.length) { paletteAt = (paletteAt + (e.key === "ArrowDown" ? 1 : -1) + paletteItems.length) % paletteItems.length; markPalette() }
+  } else if (e.key === "Enter") { e.preventDefault(); const it = paletteItems[paletteAt]; if (it) choose(it.c) }
+})
+paletteInput.addEventListener("blur", () => closePalette(false))
+// the button toggles; pressing it must not take the focus, or the input's blur would close the
+// palette first and the click open it again
+const commandsButton = document.getElementById("commands")
+commandsButton.onmousedown = e => e.preventDefault()
+commandsButton.onclick = () => paletteEl.hidden ? openPalette() : closePalette()
+// Cmd-K opens (or closes) the palette, Cmd-. repeats the last jump, wherever the focus is
+window.addEventListener("keydown", e => {
+  if (!isMod(e) || e.altKey || e.shiftKey) return
+  if (e.key.toLowerCase() === "k") {
+    e.preventDefault(); e.stopPropagation()
+    if (paletteEl.hidden) openPalette()
+    else closePalette()
+  } else if (e.key === ".") {
+    e.preventDefault(); e.stopPropagation()
+    const c = COMMANDS.find(c => c.id === lastNav)
+    if (c) { closePalette(false); runCommand(c) }
+    else statusEl.textContent = `${modKey(".")} repeats the last jump (to a definition, a use or an error): there was none yet`
+  }
+}, { capture: true })
+
 showFile()
 offerKept()
 showRuns()

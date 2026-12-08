@@ -198,6 +198,53 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   also not when the focus is outside the editor (Shift-Cmd-R still does), except in Safari, which
   reloads anyway. Ctrl-R (also on a Mac) and F2 rename too, for Safari; after Safari reloaded, a
   hint in the header says so.
+- Cmd-K (or **Commands** in the header) opens the command palette: every command, dimmed with the
+  reason where it does not apply (Rename and the jumps need a name at the cursor). Typing filters
+  them by title; typing a command's keys, the letters shown next to it, runs it at once: Cmd-K `j n`
+  jumps to the next use of the name at the cursor. Cmd-. repeats the last jump (to a definition, the
+  next or previous use, the next or previous error), so `j n` then Cmd-. Cmd-. walks through all uses. After a jump the palette's first entry is
+  that repeat, "Repeat: Jump to next use" with keys `.`, so Cmd-K `.` does the same and shows the
+  shortcut.
+
+  | keys | command | | keys | command |
+  |---|---|---|---|---|
+  | `s s` | save (Cmd-S) | | `j d` | jump to definition (Cmd-I) |
+  | `s n` | save as | | `j n` / `j p` | jump to the next / previous use |
+  | `r s` | restart | | `j e` / `j E` | jump to the next / previous error |
+  | `r n` | rename (Cmd-R) | | `j l` | join lines (Cmd-J) |
+  | `f m` | format | | `t c` | comment or uncomment (Cmd-/) |
+  | `p p` | paste (Cmd-V) | | `m u` / `m d` | move lines up / down (Cmd-Up, Cmd-Down) |
+  | `p i` | paste and indent | | `f r` | find and replace (Cmd-F) |
+  | `p t` | paste and translate | | `g l` | go to line |
+  | `s r` | save and reload | | `.` | repeat the last jump (Cmd-.) |
+- Save and reload, for working on the editor or on tl itself: saves (the scratch file too), then
+  the server replaces itself with a fresh `tl --editor` of the same binary, file and port (an exec:
+  same process, same terminal, Ctrl-C still stops it), and the page reloads once the new one
+  answers. A new `server.tl`, `index.html`, `edits.js` or a rebuilt `tl` all take effect. When the
+  new one does not start (a mistake in `server.tl`), the page says so after 15 s and the terminal
+  shows why.
+- Format formats the file, or the selected lines with the bodies of the statements in them: bodies
+  indented by 4, a line that goes on from the one above keeps its place relative to it (lined up
+  guards stay lined up), `a, b`, `x -> y`, `x = 1` for assignments (not in lists or calls), no spaces
+  at line ends, at most two empty lines in a row. It never changes how lines are nested: when it
+  would, it says so and changes nothing.
+- Paste and indent pastes with the lines kept as they are relative to each other, the first where it
+  goes: at the cursor's indentation, or on an empty line one level deeper than a line above that ends
+  in `:` or `->`, else as deep as the lines around it. A first line copied from the middle of a line
+  (no indentation, the lines below indented) counts as one level less than them when it starts a body.
+- Paste and translate does that with code in Python, JavaScript, Rust or Go, turned into hotel first
+  (which language is guessed from the code): syntax only, a start to fix up by hand. Braces become
+  indentation, functions `name = a, b ->`, lambdas, arrow functions and closures `(x -> x * 2)`, a
+  function passed to a call a block (`xs.each: x ->`, `setTimeout(100): ->`), loops `1.to(n): i ->`,
+  `xs.each: x ->` and `while c:`, `switch` and `match` guards, `x ? a : b` and `a if c else b` guards,
+  `try`/`except` a `( )` with a `catch:`, classes and structs with their methods (and Go methods)
+  `Name = { this.x, this.y -> ... }`, literals hotel's (`{"a": 1}` -> `["a"=1]`, `{1, 2}` -> `[|1, 2|]`,
+  tuples lists, struct literals calls), strings with interpolation (`f"{x}"`, `` `${x}` ``,
+  `format!("{}", x)`, `Printf("%d", x)` -> `"$x"`), operators (`&&` `and`, `===` `==`, `!x` `not x`,
+  `a in b` `b.has(a)`, `0 < x < 9` `0 < x and x < 9`), names assigned again inside a body `var`, and
+  `a, b = b, a` `a, b = (return b, a)`. It knows no APIs (except that printing is `print`): methods
+  keep their names, indexes still start at 0, and `{}` is an immutable `[=]` where the code wants a
+  `Map.mutable()`. Imports and the like become comments.
 - Scripts run with the directory of the file as working directory, so `io.File("input.txt")`
   finds files next to it.
 
@@ -353,7 +400,10 @@ leave the state alone. Tracing is off while it runs. Buffers are not guarded.
 
 Files: `server.tl` splits the script into statements, runs and caches them and serves the
 page; `index.html` is the CodeMirror 6 editor (loaded from esm.sh, pinned by an import map);
-`graphics.js` draws a Graphics on a canvas, for the page and for `Graphics.writeHTML`.
+`graphics.js` draws a Graphics on a canvas, for the page and for `Graphics.writeHTML`; `edits.js`
+has the text transforms of the palette (format, paste and indent, the translation) and the bracket
+scanner the page uses, as one global, `hotelEdits` (a plain script, so node can load it to try them:
+`node -e 'console.log(require("./edits.js").translate(src).text)'`).
 Names (highlighting, Cmd-I, Cmd-R) are worked out in the page by `analyzeNames`, a pass over the
 text rather than the parser, so it also works on a half-typed line: it finds the scopes (bodies after
 `->` and `:`, on their line or indented below, `( )` that is not a call), the names each defines

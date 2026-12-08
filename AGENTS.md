@@ -58,7 +58,7 @@ make BUILD=debug         # -O0 for stepping in a debugger; the default is -O2, B
 | `spec/*.tl` | Behaviour specs, the best reference for how built-ins behave |
 | `test/`, `test/noboot/` | More tests; `noboot` compares output against `.ref` files |
 | `graphics/` | `gtl`, cairo/cocoa graphics environment |
-| `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value, and the values inside functions and blocks (one of the first three or last three runs), and completes names, members and keys from the current values; see `modules/live/README.md` |
+| `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value, and the values inside functions and blocks (one of the first three or last three runs), and completes names, members and keys from the current values; `edits.js` formats, re-indents pastes and translates Python/JavaScript/Rust/Go to hotel (Cmd-K palette); see `modules/live/README.md` |
 
 Doc comments: `//.` in C, `#.` in hotel, e.g. `//. split(on): …` or
 `#. List.map([fn]): …`. `make doc` turns them into `doc.html`, and `make` turns them into

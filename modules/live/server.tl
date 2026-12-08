@@ -2379,6 +2379,26 @@ saveAs = req ->
     $file = target
     {saved=shown(target), file=shown(target), path=target, scratch=false}
 
+# save and reload (while working on the editor or tl itself): write the source, reply, then replace
+# this process with a fresh `tl --editor` of the same binary, file and port. An exec keeps the pid,
+# the terminal and Ctrl-C, and closes every fd above 2 first (vm/evio.c launch), so the port is free
+# for the new one at once (SO_REUSEADDR). The page polls /boot until the id changes, then reloads
+BOOT = "$(io.pid())-$(time())"
+reload = req ->
+    exe = system?exe
+    if not exe: return {error="cannot tell where the tl binary is"}
+    if isString(req?source): io.File($file or SCRATCH).write(req.source)
+    f = $file
+    !(
+        catch: e -> print "hotel live editor: reload failed: $(try(e.msg, e))"
+        io.wait(0.2) # let the reply go out first
+        print "hotel live editor: reloading $exe"
+        io.chdir(cwd)
+        { f }: _io_exec(exe, "--editor", f, "$actualPort")
+        {   }: _io_exec(exe, "--editor", "$actualPort")
+    )
+    {reloading=true}
+
 # the scratch file keeps what was typed, it is saved on every run
 autosave = req ->
     if not $file and isString(req?source): io.File(SCRATCH).write(req.source)
@@ -2416,6 +2436,7 @@ server.serve: conn ->
     { url == "/inspect" }: reply(conn, JSON, json.toString(inspect(conn.body)))
     { url == "/graphics" }: reply(conn, JSON, drawing(conn.body))
     { url == "/graphics.js" }: reply(conn, "text/javascript; charset=utf-8", io.File("$here/graphics.js").readString)
+    { url == "/edits.js" }: reply(conn, "text/javascript; charset=utf-8", io.File("$here/edits.js").readString)
     { url == "/copy"    }: reply(conn, JSON, json.toString(copy(conn.body)))
     { url == "/eval"    }: reply(conn, JSON, json.toString(evalHover(conn.body)))
     { url == "/value"   }: reply(conn, JSON, json.toString(valueOf(conn.body)))
@@ -2423,4 +2444,6 @@ server.serve: conn ->
     { url == "/docs"    }: reply(conn, JSON, json.toString(docIndex()))
     { url == "/save"    }: reply(conn, JSON, json.toString(save(conn.body)))
     { url == "/saveas"  }: reply(conn, JSON, json.toString(saveAs(conn.body)))
+    { url == "/reload"  }: reply(conn, JSON, json.toString(reload(conn.body)))
+    { url == "/boot"    }: reply(conn, "text/plain; charset=utf-8", BOOT)
     {                   }: conn.status = 404; reply(conn, "text/plain", "not found")
