@@ -153,6 +153,9 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
 - Editing a statement above ones that already ran restarts the script and runs up to it.
 - Each statement runs in a Task with a quota and a recursion limit: endless loops and endless
   recursion show `Out of quota` / `Out of recursion` instead of hanging the editor.
+  A statement that runs out of quota (15M calls) stops the run: the statements below it do not
+  run, as each could take as long again. A bar above the editor says so, and its button runs it
+  again with twice the quota; the quota stays doubled until the server stops.
 - The values are drawn passively: they are not part of the text, so the cursor, clicks and
   selections only see your code, and they stay put while the cursor moves.
 - Overlays show the value as a tree you can drill into. **copy** copies the value as text

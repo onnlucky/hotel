@@ -17,6 +17,9 @@
 # three and the last three runs are kept (see "tracing" below), and the page picks which shows.
 
 QUOTA = 15_000_000 # calls one statement may make before it is stopped
+# the quota statements run with now: the page can double it when a statement ran out (mode
+# "moreQuota"), it stays doubled until the server stops
+var $quota = QUOTA
 DEPTH = 10_000    # how deep one statement may recurse
 PREVIEW = 30      # max characters of a value preview
 CHILDREN = 500    # max children listed when inspecting a value
@@ -1228,7 +1231,7 @@ splitExpression = text ->
 explainAssert = text, prev ->
     parts, ops = splitExpression(text.trim[7:])
     journal = newJournal()
-    t = Task.new(QUOTA, depth=DEPTH, journal=journal, tape=$tape)
+    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape)
     $current = t
     t.run(-> parts.map(p -> try(preview(p.eval(frame=prev, {}).run), "?")))
     values = try(t.value, null)
@@ -1264,7 +1267,7 @@ evalStatement = statement, prev, runs, shape, journal, prepare ->
     shape["module"] = module
     if site: shape["site"] = site
     if passive: shape["passive"] = true
-    t = Task.new(QUOTA, depth=DEPTH, journal=journal, tape=$tape)
+    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape)
     shape["task"] = t
     $current = t
     TRACE_STATE[2] = runs
@@ -1300,7 +1303,7 @@ runStatement = statement, prev, rerun, prepare ->
     $current = t
     t.run(-> summarize(runs))
     traces = try(t.value, [])
-    res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun), prints=log, passive=shape.get("passive", false), module=shape.get("module", null)})
+    res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun), prints=log, passive=shape.get("passive", false), module=shape.get("module", null), quota=$quota})
     # a statement that ends in a print shows what that printed last; one that has no value (null)
     # what it printed last
     if res.status != "ok": return res
@@ -1330,10 +1333,16 @@ restart = ->
     drawnUpto.clear
     $ranTo = 0
 
+# a statement that ran out of quota stops the run: the statements below it do not run, each could
+# take as long again (a loop that never ends, say), and they would mostly fail on what it did not
+# define. The page offers to run it again with twice the quota (mode "moreQuota").
+outOfQuota = res -> res.status == "limit" and res.value == "Out of quota"
+
 runUpTo = statements, target, version ->
-    # how many statements at the top are unchanged since they ran
+    # how many statements at the top are unchanged since they ran (one that ran out of a smaller
+    # quota than there is now runs again)
     var $same = 0
-    while $same < cache.size and $same < statements.size and cache[$same + 1].source == statements[$same + 1].text:
+    while $same < cache.size and $same < statements.size and cache[$same + 1].source == statements[$same + 1].text and not (outOfQuota(cache[$same + 1]) and cache[$same + 1].quota < $quota):
         $same += 1
     # put back what the statements that will run again changed, newest first
     while cache.size > $same: undo(cache.pop)
@@ -1343,7 +1352,7 @@ runUpTo = statements, target, version ->
     if not JOURNALS and target > $same and $ranTo > $same + 1:
         restart()
 
-    while cache.size < target:
+    while cache.size < target and not (cache.size > 0 and outOfQuota(cache[-1])):
         prev = { cache.size > 0 }: cache[-1].frame
                {                }: true
         res = runStatement(statements[cache.size + 1], prev, cache.size + 1 <= $ranTo)
@@ -1514,7 +1523,7 @@ focusRerun = statements, line, col ->
     runs = HashMap.new
     PRINTING[1] = newPrintLog()
     TRACE_STATE[2] = runs
-    t = Task.new(QUOTA, depth=DEPTH, journal=journal, tape=$tape)
+    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape)
     $current = t
     t.run(->
         v = _env["_call_with_args"](fn, f.args)
@@ -1562,8 +1571,9 @@ focusResponse = statements, error ->
     {results=results, total=statements.size, traced=traced(statements, entries, f), names=topNames(), focus=focus}
 
 # req: {source, line, mode}; mode "edit" runs up to the statement on line, "all" runs
-# everything, "restart" runs everything from scratch, "error" stops at the statement on line (see
-# pauseAll), "focus" focuses on a run (req.path, req.body, req.line, req.col: see focusEnter) and
+# everything, "restart" runs everything from scratch, "moreQuota" doubles the quota and runs
+# everything (see outOfQuota), "error" stops at the statement on line (see pauseAll), "focus"
+# focuses on a run (req.path, req.body, req.line, req.col: see focusEnter) and
 # "focusEdit" calls it again as now written (req.line, req.col: where it starts now; focusRerun)
 run = req ->
     statements = statementsOf(req.source or "")
@@ -1585,6 +1595,7 @@ run = req ->
     resumeAll()
     leaveFocus()
     if req?mode == "restart": restart()
+    if req?mode == "moreQuota": $quota *= 2
     if req?mode == "focus":
         if runUpTo(statements, statements.size, version):
             why = focusEnter(req, statements)
@@ -1613,7 +1624,10 @@ allResults = statements ->
         stack = { res.status == "error" or res.status == "limit" }: try(stackFor(statements, n), null)
                 {                                                }: null
         results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=stack})
-    {results=results.toList, total=statements.size, traced=traced(statements, cache.toList, null), names=topNames()}
+    # stopped at a statement that ran out of quota: where, and the quota it had
+    quotaStop = { cache.size > 0 and outOfQuota(cache[-1]) }: {from=statements[cache.size].from, line=statements[cache.size].line, quota=cache[-1].quota}
+                {                                          }: null
+    {results=results.toList, total=statements.size, traced=traced(statements, cache.toList, null), names=topNames(), quotaStop=quotaStop}
 
 # the print sites that ran, so each can open the print log, also when the run that shows did not
 # print there: [{site, line, col, end, count, first, last}], first and last the seq of its first

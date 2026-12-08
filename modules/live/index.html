@@ -175,6 +175,9 @@
   #stopbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px 16px;
     border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--err) 7%, var(--bg)); font-size: 13px; }
   #stopbar[hidden] { display: none; }
+  #stopbar.quota { background: color-mix(in srgb, var(--limit) 9%, var(--bg)); }
+  #stopbar.quota .stop-msg { color: var(--limit); }
+  #stopbar .quota-more { padding: 1px 8px; font-size: 12px; margin-left: 8px; }
   #stopbar .stop-msg { color: var(--err); font-family: ui-monospace, Menlo, monospace; margin-right: 8px; }
   #stopbar .stop-frame { padding: 1px 8px; font-size: 12px; font-family: ui-monospace, Menlo, monospace; }
   #stopbar .stop-frame.on { color: var(--bg); background: var(--err); border-color: var(--err); }
@@ -851,7 +854,7 @@ function valuesFor(state, res) {
     const print = { site: p.site, seq: p.first, current: false }
     if (to > from) ranges.push(valueMark({ status: "ok", value, trace: true, unrun: true, label: `printed ${p.count}\u00d7`, print }, false).range(from, to))
   }
-  if (!stopped && !focused) state.field(results).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from, to)) })
+  if (!stopped && !focused && !res.quotaStop) state.field(results).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from, to)) })
   return Decoration.set(ranges, true)
 }
 
@@ -910,7 +913,7 @@ function runWidgetsFor(state, res) {
     ranges.push(Decoration.widget({ widget, side: 1 }).range(doc.line(b.line).to))
   })
   const end = ranTo(doc, res)
-  if (!stopped && !focused) state.field(runWidgets).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from)) })
+  if (!stopped && !focused && !res.quotaStop) state.field(runWidgets).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from)) })
   return Decoration.set(ranges, true)
 }
 
@@ -1120,8 +1123,11 @@ function stopEffects(state) {
 // modules shown, not to pick), and how to go back
 const stopBar = document.getElementById("stopbar")
 function showStopBar() {
-  stopBar.hidden = !stopped && !focused
+  const quota = !stopped && !focused ? shown?.res.quotaStop : null
+  stopBar.hidden = !stopped && !focused && !quota
+  stopBar.classList.toggle("quota", !!quota)
   if (focused) return showFocusBar()
+  if (quota) return showQuotaBar(quota)
   if (!stopped) return stopBar.replaceChildren()
   const parts = [el("span", "stop-msg", `\u2717 ${stopped.value}`)]
   const frames = [...stopped.stack].reverse()
@@ -1155,6 +1161,26 @@ window.addEventListener("keydown", e => {
   if (focused) exitFocus()
   else if (stopped) exitStop(true)
 })
+
+// A statement that ran out of quota stops the run: the statements below it do not run (each could
+// take as long again). The bar says so, and runs it again with twice the quota, which then stays.
+const calls = n => n >= 1e9 && n % 1e8 === 0 ? `${n / 1e9}G` : n >= 1e6 && n % 1e5 === 0 ? `${n / 1e6}M` : n >= 1e3 && n % 100 === 0 ? `${n / 1e3}k` : String(n)
+function showQuotaBar(q) {
+  const below = shown.res.total - shown.res.results.length
+  const parts = [el("span", "stop-msg", `\u2717 out of quota on line ${q.line}, after ${calls(q.quota)} calls`)]
+  const more = el("button", "quota-more", `run with ${calls(q.quota * 2)} calls`)
+  more.title = "run it again, and the statements below it, with twice the quota (it stays doubled until the server stops)"
+  more.onmousedown = e => e.preventDefault()
+  more.onclick = () => {
+    clearTimeout(editTimer); clearTimeout(idleTimer)
+    more.disabled = true
+    more.textContent = `running with ${calls(q.quota * 2)} calls\u2026`
+    run("moreQuota")
+  }
+  parts.push(more)
+  if (below) parts.push(el("span", "stop-hint", `${below === 1 ? "the statement" : `the ${below} statements`} below it did not run`))
+  stopBar.replaceChildren(...parts)
+}
 
 // ---- focus: one run, run again as it is edited ----
 // Focusing on a run of a function or block (its ◎, or the focus button when stopped at an error)
@@ -1276,7 +1302,7 @@ function cachedFor(state, res) {
     if (!r.effects || r.from < 1 || r.from > doc.lines) continue
     ranges.push(new CachedMarker(r.effects).range(doc.line(r.from).from))
   }
-  state.field(cachedMarks).between(end + 1, doc.length, (from, to, m) => { if (from > end) ranges.push(m.range(from)) })
+  if (!res.quotaStop) state.field(cachedMarks).between(end + 1, doc.length, (from, to, m) => { if (from > end) ranges.push(m.range(from)) })
   return RangeSet.of(ranges, true)
 }
 
@@ -1309,7 +1335,7 @@ async function run(mode, at) {
     const l = doc.lineAt(Math.min(focused.pos, doc.length))
     Object.assign(extra, { line: l.number, col: focused.pos - l.from, path: focused.path, body: focused.body })
   }
-  statusEl.textContent = focusing ? "running the focused run" : "running"
+  statusEl.textContent = focusing ? "running the focused run" : mode === "moreQuota" ? "running with twice the quota" : "running"
   const started = performance.now()
   let res
   try {
