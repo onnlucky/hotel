@@ -41,6 +41,9 @@ struct tlTask {
     long ticks; // tasks will suspend/resume every now and then
     long limit; // tasks can have a tick limit
     long maxdepth; // how deep function calls may recurse, 0 means unlimited
+    double timelimit; // seconds the task may run before it throws "Out of time"; 0 unlimited, < 0 ran out
+    double runtime; // seconds the task ran in the slices before this one (only counted with a timelimit)
+    double runstart; // when the slice it is running now started
     long id; // task id
     struct tlJournal* journal; // if set, changes to mutable values are recorded here (journal.h)
     struct tlTape* tape; // if set, outside effects are recorded here, and replayed (journal.h)

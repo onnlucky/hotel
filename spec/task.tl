@@ -8,6 +8,29 @@ test "task quota stops endless loops":
     t.run: loop: 1 + 1
     assert errorOf(t) == "Out of quota"
 
+test "task time stops endless loops, also ones that allocate":
+    t = Task.new(time=0.1)
+    t.run: loop: 1 + 1
+    assert errorOf(t) == "Out of time"
+    s = Task.new(time=0.1)
+    s.run:
+        var $s = "x"
+        loop: $s = $s + "y"
+    assert errorOf(s) == "Out of time"
+
+test "task time counts running, not waiting, and cannot be caught away":
+    t = Task.new(time=0.05)
+    t.run:
+        io.wait(0.2)
+        42
+    assert t.value == 42
+    c = Task.new(time=0.05)
+    c.run:
+        catch: e -> loop: 1 + 1
+        loop: 1 + 1
+    assert errorOf(c) == "Out of time"
+    assert try(Task.new(time=-1), "error") == "error"
+
 test "deep recursion does not overflow the C stack":
     f = n ->
         if n == 0: return 0

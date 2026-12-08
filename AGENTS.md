@@ -274,6 +274,7 @@ bg = !( ...block... )     # background block
 Task.yield
 t = Task.new(100_000, depth=1000)   # sandbox: throws Error "Out of quota" after 100k calls,
 t.run: loop: 1 + 1                  # "Out of recursion" past 1000 nested calls
+Task.new(time=0.5)                  # "Out of time" after running 0.5 s (waiting does not count)
 t.abort                             # stop it from another task
 ```
 Default recursion depth is 1,000,000 calls per task (~400MB of frames); `!` and

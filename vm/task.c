@@ -10,6 +10,7 @@
 //
 // If a task is waiting, it records what is is waiting on, this is used for deadlock detection.
 
+#include <time.h>
 #include "../llib/lqueue.h"
 
 #include "platform.h"
@@ -120,10 +121,20 @@ void print_backtrace(tlFrame* frame) {
 // at that point any other worker could aready have picked up this task
 static void taskRun(tlTask* task);
 
+static double monotonicNow() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
 void tlTaskRun(tlTask* task) {
     // record where on the C stack this task started, see stack.c
     tlStackRun saved = tlStackEnterRun(task);
+    // a task with a time limit counts the time it runs, not the time it waits (see tlTaskTick)
+    bool timed = task->timelimit > 0;
+    if (timed) task->runstart = monotonicNow();
     taskRun(task);
+    if (timed) task->runtime += monotonicNow() - task->runstart;
     tlStackLeaveRun(task, saved);
 }
 
@@ -514,6 +525,13 @@ bool tlTaskTick(tlTask* task) {
         }
         task->limit -= 1;
     }
+    // the clock is read every 256 calls; once out of time, every call throws again (like the quota)
+    if (task->timelimit < 0 || (task->timelimit > 0 && (task->ticks & 255) == 0 &&
+            task->runtime + (monotonicNow() - task->runstart) > task->timelimit)) {
+        task->timelimit = -1;
+        tlErrorThrow(task, tlSTR("Out of time"));
+        return false;
+    }
     return true;
 }
 
@@ -536,8 +554,10 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
 
 //. object Task: all code is executed on a task, you can get to this task by calling #Task.current
 
-//. new(limit, depth): create a new task
+//. new(limit, depth, time): create a new task
 //. [limit] how many calls the task may make before it throws "Out of quota", default unlimited
+//. [time] how many seconds the task may run before it throws "Out of time", default unlimited;
+//. only the time it runs counts, not the time it waits (for io, or other tasks)
 //. [depth] how deep its function calls may recurse before it throws "Out of recursion",
 //. 0 is unlimited, default is the depth limit of the current task
 //. [journal] a journal from #_journal_new that records the changes the task makes to var slots,
@@ -553,6 +573,11 @@ static tlHandle _Task_new_none(tlTask* task, tlArgs* args) {
     ntask->limit = tl_int_or(tlArgsGet(args, 0), -1) + 1; // 0 means disabled, 1 means at limit, so off by one ...
     ntask->maxdepth = tl_int_or(tlArgsGetNamed(args, tlSYM("depth")), task->maxdepth);
     if (ntask->maxdepth < 0) TL_THROW("depth must be >= 0");
+    tlHandle time = tlArgsGetNamed(args, tlSYM("time"));
+    if (time && !tlNullIs(time) && !tlUndefinedIs(time)) {
+        if (!tlNumberIs(time) || tl_double(time) < 0) TL_THROW("time must be a number of seconds >= 0");
+        ntask->timelimit = tl_double(time);
+    }
     ntask->journal = task->journal;
     tlHandle journal = tlArgsGetNamed(args, tlSYM("journal"));
     if (journal && !tlUndefinedIs(journal)) {
