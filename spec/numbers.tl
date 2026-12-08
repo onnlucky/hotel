@@ -144,3 +144,24 @@ test "modulo and integer division are floored":
     assert try(7 % 0, "error") == "error"
     assert try(7 // 0, "error") == "error"
     assert try(7.5 % 0.0, "error") == "error"
+
+test "gcd and lcm":
+    assert gcd(12, 18) == 6
+    assert gcd(12, 18, 8) == 2
+    assert gcd(-12, 18) == 6
+    assert gcd(0, -5) == 5
+    assert gcd(0, 0) == 0
+    assert gcd() == 0
+    assert gcd(10 ** 30, 4 * 10 ** 20) == 4 * 10 ** 20
+    assert gcd(6.0, 4) == 2
+    assert try(gcd(6.5, 4), "error") == "error"
+    assert try(gcd("a", 4), "error") == "error"
+    assert lcm(4, 6) == 12
+    assert lcm(4, 6, 10) == 60
+    assert lcm(-4, 6) == 12
+    assert lcm(0, 6) == 0
+    assert lcm() == 1
+    assert lcm(2 ** 40, 3 ** 30) == 2 ** 40 * 3 ** 30
+    assert lcm(10 ** 30, 7) == 7 * 10 ** 30
+    all = [18, 14, 22].reduce(1): a, b -> lcm(a, b)
+    assert all == 1386

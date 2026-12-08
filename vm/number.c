@@ -430,6 +430,26 @@ tlHandle tlNumberMod(tlHandle l, tlHandle r) {
     return tlNumMod(tlNumTo(l), tlNumTo(r)); // mp_mod is floored already
 }
 
+// greatest common divisor and least common multiple of two integers (small or big), never negative
+tlHandle tlNumberGcd(tlHandle l, tlHandle r) {
+    if (tlIntIs(l) && tlIntIs(r)) {
+        intptr_t a = tlIntToInt(l), b = tlIntToInt(r);
+        if (a < 0) a = -a;
+        if (b < 0) b = -b;
+        while (b) { intptr_t t = a % b; a = b; b = t; }
+        return tlNUM(a); // -TL_MIN_INT does not fit a small int
+    }
+    mp_int res; mp_init(&res);
+    mp_gcd(&tlNumTo(l)->value, &tlNumTo(r)->value, &res);
+    return tlNumberFrom(res);
+}
+tlHandle tlNumberLcm(tlHandle l, tlHandle r) {
+    if (l == tlZero || r == tlZero) return tlZero;
+    mp_int res; mp_init(&res);
+    mp_lcm(&tlNumTo(l)->value, &tlNumTo(r)->value, &res);
+    return tlNumberFrom(res);
+}
+
 tlNum* tlNumPow(tlNum* l, intptr_t r) {
     mp_int res; mp_init(&res);
     mp_expt_d(&l->value, r, &res);

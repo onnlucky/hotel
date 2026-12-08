@@ -13,6 +13,8 @@ tlNum* tlNumMod(tlNum* l, tlNum* r);
 tlNum* tlNumPow(tlNum* l, intptr_t r);
 tlHandle tlNumberFloorDiv(tlHandle l, tlHandle r);
 tlHandle tlNumberMod(tlHandle l, tlHandle r);
+tlHandle tlNumberGcd(tlHandle l, tlHandle r);
+tlHandle tlNumberLcm(tlHandle l, tlHandle r);
 
 int64_t tlNumberToInt64(tlHandle h);
 tlHandle tlNumberFromDouble(double d);

@@ -300,6 +300,8 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
 - Type checks: `isNumber isString isList isSet isMap isObject isFunction isDefined isUndefined`,
   `isMutableList isMutableSet isMutableMap` (`isArray`/`isHashMap` are the old names).
 - `Number("42")` parses (returns `null` on failure). `String(x)`, `repr(x)`, `toString(x)`.
+- `gcd(a, b, ...)` and `lcm(a, b, ...)` on whole numbers of any size, never negative (`gcd() == 0`,
+  `lcm() == 1`); `xs.reduce(1): a, b -> lcm(a, b)` for a list.
 - Lists: `size each map filter reduce(initial=…) find indexOf any all count isEmpty sum min max mean median sort sort((a,b -> a > b)) join flatten random randomize slice`. `xs.reduce(0): acc, x -> acc + x` (or `initial=0`).
   `any all count` take a predicate (`block(e, at)`), without one they test truthiness; empty
   collections are truthy, so use `isEmpty`. `find(x)` gives `position, element`, `indexOf(x)` the position.

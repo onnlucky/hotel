@@ -478,6 +478,44 @@ static tlHandle _sqrt(tlTask* task, tlArgs* args) {
     TL_THROW("'sqrt' not implemented for: %s", tl_str(a));
 }
 
+// a whole number for gcd and lcm: an integer, or a float without a fraction; else null
+static tlHandle wholeNumber(tlHandle v) {
+    if (tlIntIs(v) || tlNumIs(v)) return v;
+    if (tlFloatIs(v)) {
+        double d = tl_double(v);
+        if (isfinite(d) && d == floor(d)) return tlNumberFromDouble(d);
+    }
+    return null;
+}
+
+//. gcd(numbers*): the greatest common divisor of whole numbers, never negative
+//. gcd(0, n) is n (also negative n made positive), and gcd() is 0; works on numbers of any size
+//. > gcd(12, 18) == 6
+//. > gcd(12, 18, 8) == 2
+static tlHandle _gcd(tlTask* task, tlArgs* args) {
+    tlHandle res = tlZero;
+    for (int i = 0; i < tlArgsSize(args); i++) {
+        tlHandle n = wholeNumber(tlArgsGet(args, i));
+        if (!n) TL_THROW("gcd expects whole numbers, not: %s", tl_str(tlArgsGet(args, i)));
+        res = tlNumberGcd(res, n);
+    }
+    return res;
+}
+
+//. lcm(numbers*): the least common multiple of whole numbers, never negative
+//. lcm with a 0 is 0, and lcm() is 1; works on numbers of any size
+//. > lcm(4, 6) == 12
+//. > lcm(4, 6, 10) == 60
+static tlHandle _lcm(tlTask* task, tlArgs* args) {
+    tlHandle res = tlOne;
+    for (int i = 0; i < tlArgsSize(args); i++) {
+        tlHandle n = wholeNumber(tlArgsGet(args, i));
+        if (!n) TL_THROW("lcm expects whole numbers, not: %s", tl_str(tlArgsGet(args, i)));
+        res = tlNumberLcm(res, n);
+    }
+    return res;
+}
+
 // the state of random numbers (xorshift64*); recorded in journals like a mutable value, so undoing
 // a journal also draws the same random numbers again
 static struct { uint64_t s; intptr_t epoch; } rng = { 88172645463325252ULL, 0 };
@@ -1022,6 +1060,8 @@ static const tlNativeCbs __vm_natives[] = {
     { "_random_seed", _random_seed },
 
     { "sqrt", _sqrt },
+    { "gcd", _gcd },
+    { "lcm", _lcm },
     { "sin", _sin },
     { "cos", _cos },
     { "tan", _tan },
