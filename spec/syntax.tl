@@ -398,3 +398,35 @@ test "a deeper line starting with an operator continues the value of an assignme
         v = 1
         -1
     assert w() == -1
+
+test "a call without parentheses inside one takes its argument up to a comparison, and, or, xor":
+    solve = x -> x + 1
+    valid = x -> x > 0
+    ex = 1
+    assert solve ex == 2
+    assert solve ex == 2, "and a message"
+    assert 2 == solve ex
+    assert solve ex + 1 == 3
+    assert solve solve ex == 3
+    assert valid ex and valid 2
+    assert not solve ex == 3
+    xs = [1, 2]
+    assert xs.map solve == [2, 3]
+    class P(x)
+    mk = x -> P(x)
+    assert mk ex isa P
+    r = if solve ex == 2: "yes"
+    assert r == "yes"
+    f = -> return solve ex == 2
+    assert f() == true
+    # the first call takes it all: print(x == 3), not (print x) == 3
+    g = x -> x
+    t = g ex == 1
+    assert t == true
+    # without a comparison the inner call takes the rest, commas included
+    h = a, b -> a + b
+    u = g h 1, 2
+    assert u == 3
+    # a single line continues with a deeper operator line
+    assert solve ex
+        == 2

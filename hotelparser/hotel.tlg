@@ -154,7 +154,33 @@ literal*: "true" | "false" | "null" | "undefined"
         | pos=pos type="-" rhs=(vparen|call)
 
    margs: e=arg es=(.","..@"a value" arg)* &eostmb                           -> prepend(es, e)
+        | e=cargv es=(.","..@"a value" arg)* &eostmb                         -> prepend(es, e)
         | e=mcallarg &eostmb                                                 -> tlListFrom1(e)
+// a call without parentheses as an argument of one takes its argument only up to a comparison,
+// `and`, `or`, `xor` or `,`: `assert solve x == 2` is `assert(solve(x) == 2)` and `if valid a and
+// valid b:` is `if(valid(a) and valid(b))`; without one of those it takes the rest (`print max a, b`)
+   cargv: v=carg
+    carg: l=cxor rs=(opnl pos=pos op="or".. r=cxor)+                             -> process_expr(l, rs)
+        | l=cland rs=(opnl pos=pos op="xor".. r=cland)+                          -> process_expr(l, rs)
+        | l=cnot rs=(opnl pos=pos op="and".. r=cnot)+                            -> process_expr(l, rs)
+        | pos=pos type="not".. rhs=cnot
+        | l=coperand rs=(opnl pos=pos op=cmpop.. r=coperand)+                    -> process_expr(l, rs)
+    cxor: l=cland rs=(opnl pos=pos op="xor".. r=cland)*                          -> process_expr(l, rs)
+   cland: l=cnot rs=(opnl pos=pos op="and".. r=cnot)*                            -> process_expr(l, rs)
+    cnot: pos=pos type="not".. rhs=cnot
+        | l=coperand rs=(opnl pos=pos op=cmpop.. r=coperand)*                    -> process_expr(l, rs)
+   cmpop: "<=" | "<" | ">=" | ">" | "==" | "!=" | "isa"
+// what may follow an operand of carg; an operand that is not followed by one is a call
+  cbound: opnl ("<=" | "<" | ">=" | ">" | "==" | "!=" | ("isa" | "and" | "or" | "xor") !letter)
+        | . ","
+        | eostmb
+coperandv: v=coperand
+coperand: e=bitwise &cbound                                                  -> e
+        | ncall
+   ncall: pos=pos value=ref t=ntail                                          -> process_add_block(process_tail(value, t), null, pos)
+   ntail: pos=pos o=met m=method " ". !met !"(" !":" !postif a=coperandv      -> process_method(o, m, tlListFrom1(a), tlNull, pos)
+        | pos=pos o=met m=method t=ntail                                     -> process_method(o, m, tlListEmpty(), t, pos)
+        | pos=pos                " ". !met !"(" !":" !postif a=coperandv      -> process_call(tlListFrom1(a), tlNull, pos)
     args: e=fnarg                                                            -> tlListFrom1(e)
         | e=arg es=(eov.. arg)* p=pos b=block?                               -> process_arg_block(prepend(es, e), b, p)
         | ""                                                                 -> tlListEmpty()

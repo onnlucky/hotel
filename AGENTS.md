@@ -198,6 +198,9 @@ f = x, y ->                       # multi-line body: indent
     z = x + y
     z * 2                         # last expression is the return value
 f(1, 2);  f 1, 2                  # parens optional for a simple statement call
+assert solve ex == 2              # a call without parens inside one takes its argument up to a
+if valid a and valid b: …         # comparison, `and`, `or` or `xor`: assert(solve(ex) == 2); the
+print g x, y                      # first call takes all (print x == 3); without those, the rest: g(x, y)
 f(y=2, 1)                         # named arguments, any order
 lazy = &cond -> cond()            # lazy arg: passed as a thunk
 d = (x(=10) -> x)                 # default value (no space before `(`); `x(@Number)` annotates a type
