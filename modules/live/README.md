@@ -86,7 +86,7 @@ statement shows its value too, after its line, from one *run* of that body:
   one while the mouse is on it), underlined for pinned ones. Pin it to watch it while switching runs; `not in this run` when the body that
   defines it did not run in the picked run.
 
-Values are written on one line as hotel code, as far as they fit (30 characters, the same in
+Values are written on one line as hotel code, as far as they fit (40 characters, the same in
 completion lists), depth first:
 
 - Strings in quotes (`"two\nlines"`), lists, sets, maps and objects as their literals:

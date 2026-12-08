@@ -23,7 +23,7 @@ TIME = 0.5         # seconds one statement may run before it is stopped (waiting
 var $quota = QUOTA
 var $time = TIME
 DEPTH = 10_000    # how deep one statement may recurse
-PREVIEW = 30      # max characters of a value preview
+PREVIEW = 40      # max characters of a value preview
 CHILDREN = 500    # max children listed when inspecting a value
 
 # args: [file] [port]; a lone number is the port: tl --editor 9000
