@@ -199,6 +199,12 @@ obj.method(1)
 xs.map(x -> x * 2)                # or pass a function
 10.times: print "hi"
 1.to(5): i -> print i
+solve lines.map: l -> f(l)        # the block goes to the OUTER call (solve), like `if xs.isEmpty: …`
+solve(lines.map: l -> f(l))       # inside ( ) a block after the last argument is that argument's
+solve(lines.map: l ->             # (after an operator, the call right before the `:`); it may
+    { l.a }: 1                    # span lines and ends where the arguments end: `)` on its own
+    {     }: 2                    # line or after the last line
+)
 ```
 `return` inside a block returns from the *enclosing function* (non-local return), or from the
 enclosing `( )` scope: `v = (if x: return 1; 2)` is 1 or 2, while `if x: return 1` in a

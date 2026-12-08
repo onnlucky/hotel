@@ -283,3 +283,34 @@ test "xor is true when exactly one side is, and sits between or and and":
     check = -> $called = true; true
     assert not (true xor check())
     assert $called
+
+test "a block after the last argument belongs to that argument, not to the call around it":
+    xs = [1, 2, 3]
+    pair = a, b -> [a, b]
+    assert pair(0, xs.map: x -> x * 2) == [0, [2, 4, 6]]
+    # outside parentheses the block is the block of the outer call
+    first = (a, b -> args.block)
+    b = first xs.size: x -> x
+    assert isFunction(b)
+    # the block may span lines, and ends where the arguments end
+    kinds = List(xs.map: x ->
+        { x == 1 }: "one"
+        {        }: "more"
+    )
+    assert kinds == [["one", "more", "more"]]
+    sums = List(xs.map: x ->
+        y = x + 1
+        y * 10)
+    assert sums == [[20, 30, 40]]
+    # nested, and without arguments to the block
+    assert List(xs.map: x -> List(xs.filter: y -> y > x)) == [[[[2, 3]], [[3]], [[]]]]
+    var n = 0
+    List(3.times: n += 1)
+    assert n == 3
+    # after an operator, the block goes to the call right before the `:`
+    assert List(not xs.any: x -> x > 5) == [true]
+    assert List(10 + xs.count: x -> x > 1) == [12]
+    # a named argument already took its block
+    assert pair(3, b=xs.map: x -> x + 1) == [3, [2, 3, 4]]
+    # the block of a call with parentheses is still the outer call's
+    assert isFunction(first(1, 2): 3)

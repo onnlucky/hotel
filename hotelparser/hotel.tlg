@@ -145,7 +145,7 @@ literal*: "true" | "false" | "null" | "undefined"
    margs: e=arg es=(.","..@"a value" arg)* &eostmb                           -> prepend(es, e)
         | e=mcallarg &eostmb                                                 -> tlListFrom1(e)
     args: e=fnarg                                                            -> tlListFrom1(e)
-        | e=arg es=(eov.. arg)*                                              -> prepend(es, e)
+        | e=arg es=(eov.. arg)* p=pos b=block?                               -> process_arg_block(prepend(es, e), b, p)
         | ""                                                                 -> tlListEmpty()
 mcallarg: v=mcall
    fnarg: v=mfunction n=<block>

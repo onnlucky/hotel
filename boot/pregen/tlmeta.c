@@ -614,5 +614,26 @@ static tlHandle process_add_block(tlHandle call, tlHandle block, tlHandle pos) {
     return tlObjectSet(call, g_s_block, block);
 }
 
+// the block goes to the call right before the `:`, so in `not xs.any` or `a + xs.map` to the
+// right-hand side of the operator
+static tlHandle add_block_last(tlHandle e, tlHandle block, tlHandle pos) {
+    if (tlObjectIs(e) && !tlObjectGet(e, g_s_target)) {
+        tlHandle rhs = tlObjectGet(e, tlSYM("rhs"));
+        if (rhs) return tlObjectSet(e, tlSYM("rhs"), add_block_last(rhs, block, pos));
+    }
+    return process_add_block(e, block, pos);
+}
+
+// `f(1, xs.map: x -> x * 2)`: a block after the last argument belongs to that argument, it is
+// not the block of f; the block ends where the arguments end
+static tlHandle process_arg_block(tlHandle args, tlHandle block, tlHandle pos) {
+    if (block == tlNull) return args;
+    tlList* list = tlListAs(args);
+    int last = tlListSize(list) - 1;
+    tlHandle arg = tlListGet(list, last);
+    tlHandle v = add_block_last(tlObjectGet(arg, g_s_v), block, pos);
+    return tlListSet(list, last, tlObjectSet(arg, g_s_v, v));
+}
+
 
 #endif
