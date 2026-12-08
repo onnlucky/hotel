@@ -166,7 +166,9 @@ Buffer.new  Regex("[0-9]+")               # misc
 `+ - * / // /. % ** << >> >>> & | ^ ~` · `== != < <= > >=` · `and or xor not` · `isa`
 
 - `7 / 2 == 3.5`, `7 // 2 == 3` (integer div), `/.` float div, `**` power.
-- Integer `/ 0`, `// 0`, `% 0` throw.
+- `%` and `//` are floored, as in Python, for ints, bignums and floats alike: the remainder has
+  the sign of the divisor, `-1 % 5 == 4`, `-7 // 2 == -4`, and `a == (a // b) * b + a % b`.
+- Integer `/ 0`, `// 0`, `% 0` throw (`//` and `%` also by `0.0`).
 - `"a" + "b"` concatenates, but `"x" + 1` and `"ab" * 3` throw: use interpolation
   `"x$n"` or `"ab".times(3)`.
 - `and` binds tighter than `or`, as in most languages: `a or b and c` is `a or (b and c)`

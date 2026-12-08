@@ -113,3 +113,34 @@ test "large small ints mix with bignums":
     assert big + 2 ** 40 - big == 2 ** 40
     off = big / 4 / 10 ** 29 - 2.5 # was 1.5e8: only the lowest 32 bits were converted
     assert off.abs < 0.000001
+
+test "modulo and integer division are floored":
+    # the remainder has the sign of the divisor, as in Python: wrapping around just works
+    assert 7 % 3 == 1
+    assert -7 % 3 == 2
+    assert 7 % -3 == -2
+    assert -7 % -3 == -1
+    assert -1 % 5 == 4
+    assert 7 // 2 == 3
+    assert -7 // 2 == -4
+    assert 7 // -2 == -4
+    assert -7 // -2 == 3
+    # small ints, bignums and floats agree
+    big = 10 ** 30
+    nbig = -(big + 1)
+    pbig = big + 1
+    assert nbig % 3 == 1
+    assert pbig % -3 == -1
+    assert -1 % big == big - 1
+    assert nbig // 2 == -(big // 2) - 1
+    assert -1 // big == -1
+    assert -7.5 % 2 == 0.5
+    assert 7.5 % -2 == -0.5
+    assert -7.5 // 2 == -4
+    assert 7 // 0.5 == 14
+    # a == (a // b) * b + a % b
+    [[-7, 3], [7, -3], [-(big + 5), 7], [big + 5, -7]].each: p ->
+        assert p[1] == (p[1] // p[2]) * p[2] + p[1] % p[2]
+    assert try(7 % 0, "error") == "error"
+    assert try(7 // 0, "error") == "error"
+    assert try(7.5 % 0.0, "error") == "error"

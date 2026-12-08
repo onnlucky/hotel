@@ -397,6 +397,39 @@ tlNum* tlNumMod(tlNum* l, tlNum* r) {
     mp_mod(&l->value, &r->value, &res);
     return tlNumberFrom(res);
 }
+// floored division and modulo, as in Python: the remainder has the sign of the divisor, so
+// -1 % 5 == 4 and a == (a // b) * b + a % b, for small ints, bignums and floats alike (// of a
+// float gives a whole number); r must not be zero, callers throw
+tlHandle tlNumberFloorDiv(tlHandle l, tlHandle r) {
+    if (tlIntIs(l) && tlIntIs(r)) {
+        intptr_t a = tlIntToInt(l), b = tlIntToInt(r);
+        intptr_t q = a / b, m = a % b;
+        if (m != 0 && ((m < 0) != (b < 0))) q -= 1;
+        return tlNUM(q); // TL_MIN_INT // -1 does not fit a small int
+    }
+    if (tlFloatIs(l) || tlFloatIs(r)) return tlNumberFromDouble(floor(tl_double(l) / tl_double(r)));
+    tlNum* rn = tlNumTo(r);
+    mp_int q; mp_init(&q);
+    mp_int m; mp_init(&m);
+    mp_div(&tlNumTo(l)->value, &rn->value, &q, &m);
+    if (!mp_iszero(&m) && m.sign != rn->value.sign) mp_sub_d(&q, 1, &q);
+    mp_clear(&m);
+    return tlNumberFrom(q);
+}
+tlHandle tlNumberMod(tlHandle l, tlHandle r) {
+    if (tlIntIs(l) && tlIntIs(r)) {
+        intptr_t b = tlIntToInt(r), m = tlIntToInt(l) % b;
+        if (m != 0 && ((m < 0) != (b < 0))) m += b;
+        return tlINT(m);
+    }
+    if (tlFloatIs(l) || tlFloatIs(r)) {
+        double b = tl_double(r), m = fmod(tl_double(l), b);
+        if (m != 0 && ((m < 0) != (b < 0))) m += b;
+        return tlFLOAT(m);
+    }
+    return tlNumMod(tlNumTo(l), tlNumTo(r)); // mp_mod is floored already
+}
+
 tlNum* tlNumPow(tlNum* l, intptr_t r) {
     mp_int res; mp_init(&res);
     mp_expt_d(&l->value, r, &res);
@@ -703,15 +736,9 @@ static tlHandle _number_div(tlTask* task, tlArgs* args) {
 static tlHandle _number_idiv(tlTask* task, tlArgs* args) {
     tlHandle lhs = tlArgsLhs(args);
     tlHandle rhs = tlArgsRhs(args);
-
-    if (tlIntIs(lhs) && tlIntIs(rhs)) {
-        return tlINT(tlIntToInt(lhs) / tlIntToInt(rhs));
-    }
-
     if (!tlNumberIs(lhs) || !tlNumberIs(rhs)) return tlUndef();
-
-    // TODO when tlNum is bigdecimal, must round
-    return tlNumDiv(tlNumTo(lhs), tlNumTo(rhs));
+    if (tl_double(rhs) == 0) TL_THROW("divide by zero");
+    return tlNumberFloorDiv(lhs, rhs);
 }
 
 static tlHandle _number_fdiv(tlTask* task, tlArgs* args) {
@@ -727,39 +754,12 @@ static tlHandle _number_fdiv(tlTask* task, tlArgs* args) {
     return tlFLOAT(tl_double(lhs) / tl_double(rhs));
 }
 
-static tlHandle _number_rem(tlTask* task, tlArgs* args) {
-    tlHandle lhs = tlArgsLhs(args);
-    tlHandle rhs = tlArgsRhs(args);
-
-    if (tlIntIs(lhs) && tlIntIs(rhs)) {
-        return tlNUM(tlIntToInt(lhs) % tlIntToInt(rhs));
-    }
-
-    if (!tlNumberIs(lhs) || !tlNumberIs(rhs)) return tlUndef();
-
-    if (tlFloatIs(lhs) || tlFloatIs(rhs)) {
-        return tlFLOAT(fmod(tl_double(lhs), tl_double(rhs)));
-    } else {
-        return tlNumRem(tlNumTo(lhs), tlNumTo(rhs));
-    }
-}
-
 static tlHandle _number_mod(tlTask* task, tlArgs* args) {
     tlHandle lhs = tlArgsLhs(args);
     tlHandle rhs = tlArgsRhs(args);
-
-    if (tlIntIs(lhs) && tlIntIs(rhs)) {
-        intptr_t res = tlIntToInt(lhs) % tlIntToInt(rhs);
-        return tlINT(res > 0? res : -res);
-    }
-
     if (!tlNumberIs(lhs) || !tlNumberIs(rhs)) return tlUndef();
-
-    if (tlFloatIs(lhs) || tlFloatIs(rhs)) {
-        return tlFLOAT(fabs(fmod(tl_double(lhs), tl_double(rhs))));
-    } else {
-        return tlNumMod(tlNumTo(lhs), tlNumTo(rhs));
-    }
+    if (tl_double(rhs) == 0) TL_THROW("modulo by zero");
+    return tlNumberMod(lhs, rhs);
 }
 
 static tlHandle _number_pow(tlTask* task, tlArgs* args) {

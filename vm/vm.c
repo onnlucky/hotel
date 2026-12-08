@@ -436,10 +436,9 @@ static tlHandle _idiv(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
     if (tlNullIs(l)) l = tlZero;
     if (tlNullIs(r)) r = tlZero;
-    if (r == tlZero) TL_THROW("divide by zero");
-    if (tlIntIs(l) && tlIntIs(r)) return tlNUM(tlIntToInt(l) / tlIntToInt(r)); // TODO return remainder as well?
-    if (tlNumberIs(l) && tlNumberIs(r)) return tlNumDiv(tlNumTo(l), tlNumTo(r));
-    TL_THROW("'/' not implemented for: %s / %s", tl_str(l), tl_str(r));
+    if (!tlNumberIs(l) || !tlNumberIs(r)) TL_THROW("'//' not implemented for: %s // %s", tl_str(l), tl_str(r));
+    if (tl_double(r) == 0) TL_THROW("divide by zero");
+    return tlNumberFloorDiv(l, r); // floored, see there
 }
 static tlHandle _fdiv(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
@@ -452,11 +451,9 @@ static tlHandle _mod(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
     if (tlNullIs(l)) l = tlZero;
     if (tlNullIs(r)) r = tlZero;
-    if (r == tlZero) TL_THROW("modulo by zero");
-    if (tlIntIs(l) && tlIntIs(r)) return tlNUM(tlIntToInt(l) % tlIntToInt(r));
-    if ((tlFloatIs(l) && tlNumberIs(r)) || (tlNumberIs(l) && tlFloatIs(r))) return tlFLOAT(fmod(tl_double(l), tl_double(r)));
-    if (tlNumberIs(l) && tlNumberIs(r)) return tlNumMod(tlNumTo(l), tlNumTo(r));
-    TL_THROW("'%%' not implemented for: %s %% %s", tl_str(l), tl_str(r));
+    if (!tlNumberIs(l) || !tlNumberIs(r)) TL_THROW("'%%' not implemented for: %s %% %s", tl_str(l), tl_str(r));
+    if (tl_double(r) == 0) TL_THROW("modulo by zero");
+    return tlNumberMod(l, r); // floored, see there
 }
 static tlHandle _pow(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
