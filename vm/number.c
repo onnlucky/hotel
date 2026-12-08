@@ -341,14 +341,22 @@ tlHandle tlNumberFromDouble(double d) {
 tlNum* tlNumTo(tlHandle h) {
     assert(tlNumberIs(h));
     if (tlNumIs(h)) return tlNumAs(h);
-    return tlNumNew(tl_int(h));
+    // (not through tl_int, which is an int: a small int above 2**31 would be cut off)
+    if (tlIntIs(h)) return tlNumNew(tlIntToInt(h));
+    // a float: its whole part
+    tlHandle n = tlNumberFromDouble(trunc(tl_double(h)));
+    if (tlNumIs(n)) return tlNumAs(n);
+    return tlNumNew(tlIntToInt(n));
 }
 
 intptr_t tlNumToInt(tlNum* num) {
     return mp_get_signed(&num->value);
 }
 double tlNumToDouble(tlNum* num) {
-    return (double)mp_get_int(&num->value);
+    // all its digits, most significant first (mp_get_int gives only the lowest 32 bits)
+    double res = 0;
+    for (int i = num->value.used - 1; i >= 0; i--) res = ldexp(res, DIGIT_BIT) + (double)num->value.dp[i];
+    return num->value.sign == MP_NEG? -res : res;
 }
 tlNum* tlNumNeg(tlNum* num) {
     mp_int res; mp_init(&res);

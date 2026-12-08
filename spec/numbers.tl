@@ -106,3 +106,10 @@ test "abs and negation do not overflow at the Int limits":
     assert big.abs == Number("18446744073709551616")
     negbig = -big
     assert negbig.abs == big.abs and negbig == big.abs
+
+test "large small ints mix with bignums":
+    big = 10 ** 30
+    assert 1099511627776 * big == (2 ** 40) * big
+    assert big + 2 ** 40 - big == 2 ** 40
+    off = big / 4 / 10 ** 29 - 2.5 # was 1.5e8: only the lowest 32 bits were converted
+    assert off.abs < 0.000001
