@@ -44,6 +44,17 @@ test "change":
     assert [1,2,3].remove(3) == [1,2]
     assert [1,2,3].remove(4) == [1,2,3]
 
+test "remove without a position throws, so `xs.remove[1]` does not pass quietly":
+    thrown = xs ->
+        e = (catch: e -> return e
+             xs.remove[1])
+        toString(e)
+    assert thrown([1, 2]).find("remove(at) needs a position")
+    assert thrown(List.mutable(1, 2)).find("remove(at) needs a position")
+    xs = List.mutable(1, 2)
+    assert try(xs.remove, "none") == "none"
+    assert xs.size == 2
+
 test "comparing":
     assert [1,2,3] < [2,3,4]
     assert [1,2] < [2,3,4]

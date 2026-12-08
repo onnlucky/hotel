@@ -354,6 +354,8 @@ static tlHandle _array_insert(tlTask* task, tlArgs* args) {
 //. remove(at): remove a value at a certain position, all elements after will move back by one spot
 static tlHandle _array_remove(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
+    // `xs.remove[1]` calls remove without a position, then indexes what it returns
+    if (!tlArgsGet(args, 0)) TL_THROW("remove(at) needs a position");
     if (!arrayRecord(task, array)) return null;
     int at = at_offset(tlArgsGet(args, 0), tlArraySize(array));
     if (at < 0) TL_THROW("index must be >= 1");

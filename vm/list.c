@@ -368,6 +368,8 @@ static tlHandle _list_set_(tlTask* task, tlArgs* args) {
 //. remove(at): return a new list with the item at index #at removed
 static tlHandle _list_remove(tlTask* task, tlArgs* args) {
     tlList* list = tlListAs(tlArgsTarget(args));
+    // `xs.remove[1]` calls remove without a position, then indexes what it returns
+    if (!tlArgsGet(args, 0)) TL_THROW("remove(at) needs a position");
     int size = tlListSize(list);
     int at = at_offset(tlArgsGet(args, 0), size);
     if (at < 0) return list;
