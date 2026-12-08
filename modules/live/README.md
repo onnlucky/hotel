@@ -40,15 +40,16 @@ top-level statement next to it:
 Inside functions and blocks (loops, callbacks, `if` blocks, guards, `( )` scopes) every
 statement shows its value too, after its line, from one *run* of that body:
 
-- Each body keeps six runs: the first three and the last three. The header switch (**runs:
-  first · second · second last · last**, last by default) picks one for all bodies; the numbers after the first
+- Each body keeps six runs: the first three and the last three. The palette's "Show the first
+  (second, second last, last) run of every function and block" (Cmd-K `v f`, `v s`, `v p`, `v l`;
+  last by default) picks one for all bodies; the numbers after the first
   line of a multiline body (`25× 1 2 3 … 23 24 25`) pick one for just that body. `not run` marks a
   body that did not run.
 - Hovering `not run` shows the runs it did run in, of the body it is in (`not run  ran in 5 12`),
   or when that has none, of the body around that one and the run in it (`ran in 5›2`): clicking one
   picks those runs, so a `catch:` handler or a rarely taken `if` shows what it did. Besides the first
   three and last three, the first three runs a body ran in are kept for this. A run picked this way
-  that is no longer kept (after an edit) shows the run the header picks.
+  that is no longer kept (after an edit) shows the run picked for all bodies.
 - A guard with its body on the lines below it (`{ ins.t == "rel" }:`) has its numbers (or
   `not run`) on the line of the guard, like a block; a guard on one line (`{ n < 0 }: "neg"`) has none.
 - After the numbers, the parameters of the run that shows: `25× 1 2 3 … 23 24 25  n = 24, acc = [1, 2…`,
@@ -140,8 +141,12 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
 
 - Without a file you edit a scratch file, `~/.tlscratch.tl`, kept as you type and reopened next
   time. "Save as" saves it under a name (relative to where tl was started) and from then on
-  edits that file. With a file, the header shows its name (with a dot when unsaved) and Save
+  edits that file. With a file, the bar shows its name (with a dot when unsaved) and Save
   (Cmd/Ctrl-S) writes it.
+- The bar at the top: `hotel`, the file, and under it how many statements ran and how long that
+  took (and `cached io` / `cached random`, see below); on the right **Commands**, **Re-run** and
+  **Save**. Between them a status message (saved, a jump, disconnected, a hint) that goes after a
+  while or on a click; it never moves the buttons or changes the bar's height.
 - Closing or reloading the page with unsaved changes to a file asks first. Browsers only allow
   their own question there ("Leave site?"): leave discards, stay keeps the page open to save.
 - What you type is also kept in the browser's localStorage, under `tleditor:<absolute path>`, with
@@ -169,7 +174,7 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   header): it stays attached to its statement while you edit and scroll, follows the value when
   the statement reruns, and keeps what you expanded. The click still does what it was on (open a
   node, say): pinning keeps the header's buttons where they are. Drag it by its header; close it with ×.
-- Restart runs the whole script from scratch. Tab indents to the next multiple of 4 spaces (or
+- Re-run runs the whole script from scratch. Tab indents to the next multiple of 4 spaces (or
   indents the selected lines), Shift-Tab dedents.
 - Cmd-Up and Cmd-Down (Ctrl on other systems) move the line, or the lines of the selection, up or
   down, as they are (not indented again). Cmd-/ comments them out with `#`, or back in. Cmd-S saves,
@@ -197,8 +202,8 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   member of that name, `xs.size` too when a class has a field `size`. Cmd-R never reloads the page,
   also not when the focus is outside the editor (Shift-Cmd-R still does), except in Safari, which
   reloads anyway. Ctrl-R (also on a Mac) and F2 rename too, for Safari; after Safari reloaded, a
-  hint in the header says so.
-- Cmd-K (or **Commands** in the header) opens the command palette: every command, dimmed with the
+  hint in the bar says so.
+- Cmd-K (or **Commands** in the bar) opens the command palette: every command, dimmed with the
   reason where it does not apply (Rename and the jumps need a name at the cursor). Typing filters
   them by title; typing a command's keys, the letters shown next to it, runs it at once: Cmd-K `j n`
   jumps to the next use of the name at the cursor. Cmd-. repeats the last jump (to a definition, the
@@ -375,7 +380,7 @@ that records the `var` slots, `Array`s and `HashMap`s it changes, and before a s
 again the journals of it and of the statements below it are undone, newest first. So editing
 `counts[w] += 1` or `total += 10` does not count twice, and editing a statement no longer reruns
 the script from the top. Not undone yet: `Buffer`s, mutable fields of objects (`this.count += 1`),
-and `Var`; press Restart for those.
+and `Var`; press Re-run for those.
 
 Outside effects are done once and replayed: reading a file, a directory or a socket, running a
 command (`io.run`, `io.shell`), an http request, `getenv`, the time. When a statement runs again,
@@ -384,8 +389,8 @@ statement does not re-read an input that changed meanwhile, and does not write, 
 anything twice. Random numbers are drawn the same again. A statement that reads further than
 before (a new statement calling a function that reads the next line of a stream) reads for real,
 on with the same stream. Statements whose values come from replayed io get a `⟲` in the gutter,
-those that drew random numbers again a `⚄` (hover for what), and the Restart button stands out
-(`cached io`, `cached random`): Restart reads, runs and draws everything fresh. Effects are told
+those that drew random numbers again a `⚄` (hover for what), and the Re-run button stands out
+(the stats under the file say `cached io`, `cached random`): Re-run reads, runs and draws everything fresh. Effects are told
 apart by what they do and on what (`["File.readString", name]`, `["readLine", stream]`) and how
 many times that was done before; wrap your own with `io.effect(key, -> work)`. `print` is not
 replayed: a statement that runs again prints again, its earlier output is dropped.

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>hotel live</title>
+<title>hotel</title>
 <style>
   :root {
     --bg: #fbfaf7; --fg: #24292f; --muted: #6e7781; --line: #e4e1da; --panel: #f3f1ec;
@@ -23,12 +23,21 @@
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
     font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
   body { display: flex; flex-direction: column; }
-  header { display: flex; align-items: center; gap: 12px; padding: 8px 16px;
+  /* the bar keeps its size and its buttons their place whatever the status says: the file and its
+     stats are two lines that cut off, the status one line in the room left between them and the buttons */
+  header { display: flex; align-items: center; gap: 12px; padding: 6px 16px; height: 48px; flex-shrink: 0;
     border-bottom: 1px solid var(--line); }
-  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
-  #file { color: var(--muted); font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
-  #status { margin-left: auto; color: var(--muted); font-size: 13px; }
-  #hint { font-size: 13px; white-space: nowrap; flex-shrink: 0; padding: 2px 8px; border-radius: 4px; background: var(--panel); border: 1px solid var(--line); cursor: pointer; }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; flex-shrink: 0; }
+  #where { display: flex; flex-direction: column; min-width: 0; max-width: 40%; flex-shrink: 1; line-height: 1.3; }
+  #file { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+  #file, #stats { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #stats { color: var(--muted); font-size: 11px; }
+  #stats .stats-cached { color: var(--limit); }
+  #status { flex: 1; min-width: 0; text-align: center; color: var(--muted); font-size: 13px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #status.note { color: var(--fg); cursor: pointer; }
+  #status.bad { color: var(--err); }
+  header button { flex-shrink: 0; white-space: nowrap; }
   button { font: inherit; padding: 4px 12px; border-radius: 6px; cursor: pointer;
     border: 1px solid var(--line); background: var(--panel); color: var(--fg); }
   button:hover { border-color: var(--accent); }
@@ -144,22 +153,17 @@
   .runs button { font: inherit; padding: 1px 5px; margin: 0 1px; border-radius: 4px; line-height: 1;
     border: 1px solid transparent; background: none; color: var(--muted); }
   .runs button:hover { border-color: var(--line); }
-  .runs button.on, .run-choice button.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
+  .runs button.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
     border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
   /* codemirror ends a line that ends in a widget with a <br>, which would push a value drawn
      after the line onto a line of its own */
   .cm-line > .runs + br { display: none; }
   /* statements whose values come from io replayed from an earlier run, or from random numbers
-     drawn as in an earlier run; Restart then reads and draws fresh, so it stands out */
+     drawn as in an earlier run; Re-run then reads and draws fresh, so it stands out */
   .cm-cached-gutter .cm-gutterElement { padding: 0 3px; }
   .cached-mark { color: var(--limit); cursor: help; font-size: 12px; }
-  #restart { white-space: nowrap; }
-  #restart.cached { border-color: var(--limit); color: var(--limit); font-weight: 600;
+  #restart.cached { border-color: var(--limit); color: var(--limit);
     background: color-mix(in srgb, var(--limit) 12%, var(--panel)); }
-  #restart .restart-why { font-weight: normal; font-size: 12px; margin-left: 6px; }
-  .run-choice { display: flex; align-items: center; gap: 2px; color: var(--muted); font-size: 13px; }
-  .run-choice span { margin-right: 4px; }
-  .run-choice button { padding: 2px 8px; font-size: 12px; white-space: nowrap; }
   /* stopped at an error: the frames of its stack, numbered in the gutter from the outermost (1) to
      where it threw, the call each one was at marked in the code, and a bar to pick one */
   .cm-line.live-stack::after { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
@@ -173,7 +177,9 @@
   .live-frame-on { background: color-mix(in srgb, var(--err) 14%, transparent); border-radius: 2px;
     text-decoration: underline wavy var(--err); text-underline-offset: 3px; }
   .cm-line.live-frame-line { background: color-mix(in srgb, var(--err) 6%, transparent); }
-  #stopbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px 16px;
+  /* what the bar is about on the left, wrapping onto more lines when it has to; the hint and × on the
+     right of its first line, so the × stays where it is whatever the left holds */
+  #stopbar { display: flex; align-items: flex-start; gap: 12px; padding: 5px 16px;
     border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--err) 7%, var(--bg)); font-size: 13px; }
   #stopbar[hidden] { display: none; }
   .cm-line.live-notrun { opacity: 0.45; }
@@ -197,7 +203,10 @@
   #stopbar .stop-frame.on { color: var(--bg); background: var(--err); border-color: var(--err); }
   #stopbar .stop-outside { color: var(--muted); font: 12px ui-monospace, Menlo, monospace; }
   #stopbar .stop-sep { color: var(--muted); }
-  #stopbar .stop-hint { color: var(--muted); font-size: 12px; margin-left: auto; }
+  #stopbar .stop-main { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-height: 22px; }
+  #stopbar .stop-end { flex-shrink: 0; display: flex; align-items: center; gap: 10px; height: 22px; }
+  #stopbar .stop-hint { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  #stopbar .stop-close { padding: 0 7px; font-size: 14px; line-height: 20px; }
   #stopbar .stop-hint-inline { color: var(--muted); font-size: 12px; }
   #stopbar .stop-focus { padding: 1px 8px; font-size: 12px; margin-left: 8px; }
   #stopbar .focus-name { font-family: ui-monospace, Menlo, monospace; color: var(--accent); }
@@ -246,19 +255,11 @@
 </head>
 <body>
 <header>
-  <h1>hotel live</h1>
-  <span id="file"></span>
-  <span id="status">starting</span>
-  <span id="hint" hidden title="click to hide"></span>
-  <span class="run-choice" id="run-choice" title="which run of every function and block shows its values; the numbers after a function pick it for that one">
-    <span>runs</span>
-    <button data-choice="first">first</button>
-    <button data-choice="second">second</button>
-    <button data-choice="secondLast">second last</button>
-    <button data-choice="last">last</button>
-  </span>
-  <button id="restart" title="run the whole script from scratch, reading files and drawing random numbers fresh">Restart<span class="restart-why"></span></button>
-  <button id="commands" title="all commands (Cmd/Ctrl-K)">Commands</button>
+  <h1>hotel</h1>
+  <div id="where"><span id="file"></span><span id="stats">starting</span></div>
+  <span id="status"></span>
+  <button id="commands" title="all commands and their keys (Cmd/Ctrl-K)">Commands</button>
+  <button id="restart" title="run the whole script from scratch, reading files and drawing random numbers fresh">Re-run</button>
   <button id="save" title="save (Cmd/Ctrl-S)">Save</button>
 </header>
 <div id="stopbar" hidden></div>
@@ -688,8 +689,8 @@ class RunsWidget extends WidgetType {
   withFocus(wrap) {
     if (!this.focus || !this.count) return
     const b = el("button", "runs-focus" + (this.on ? " on" : ""), "\u25ce")
-    b.title = this.on ? "focused on this run: it runs again as you edit (Esc to stop)"
-      : `focus on run ${this.selected}: replay up to it, then run it again as you edit it`
+    b.title = this.on ? "Focused on this run \u00b7 Esc to run all"
+      : `Focus on run ${this.selected}: run it again as you edit it, with the same arguments, same environment`
     b.onmousedown = e => { e.preventDefault(); e.stopPropagation() }
     b.onclick = () => { if (!this.on) enterFocus(this.focus.path, this.focus.body) }
     wrap.append(b)
@@ -962,16 +963,13 @@ function runWidgetsFor(state, res) {
 // the last answer of the server, and the document it was for
 let shown = null
 function showRuns() {
-  for (const b of document.querySelectorAll("#run-choice button")) b.classList.toggle("on", b.dataset.choice === runChoice)
   if (!shown || shown.doc !== view.state.doc) return // edited since: the next run shows the pick
   view.dispatch({ effects: [setResults.of(valuesFor(view.state, shown.res)), setRunWidgets.of(runWidgetsFor(view.state, shown.res)),
     setScopes.of(scopesFor(view.state, shown.res)), ...stopEffects(view.state)] })
   showStopBar()
 }
-for (const b of document.querySelectorAll("#run-choice button")) {
-  b.onmousedown = e => e.preventDefault()
-  b.onclick = () => { runChoice = b.dataset.choice; bodyChoices.clear(); showRuns() }
-}
+// which run every function and block shows (the palette picks it; the numbers after one pick its own)
+function chooseRuns(choice) { runChoice = choice; bodyChoices.clear(); showRuns() }
 
 // what the overlays show, marked in the code (the overlays plugin sets them)
 const setRefs = StateEffect.define()
@@ -1183,20 +1181,30 @@ function showStopBar() {
     b.onclick = () => pickFrame(f.n)
     parts.push(b)
   })
-  const close = el("button", "", "\u00d7")
-  close.title = "back to running all statements (Escape)"
-  close.onmousedown = e => e.preventDefault()
-  close.onclick = () => exitStop(true)
+  parts[0].title = "the code shows the values as they were when it threw; pick a frame to see its call"
   const f = focusFrame()
   if (f) {
-    const b = el("button", "stop-focus", `\u25ce focus ${f.function && f.function !== "<main>" ? f.function : "\u03bb"}`)
-    b.title = "focus on the call of this function: replay up to it, then run it again as you edit it"
+    const name = f.function && f.function !== "<main>" ? f.function : "\u03bb"
+    const b = el("button", "stop-focus", `\u25ce focus ${name}`)
+    b.title = `Run this call of ${name} again as you edit it, with the same arguments, same environment`
     b.onmousedown = e => e.preventDefault()
     b.onclick = () => enterFocus(f.path, f.body)
     parts.push(b)
   }
-  parts.push(el("span", "stop-hint", "values as they were when it threw \u00b7 Esc to go back"), close)
-  stopBar.replaceChildren(...parts)
+  fillStopBar(parts, [el("span", "stop-hint", "Esc to run all"), closeButton("run all statements again (Escape)", () => exitStop(true))])
+}
+// the bar's parts: main on the left (wrapping), end on the right
+function fillStopBar(main, end = []) {
+  stopBar.replaceChildren(el("div", "stop-main"), el("div", "stop-end"))
+  stopBar.firstChild.append(...main)
+  stopBar.lastChild.append(...end)
+}
+function closeButton(title, onclick) {
+  const close = el("button", "stop-close", "\u00d7")
+  close.title = title
+  close.onmousedown = e => e.preventDefault()
+  close.onclick = onclick
+  return close
 }
 window.addEventListener("keydown", e => {
   if (e.key !== "Escape") return
@@ -1224,8 +1232,7 @@ function showQuotaBar(q) {
     run("moreQuota")
   }
   parts.push(more)
-  if (below) parts.push(el("span", "stop-hint", `${below === 1 ? "the statement" : `the ${below} statements`} below it did not run`))
-  stopBar.replaceChildren(...parts)
+  fillStopBar(parts, below ? [el("span", "stop-hint", `${below === 1 ? "the statement" : `the ${below} statements`} below it did not run`)] : [])
 }
 
 // ---- focus: one run, run again as it is edited ----
@@ -1273,12 +1280,8 @@ function showFocusBar() {
   const parts = [el("span", "focus-name", `\u25ce ${focused.name}`), el("span", "stop-hint-inline", `run ${n}`)]
   if (r) parts.push(el("span", r.status === "ok" ? "focus-value" : "stop-msg", r.status === "ok" ? `\u2192 ${r.value}` : `\u2717 ${r.value}`))
   else parts.push(el("span", "stop-hint-inline", "replaying\u2026"))
-  const close = el("button", "", "\u00d7")
-  close.title = "stop focusing, run the script from the top (Escape)"
-  close.onmousedown = e => e.preventDefault()
-  close.onclick = () => exitFocus()
-  parts.push(el("span", "stop-hint", "runs again as you edit it \u00b7 Esc to run all"), close)
-  stopBar.replaceChildren(...parts)
+  fillStopBar(parts, [el("span", "stop-hint", "Editing will only re-run this function \u00b7 Esc to run all"),
+    closeButton("stop focusing, run all statements again (Escape)", () => exitFocus())])
 }
 
 // a click on the value of a statement that failed (drawn after its line) stops at its error; on an
@@ -1452,17 +1455,38 @@ function cachedFor(state, res) {
   return RangeSet.of(ranges, true)
 }
 
-// the Restart button stands out while values depend on replayed io or repeated random numbers
+// the Re-run button stands out while values depend on replayed io or repeated random numbers, and
+// the stats under the file say which
 const restartEl = document.getElementById("restart")
+let cachedWhy = ""
 function showCached() {
   let io = 0, random = 0
   view.state.field(cachedMarks).between(0, view.state.doc.length, (from, to, m) => { io += m.effects.replayed; random += m.effects.random })
   restartEl.classList.toggle("cached", io > 0 || random > 0)
-  restartEl.querySelector(".restart-why").textContent = io && random ? "cached io, random" : io ? "cached io" : random ? "cached random" : ""
+  cachedWhy = io && random ? "cached io, random" : io ? "cached io" : random ? "cached random" : ""
+  restartEl.title = (cachedWhy ? `values use ${cachedWhy}: ` : "") + "run the whole script from scratch, reading files and drawing random numbers fresh"
 }
 
+// ---- the bar: stats under the file, a status message in the middle ----
+const statsEl = document.getElementById("stats"), statusEl = document.getElementById("status")
+function showStats(text) {
+  statsEl.replaceChildren(text, ...cachedWhy ? [" \u00b7 ", el("span", "stats-cached", cachedWhy)] : [])
+  statsEl.title = statsEl.textContent
+}
+// a message goes after a while (or on a click), a sticky one stays until another replaces it;
+// kind "note" (a hint) or "bad" (something is wrong) colours it
+let statusTimer = null
+function setStatus(text, { sticky = false, kind = "", ms = 8000 } = {}) {
+  clearTimeout(statusTimer)
+  statusEl.textContent = text ?? ""
+  statusEl.className = text ? kind : ""
+  statusEl.title = text ? text + " (click to hide)" : ""
+  if (text && !sticky) statusTimer = setTimeout(() => setStatus(""), ms)
+}
+statusEl.onclick = () => setStatus("")
+let unreachable = false
+
 // ---- talking to the server ----
-const statusEl = document.getElementById("status")
 const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body) }).then(r => r.json())
 
@@ -1481,15 +1505,16 @@ async function run(mode, at) {
     const l = doc.lineAt(Math.min(focused.pos, doc.length))
     Object.assign(extra, { line: l.number, col: focused.pos - l.from, path: focused.path, body: focused.body })
   }
-  statusEl.textContent = focusing ? "running the focused run" : mode === "moreQuota" ? "running with twice the quota and time" : "running"
+  showStats(mode === "moreQuota" ? "running with twice the quota and time\u2026" : "running\u2026")
   const started = performance.now()
   let res
   try {
     res = await post("/run", { source: doc.toString(), line, mode, ...extra })
   } catch (e) {
-    if (seq === latest) statusEl.textContent = "server not reachable"
+    if (seq === latest) { unreachable = true; showStats("not run"); setStatus("disconnected: the server is not reachable, is tl still running?", { sticky: true, kind: "bad" }) }
     return
   }
+  if (unreachable) { unreachable = false; setStatus("") }
   if (seq !== latest || res.stale) return
   if (view.state.doc !== doc) return // edited meanwhile, a newer run is on its way
   if (!focusing) holdParseErrors(res)
@@ -1497,7 +1522,7 @@ async function run(mode, at) {
   valueCache.clear()
   if (focusing && focused) {
     if (res.focus) focused.result = res.focus
-    else { focused = null; statusEl.title = res.focusError ?? "" }
+    else focused = null
   }
   if (mode === "error" && stopped) {
     // the stack again, now that the statements below are undone (the values of its locals)
@@ -1512,9 +1537,10 @@ async function run(mode, at) {
   showCached()
   showStopBar()
   const ms = Math.round(performance.now() - started)
-  statusEl.textContent = focusing && focused ? `focused run, ${ms} ms` : res.focusError ? `cannot focus: ${res.focusError}`
+  if (res.focusError) setStatus(`cannot focus: ${res.focusError}`, { kind: "bad" })
+  showStats(focusing && focused ? `${ms} ms`
     : res.returned ? `returned on line ${res.returned.line}, ${res.results.length} of ${res.total} statements, ${ms} ms`
-    : `${res.results.length} of ${res.total} statements, ${ms} ms`
+    : `${res.results.length} of ${res.total} statements, ${ms} ms`)
 }
 
 // rerun the edited statement soon after typing, everything below it after a pause
@@ -2827,13 +2853,13 @@ function definitionOf(state, n) {
 }
 function jumpToDefinition(view, pos) {
   const n = nameAtPos(view.state, pos)
-  if (!n) { statusEl.textContent = "not on a name"; return false }
+  if (!n) { setStatus("not on a name"); return false }
   const d = definitionOf(view.state, n)
   if (!d) {
-    statusEl.textContent = n.key.startsWith(".") ? `no field ${n.name} defined in this file` : `${n.name} is not defined in this file`
+    setStatus(n.key.startsWith(".") ? `no field ${n.name} defined in this file` : `${n.name} is not defined in this file`)
     return true
   }
-  if (d.from === n.from) statusEl.textContent = `${keyLabel(n)} is defined only here`
+  if (d.from === n.from) setStatus(`${keyLabel(n)} is defined only here`)
   const c = view.coordsAtPos(d.from), box = view.scrollDOM.getBoundingClientRect()
   const visible = c && c.top >= box.top && c.bottom <= box.bottom
   view.dispatch({ selection: EditorSelection.cursor(d.from),
@@ -2846,12 +2872,12 @@ function jumpToDefinition(view, pos) {
 // field of that name (`.size` also selects `xs.size` of a list)
 function selectSameNames(view) {
   const pos = view.state.selection.main.head, n = nameAtPos(view.state, pos)
-  if (!n) { statusEl.textContent = "not on a name"; return true }
+  if (!n) { setStatus("not on a name"); return true }
   const all = sameName(view.state, n)
-  if (!all.some(m => m.def)) { statusEl.textContent = `${keyLabel(n)} is not defined in this file, not renaming it`; return true }
+  if (!all.some(m => m.def)) { setStatus(`${keyLabel(n)} is not defined in this file, not renaming it`); return true }
   const main = all.findIndex(m => m.from <= pos && pos <= m.to)
   view.dispatch({ selection: EditorSelection.create(all.map(m => EditorSelection.range(m.from, m.to)), main), userEvent: "select" })
-  statusEl.textContent = `renaming ${all.length}× ${keyLabel(n)}: type the new name, Escape when done`
+  setStatus(`renaming ${all.length}× ${keyLabel(n)}: type the new name, Escape when done`)
   return true
 }
 
@@ -3114,17 +3140,18 @@ window.addEventListener("beforeunload", e => {
 })
 const fileEl = document.getElementById("file"), saveButton = document.getElementById("save")
 function showFile() {
-  fileEl.textContent = (file ?? "scratch") + (file && dirty ? " \u2022" : "")
-  fileEl.title = file ? "" : "not saved to a file yet, it is kept in ~/.tlscratch.tl"
+  // the name only, the path is in its title (a long one would push the name out of view)
+  fileEl.textContent = (file ? file.split("/").pop() : "scratch") + (file && dirty ? " \u2022" : "")
+  fileEl.title = file ?? "not saved to a file yet, it is kept in ~/.tlscratch.tl"
   saveButton.textContent = file ? "Save" : "Save as\u2026"
-  document.title = `${file ?? "scratch"} \u2013 hotel live`
+  document.title = `${file ?? "scratch"} \u2013 hotel`
 }
 
 async function save() {
   if (!file) return saveAs()
   const res = await post("/save", { source: view.state.doc.toString() })
   if (res.saved) { dirty = false; showFile(); keep() }
-  statusEl.textContent = res.error ?? `saved ${res.saved}`
+  setStatus(res.error ?? `saved ${res.saved}`)
 }
 
 async function saveAs() {
@@ -3137,7 +3164,7 @@ async function saveAs() {
     res = await post("/saveas", { name, source, overwrite: true })
   }
   if (res.saved) { file = res.file; path = res.path; dirty = false; showFile(); keep() }
-  statusEl.textContent = res.error ?? `saved ${res.saved}`
+  setStatus(res.error ?? `saved ${res.saved}`)
 }
 // save, have the server replace itself with a fresh tl (same binary, file and port, see reload in
 // server.tl), and reload the page once the new one answers: for working on the editor or tl itself.
@@ -3145,16 +3172,16 @@ async function saveAs() {
 async function saveAndReload() {
   const boot = await fetch("/boot").then(r => r.text()).catch(() => null)
   const res = await post("/reload", { source: view.state.doc.toString() }).catch(e => ({ error: String(e) }))
-  if (!res.reloading) { statusEl.textContent = `save and reload: ${res.error ?? "the server did not reload"}`; return }
+  if (!res.reloading) { setStatus(`save and reload: ${res.error ?? "the server did not reload"}`); return }
   dirty = false; showFile(); keep()
-  statusEl.textContent = "saved, reloading the editor\u2026"
+  setStatus("saved, reloading the editor\u2026")
   const until = Date.now() + 15000
   while (Date.now() < until) {
     await new Promise(r => setTimeout(r, 250))
     const now = await fetch("/boot").then(r => r.ok ? r.text() : null).catch(() => null)
     if (now && now !== boot) { location.reload(); return }
   }
-  statusEl.textContent = "the editor did not come back: see the terminal where tl runs"
+  setStatus("the editor did not come back: see the terminal where tl runs")
 }
 const view = new EditorView({
   parent: document.getElementById("editor"),
@@ -3229,11 +3256,7 @@ window.addEventListener("keydown", e => {
 // reloaded (Cmd-R does, the page cannot stop it) a hint says how to rename instead
 const SAFARI = /^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(navigator.userAgent)
 if (SAFARI && performance.getEntriesByType("navigation")[0]?.type === "reload") {
-  const hint = document.getElementById("hint")
-  hint.textContent = "Safari reloads on Cmd-R: rename with Ctrl-R or F2"
-  hint.hidden = false
-  hint.onclick = () => { hint.hidden = true }
-  setTimeout(() => { hint.hidden = true }, 15 * 1000)
+  setStatus("Safari reloads on Cmd-R: rename with Ctrl-R or F2", { kind: "note", ms: 15 * 1000 })
 }
 // ---- commands: the palette (Cmd-K) ----
 
@@ -3252,7 +3275,7 @@ const COMMANDS = [
   { id: "save", title: "Save", keys: "ss", shortcut: modKey("S"), run: () => save() },
   { id: "saveAs", title: "Save as…", keys: "sn", run: () => saveAs() },
   { id: "reload", title: "Save and reload: restart tl and this page", keys: "sr", run: () => saveAndReload() },
-  { id: "restart", title: "Restart: run the whole script from scratch", keys: "rs", run: () => restartEl.click() },
+  { id: "restart", title: "Re-run: run the whole script from scratch", keys: "rr", run: () => restartEl.click() },
   { id: "rename", title: "Rename", keys: "rn", shortcut: modKey("R"), when: needsDefinition, run: selectSameNames },
   { id: "format", title: state => state.selection.main.empty ? "Format the file" : "Format the selected lines", keys: "fm", run: formatCode },
   { id: "paste", title: "Paste", keys: "pp", shortcut: modKey("V"), when: needsClipboard, run: view => pasteFromClipboard(view, "plain") },
@@ -3269,6 +3292,9 @@ const COMMANDS = [
   { id: "down", title: "Move lines down", keys: "md", shortcut: modKey("↓"), run: moveLineDown },
   { id: "find", title: "Find and replace", keys: "fr", shortcut: modKey("F"), run: openSearchPanel },
   { id: "line", title: "Go to line", keys: "gl", shortcut: MAC ? "⌥⌘G" : "Ctrl-Alt-G", run: gotoLine },
+  ...[["first", "vf"], ["second", "vs"], ["secondLast", "vp"], ["last", "vl"]].map(([choice, keys]) => ({
+    id: "runs-" + choice, title: `Show the ${CHOICES.find(c => c[0] === choice)[1]} run of every function and block`, keys,
+    when: () => runChoice === choice && !bodyChoices.size ? "it shows that run already" : null, run: () => chooseRuns(choice) })),
 ]
 const titleOf = (c, state) => typeof c.title === "function" ? c.title(state) : c.title
 let lastNav = null // the id of the last command that went somewhere, for Cmd-.
@@ -3280,7 +3306,7 @@ function repeatCommand() {
 const commandsNow = () => { const r = repeatCommand(); return r ? [r, ...COMMANDS] : COMMANDS }
 function runCommand(c) {
   const why = c.when?.(view.state)
-  if (why) { statusEl.textContent = `${titleOf(c, view.state)}: ${why}`; return }
+  if (why) { setStatus(`${titleOf(c, view.state)}: ${why}`); return }
   view.focus()
   if (c.nav) lastNav = c.id
   c.run(view)
@@ -3297,11 +3323,11 @@ function goTo(view, pos) {
 // cursor keeps its place in the name
 function jumpUse(view, dir) {
   const state = view.state, pos = state.selection.main.head, n = nameAtPos(state, pos)
-  if (!n) { statusEl.textContent = notOnName; return true }
+  if (!n) { setStatus(notOnName); return true }
   const all = sameName(state, n)
   const k = all.findIndex(m => m.from === n.from), next = all[(k + dir + all.length) % all.length]
   goTo(view, Math.min(next.to, next.from + (pos - n.from)))
-  statusEl.textContent = `${keyLabel(n)}: ${(k + dir + all.length) % all.length + 1} of ${all.length}${next.def ? ", defined here" : ""}`
+  setStatus(`${keyLabel(n)}: ${(k + dir + all.length) % all.length + 1} of ${all.length}${next.def ? ", defined here" : ""}`)
   return true
 }
 // the lines with an error: statements that failed, where errors inside functions were thrown, parse errors
@@ -3319,11 +3345,11 @@ function errorLines(state) {
 }
 function jumpError(view, dir) {
   const lines = errorLines(view.state), here = view.state.doc.lineAt(view.state.selection.main.head).number
-  if (!lines.length) { statusEl.textContent = "there are no errors"; return true }
+  if (!lines.length) { setStatus("there are no errors"); return true }
   const at = dir > 0 ? lines.find(l => l > here) ?? lines[0] : lines.findLast(l => l < here) ?? lines[lines.length - 1]
   const line = view.state.doc.line(at)
   goTo(view, line.from + indentOf(line.text).length)
-  statusEl.textContent = `error ${lines.indexOf(at) + 1} of ${lines.length}`
+  setStatus(`error ${lines.indexOf(at) + 1} of ${lines.length}`)
   return true
 }
 
@@ -3343,16 +3369,16 @@ function formatCode(view) {
     while (to > selected && !doc.line(to).text.trim()) to--
   }
   const r = hotelEdits.format(doc.toString(), from, to)
-  if (r.error) { statusEl.textContent = `not formatted: ${r.error}`; return true }
+  if (r.error) { setStatus(`not formatted: ${r.error}`); return true }
   const changes = []
   r.lines.forEach((text, i) => {
     const line = doc.line(i + 1)
     if (text === null) changes.push({ from: line.from, to: Math.min(doc.length, line.to + 1) })
     else if (text !== line.text) changes.push({ from: line.from, to: line.to, insert: text })
   })
-  if (!changes.length) { statusEl.textContent = "nothing to format"; return true }
+  if (!changes.length) { setStatus("nothing to format"); return true }
   view.dispatch({ changes, userEvent: "input.format" })
-  statusEl.textContent = `formatted ${changes.length} line${changes.length === 1 ? "" : "s"}`
+  setStatus(`formatted ${changes.length} line${changes.length === 1 ? "" : "s"}`)
   return true
 }
 
@@ -3388,14 +3414,14 @@ function pasteIndented(view, text) {
 async function pasteFromClipboard(view, how) {
   let text
   try { text = await navigator.clipboard.readText() } // (called right away, within the key press or click)
-  catch (e) { statusEl.textContent = `could not read the clipboard: ${e.message ?? e}`; return }
-  if (!text) { statusEl.textContent = "the clipboard has no text"; return }
+  catch (e) { setStatus(`could not read the clipboard: ${e.message ?? e}`); return }
+  if (!text) { setStatus("the clipboard has no text"); return }
   if (how === "plain") { view.dispatch(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: "input.paste" }); return }
   if (how === "translate") {
     let r = null
     try { r = hotelEdits.translate(text) } catch (e) { console.error(e) }
-    if (r) { pasteIndented(view, r.text); statusEl.textContent = `translated from ${r.lang}: a start, check it`; return }
-    statusEl.textContent = "not Python, JavaScript, Rust or Go, as far as I can tell: pasted as it is, indented"
+    if (r) { pasteIndented(view, r.text); setStatus(`translated from ${r.lang}: a start, check it`); return }
+    setStatus("not Python, JavaScript, Rust or Go, as far as I can tell: pasted as it is, indented")
   }
   pasteIndented(view, text)
 }
@@ -3476,7 +3502,7 @@ window.addEventListener("keydown", e => {
     e.preventDefault(); e.stopPropagation()
     const c = COMMANDS.find(c => c.id === lastNav)
     if (c) { closePalette(false); runCommand(c) }
-    else statusEl.textContent = `${modKey(".")} repeats the last jump (to a definition, a use or an error): there was none yet`
+    else setStatus(`${modKey(".")} repeats the last jump (to a definition, a use or an error): there was none yet`)
   }
 }, { capture: true })
 
