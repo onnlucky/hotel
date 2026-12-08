@@ -190,7 +190,7 @@ tlHandle _Map_mutable(tlTask* task, tlArgs* args); // in hashmap.c
 tlHandle _map_mutable(tlTask* task, tlArgs* args);
 
 static tlHandle mapThrowUnhashable(tlTask* task, tlHandle unhashable) {
-    TL_THROW("a %s cannot be a key of a Map, it is mutable", tl_kind(unhashable)->name);
+    TL_THROW("a %s cannot be a key of a Map, it is not fully constructed", tl_type_name(unhashable));
 }
 
 //. object Map: an immutable map from keys to values, its entries in the order they were added

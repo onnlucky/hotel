@@ -248,6 +248,14 @@ static State prim_ws(Parser* p, int pos, bool ignored) {
     return state_ok(pos, tlNull);
 }
 
+// `linestart` in a grammar: matches nothing, where only spaces and tabs come before pos on its line
+static State prim_linestart(Parser* p, int pos, bool ignored) {
+    for (int i = pos - 1; i >= 0 && p->input[i] != '\n' && p->input[i] != '\r'; i--) {
+        if (p->input[i] != ' ' && p->input[i] != '\t') return parser_fail(p, "linestart", pos);
+    }
+    return state_ok(pos, tlNull);
+}
+
 static State prim_wsnl(Parser* p, int pos, bool ignored) {
     while (1) {
         int c = p->input[pos];

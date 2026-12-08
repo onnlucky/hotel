@@ -351,6 +351,9 @@ tlHandle tlBCallGetExtra(tlArgs* call, int at, tlBCode* code) {
     trace("ARG(%d) value=%s", at, tl_repr(v));
     if (v) return v;
 
+    // argspec: [name, default, lazy, undefined]; with undefined set, a missing argument is
+    // undefined, for `x(=undefined)` and for a default the function evaluates itself
+    if (tl_bool(tlListGet(argspec, 3))) return tlUndef();
     v = tlListGet(argspec, 1);
     bool lazy = tl_bool(tlListGet(argspec, 2));
     trace("ARG(%d) default=%s%s", at, tl_repr(v), lazy?" (lazy)":"");
@@ -1085,6 +1088,10 @@ tlHandle tlInvoke(tlTask* task, tlArgs* call) {
     }
     if (tlBLazyDataIs(fn)) {
         return tlBLazyDataAs(fn)->data;
+    }
+    // a class in a field (an inner class) called with arguments makes an object: `grid.Cell(1)`
+    if (target && tlUserClassIs(fn) && tlArgsSize(call) + tlArgsNamedSize(call) > 0) {
+        return tlInvoke(task, tlArgsFrom(call, fn, null, null));
     }
     // if method call and target is set, field is already resolved and apparently not callable
     if (target && !tlCallableIs(fn)) {
@@ -2347,7 +2354,7 @@ static tlHandle __map(tlTask* task, tlArgs* args) {
     for (int i = 0; i < n * 2; i++) kv[i] = tlArgsGet(args, first + i);
     tlHandle unhashable = null;
     tlMap* map = tlMapFrom(kv, n, &unhashable);
-    if (!map) TL_THROW("a %s cannot be a key of a Map, it is mutable", tl_kind(unhashable)->name);
+    if (!map) TL_THROW("a %s cannot be a key of a Map, it is not fully constructed", tl_type_name(unhashable));
     return map;
 }
 
@@ -2358,7 +2365,7 @@ static tlHandle __set(tlTask* task, tlArgs* args) {
     for (int i = 0; i < n; i++) elements[i] = tlArgsGet(args, i);
     tlHandle unhashable = null;
     tlSet* set = tlSetFrom(elements, n, &unhashable);
-    if (!set) TL_THROW("a %s cannot be in a Set, it is mutable", tl_kind(unhashable)->name);
+    if (!set) TL_THROW("a %s cannot be in a Set, it is not fully constructed", tl_type_name(unhashable));
     return set;
 }
 

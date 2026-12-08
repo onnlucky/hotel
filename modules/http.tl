@@ -101,34 +101,30 @@ websocket_hash = key -> digest = _base64encode(openssl.sha1(key + WS_MAGIC))
 
 # TODO make more like a stream
 # TODO implement opcodes, sending with masks, sending long messages, ...
-WebSocket = { this.socket, req ->
-    # TODO and need to add this to not confuse parser/compiler
-    x = (
-        # in its own scope ... so locals don't become fields
-        key = req.headers["Sec-WebSocket-Key"]
-        if not key: Error("no Sec-WebSocket-Key header found; cannot upgrade").throw
-        hash = websocket_hash(key)
+class WebSocket(socket, local req):
+    local key = req.headers["Sec-WebSocket-Key"]
+    if not key: Error("no Sec-WebSocket-Key header found; cannot upgrade").throw
+    local hash = websocket_hash(key)
 
-        this.socket.write(
-            "HTTP/1.1 101 Switching Protocols\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            "Sec-WebSocket-Accept: $hash\r\n"
-            "\r\n"
-        )
+    socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        "Sec-WebSocket-Accept: $hash\r\n"
+        "\r\n"
     )
 
     read = ->
-        opcode = this.socket.read(1)[1]
-        masklen = this.socket.read(1)[1]
+        opcode = socket.read(1)[1]
+        masklen = socket.read(1)[1]
         len = masklen & 0b0111_1111
-        length = { len == 127 }: this.socket.read(8)
-                 { len == 126 }: this.socket.read(2)
+        length = { len == 127 }: socket.read(8)
+                 { len == 126 }: socket.read(2)
                  {            }: len
         mask =   { masklen & 0b1000_0000 == 0 }: null
-                 {                            }: this.socket.read(4)
+                 {                            }: socket.read(4)
 
-        encoded = this.socket.read(length)
+        encoded = socket.read(length)
         #log.info("websocket<<", length, repr(mask), encoded.size)
         decoded = { mask }: Bin(encoded.map(b, n -> b ^ mask[1 + (n - 1) % 4])).toString
                   {      }: encoded.toString
@@ -138,8 +134,7 @@ WebSocket = { this.socket, req ->
     write = msg ->
         assert msg.size < 126
         #log.info("websocket>>", msg)
-        this.socket.write(129, msg.size, msg)
-}
+        socket.write(129, msg.size, msg)
 
 HttpConnection = conn ->
     _Mutable_new {

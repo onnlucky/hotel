@@ -257,6 +257,8 @@ static tlHandle _install_method(tlTask* task, tlArgs* args) {
 tlHandle _with_lock(tlTask* task, tlArgs* args);
 tlHandle _has_lock(tlTask* task, tlArgs* args);
 tlHandle _String_cat(tlTask* task, tlArgs* args);
+tlHandle _String_text(tlTask* task, tlArgs* args);
+tlHandle _set_text_fallback(tlTask* task, tlArgs* args);
 
 static const tlNativeCbs __eval_natives[] = {
     { "_bufferFromFile", _bufferFromFile },
@@ -265,6 +267,8 @@ static const tlNativeCbs __eval_natives[] = {
     { "_has_lock", _has_lock },
 
     { "_String_cat", _String_cat },
+    { "_String_text", _String_text },
+    { "_set_text_fallback", _set_text_fallback },
 
     { "_install", _install },
     { "_install_global", _install_global },

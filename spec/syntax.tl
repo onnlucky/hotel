@@ -314,3 +314,87 @@ test "a block after the last argument belongs to that argument, not to the call 
     assert pair(3, b=xs.map: x -> x + 1) == [3, [2, 3, 4]]
     # the block of a call with parentheses is still the outer call's
     assert isFunction(first(1, 2): 3)
+
+test "default argument values are values, also null, true, false and strings":
+    a = (x(=null) -> x)
+    b = (x(=true) -> x)
+    c = (x(=false) -> x)
+    d = (x(=0) -> x)
+    e = (x(="s") -> x)
+    f = (x(=-1) -> x)
+    u = (x(=undefined) -> x)
+    assert a() == null and isDefined(a())
+    assert b() == true and c() == false and d() == 0 and e() == "s" and f() == -1
+    assert isUndefined(u())
+    assert c(true) == true and e("t") == "t"
+
+test "a default argument can be an expression, evaluated when the argument is missing":
+    var $calls = 0
+    next = -> $calls += 1
+    f = (x, y(=x * 2), n(=next()) -> [x, y, n])
+    assert f(3) == [3, 6, 1]
+    assert f(3, 1) == [3, 1, 2]
+    assert f(3, null, 0) == [3, null, 0]
+    assert $calls == 2
+    assert f(y=5, 1)[1:2] == [1, 5]
+    l = (xs(=[1, 2]) -> xs)
+    assert l() == [1, 2]
+    # undefined counts as missing
+    assert f(3, undefined, 9) == [3, 6, 9]
+
+test "a lazy argument's default must be a literal":
+    assert try("f = (&x(=1 + 1) -> x)".eval, "threw") == "threw"
+    g = (&x(=5) -> x())
+    assert g() == 5
+
+test "a line indented deeper than the line above is an error, unless that line opens a block":
+    errorOf = code ->
+        catch: e -> return "$e"
+        parse(code)
+        null
+    MISSING = "the line above opens no block (a ':' missing?) at: "
+    # the colon forgotten after if, class, else, a call taking a block, and in a block
+    assert errorOf("x = 1\nif x == 1\n    print x").find(MISSING + "3:5")
+    assert errorOf("class P(x)\n    len = -> x").find(MISSING + "2:5")
+    assert errorOf("if true: a = 1\nelse\n    b = 2").find(MISSING)
+    assert errorOf("10.times\n    print 1").find(MISSING + "2:5")
+    assert errorOf("f = ->\n    a = 1\n        b = 2\n    a").find(MISSING + "3:9")
+    # after a block on the line itself
+    assert errorOf("if true: a = 1\n    b = 2").find(MISSING + "2:5")
+    # a line indented less than the block it ends, but deeper than the one around it
+    assert errorOf("if true:\n        a = 1\n    b = 2").find(MISSING + "3:5")
+    # in ( ) whose first statement starts a line
+    assert errorOf("f = (x ->\n    a = x\n        a + 1\n)").find(MISSING + "3:9")
+
+test "deeper lines that are blocks, continuations or comments are fine":
+    ok = code ->
+        catch: e -> return "$e"
+        parse(code)
+        true
+    assert ok("if true:\n    a = 1\n    b = 2\nc = 3") == true
+    assert ok("    a = 1\n    b = a\n") == true                     # all of it indented
+    assert ok("a = 1\n        # a comment\nb = 2") == true
+    assert ok("a = 1\n  ###\n  text\n  ###\nb = 2") == true
+    assert ok("f = (x ->\n    a = x\n    a + 1\n)") == true
+    assert ok("v = (catch: e -> return 0\n     risky())") == true   # first statement after (
+    assert ok("x = 1\nv = ({ x == 1 }: 1\n  { }: 2)") == true
+    assert ok("f(1,\n      2)") == true
+    assert ok("xs = [\n    1,\n        2\n]") == true
+    assert ok("f([1].map: x ->\n    x + 1\n)") == true
+
+test "a deeper line starting with an operator continues the value of an assignment or call":
+    g = x -> x
+    x = 1
+        * 2
+    assert x == 2
+    y = g(1)
+        + 2
+    assert y == 3
+    z = true
+        and false
+    assert z == false
+    # at the same indentation it is a statement of its own
+    w = ->
+        v = 1
+        -1
+    assert w() == -1

@@ -37,9 +37,7 @@ static int map_equals(void* left, void* right) {
 }
 static unsigned int map_hash(void* key) {
     trace("map_hash: %s", tl_str(key));
-    tlKind* kind = tl_kind(key);
-    assert(kind->hash);
-    return kind->hash(key, null);
+    return tlHandleHash(key, null);
 }
 
 static void map_free(void* key) { }
@@ -158,7 +156,7 @@ static tlHandle addAllToMap(tlHashMap* hash, tlTask* task, tlArgs* args) {
         }
         if (tlListIs(h) && tlListSize(h) == 2) {
             tlHandle key = tlListGet(h, 0);
-            if (!tl_kind(key)->hash) TL_THROW("a %s cannot be a key, it is mutable", tl_kind(key)->name);
+            if (!tlHandleHashable(key)) TL_THROW("a %s cannot be a key, it is not fully constructed", tl_type_name(key));
             tlHashMapSet(hash, key, tlListGet(h, 1));
             continue;
         }
@@ -299,7 +297,7 @@ static tlHandle _hashmap_get(tlTask* task, tlArgs* args) {
     TL_TARGET(tlHashMap, map);
     tlHandle key = tlArgsGet(args, 0);
     if (!key) TL_THROW("expected a key");
-    if (!tl_kind(key)->hash) TL_THROW("expected a hashable key");
+    if (!tlHandleHashable(key)) TL_THROW("a %s cannot be a key, it is not fully constructed", tl_type_name(key));
 
     tlHandle val = tlHashMapGet(map, key);
     trace("%s == %s", tl_str(key), tl_str(val));
@@ -325,7 +323,7 @@ static tlHandle _hashmap_set(tlTask* task, tlArgs* args) {
     tlHashMap* map = tlHashMapAs(tlArgsTarget(args));
     tlHandle key = tlArgsGet(args, 0);
     if (!key) TL_THROW("expected a key");
-    if (!tl_kind(key)->hash) TL_THROW("expected a hashable key");
+    if (!tlHandleHashable(key)) TL_THROW("a %s cannot be a key, it is not fully constructed", tl_type_name(key));
     tlHandle val = tlArgsGet(args, 1);
 
     trace("%s = %s", tl_str(key), tl_str(val));
@@ -340,7 +338,7 @@ static tlHandle _hashmap_has(tlTask* task, tlArgs* args) {
     tlHashMap* map = tlHashMapAs(tlArgsTarget(args));
     tlHandle key = tlArgsGet(args, 0);
     if (!key) TL_THROW("expected a key");
-    if (!tl_kind(key)->hash) TL_THROW("expected a hashable key");
+    if (!tlHandleHashable(key)) TL_THROW("a %s cannot be a key, it is not fully constructed", tl_type_name(key));
 
     tlHandle val = lhashmap_get(map->map, key);
     trace("%s == %s", tl_str(key), tl_str(val));
@@ -353,7 +351,7 @@ static tlHandle _hashmap_del(tlTask* task, tlArgs* args) {
     tlHashMap* map = tlHashMapAs(tlArgsTarget(args));
     tlHandle key = tlArgsGet(args, 0);
     if (!key) TL_THROW("expected a key");
-    if (!tl_kind(key)->hash) TL_THROW("expected a hashable key");
+    if (!tlHandleHashable(key)) TL_THROW("a %s cannot be a key, it is not fully constructed", tl_type_name(key));
 
     if (!tlHashMapRecord(task, map)) return null;
     tlHandle val = lhashmap_putif(map->map, key, null, LHASHMAP_IGNORE);

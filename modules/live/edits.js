@@ -1265,7 +1265,7 @@ var hotelEdits = (() => {
       break
     }
     const first = ts[0]
-    const fn = (name, ps, dropSelf, isStatic) => header([...(isStatic ? [H("class")] : []), H(name, isStatic), H("=", true), ...arrow(params(ps, ctx, dropSelf))], n, K())
+    const fn = (name, ps, dropSelf, isStatic) => header([...(isStatic ? [H("static")] : []), H(name, isStatic), H("=", true), ...arrow(params(ps, ctx, dropSelf))], n, K())
     if (!ts.length) return { flatten: K() } // a bare block
     // functions
     if ((L === "python" && isId(first, "def")) || (L === "javascript" && isId(first, "function") && ts[1]?.k === "id") || (L === "rust" && isId(first, "fn"))) {
@@ -1471,7 +1471,7 @@ var hotelEdits = (() => {
     return out
   }
 
-  // classes: `Name = { this.a, this.b -> ... }`
+  // classes: `class Name(a, b): ...`
   function classNode(ts, n, kids, ctx) {
     const L = ctx.lang
     const name = ts[1].v
@@ -1480,11 +1480,20 @@ var hotelEdits = (() => {
     if (L === "javascript" && isId(ts[2], "extends")) base = ts[3]?.v
     return makeClass(name, base, kids, ctx)
   }
-  // a class from its translated body: the constructor's `this.x = x` make parameters `this.x`, its
-  // other statements stay in the body
+  // a class from its translated body: constructor parameters it keeps (`this.x = x`) are fields, the
+  // others `local x`; its other `this.y = v` declare fields `y = v` and its locals are `local z = v`;
+  // fields assigned in methods or deeper in the constructor are var fields
   function makeClass(name, base, kids, ctx, fields = null) {
-    let ps = fields ? fields.map(f => [H("this." + f)]) : []
+    let ps = fields ? fields.map(f => ({ v: f, field: true })) : []
     const body = base ? [node([H("extend"), H(base, true)])] : []
+    const decls = new Map() // field name -> the statement declaring it
+    const setsOf = ts => /^this\.([\w$]+) = /.exec(str(ts))?.[1]
+    const declare = (k, f) => {
+      const at = k.toks.findIndex(t => t.v === "=")
+      const d = { ...k, toks: [H(f), ...k.toks.slice(at)] }
+      decls.set(f, d)
+      return d
+    }
     for (const k of kids) {
       if (k.ctor) {
         const ctorParams = k.ctorParams
@@ -1492,35 +1501,39 @@ var hotelEdits = (() => {
         const rest = []
         for (const s of k.kids ?? []) {
           const m = s.toks && /^this\.([\w$]+) = ([\w$]+)$/.exec(str(s.toks))
-          if (m && m[1] === m[2] && ctorParams.some(p => p.replace(/\(=.*$/, "") === m[1])) { taken.add(m[1]); continue }
-          const f = s.toks && /^this\.([\w$]+) = /.exec(str(s.toks))
-          if (f) { const eq = findTop(s.toks, t => (t.k === "h" || t.k === "op") && t.v === "="); rest.push({ ...s, toks: [H(f[1]), ...withSp(s.toks.slice(eq))] }); continue }
+          if (m && m[1] === m[2] && !taken.has(m[1]) && ctorParams.some(p => p.replace(/\(=.*$/, "") === m[1])) { taken.add(m[1]); continue }
           rest.push(s)
         }
-        // (a field with a default value is a parameter and a field: `{ y(=0) -> y = y }`)
-        ps = ctorParams.map(p => [H(taken.has(p) ? "this." + p : p)])
-        for (const p of ctorParams) { const name = p.replace(/\(=.*$/, ""); if (p !== name && taken.has(name)) body.push(node([H(name), H("=", true), H(name, true)])) }
-        body.push(...rest)
+        ps = ctorParams.map(p => ({ v: p, field: taken.has(p.replace(/\(=.*$/, "")) }))
+        for (const s of rest) {
+          if (!s.toks || s.kids) { body.push(s); continue }
+          const f = setsOf(s.toks)
+          // `this.y = v`: a field, declared once
+          if (f && !decls.has(f) && !ps.some(p => p.field && p.v.replace(/\(=.*$/, "") === f)) { body.push(declare(s, f)); continue }
+          // `z = v` and `var z = v`: a local of the constructor
+          if (/^(var )?[\w$]+ = /.test(str(s.toks))) { body.push({ ...s, toks: [H("local"), ...withSp(s.toks)] }); continue }
+          body.push(s)
+        }
         continue
       }
+      // `x = 1` in the class body: a python class attribute is static, a javascript field a field
+      const a = k.toks && !k.kids && !k.toks.some(t => t.v === "->") && /^([\w$]+) = /.exec(str(k.toks))
+      if (a && ctx.lang === "python") { body.push({ ...k, toks: [H("static"), ...withSp(k.toks)] }); continue }
+      if (a && ctx.lang === "javascript") { decls.set(a[1], k); body.push(k); continue }
       body.push(k)
     }
-    // fields assigned in methods are mutable
+    // fields assigned in methods, in blocks of the constructor, or set twice are var fields
     const assigned = new Set()
     const visit = ns => ns.forEach(k => { if (k.toks) { const m = /^this\.([\w$]+) ([-+*\/%&|^]|\/\/|\*\*|<<|>>)?= /.exec(str(k.toks)); if (m) assigned.add(m[1]) } if (k.kids) visit(k.kids) })
-    body.forEach(k => k.kids && visit(k.kids))
-    ps = ps.map(p => { const v = p[0].v; return assigned.has(v.replace(/^this\./, "")) && v.startsWith("this.") ? [H("var " + v)] : p })
-    for (const k of body) {
-      if (!k.toks || k.kids) continue
-      const m = /^([\w$]+) = /.exec(str(k.toks))
-      if (m && assigned.has(m[1])) { k.toks = [H("var"), ...withSp(k.toks)]; assigned.delete(m[1]) }
-    }
-    for (const p of ps) assigned.delete(p[0].v.replace(/^(var )?this\./, ""))
-    const declared = new Set(body.filter(k => k.toks && !k.kids).map(k => /^(?:var )?([\w$]+) = /.exec(str(k.toks))?.[1]))
-    for (const f of assigned) if (!declared.has(f)) body.unshift(node([H("var"), H(f, true), H("=", true), H("null", true)]))
-    const head = [H(name), H("=", true), H("{", true), ...arrow(ps)]
-    if (!body.length) return { node: node([...head, H("}", true)]) }
-    return { node: node(head, body, { end: "}" }) }
+    body.forEach(k => { if (k.kids) visit(k.kids); else if (k.toks && setsOf(k.toks)) assigned.add(setsOf(k.toks)) })
+    for (const p of ps) if (p.field && assigned.has(p.v.replace(/\(=.*$/, ""))) { p.v = "var " + p.v; assigned.delete(p.v.replace(/^var |\(=.*$/g, "")) }
+    for (const [f, d] of decls) if (assigned.has(f)) { d.toks = [H("var"), ...withSp(d.toks)]; assigned.delete(f) }
+    const vars = [...assigned].map(f => node([H("var"), H(f, true), H("=", true), H("null", true)]))
+    body.splice(base ? 1 : 0, 0, ...vars)
+    const params = ps.map(p => [H(p.field ? p.v : "local " + p.v)])
+    const head = [H("class"), H(name, true), ...(params.length ? [H("("), ...paramList(params, false), H(")")] : [])]
+    if (!body.length) return { node: node(head) }
+    return { node: node([...head, H(":")], body) }
   }
 
   // the statements of a body, translated
@@ -1560,7 +1573,7 @@ var hotelEdits = (() => {
           const ps = ts.slice(2, closeOf(ts, 1))
           const body = block(n.kids, { ...ctx, inClass: false })
           if (ts[0].v === "constructor") { out.push({ ctor: true, ctorParams: params(ps, ctx).map(p => str(p)), kids: body }); continue }
-          out.push(header([...(isStatic ? [H("class")] : []), H(ts[0].v, isStatic), H("=", true), ...arrow(params(ps, ctx))], n, body))
+          out.push(header([...(isStatic ? [H("static")] : []), H(ts[0].v, isStatic), H("=", true), ...arrow(params(ps, ctx))], n, body))
           continue
         }
       }
@@ -1677,7 +1690,7 @@ var hotelEdits = (() => {
       for (const n of body) {
         if (!n.toks || n.ctor) continue
         const s = str(n.toks)
-        const m = /^(var )?([\w$]+(?:, (?:var )?[\w$]+)*) (\/\/|\*\*|<<|>>|[-+*\/%&|^])?= /.exec(s)
+        const m = /^(?:local )?(var )?([\w$]+(?:, (?:var )?[\w$]+)*) (\/\/|\*\*|<<|>>|[-+*\/%&|^])?= /.exec(s)
         if (m && !/->$/.test(s.trim()) || (m && n.kids)) {
           for (const name of m[2].split(", ").map(x => x.replace(/^var /, ""))) {
             const d = defs.get(name)
@@ -1701,7 +1714,7 @@ var hotelEdits = (() => {
         if (!d.mutable || d.isVar) continue
         const ts = d.node.toks, eq = ts.findIndex(t => (t.k === "op" || t.k === "h") && /^(\/\/|\*\*|<<|>>|[-+*\/%&|^])?=$/.test(t.v))
         if (eq < 0) continue
-        const lhs = str(ts.slice(0, eq)).replace(new RegExp(`(^|, )(${name.replace(/\$/g, "\\$")})$|(^|, )(${name.replace(/\$/g, "\\$")})(?=,)`), (m, a, b, c, e) => `${a ?? c}var ${b ?? e}`)
+        const lhs = str(ts.slice(0, eq)).replace(new RegExp(`(^local |^|, )(${name.replace(/\$/g, "\\$")})$|(^local |^|, )(${name.replace(/\$/g, "\\$")})(?=,)`), (m, a, b, c, e) => `${a ?? c}var ${b ?? e}`)
         d.node.toks = [H(lhs), ...ts.slice(eq)]
         d.isVar = true
       }
@@ -1711,7 +1724,7 @@ var hotelEdits = (() => {
     const walk = body => body.forEach(n => {
       if (!n.kids) return
       const s = n.toks ? str(n.toks) : ""
-      if (/->$/.test(s) && /^([\w$]+ = |class )/.test(s)) { const ds = new Map(); scope(n.kids, 0, ds); mark(ds) }
+      if (/->$/.test(s) && /^([\w$]+ = |class )/.test(s) || /^class [\w$]+\b.*:$/.test(s)) { const ds = new Map(); scope(n.kids, 0, ds); mark(ds) }
       walk(n.kids)
     })
     walk(nodes)

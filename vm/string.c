@@ -6,6 +6,8 @@
 #include "string.h"
 
 #include "value.h"
+#include "args.h"
+#include "bcode.h"
 
 tlKind* tlStringKind;
 static tlString* _tl_emptyString;
@@ -376,6 +378,35 @@ tlHandle _String_cat(tlTask* task, tlArgs* args) {
     }
     data[size] = 0;
     return tlStringFromTake(data, size);
+}
+
+// whether "$v" and print write v as the C text of its kind, without asking hotel for its toString
+bool tlTextIsPlain(tlHandle v) {
+    return !v || tlStringIs(v) || tlNumberIs(v) || tlCharIs(v) || tlSymIs_(v) || tlBoolIs(v)
+        || tlNullIs(v) || tlUndefinedIs(v);
+}
+
+// the hotel function `"$a $b"` calls when a part is no plain value (see _set_text_fallback)
+static tlHandle s_text_fallback;
+
+// set by init.tl: a function of the same parts that writes each with toString
+tlHandle _set_text_fallback(tlTask* task, tlArgs* args) {
+    s_text_fallback = tlArgsGet(args, 0)? tlArgsGet(args, 0) : tlArgsBlock(args);
+    return tlNull;
+}
+
+// `"a $b"` compiles to `_String_text("a ", b)`: plain parts are written natively, the rest goes to
+// toString, so interpolation shows what toString(b) gives
+tlHandle _String_text(tlTask* task, tlArgs* args) {
+    if (s_text_fallback) {
+        int argc = tlArgsSize(args);
+        for (int i = 0; i < argc; i++) {
+            if (!tlTextIsPlain(tlArgsGet(args, i))) {
+                return tlInvoke(task, tlArgsFrom(args, s_text_fallback, null, null));
+            }
+        }
+    }
+    return _String_cat(task, args);
 }
 
 //. object String: represents a series of characters

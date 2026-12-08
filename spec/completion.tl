@@ -9,7 +9,7 @@ test "members":
     assert completion.memberNames(42).find("times")
 
 test "user classes":
-    Point = { this.x, this.y -> len = -> 0 }
+    Point = { x, y -> len = -> 0 }
     names = completion.membersOf(Point(1, 2))
     assert names["x"] == "field"
     assert names["len"] == "method"

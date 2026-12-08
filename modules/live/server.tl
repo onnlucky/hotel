@@ -118,6 +118,10 @@ readOnlyNow = -> isDefined(readOnlyFn) and readOnlyFn()
 READ_ONLY = isDefined(readOnlyFn)
 
 isMutable = v -> isMutableList(v) or isMutableMap(v) or isMutableSet(v) or _type_name(v) == "Image"
+# an object of a class with var fields shows with a *, like a mutable collection: *Counter(count=1)
+isMutableObjectFn = vmNative("isMutableObject")
+mutableMark = v -> { isDefined(isMutableObjectFn) and isMutableObjectFn(v) }: "*"
+                   {                                                     }: ""
 
 keyText = k ->
     if isName(k): return k
@@ -152,7 +156,7 @@ shapeOf = v ->
     { isMap(v)           }: return "[", "]", true
     { isMutableMap(v)    }: return "*[", "]", true
     { isObject(v)        }: return "{", "}", true
-    { _fields_of(v).size > 0 }: return _type_name(v) + "(", ")", true
+    { _fields_of(v).size > 0 }: return mutableMark(v) + _type_name(v) + "(", ")", true
     { }: return null
 
 isContainer = v -> isDefined(v) and v != null and shapeOf(v) != null
@@ -186,6 +190,7 @@ customText = v ->
 paramText = p ->
     name = { p.size > 2 and p[3] }: "&" + p[1]
            {                    }: p[1]
+    { p.size > 3 and p[4]         }: "$name(=…)"   # undefined, or an expression the function evaluates
     { p.size > 1 and p[2] != null }: "$name(=$(preview(p[2], 20)))"
     {                             }: name
 

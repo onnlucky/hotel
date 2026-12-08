@@ -211,3 +211,46 @@ test "escape control characters":
     assert s.escape == "\\u000ba\\u007f"
     assert "a\tb\n".escape == "a\\tb\\n"
     assert repr(String(0)) == "\"\\u0000\""
+
+test "interpolation writes values as toString does":
+    class P(x, y)
+    class C(var n)
+    class T(v):
+        toString = -> "T<$v>"
+    xs = [1, "a"]
+    assert "$xs" == "[1, \"a\"]"
+    assert "$(P(1, 2)) $(C(3))" == "P(x=1, y=2) *C(n=3)"
+    assert "$([a=1]) $([|1|]) $(xs.mutable)" == "[a=1] [|1|] [1, \"a\"]"
+    assert "$({y=2, x=1})" == "{x=1, y=2}"
+    assert "<$(T(1))>" == "<T<1>>"
+    assert "$(1) $(1.5) $('c') $(true) $(null) $("s")" == "1 1.5 c true null s"
+    assert "a$(xs)b$(2)c" == "a[1, \"a\"]b2c"
+    assert toString({b=1, a=[2]}) == "{a=[2], b=1}"
+
+test "print writes values as toString does":
+    script = "class P(x, y)\nprint P(1, 2), [1, \"a\"], {y=2, x=1}, \"s\", 1\nprint 1, [2], sep=\", \", end=\"!\\n\"\nprint [1], begin=[0], end=null\nprint \"\"\nprint 1, 2, sep=null\n"
+    path = "/tmp/tl-print-spec-$(_unique()).tl"
+    io.File(path).write(script)
+    out = io.run(system.exe, path)
+    io.run("rm -f", path)
+    assert out == "P(x=1, y=2) [1, \"a\"] {x=1, y=2} s 1\n1, [2]!\n[0][1]\n12\n", repr(out)
+
+test "a $ that starts no name or ( is just a $":
+    n = 5
+    assert "costs $5" == "costs " + "\$" + "5"
+    assert "a $ b".size == 5
+    assert "end$"[-1] == '$'
+    assert "$$n" == "\$n"
+    assert "$$$n" == "\$5"
+    assert "p$(n)$$" == "p5\$"
+    assert "$$(n)" == "\$(n)"
+
+test "true, false, null and undefined after $ are an error":
+    errorOf = code ->
+        catch: e -> return "$e"
+        code.eval
+        null
+    assert errorOf("\"a \$true\"").find("'\$true' in a string on line 1: true is no variable")
+    assert errorOf("x = 1\n\"\$null\"").find("'\$null' in a string on line 2")
+    assert errorOf("\"\$false \$undefined\"").find("'\$false'")
+    assert errorOf("\"\$(null) \$(true)\"") == null

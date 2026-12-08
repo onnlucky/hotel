@@ -199,7 +199,7 @@ tlList* tlMutableSetToList(tlMutableSet* set) {
 }
 
 static tlHandle throwUnhashable(tlTask* task, tlHandle unhashable) {
-    TL_THROW("a %s cannot be in a Set, it is mutable", tl_kind(unhashable)->name);
+    TL_THROW("a %s cannot be in a Set, it is not fully constructed", tl_type_name(unhashable));
 }
 
 // add all values of a List, Array, Set or MutableSet; false if from is none of those

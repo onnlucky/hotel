@@ -74,7 +74,8 @@ Doc comments: `//.` in C, `#.` in hotel, e.g. `//. split(on): …` or
 REPL introspection natives (in `vm/object.c`): `_names_of(value)` returns a MutableMap
 name → `"field"|"method"|"static"` without calling anything; `_type_name(value)`
 returns `"String"`, `"List"`, a user class name, etc.; `_fields_of(obj)` returns a user
-object's fields as `[[name, value], …]`, without calling getters. `_trace_enter` and
+object's fields as `[[name, value], …]` in the order declared (not inner classes, an unset one
+as undefined), without calling getters. `_trace_enter` and
 `_trace_value` record the runs of functions and blocks for the live editor's tracing (a run's
 7th element numbers it among all runs as they start, `_trace_seq()` gives the last);
 `_trace_all(run, point, value)` takes `value` lazily, so it records and passes on all values of a
@@ -125,12 +126,21 @@ x, var y, z = f()            # mix new immutable/mutable bindings
 ```
 Indentation is significant (like Python); `;` separates statements on one line. A line that
 starts with an operator continues the expression above only when indented deeper than its block
-(`return x` then a line `-1` are two statements).
+(`return x` then a line `-1` are two statements; `x = f(a)` then a deeper `+ b` is one).
+The statements of a block line up: a line indented deeper than the one above is a parse error
+("the line above opens no block (a ':' missing?)") unless that line opens a block (`:`, `->`), is
+continued (an open bracket, an operator line) or the line is a comment; so is a dedent to a column
+no block is at. A whole file or `"…".eval` may be indented, its first statement sets the column.
+Inside `( )` this holds when the first statement starts a line; one on the line of the `(` leaves
+the layout free (`v = (catch: e -> return 0` then `risky())` lined up under `catch`). The check is
+`body`/`bodyst` in `hotelparser/hotel.tlg`, `linestart` is a built-in rule in `hotelparser/tlmeta.c`.
 
 ### Values
 ```hotel
 42  1_000_000  0xff  0b101  3.14  -1      # Number (ints are bignums when needed)
-"text $name $(expr + 1)"                  # String; interpolation with $name / $(expr)
+"text $name $(expr + 1)"                  # String; interpolation with $name / $(expr); any other `$` is
+                                          # just a `$` ("costs $5"), `$$` is one `$`; `$true`, `$null`
+                                          # are a compile error: write `$(x)` for anything but a name
 'a'                                       # Char  ("abc"[1] == 'a')
 true false null undefined
 [1, 2, 3]                                 # List (immutable)
@@ -148,7 +158,9 @@ Buffer.new  Regex("[0-9]+")               # misc
 - `Array` and `HashMap` (and `.new` on them, `MutableList.new`, `MutableMap.new`) are deprecated
   names for `MutableList` and `MutableMap`; write `List.mutable` and `Map.mutable` instead.
 - Set elements and Map keys compare by value (`1 == 1.0`, `[1, 2]` equals another `[1, 2]`);
-  mutable collections cannot be in a Set or be a Map key. MutableMap keys are in hash order.
+  mutable values (MutableList/Set/Map, objects of a class with var fields) are Set elements and Map
+  keys by identity, as `==` compares them; a list holding one is still a value. MutableMap keys are in
+  hash order (by address for mutable keys, so that order varies between runs).
 - A method a mutable shares with its immutable kind does the same and gives the immutable kind:
   `filter sort reverse randomize slice union intersect difference map flatten` and the set
   operators never change the receiver (`xs.filter(..)` of a MutableList is a List, `sort` of a Set or
@@ -189,6 +201,8 @@ f(1, 2);  f 1, 2                  # parens optional for a simple statement call
 f(y=2, 1)                         # named arguments, any order
 lazy = &cond -> cond()            # lazy arg: passed as a thunk
 d = (x(=10) -> x)                 # default value (no space before `(`); `x(@Number)` annotates a type
+                                  # a literal default is that value; any other is evaluated when the
+                                  # argument is missing (or undefined): `(x, y(=x * 2) -> ...)`
 args, args[2:], args["name"], args.block   # inside any function: all args, rest, named, block
                                   # (`*rest` parses but is NOT implemented; use args[2:])
 obj.method                        # NO parens needed: this *calls* method (also a function stored
@@ -255,16 +269,56 @@ assert x > 0, "message"
 p = {x=1, y=2};  p.x                   # value object
 Object.keys(p)  Object.set(p, {x=5})   # helpers; objects are immutable
 
-Point = { this.x, this.y ->            # class: ctor args `this.x` become fields
-    len = -> (this.x ** 2 + this.y ** 2) ** 0.5
-    class square = n -> Point(n, n)    # static (evaluated at definition: Point
-}                                      # itself is only bound afterwards)
-p = Point(3, 4);  p.len;  p isa Point
-Sub = { -> extend Point; len = -> super.len * 2 }
-Counter = { -> var count = 0; inc = -> this.count += 1 }   # mutable field
+class Point(x, y):                     # its arguments are fields
+    len = -> (x ** 2 + y ** 2) ** 0.5  # a method; inside the class `x` is `this.x`
+    static square = n -> Point(n, n)   # Point.square(2); a static value is evaluated at
+p = Point(3, 4);  p.len;  p isa Point  # definition, before Point is bound
+class Rule(local line):                # the body is the constructor; `local`: not a field
+    local parts = line.split(": ")     # a local of the constructor
+    name = parts[1]                    # a name assigned at its top is a field
+    rest = { parts.size > 1 }: parts[2]   # a field set conditionally is an expression
+           {                }: null
+class Counter(var count(=0)):          # a var field can change later (`var x` alone: null)
+    var steps = 0                      # also at the top of the body; `local var n = 0` is a local
+    inc = -> count += 1                # `count = v` / `count += 1` / `this.count = v` set a var field
+class Point3(local x, local y, z):
+    extend Point(x, y)                 # runs Point's constructor here (once, also in a diamond)
+    len = -> (super.len ** 2 + z ** 2) ** 0.5
+class Empty(a)                         # no body: no colon
+Anon = { x -> ... }                    # the same as an expression, `class Anon(x): ...`
 ```
-A class body may only contain definitions: `{ this.x -> 1 }` fails to compile with an
-obscure `'type' is not a property of '1'` error from the compiler.
+- **Declarations**: at the top of a class body `name = <function>` is a method, `class Name` /
+  `name = <class>` an inner class, `x = v` a field, `var x = v` a var field, `local x = v` and
+  `local var x = v` locals of the constructor (also `a, local b, var c = f()`); every other
+  statement is constructor code, and names assigned in its blocks (`if c: x = 1`) are locals of those
+  blocks. A name declared twice is a compile error ("'x' on line 3 is already declared in class D;
+  use 'local x' ..."). `local x = x.trim` with an argument `local x` then a field `x = x.trim` works.
+  `local` is only a keyword before a name (`local = 1` is an ordinary name); outside a class
+  `local x = v` is a plain local. `local`/`var` arguments are for classes only; lazy `&x` arguments
+  are not fields.
+- **Value vs mutable**: a class without `var` fields is a value class: `==` compares class and
+  fields, it hashes, it can be a Set element or Map key by value. One `var` field (its own or
+  inherited) makes it compare by identity (`isMutableObject(o)`). A class cannot extend a value
+  class with var fields (that would change how its objects compare): "Point is a value class, ...".
+- **Write-once construction**: a field is set by its declaration only, once ("Point.x is already
+  set" when two base classes declare the same field). The object is *sealed* as soon as all its
+  non-var fields are set, after which the constructor may give `this` away; when the constructor
+  ends (also by `return`), unset fields become null and the object is the result. Reading a field
+  that is not set yet throws ("Point.y is not set yet"), so does hashing such an object (putting it
+  in a Set). Only var fields can be set (`o.x = 1`, `this.x = 1`, also in the constructor): "cannot
+  set Point.x, it is not a var field".
+- **Implicit this (Newspeak)**: a name resolves to a local or argument, then a member of the class
+  (field, method, inner class: a late-bound send, `len` is `this.len`, so overrides work), then the
+  scopes around it (outer classes' members included), then members of base classes the compiler can
+  see (defined in the same file), then a global. Members of a base from another module need
+  `this.x`. Bare `len` calls it, like `o.len`. In a method, assigning a name that is an immutable
+  field makes a local (`name = name.trim`). In the constructor itself an argument is the argument;
+  in functions inside it, a field argument is the field.
+- **Inner classes**: `class Cell(i): ...` in a class body is made by each object's constructor
+  (a hidden field, not part of `==` or printing); its methods see the outer object's members
+  (`right = -> Cell(i + 1)`, `wide = -> w` for the outer field w); `grid.Cell(1)` makes one.
+- **Printing**: `toString`, `print` and `"$p"` show `Point(x=3, y=4)` and `*Counter(count=2)`
+  (`*`: has var fields), `repr` `<Point@0x..>` / `<*Counter@0x..>`, the class `<Class@0x.. *Counter>`.
 
 ### Concurrency
 ```hotel
@@ -296,8 +350,12 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
 | others | `dom`, `sizzle` (CSS selectors), `Persist`, `ssl`, `email`, `couchdb`, `repl` |
 
 ### Built-ins worth knowing
-- Output: `print a, b` (space separated). **`print` of a List/Map shows
-  `<List@0x…>`; use `repr(x)` or `toString(x)`** to see contents.
+- Output: `print a, b` (space separated, `sep=`, `begin=`, `end=`). `print`, `"$x"` and `join`
+  write a value as `toString(x)` gives it: hotel code for collections (`[1, "a"]`, `[a=1]`, `[|1|]`),
+  `{x=1, y=2}` for a value object (fields by name), `Point(x=1, y=2)` for an object of a class, or
+  what a `toString` method of its own returns. Strings, numbers, chars, booleans and null are written
+  natively (`vm/string.c` `_String_text`, `vm/vm.c` `_print`), anything else via hotel's `toString`.
+  `repr(x)` gives the VM's own text (`<Point@0x..>`).
 - Type checks: `isNumber isString isList isSet isMap isObject isFunction isDefined isUndefined`,
   `isMutableList isMutableSet isMutableMap` (`isArray`/`isHashMap` are the old names).
 - `Number("42")` parses (returns `null` on failure). `String(x)`, `repr(x)`, `toString(x)`.

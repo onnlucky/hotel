@@ -733,19 +733,14 @@ tlUserClass* tlUserClassFor(tlUserObject* oop) {
     return oop->cls;
 }
 
-// merge base classes mutable and fields into a single class
-tlKeySet* collectFieldsAndMutable(tlTask* task, tlList* extends, tlKeySet* fields, bool* mutable) {
-    for (int i = 0; i < tlListSize(extends); i++) {
-        tlUserClass* cls = tlUserClassCast(tlListGet(extends, i));
-        if (!cls) {
-            warning("not a class: %s", tl_str(tlListGet(extends, i)));
-            continue;
-        }
+static bool keysetHas(tlKeySet* set, tlHandle key) {
+    return set && tlKeySetIndexof(set, key) >= 0;
+}
 
-        if (cls->mutable) *mutable = true;
-        fields = tlKeySetUnion(fields, cls->fields);
-    }
-    return fields;
+// a value class has fields and none of them is var; its objects compare by value, so a class that
+// extends it may not add var fields (that would make them compare by identity)
+static bool isValueClass(tlUserClass* cls) {
+    return tlKeySetSize(cls->varfields) == 0 && tlKeySetSize(cls->fields) > tlKeySetSize(cls->hidden);
 }
 
 static bool isa(tlUserClass* base, tlUserClass* cls) {
@@ -757,40 +752,102 @@ static bool isa(tlUserClass* base, tlUserClass* cls) {
     return false;
 }
 
-// build a class from compiler generated pieces, a constructor, the fields, the methods, the extended objects, etc.
+static tlList* orderAdd(tlList* order, tlKeySet** seen, tlHandle name) {
+    if (keysetHas(*seen, name)) return order;
+    *seen = tlKeySetUnion(*seen, tlKeySetFromList(tlListFrom1(name)));
+    return tlListAppend(order, name);
+}
+
+// build a class from compiler generated pieces, a constructor, the fields, the methods, the extended
+// objects, etc.: _class(name, mutable, constructor, extends, fields, methods, classfields, varfields,
+// hidden); varfields and hidden are lists of field names, older compiled code leaves them out
 static tlHandle _UserClass_call(tlTask* task, tlArgs* args) {
     tlSym name = tlSymCast_(tlArgsGet(args, 0));
     bool mutable = tl_bool(tlArgsGet(args, 1));
     tlHandle constructor = tlArgsGet(args, 2);
     tlList* extends = tlListCast(tlArgsGet(args, 3));
-    tlKeySet* fields = tlKeySetFromList(tlListCast(tlArgsGet(args, 4)));
+    tlList* ownfields = tlListCast(tlArgsGet(args, 4));
     tlObject* methods = tlObjectCast(tlArgsGet(args, 5));
     tlObject* classfields = tlObjectCast(tlArgsGet(args, 6));
+    tlList* ownvars = tlListCast(tlArgsGet(args, 7));
+    tlList* ownhidden = tlListCast(tlArgsGet(args, 8));
     assert(constructor);
     assert(extends);
-    assert(fields);
+    assert(ownfields);
     assert(methods);
     assert(classfields);
+    if (!ownvars) ownvars = mutable? ownfields : tlListEmpty();
+    if (!ownhidden) ownhidden = tlListEmpty();
 
-    // ensure the class has all fields and mutability from extended classes
-    tlKeySet* allfields = collectFieldsAndMutable(task, extends, fields, &mutable);
-    if (!allfields) return null; // above can throw
-    assert(tlKeySetSize(allfields) >= tlKeySetSize(fields));
-    trace("CLASS: %s fields=%s mutable=%d", tl_str(name), tl_repr(allfields), mutable);
+    // the class has all fields of the classes it extends, those first
+    tlKeySet* fields = tlKeySetEmpty();
+    tlKeySet* varfields = tlKeySetEmpty();
+    tlKeySet* hidden = tlKeySetEmpty();
+    tlList* order = tlListEmpty();
+    for (int i = 0; i < tlListSize(extends); i++) {
+        tlUserClass* base = tlUserClassCast(tlListGet(extends, i));
+        if (!base) TL_THROW("%s cannot extend '%s', it is not a class", tl_str(name), tl_str(tlListGet(extends, i)));
+        varfields = tlKeySetUnion(varfields, base->varfields);
+        hidden = tlKeySetUnion(hidden, base->hidden);
+        for (int j = 0; j < tlListSize(base->order); j++) {
+            order = orderAdd(order, &fields, tlListGet(base->order, j));
+        }
+    }
+    for (int i = 0; i < tlListSize(ownfields); i++) {
+        order = orderAdd(order, &fields, tlSymAs(tlListGet(ownfields, i)));
+    }
+    if (tlListSize(ownvars)) varfields = tlKeySetUnion(varfields, tlKeySetFromList(ownvars));
+    if (tlListSize(ownhidden)) hidden = tlKeySetUnion(hidden, tlKeySetFromList(ownhidden));
+    trace("CLASS: %s fields=%s vars=%s", tl_str(name), tl_repr(fields), tl_repr(varfields));
+
+    if (tlKeySetSize(varfields) > 0) {
+        for (int i = 0; i < tlListSize(extends); i++) {
+            tlUserClass* base = tlUserClassAs(tlListGet(extends, i));
+            if (!isValueClass(base)) continue;
+            tlHandle var = null;
+            for (int j = 0; j < tlListSize(order) && !var; j++) {
+                if (keysetHas(varfields, tlListGet(order, j))) var = tlListGet(order, j);
+            }
+            TL_THROW("%s is a value class, %s cannot extend it with var field '%s'",
+                    tl_str(base->name), tl_str(name), tl_str(var));
+        }
+    }
 
     tlUserClass* cls = tlAlloc(tlUserClassKind, sizeof(tlUserClass));
     cls->name = name;
-    cls->mutable = mutable;
+    cls->mutable = tlKeySetSize(varfields) > 0;
     cls->constructor = constructor;
     cls->extends = extends;
-    cls->fields = allfields;
+    cls->fields = fields;
+    cls->varfields = varfields;
+    cls->hidden = hidden;
+    cls->order = order;
     cls->methods = methods;
     cls->classfields = classfields;
 
     return cls;
 }
 
-// create a new class, by invoke the constructor
+// seal an object: its fields that were not set become null
+static void userobjectSeal(tlUserObject* oop) {
+    int size = tlKeySetSize(oop->cls->fields);
+    for (int i = 0; i < size; i++) {
+        if (!oop->fields[i]) oop->fields[i] = tlNull;
+    }
+    oop->sealed = true;
+}
+
+// seal an object once all its fields that are not var are set
+static void userobjectTrySeal(tlUserObject* oop) {
+    tlUserClass* cls = oop->cls;
+    int size = tlKeySetSize(cls->fields);
+    for (int i = 0; i < size; i++) {
+        if (!oop->fields[i] && !keysetHas(cls->varfields, tlKeySetGet(cls->fields, i))) return;
+    }
+    userobjectSeal(oop);
+}
+
+// create a new object, by invoking the constructor
 static tlHandle _userclass_call(tlTask* task, tlArgs* args) {
     TL_TARGET(tlUserClass, cls);
     assert(cls->fields);
@@ -798,13 +855,15 @@ static tlHandle _userclass_call(tlTask* task, tlArgs* args) {
     tlKind* kind = cls->mutable? tlMutableUserObjectKind : tlUserObjectKind;
     tlUserObject* target = tlAlloc(kind, sizeof(tlUserObject) + sizeof(tlHandle) * fields);
     target->cls = cls;
+    target->building = tlListEmpty();
+    userobjectTrySeal(target);
 
     // constructors are invoke using args(class, ..., this=target)
     return tlInvoke(task, tlArgsFromPrepend1(args, cls->constructor, cls->name, target, cls));
 }
 
-
-// called when a class extends a base class, in the constructor
+// called when a class extends a base class, in the constructor; a base class whose constructor
+// already ran for this object (a diamond: two bases extend the same class) does not run again
 static tlHandle _UserClass_extend(tlTask* task, tlArgs* args) {
     tlUserClass* cls = tlUserClassCast(tlArgsGet(args, 0));
     tlUserObject* target = tlUserObjectCast(tlArgsGet(args, 1));
@@ -815,6 +874,13 @@ static tlHandle _UserClass_extend(tlTask* task, tlArgs* args) {
     assert(super >= 0);
     tlUserClass* extend = tlUserClassAs(tlListGet(cls->extends, super));
     assert(extend);
+
+    if (target->building) {
+        for (int i = 0; i < tlListSize(target->building); i++) {
+            if (tlListGet(target->building, i) == extend) return target;
+        }
+        target->building = tlListAppend(target->building, extend);
+    }
 
     // constructors are invoke using args(class, ..., this=target), notice this.cls != class, but this.extends(class)
     tlList* names = tlArgsNames(args);
@@ -830,10 +896,11 @@ static tlHandle _UserClass_extend(tlTask* task, tlArgs* args) {
     return tlInvoke(task, args2);
 }
 
-// called when a constructor assigns a field
+// called when a constructor assigns a field: `this.x = v`; a field that is not var can be set once,
+// and only before the object is sealed
 static tlHandle _UserClass_setField(tlTask* task, tlArgs* args) {
     tlUserObject* oop = tlUserObjectCast(tlArgsGet(args, 0));
-    assert(oop);
+    if (!oop) TL_THROW("can only set fields of an object in its constructor, not of '%s'", tl_str(tlArgsGet(args, 0)));
     assert(oop->cls);
     assert(tlKeySetIs(oop->cls->fields));
     tlSym name = tlSymAs_(tlArgsGet(args, 1));
@@ -844,8 +911,24 @@ static tlHandle _UserClass_setField(tlTask* task, tlArgs* args) {
     int field = tlKeySetIndexof(cls->fields, name);
     if (field < 0) TL_THROW("not a field: '%s'", tl_str(name));
     assert(field < tlKeySetSize(cls->fields));
+    bool var = keysetHas(cls->varfields, name);
+    if (!var && (oop->sealed || oop->fields[field])) {
+        TL_THROW("%s.%s is already set", tl_str(cls->name), tl_str(name));
+    }
     oop->fields[field] = v;
+    if (!oop->sealed && !var) userobjectTrySeal(oop);
     return v;
+}
+
+// called at the end of a constructor: _seal(this, class) seals this, unless the constructor is that
+// of a base class
+static tlHandle _UserClass_seal(tlTask* task, tlArgs* args) {
+    tlHandle v = tlArgsGet(args, 0);
+    tlUserObject* oop = tlUserObjectCast(v);
+    if (!oop || oop->cls != tlUserClassCast(tlArgsGet(args, 1))) return tlOR_NULL(v);
+    if (!oop->sealed) userobjectSeal(oop);
+    oop->building = null;
+    return oop;
 }
 
 static tlHandle tlUserClassMethodResolve(tlUserClass* cls, tlSym name);
@@ -886,7 +969,8 @@ static tlHandle _UserClass_super(tlTask* task, tlArgs* args) {
         if (tlKeySetIndexof(cls->fields, name) >= 0) {
             int field = tlKeySetIndexof(oop->cls->fields, name);
             assert(field >= 0);
-            return tlBLazyDataNew(tlOR_NULL(oop->fields[field]));
+            if (!oop->fields[field]) TL_THROW("%s.%s is not set yet", tl_str(oop->cls->name), tl_str(name));
+            return tlBLazyDataNew(oop->fields[field]);
         }
     }
     TL_THROW("'%s' is not a property of super('%s')", tl_str(name), tl_str(oop));
@@ -907,16 +991,26 @@ static tlHandle g_userobject_set;
 static tlHandle _userobject__set(tlTask* task, tlArgs* args) {
     TL_TARGET(tlUserObject, oop);
     tlUserClass* cls = oop->cls;
-    if (!cls->mutable) TL_THROW("not a mutable object: '%s'", tl_str(oop));
-    if (tlJournalReadOnly(task)) return tlJournalRefuse(task);
     tlSym name = tlSymCast(tlArgsGet(args, 0));
     tlHandle v = tlOR_NULL(tlArgsGet(args, 1));
 
     int field = tlKeySetIndexof(cls->fields, name);
     if (field < 0) TL_THROW("not a field: '%s'", tl_str(name));
     assert(field < tlKeySetSize(cls->fields));
+    if (!keysetHas(cls->varfields, name)) {
+        TL_THROW("cannot set %s.%s, it is not a var field", tl_str(cls->name), tl_str(name));
+    }
+    if (tlJournalReadOnly(task)) return tlJournalRefuse(task);
     oop->fields[field] = v;
     return v;
+}
+
+// what reading a field that is not set yet resolves to: throws
+static tlHandle g_userobject_unset;
+static tlHandle _userobject_unset(tlTask* task, tlArgs* args) {
+    tlUserObject* oop = tlUserObjectCast(tlArgsTarget(args));
+    tlHandle name = tlArgsMethod(args);
+    TL_THROW("%s.%s is not set yet", oop? tl_str(oop->cls->name) : "?", name? tl_str(name) : "?");
 }
 
 static tlHandle _userclass_name(tlTask* task, tlArgs* args) {
@@ -924,12 +1018,19 @@ static tlHandle _userclass_name(tlTask* task, tlArgs* args) {
     return cls->name;
 }
 
+// the hash of a value object, from its fields; one that is not fully constructed cannot be hashed
 uint32_t tlUserObjectHash(tlUserObject* object, tlHandle* unhashable) {
     // if (object->hash) return object->hash;
     uint32_t hash = 4280703812; // 12.hash + 1
     uint32_t size = tlKeySetSize(object->cls->fields);
     for (uint32_t i = 0; i < size; i++) {
-        uint32_t k = tlHandleHash(tlKeySetGet(object->cls->fields, i), unhashable);
+        tlHandle key = tlKeySetGet(object->cls->fields, i);
+        if (keysetHas(object->cls->hidden, key)) continue;
+        if (!object->fields[i]) {
+            if (unhashable) *unhashable = object;
+            return 0;
+        }
+        uint32_t k = tlHandleHash(key, unhashable);
         uint32_t v = tlHandleHash(object->fields[i], unhashable);
         if (!k || !v) return 0;
         // rotate shift the hash then mix in the key, rotate, then value
@@ -959,15 +1060,19 @@ tlHandle userobjectResolve(tlUserObject* oop, tlSym name) {
         return g_userobject_set;
     }
     assert(field >= 0 && field < tlKeySetSize(oop->cls->fields));
-    return tlOR_NULL(oop->fields[field]);
+    if (!oop->fields[field]) return g_userobject_unset;
+    return oop->fields[field];
 }
 
+// a mutable class or object shows with a *, like mutable collections in the live editor
 const char* userclasstoString(tlHandle v, char* buf, int size) {
-    snprintf(buf, size, "<Class@%p %s>", v, tl_str(tlUserClassAs(v)->name)); return buf;
+    tlUserClass* cls = tlUserClassAs(v);
+    snprintf(buf, size, "<Class@%p %s%s>", v, cls->mutable? "*" : "", tl_str(cls->name)); return buf;
 }
 
 const char* userobjecttoString(tlHandle v, char* buf, int size) {
-    snprintf(buf, size, "<%s@%p>", tl_str(tlUserObjectAs(v)->cls->name), v); return buf;
+    tlUserClass* cls = tlUserObjectAs(v)->cls;
+    snprintf(buf, size, "<%s%s@%p>", cls->mutable? "*" : "", tl_str(cls->name), v); return buf;
 }
 
 static uint32_t userobjectHash(tlHandle v, tlHandle* unhashable) {
@@ -981,8 +1086,11 @@ static bool userobjectEquals(tlHandle _left, tlHandle _right) {
     tlUserObject* right = tlUserObjectAs(_right);
     if (left->cls != right->cls) return false;
 
-    int size = tlKeySetSize(left->cls->fields);
+    tlUserClass* cls = left->cls;
+    int size = tlKeySetSize(cls->fields);
     for (int i = 0; i < size; i++) {
+        if (keysetHas(cls->hidden, tlKeySetGet(cls->fields, i))) continue;
+        if (!left->fields[i] || !right->fields[i]) return false;
         if (!tlHandleEquals(left->fields[i], right->fields[i])) return false;
     }
     return true;
@@ -999,8 +1107,13 @@ static tlHandle userobjectCmp(tlHandle _left, tlHandle _right) {
 
     assert(left->cls == right->cls);
 
-    int size = tlKeySetSize(left->cls->fields);
-    for (int i = 0; i < size; i++) {
+    // compare the fields in the order they were declared: Point(1, 9) < Point(2, 0)
+    tlUserClass* cls = left->cls;
+    for (int j = 0; j < tlListSize(cls->order); j++) {
+        tlHandle name = tlListGet(cls->order, j);
+        if (keysetHas(cls->hidden, name)) continue;
+        int i = tlKeySetIndexof(cls->fields, name);
+        if (!left->fields[i] || !right->fields[i]) return null;
         tlHandle cmp = tlHandleCompare(left->fields[i], right->fields[i]);
         if (cmp != tlEqual) return cmp;
     }
@@ -1052,6 +1165,29 @@ static void names_add_userclass(tlHashMap* res, tlUserClass* cls, bool statics, 
     }
 }
 
+static void members_add_userclass(tlHashMap* res, tlUserClass* cls, int depth) {
+    if (!cls || depth > 32) return;
+    names_add_object(res, cls->methods, tlSTR("method"));
+    for (int i = 0; i < tlListSize(cls->order); i++) {
+        tlHandle name = tlListGet(cls->order, i);
+        if (tlHashMapGet(res, name)) continue;
+        const char* kind = keysetHas(cls->hidden, name)? "class" : keysetHas(cls->varfields, name)? "var" : "field";
+        tlHashMapSet(res, name, tlSTR(kind));
+    }
+    for (int i = 0, l = cls->extends? tlListSize(cls->extends) : 0; i < l; i++) {
+        members_add_userclass(res, tlUserClassCast(tlListGet(cls->extends, i)), depth + 1);
+    }
+}
+
+// _class_members(class): a #HashMap of name -> "field", "var", "method" or "class" (an inner class)
+// of what a class and the classes it extends declare; the compiler uses it for a class it did not
+// compile itself, in a frame it links to (the live editor)
+static tlHandle _class_members(tlTask* task, tlArgs* args) {
+    tlHashMap* res = tlHashMapNew();
+    members_add_userclass(res, tlUserClassCast(tlArgsGet(args, 0)), 0);
+    return res;
+}
+
 // _names_of(value): return a #HashMap of name -> kind ("field", "method", "static")
 // listing what can follow `value.`, without calling anything; used for repl completion
 static tlHandle _names_of(tlTask* task, tlArgs* args) {
@@ -1097,16 +1233,21 @@ static tlHandle _fields_of(tlTask* task, tlArgs* args) {
     tlHandle v = tlArgsGet(args, 0);
     if (!v || !tlUserObjectIs(v)) return tlListEmpty();
     tlUserObject* oop = tlUserObjectAs(v);
-    tlKeySet* fields = oop->cls->fields;
-    int size = fields? tlKeySetSize(fields) : 0;
-    tlList* res = tlListNew(size);
-    for (int i = 0; i < size; i++) {
-        tlList* pair = tlListNew(2);
-        tlListSet_(pair, 0, tlStringFromSym(tlKeySetGet(fields, i)));
-        tlListSet_(pair, 1, tlOR_NULL(oop->fields[i]));
-        tlListSet_(res, i, pair);
+    tlUserClass* cls = oop->cls;
+    tlList* res = tlListEmpty();
+    for (int i = 0; i < tlListSize(cls->order); i++) {
+        tlHandle name = tlListGet(cls->order, i);
+        if (keysetHas(cls->hidden, name)) continue;
+        tlHandle value = oop->fields[tlKeySetIndexof(cls->fields, name)];
+        res = tlListAppend(res, tlListFrom2(tlStringFromSym(name), value? value : tlUndef()));
     }
     return res;
+}
+
+const char* tl_type_name(tlHandle v) {
+    if (tlUserObjectIs(v)) return tl_str(tlUserObjectAs(v)->cls->name);
+    tlKind* kind = tl_kind(v);
+    return kind && kind->name? kind->name : "value";
 }
 
 // _type_name(value): return the name of the type of value as a #String, like "String", "List" or a user class name
@@ -1124,6 +1265,15 @@ static tlHandle _type_name(tlTask* task, tlArgs* args) {
 // _is_user_object(value): whether value is made by a class of the script (`Point(1, 2)`)
 static tlHandle _is_user_object(tlTask* task, tlArgs* args) {
     return tlBOOL(tlUserObjectIs(tlArgsGet(args, 0)));
+}
+
+//. isMutableObject(value): whether value is an object of a class with var fields, which compares
+//. by identity; objects of a class without var fields are values, they compare by their fields
+//. > isMutableObject({ -> var this.n = 0 }()) == true
+static tlHandle _isMutableObject(tlTask* task, tlArgs* args) {
+    tlHandle v = tlArgsGet(args, 0);
+    if (tlUserClassIs(v)) return tlBOOL(tlUserClassAs(v)->mutable);
+    return tlBOOL(tlUserObjectIs(v) && tlUserObjectAs(v)->cls->mutable);
 }
 
 // every run gets the next number of this counter when it starts (see _trace_seq)
@@ -1492,6 +1642,10 @@ void object_init() {
 
     assert(s__set);
     g_userobject_set = tlNativeNew(_userobject__set, s__set);
+    g_userobject_unset = tlNativeNew(_userobject_unset, tlSYM("_unset"));
+    tl_register_global("_seal", tlNativeNew(_UserClass_seal, tlSYM("_seal")));
+    tl_register_global("_class_members", tlNativeNew(_class_members, tlSYM("_class_members")));
+    tl_register_global("isMutableObject", tlNativeNew(_isMutableObject, tlSYM("isMutableObject")));
     tl_register_global("_class", tlNativeNew(_UserClass_call, tlSYM("_class")));
     tl_register_global("_setfield", tlNativeNew(_UserClass_setField, tlSYM("_setfield")));
     tl_register_global("_extend", tlNativeNew(_UserClass_extend, tlSYM("_extend")));

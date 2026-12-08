@@ -91,7 +91,7 @@ completion lists), depth first:
 
 - Strings in quotes (`"two\nlines"`), lists, sets, maps and objects as their literals:
   `[1, [2, 3]]`, `[|1, 2|]`, `[a=1, "x y"=2, 3=4]`, `[=]`, `{x=1}`. Values of a class as their
-  fields, `Point(x=3, y=4)`.
+  fields, `Point(x=3, y=4)`, with a `*` when the class has var fields: `*Counter(count=2)`.
 - A mutable collection starts with `*`: `*[1, 2]` (MutableList), `*[|1|]` (MutableSet),
   `*[a=1]` and `*[=]` (MutableMap).
 - What does not fit is cut off with `...`, and then the value starts with its size: `(103) "Once
@@ -247,7 +247,9 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   function passed to a call a block (`xs.each: x ->`, `setTimeout(100): ->`), loops `1.to(n): i ->`,
   `xs.each: x ->` and `while c:`, `switch` and `match` guards, `x ? a : b` and `a if c else b` guards,
   `try`/`except` a `( )` with a `catch:`, classes and structs with their methods (and Go methods)
-  `Name = { this.x, this.y -> ... }`, literals hotel's (`{"a": 1}` -> `["a"=1]`, `{1, 2}` -> `[|1, 2|]`,
+  `class Name(x, local y): ...` (parameters the constructor keeps are fields, the others `local`,
+  its `this.z = v` a field `z = v`, its locals `local t = v`; fields assigned in methods become
+  `var z`, python class attributes `static`), literals hotel's (`{"a": 1}` -> `["a"=1]`, `{1, 2}` -> `[|1, 2|]`,
   tuples lists, struct literals calls), strings with interpolation (`f"{x}"`, `` `${x}` ``,
   `format!("{}", x)`, `Printf("%d", x)` -> `"$x"`), operators (`&&` `and`, `===` `==`, `!x` `not x`,
   `a in b` `b.has(a)`, `0 < x < 9` `0 < x and x < 9`), names assigned again inside a body `var`, and

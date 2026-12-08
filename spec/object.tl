@@ -11,13 +11,11 @@ test "objects are hashable, if all values are hashable":
     assert h2 != h3
     assert h4 == h2
 
-test "objects are not hashable, if they contain a non hashable value":
-    var haderror = false
-    (
-        catch: e -> haderror = true
-        Object.hash({a=(->null)})
-    )
-    assert haderror
+test "objects holding a value that compares by identity hash it by identity":
+    f = -> null
+    assert Object.hash({a=f}) == Object.hash({a=f})
+    assert Set({a=f}, {a=f}).size == 1
+    assert Set({a=f}, {a=(-> null)}).size == 2
 
 test "Object.set takes all keys, and returns an object with those keys, and their last defining value":
     o = Object.set({a=42}, {b=100}, {a=200})

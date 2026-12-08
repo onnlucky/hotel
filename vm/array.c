@@ -224,7 +224,7 @@ static tlHandle _array_toSet(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
     tlHandle unhashable = null;
     tlSet* set = tlSetFromList(tlArrayToList(array), &unhashable);
-    if (!set) TL_THROW("a %s cannot be in a Set, it is mutable", tl_kind(unhashable)->name);
+    if (!set) TL_THROW("a %s cannot be in a Set, it is not fully constructed", tl_type_name(unhashable));
     return set;
 }
 

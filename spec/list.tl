@@ -155,7 +155,9 @@ test "toSet":
     assert [3, 1, 3].toSet == Set(3, 1)
     assert [3, 1, 3].toSet.toList == [3, 1]
     assert List.mutable(2, 2).toSet == Set(2)
-    assert try([List.mutable].toSet, "mutable") == "mutable"
+    # mutable values are elements by identity
+    xs = List.mutable(1)
+    assert [xs, xs, List.mutable(1)].toSet.size == 2
 
 test "Array is the old name of MutableList":
     assert Array == MutableList
@@ -217,9 +219,9 @@ test "toString":
     assert toString([1, 2]) == "[1, 2]"
     assert [[1, 2], [3]].join(" ") == "[1, 2] [3]"
     assert [[|1|].mutable, [a=1].mutable, {x=1}].toString == "[[|1|], [a=1], {x=1}]"
-    P = { this.x -> toString = -> "P($(this.x))" }
-    Q = { this.a, this.b -> }
-    assert [P(1), Q(2, "b")].toString == "[P(1), Q(2, \"b\")]"
+    P = { x -> toString = -> "P($(this.x))" }
+    Q = { a, b -> }
+    assert [P(1), Q(2, "b")].toString == "[P(1), Q(a=2, b=\"b\")]"
     xs = [1, 2].mutable
     assert xs.toString == "[1, 2]"
     xs.add(xs)

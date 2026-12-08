@@ -253,10 +253,10 @@ compile = (text, ast ->
             this.open.each(name, open -> open.close)
         localvars = ->
             this.locals.map(name -> this.names[name]?type == "var")
-        addarg = name, pos ->
+        addarg = name, pos, field ->
             _, id = ids.add({{name},at=Array.new([pos])})
             _, at = this.args.add(name)
-            this.names[name] = {arg=true,{at,id}}
+            this.names[name] = {arg=true,field=field or false,{at,id}}
             return id
         # return and goto leave the nearest function or ( ) scope, passing through blocks
         greturn = level, pos ->
@@ -278,7 +278,10 @@ compile = (text, ast ->
             if name == "goto": return this.ggoto(0, pos)
             if name == "break": return this.gbreak(0, pos, [])
             if name == "continue": return this.gcontinue(0, pos, [])
-            ref = this.names[name]
+            # a constructor argument that is a field is that field in functions and blocks inside it
+            found = this.names[name]
+            ref = { found?field and level }: null
+                  {                       }: found
             if ref?fn and not args["peek"]:
                 if functions[ref.fn].open: closefn(ref.fn)
             if ref and this.open[name] and not args["peek"]:
@@ -303,17 +306,69 @@ compile = (text, ast ->
     }
     # block: args and this are those of the parent; returns: return ends this scope (a function,
     # or a ( ) scope, which is a block otherwise)
-    Scope = parent, block, returns -> {
+    Scope = parent, block, returns, ctor -> {
         class = ScopeClass
         {parent, block, returns}
         parentVisible = parent?locals.size or 0
         block = block or false
         returns = returns or false
+        ctor = ctor or false
         names = HashMap.new
         open = HashMap.new
         locals = Array.new
         args = Array.new
     }
+
+    # The members of a class, between its methods (and its constructor) and the scope the class is
+    # in: a name the class declares (a field, method or inner class) is a send to the object, `x`
+    # is `this.x`, late bound; members of the classes it extends (when the compiler can see those)
+    # only when no scope around has the name (Newspeak's comb rule: what a name means does not
+    # change when a base class adds a member). It is no frame of its own, so it is no level.
+    ClassScopeClass = {
+        ref = name, level, pos ->
+            member = this.members.get(name)
+            if member: return this.memberRef(name, member, level)
+            r = this.parent.ref(name, level, pos)
+            inherited = this.inherited.get(name)
+            if inherited and (r.type == "global" or r?inherited):
+                return Object.set(this.memberRef(name, inherited, level), "inherited", true)
+            r
+        memberRef = name, member, level ->
+            up = (level or 0) - 1
+            target = { up <= 0 }: {type="this"}
+                     {         }: {type="envthis",up=up}
+            {type="member",{name,target,member},var=member == "var"}
+        greturn = level, pos -> this.parent.greturn(level, pos)
+        ggoto = level, pos -> this.parent.ggoto(level, pos)
+        gbreak = level, pos, ls -> this.parent.gbreak(level, pos, ls)
+        gcontinue = level, pos, ls -> this.parent.gcontinue(level, pos, ls)
+    }
+    ClassScope = parent, members, inherited -> {
+        class = ClassScopeClass
+        {parent, members, inherited}
+        locals = []
+        block = false
+        returns = false
+        ctor = false
+    }
+
+    # whether name is a var, or a var field, where scope is
+    isVarName = scope, name ->
+        ref = scope.ref(name, peek=true)
+        if ref?type == "member": return ref.var
+        type = ids[ref?id]
+        type?type == "var" or type?stype == "var"
+
+    setfield = scope, name, value, pos ->
+        target = lex(scope, {type="ref",name="this",pos=pos})
+        {type="call",target={type="global",pos=pos,name="_setfield"},args=[target,{type="data",data=name},value],pos=pos}
+
+    # a member as a call on its object: `x` is `this.x`, `f(1)` is `this.f(1)`
+    memberCall = ref, args, names, block, pos ->
+        {type="method",target=ref.target,method=ref.name,args=args,names=names,block=block,pos=pos,member=ref.member}
+
+    # the members of the classes the compiler has seen, by the id of the name they are bound to
+    var lastClassMembers = null
 
     closefn = n ->
         ref = functions[n]
@@ -321,32 +376,85 @@ compile = (text, ast ->
         fn = lextop(ref.scope, ref.open)
         functions[n] = {name=ref.name,open=false,function=fn}
 
+    # `local x` and `var x` arguments are only for classes
+    plainArg = arg ->
+        if arg?type == "localarg" or arg?type == "varfield":
+            line, char = lineFromPos(arg.pos)
+            kind = { arg.type == "localarg" }: "local"
+                   {                        }: "var"
+            throw "'$kind $(arg.name)' on line $line: only a class has '$kind' arguments"
+        arg
+
+    # a default value `x(=v)`: a literal is the value itself, in the argspec; any other expression is
+    # evaluated in the function when the argument is missing (or undefined), see argdefaults
+    hasDefault = arg -> isDefined(arg?d) and arg?d != null
+    constOf = d ->
+        { d == "null"        }: return true, null
+        { d == "true"        }: return true, true
+        { d == "false"       }: return true, false
+        { d == "undefined"   }: return true, undefined
+        { isNumber(d)        }: return true, d
+        { d?type == "string" }: return true, d.data
+        {                    }: return false, undefined
+
     argspec = arg ->
-        if arg?type == "lazy": return [arg.name, arg.d, true]
-        if arg?d: return [arg.name, arg.d]
-        [arg.name]
+        if not hasDefault(arg):
+            if arg?type == "lazy": return [arg.name, null, true]
+            return [arg.name]
+        isConst, value = constOf(arg.d)
+        lazy = arg?type == "lazy"
+        if lazy and not isConst:
+            line, char = lineFromPos(arg.pos)
+            throw "the default of lazy argument '$(arg.name)' on line $line must be a literal"
+        # undefined has no literal in code: the 4th element says a missing argument is undefined
+        if not isConst or isUndefined(value): return [arg.name, null, lazy, true]
+        if lazy: return [arg.name, value, true]
+        [arg.name, value]
+
+    # the defaults that are expressions: `x = (if isUndefined(x): default else: x)` as a new local
+    # that hides the argument, so `y(=x * 2)` sees the arguments before it; isField tells which
+    # arguments of a constructor are fields, the local then is that field in functions inside it
+    argdefaults = scope, fargs -> fargs.map(arg -> argdefault(scope, arg) or []).flatten
+    argdefault = scope, arg, isField ->
+        if not hasDefault(arg) or arg?type == "lazy": return []
+        isConst, _ = constOf(arg.d)
+        if isConst: return []
+        pos = arg.pos
+        # the argument in a hidden local first: in the blocks of the guards a field argument would
+        # be the field, which is not set yet
+        given = lex(scope, {type="ref",name=arg.name,pos=pos})
+        hidden, hid = scope.add(".$(arg.name)", pos)
+        ref = {type="ref",name=".$(arg.name)",pos=pos}
+        missing = {type="call",target={type="ref",name="isUndefined",pos=pos},args=[{v=ref}],pos=pos}
+        value = lex(scope, {type="guards",pos=pos,guards=[{cond=missing,body=[arg.d],pos=pos}, {body=[ref],pos=pos}]})
+        local, id = scope.add(arg.name, pos)
+        if isField and isField(arg): scope.names[arg.name] = Object.set(scope.names[arg.name], "field", true)
+        [{type="assign",to={type="local",name=".$(arg.name)",pos=pos,at=hidden,id=hid},value=given}
+         {type="assign",to={type="local",name=arg.name,pos=pos,at=local,id=id},value=value}]
 
     lextop = scope, term, linkframe ->
         scope = Scope(scope, term.type != "function", term.type == "scope")
         if isFrame(linkframe):
             var $at = 0
             loop:
-                _, name, type, pos = linkframe.get(($at += 1))
+                value, name, type, pos = linkframe.get(($at += 1))
                 if not name: break
-                scope.add(name, pos, type=type)
+                _, id = scope.add(name, pos, type=type)
+                # a class from before: its members, for the classes that extend it
+                if isUserClass(value): ids[id] = Object.set(ids[id], "members", _class_members(value).toMap)
         { term.type == "function" }:
-            args = (term?as or []).map(arg, n -> scope.addarg(arg.name, arg.pos); argspec(arg))
-            body = term.body.map(stm -> lex(scope, stm))
+            args = (term?as or []).map(arg, n -> scope.addarg(plainArg(arg).name, arg.pos); argspec(arg))
+            body = argdefaults(scope, term?as or []) + term.body.map(stm -> lex(scope, stm))
             scope.close
             {type="function",{scope,args,body},locals=scope.locals.toList,pos=term.pos}
         { term.type == "block" }:
-            args = (term?as or []).map(arg, n -> scope.addarg(arg.name, arg.pos); argspec(arg))
-            body = term.body.map(stm -> lex(scope, stm))
+            args = (term?as or []).map(arg, n -> scope.addarg(plainArg(arg).name, arg.pos); argspec(arg))
+            body = argdefaults(scope, term?as or []) + term.body.map(stm -> lex(scope, stm))
             scope.close
             {type="block",{scope,args,body},locals=scope.locals.toList,pos=term.pos}
         { term.type == "scope" }:
-            args = (term?as or []).map(arg, n -> scope.addarg(arg.name, arg.pos); argspec(arg))
-            body = term.body.map(stm -> lex(scope, stm))
+            args = (term?as or []).map(arg, n -> scope.addarg(plainArg(arg).name, arg.pos); argspec(arg))
+            body = argdefaults(scope, term?as or []) + term.body.map(stm -> lex(scope, stm))
             scope.close
             {type="scope",{scope,args,body},locals=scope.locals.toList,pos=term.pos}
 
@@ -358,9 +466,12 @@ compile = (text, ast ->
         { term.type == "stringlist" }:
             data = term.data.map(s ->
                 { isString(s) }: {type="string",data=s}
+                { s?type == "ref" and [|"true", "false", "null", "undefined"|].has(s.name) }:
+                    line, _ = lineFromPos(s.pos)
+                    throw "'\$$(s.name)' in a string on line $line: $(s.name) is no variable; write $(s.name), or \$(...) for an expression"
                 {             }: lex(scope, s)
             )
-            {type="call",target={type="global",name="_String_cat", pos=term?pos},args=data, pos=term?pos}
+            {type="call",target={type="global",name="_String_text", pos=term?pos},args=data, pos=term?pos}
         { term.type == "scope" }:
             function = lextop(scope, term)
             _, fn = functions.add({name="",open=false,function=function})
@@ -371,54 +482,100 @@ compile = (text, ast ->
             {type="function",{function}}
         { term.type == "class" }:
             outerscope = scope
-            scope = Scope(scope)
-            args = ([{name="class",pos=term.pos}] + (term?as or [])).map(arg, n -> scope.addarg(arg.name, arg.pos); argspec(arg))
+            body = term?body or []
+            fargs = term?as or []
 
-            # object properties
-            var mutable = false
-            fields = Array.new
+            # what the class declares, all at its top: its arguments are fields, unless `local x`
+            # (`var x` is a var field); `name = <function>` is a method, `name = <class>` an inner
+            # class, `x = v` a field and `var x = v` a var field; `local x = v` is a local of the
+            # constructor; everything else is code of the constructor
+            fields = Array.new        # its own fields, in the order declared
+            members = HashMap.new     # name -> "field", "var", "method" or "class"
+            hidden = Array.new        # inner classes
+            cname = name or "<Anon>"
+            declare = member, kind, pos ->
+                if members[member]:
+                    line, char = lineFromPos(pos)
+                    hint = { kind == "method" or kind == "class" }: ""
+                           {                                       }: "; use 'local $member' for a local of the constructor"
+                    throw "'$member' on line $line is already declared in class $(cname)$(hint)"
+                if kind != "method": fields.add(member)
+                members[member] = kind
+            isField = arg -> arg?type == "eager" or arg?type == "varfield"
+            fargs.each: arg ->
+                { arg.type == "eager"    }: declare(arg.name, "field", arg.pos)
+                { arg.type == "varfield" }: declare(arg.name, "var", arg.pos)
+            isMethod = stm -> stm?type == "assign" and stm.to.type == "local" and stm?value?type == "function"
+            isInner = stm -> stm?type == "assign" and stm.to.type == "local" and stm?value?type == "class"
+            isCall = stm, name -> stm?type == "call" and stm.target?type == "ref" and stm.target.name == name
+            declOf = to ->
+                { to.type == "local"  }: declare(to.name, "field", to.pos)
+                { to.type == "newvar" }: declare(to.name, "var", to.pos)
+            body.each: stm ->
+                { isMethod(stm) }: declare(stm.to.name, "method", stm.to.pos)
+                { isInner(stm)  }: declare(stm.to.name, "class", stm.to.pos); hidden.add(stm.to.name)
+                { stm?type == "assign"      }: declOf(stm.to)
+                { stm?type == "multiassign" }: stm.multi.each(declOf)
+
+            # members of the classes it extends, if the compiler knows them
+            inherited = HashMap.new
+            body.each: stm ->
+                if not isCall(stm, "extend"): continue
+                t = stm.args[1]?v
+                base = { t?type == "call" }: t.target
+                       {                  }: t
+                if base?type != "ref": continue
+                r = outerscope.ref(base.name, peek=true)
+                bases = ids[r?id]?members
+                if bases: bases.each: k, v -> if not inherited[k]: inherited[k] = v
+            all = HashMap.new
+            inherited.each: k, v -> all[k] = v
+            members.each: k, v -> all[k] = v
+
+            cscope = ClassScope(outerscope, members.toMap, inherited.toMap)
+            scope = Scope(cscope, false, false, true)
+            args = ([{name="class",pos=term.pos}] + fargs).map(arg, n ->
+                scope.addarg(arg.name, arg.pos, isField(arg)); argspec(arg))
+
             methods = HashMap.new
-
-            # class properties
-            var classmutable = false
             extends = Array.new
             classfields = HashMap.new
+            inner = Array.new
 
-            argfieldinit = (term?as or []).map(arg, n ->
-                { arg.type == "field" or arg.type == "varfield" }:
-                    if arg.type == "varfield": mutable = true
-                    field = arg.name
-                    value = lex(scope, {type="ref", pos=arg.pos, name=arg.name})
-                    #_setfield(this, "a", v)
-                    fields.add(field)
-                    return {type="call",target={type="global",pos=arg.pos,name="_setfield"},args=[{type="this"},{type="data",data=field},value],pos=arg.pos}
-                {                     }: continue
-            )
+            # each argument in order: its default when it is an expression, then its field
+            argfieldinit = fargs.map(arg, n ->
+                d = argdefault(scope, arg, isField)
+                f = { isField(arg) }: setfield(scope, arg.name, lex(scope, {type="ref", pos=arg.pos, name=arg.name}), arg.pos)
+                d + [f].filter
+            ).flatten
 
-            body = term.body.map(stm, n ->
-                # split in object properties, class properties, and what is left over is constructor
-                # before lexing, check for class things, and _setfield etc
-                { stm.type == "assign" and stm?value?type == "function" }:
-                    _, fn = functions.add({name=stm.to.name, open=stm.value, scope=outerscope})
+            # a constructor that can return runs in a ( ) scope of its own, so it still ends sealing
+            # the object and giving it
+            hasReturn = node ->
+                { isList(node)                                     }: node.any(n -> hasReturn(n))
+                { not isObject(node)                               }: false
+                { node?type == "function" or node?type == "class" }: false
+                { node?type == "ref" and node?name == "return"     }: true
+                {                                                  }: Object.values(node).any(n -> hasReturn(n))
+            returns = hasReturn(body)
+            bscope = { returns }: Scope(scope, true, true)
+                     {         }: scope
+
+            body = body.map(stm, n ->
+                # split in methods, inner classes, class properties, extends, and what is left over is
+                # the constructor
+                { isMethod(stm) }:
+                    _, fn = functions.add({name=stm.to.name, open=stm.value, scope=cscope})
                     methods[stm.to.name] = fn
                     continue
-                { stm.type == "assign" and stm.to.type == "local" }:
-                    field = stm.to.name
-                    value = lex(scope, stm.value)
-                    #_setfield(this, "a", v)
-                    fields.add(field)
-                    return {type="call",target={type="global",pos=stm.to.pos,name="_setfield"},args=[{type="this"},{type="data",data=field},value],pos=stm.to.pos}
-                { stm.type == "assign" and stm.to.type == "newvar" }:
-                    mutable = true
-                    field = stm.to.name
-                    value = lex(scope, stm?value)
-                    #_setfield(this, "a", v)
-                    fields.add(field)
-                    return {type="call",target={type="global",pos=stm.to.pos,name="_setfield"},args=[{type="this"},{type="data",data=field},value],pos=stm.to.pos}
-                { stm.type == "call" and stm.target.type == "ref" and stm.target.name == "class" }:
+                { isInner(stm) }:
+                    value = lex(scope, stm.value, stm.to.name, stm.to.pos)
+                    inner.add(setfield(scope, stm.to.name, value, stm.to.pos))
+                    continue
+                { isCall(stm, "static") or isCall(stm, "class") }:
                     if stm.args.size != 1 or not stm.args[1]?n:
                         line, char = lineFromPos(stm.pos)
-                        throw "class specifier without a 'name = value' on line $line"
+                        throw "'static' without a 'name = value' on line $line"
                     field = stm.args[1].n
                     value = stm.args[1].v
                     if value?type == "function":
@@ -428,7 +585,7 @@ compile = (text, ast ->
                     value = lex(outerscope, value)
                     classfields[field] = value
                     continue
-                { stm.type == "call" and stm.target.type == "ref" and stm.target.name == "extend" }:
+                { isCall(stm, "extend") }:
                     if stm.args.size != 1 or stm.args[1]?n:
                         line, char = lineFromPos(stm.pos)
                         throw "invalid extend specifier on line $line"
@@ -438,25 +595,35 @@ compile = (text, ast ->
                              {                  }: line, char = lineFromPos(stm.pos)
                                                    throw "invalid extend specifier on line $line"
                     extends.add(target)
-                    cls = lex(scope, {type="ref",pos=stm.pos,name="class"})
-                    ths = lex(scope, {type="ref",pos=stm.pos,name="this"})
+                    cls = lex(bscope, {type="ref",pos=stm.pos,name="class"})
+                    ths = lex(bscope, {type="ref",pos=stm.pos,name="this"})
                     names = ([null, null, null] + (t?args or [])).map: stm -> stm?n
-                    args = (t?args or []).map: stm -> lex(scope, stm.v)
+                    args = (t?args or []).map: stm -> lex(bscope, stm.v)
                     return {type="call",target={type="global",pos=stm.pos,name="_extend"},args=[cls,ths,extends.size - 1] + args,pos=stm.pos,names=names}
+                { stm?type == "assign" and (stm.to.type == "local" or stm.to.type == "newvar") }:
+                    # a field, or a var field
+                    return setfield(bscope, stm.to.name, lex(bscope, stm?value), stm.to.pos)
+                { stm?type == "multiassign" }:
+                    multi = stm.multi.map: to ->
+                        { to.type == "local" or to.type == "newvar" }: Object.set(to, "type", "declfield")
+                        {                                           }: to
+                    return lex(bscope, Object.set(stm, "multi", multi))
                 { }: null
 
                 # otherwise just a constructor statement
-                lex(scope, stm)
-            ).add(lex(scope, {type="ref",pos=term.pos,name="this"}))
-            ###
-            print "class:", name, "mutable:", mutable
-            print "constructor", json.toString(body)
-            print "fields", json.toString(fields)
-            print "methods", json.toString(methods)
-            print "extends", json.toString(extends)
-            print "classfields", json.toString(classfields)
-###
-            body = argfieldinit + body
+                lex(bscope, stm)
+            )
+            # the constructor ends sealing the object, and returns it
+            seal = {type="call",target={type="global",pos=term.pos,name="_seal"},args=[
+                lex(scope, {type="ref",pos=term.pos,name="this"})
+                lex(scope, {type="ref",pos=term.pos,name="class"})
+            ],pos=term.pos}
+            wrapped = { returns }: bscope.close
+                                   fn = {type="scope",scope=bscope,args=[],body=body,locals=bscope.locals.toList,pos=term.pos}
+                                   _, n = functions.add({name="",open=false,function=fn})
+                                   [{type="call",target={type="function",function=n}}]
+                      {         }: body
+            body = inner.toList + argfieldinit + wrapped + [seal]
             constructor = {type="function",{scope,args,body},locals=scope.locals.toList,pos=term.pos}
             _, fn = functions.add({name="_constructor",open=false,function=constructor})
             constructor = {type="function",function=fn}
@@ -477,34 +644,62 @@ compile = (text, ast ->
 
             methods = {type="object", fill=mfill, map=methods.toMap}
             classfields = {type="object", fill=cfill, map=classfields.toMap}
+            varfields = fields.filter(f -> members[f] == "var")
+            data = names -> {type="list",data=names.map(n -> {type="data",data=n})}
 
-            #Test = _class("Test", mutable, _constructor, extends, fields, methods, classfields)
+            lastClassMembers = all.toMap
+            #Test = _class("Test", mutable, _constructor, extends, fields, methods, classfields, varfields, hidden)
             {type="call",pos=term.pos,target={type="global",pos=term.pos,name="_class"},args=[
                 {type="string",data=(name or "<Anon>")}
-                bool(mutable,"true","false")
+                bool(varfields.size > 0,"true","false")
                 constructor
                 {type="list",data=extends.toList}
-                {type="list",data=fields.map(n -> {type="data",data=n})}
+                data(fields)
                 methods
                 classfields
+                data(varfields)
+                data(hidden)
             ]}
         { term.type == "assign" }:
-            { term.to.type == "local" }:
+            { term.to.type == "local" and term.value?type == "class" and not isVarName(scope, term.to.name) }:
+                # a class: its name is bound first, so its constructor can make more of it
+                local, id = scope.add(term.to.name, term.to.pos)
+                lastClassMembers = null
                 value = lex(scope, term.value, term.to.name, term.to.pos)
+                ids[id] = Object.set(ids[id], "members", lastClassMembers)
+                to={type="local",name=term.to.name,pos=term.to.pos,at=local,{id}}
+                {type="assign",{to,value}}
+            { term.to.type == "local" }:
+                lastClassMembers = null
+                value = lex(scope, term.value, term.to.name, term.to.pos)
+                members = { term.value?type == "class" }: lastClassMembers
                 ref = scope.ref(term.to.name, peek=true)
+                if ref?type == "member" and ref.var:
+                    # a var field of the object: `count = 0` is `this.count = 0`
+                    return {type="method",target=ref.target,method="_set",args=[{type="string",data=term.to.name},value],pos=term.to.pos}
                 type = ids[ref?id]
                 if type?type == "var" or type?stype == "var":
                     return {type="vset",target=ref,{value},name=term.to.name,pos=term.to.pos}
                 local, id = scope.add(term.to.name, term.to.pos)
+                if members: ids[id] = Object.set(ids[id], "members", members)
                 to={type="local",name=term.to.name,pos=term.to.pos,at=local,{id}}
                 {type="assign",{to,value}}
-            { term.to.type == "newvar" }:
+            { term.to.type == "localdecl" }:
+                # `local x = v`: always a new local, also where x is a member or a var
+                lastClassMembers = null
+                value = lex(scope, term?value, term.to.name, term.to.pos)
+                members = { term.value?type == "class" }: lastClassMembers
+                local, id = scope.add(term.to.name, term.to.pos)
+                if members: ids[id] = Object.set(ids[id], "members", members)
+                to={type="local",name=term.to.name,pos=term.to.pos,at=local,{id}}
+                {type="assign",{to,value}}
+            { term.to.type == "newvar" or term.to.type == "localvar" }:
                 value = lex(scope, term?value)
                 local, id = scope.add(term.to.name, term.to.pos, type="var")
                 {type="vset",target=scope.ref(term.to.name),{value},name=term.to.name,pos=term.to.pos}
             { term.to.type == "field" }:
-                target = lex(scope, term.to.target)
                 value = lex(scope, term?value)
+                target = lex(scope, term.to.target)
                 name = {type="string",data=term.to.name}
                 {type="method",target=target,method="_set",args=[name,value],pos=term.to?pos}
         { term.type == "multiassign" }:
@@ -513,17 +708,20 @@ compile = (text, ast ->
             locals = term.multi.map(to ->
                 { to.type == "local" }:
                     ref = scope.ref(to.name, peek=true)
+                    if ref?type == "member" and ref.var:
+                        return scope.add(".$(to.name)", to.pos) # anonymous local
                     type = ids[ref?id]
                     if type?type == "var" or type?stype == "var":
                         return ref
                     scope.add(to.name, to.pos)
-                { to.type == "newvar" }:
+                { to.type == "localdecl" }: scope.add(to.name, to.pos)
+                { to.type == "newvar" or to.type == "localvar" }:
                     scope.add(to.name, to.pos, type="var")
                     ref = scope.ref(to.name, peek=true)
                     type = ids[ref?id]
                     assert type?type == "var"
                     return ref
-                { to.type == "field"  }:
+                { to.type == "field" or to.type == "declfield" }:
                     scope.add(".$(to.name)", to.pos) # anonymous local
                 {                     }:
                     line, char = lineFromPos(to.pos)
@@ -531,12 +729,17 @@ compile = (text, ast ->
             )
             assigns = locals.map(l, n ->
                 to = term.multi[n]
-                { to.type == "local"  }: null
-                { to.type == "newvar" }: null
+                value = {type="local", at=locals[n]}
+                name = {type="string",data=to.name}
+                { to.type == "local"  }:
+                    if not isNumber(l): return null
+                    ref = scope.ref(to.name, peek=true)
+                    if ref?type != "member": return null
+                    {type="method",target=ref.target,method="_set",args=[name,value],pos=to?pos}
+                { to.type == "newvar" or to.type == "localvar" or to.type == "localdecl" }: null
+                { to.type == "declfield" }: setfield(scope, to.name, value, to.pos)
                 { to.type == "field"  }:
                     target = lex(scope, to.target)
-                    value = {type="local", at=locals[n]}
-                    name = {type="string",data=to.name}
                     {type="method",target=target,method="_set",args=[name,value],pos=to?pos}
                 {                     }: assert false # TODO this.x, this.y = ...
             )
@@ -547,6 +750,11 @@ compile = (text, ast ->
             args = (term?args or []).map: stm -> lex(scope, stm.v)
             block = { term?block }: lex(scope, term.block)
                     {            }: null
+            if target?member == "class":
+                # an inner class, `Cell(1)` or `Cell()`: get it, then call it
+                return {type="call",{target,args,names,block},pos=term?pos}
+            if target?member:
+                return {type="method",target=target.target,method=target.method,{args,names,block},pos=term?pos}
             if target?type == "return" or target?type == "goto":
                 t = {type="global",name=target.type,pos=term?pos}
                 return {type="call",target=t,args=[target.scope]+args,names=[null]+names,{block},pos=term?pos}
@@ -588,10 +796,10 @@ compile = (text, ast ->
             lhs = lex(scope, term.lhs)
             rhs = lex(scope, term.rhs)
             {type="op", op=term.op, {lhs, rhs}, pos=term.pos}
-        { term.type == "ref" }:
-            return scope.ref(term.name, pos=term?pos)
-        { term.type == "varref" }:
-            return scope.ref(term.name)
+        { term.type == "ref" or term.type == "varref" }:
+            ref = scope.ref(term.name, pos=term?pos)
+            if ref.type == "member": return memberCall(ref, [], [], null, term?pos)
+            return ref
         { term.type == "setfieldop" }:
             # o.f op= v -> o._set("f", o.f op v), but evaluate o only once: unless it is a
             # plain name, it goes into a hidden local of an inline block: (.opassign = o; .opassign._set(...))
@@ -615,6 +823,14 @@ compile = (text, ast ->
             {type="call",target={type="global",name="_setindexop",pos=term.pos},args=[target,key,fn,value],pos=term.pos}
         { term.type == "assignop" }:
             ref = scope.ref(term.to)
+            if ref.type == "member":
+                # `count += 1` on a var field is `this.count = this.count + 1`
+                if not ref.var:
+                    line, char = lineFromPos(term.pos)
+                    throw "'$(term.to)' on line $line is not a var field"
+                rhs = lex(scope, term.value)
+                value = {type="op",op=term.op,lhs=memberCall(ref, [], [], null, term.pos),{rhs},pos=term.pos}
+                return {type="method",target=ref.target,method="_set",args=[{type="string",data=term.to},value],pos=term.pos}
             if ref.type == "global" or ref?stype != "var":
                 # hehe, a first type error ... hmm
                 line, char = lineFromPos(term.pos)

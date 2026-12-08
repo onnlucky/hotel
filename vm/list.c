@@ -222,7 +222,7 @@ static tlHandle _list_toSet(tlTask* task, tlArgs* args) {
     tlList* list = tlListAs(tlArgsTarget(args));
     tlHandle unhashable = null;
     tlSet* set = tlSetFromList(list, &unhashable);
-    if (!set) TL_THROW("a %s cannot be in a Set, it is mutable", tl_kind(unhashable)->name);
+    if (!set) TL_THROW("a %s cannot be in a Set, it is not fully constructed", tl_type_name(unhashable));
     return set;
 }
 

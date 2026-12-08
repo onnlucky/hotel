@@ -169,7 +169,7 @@ tlHandle tlSetOperation(tlTask* task, int op, tlHandle set, tlHandle other) {
 }
 
 static tlHandle setThrowUnhashable(tlTask* task, tlHandle unhashable) {
-    TL_THROW("a %s cannot be in a Set, it is mutable", tl_kind(unhashable)->name);
+    TL_THROW("a %s cannot be in a Set, it is not fully constructed", tl_type_name(unhashable));
 }
 
 //. object Set: an immutable set of values, in the order they were added

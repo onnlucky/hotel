@@ -4,6 +4,7 @@
 // ** do not edit ** do not edit ** do not edit ** do not edit **
 #include "tlmeta.c"
 
+static State r_linestart(Parser*, int, int, bool);
 static State r_list_2_1(Parser*, int, int, bool);
 static State r_list_2_2_1(Parser*, int, int, bool);
 static State r_list_2(Parser*, int, int, bool);
@@ -89,6 +90,14 @@ static State r_sign_2(Parser*, int, int, bool);
 static State r_sign_3(Parser*, int, int, bool);
 static State r_sign(Parser*, int, int, bool);
 
+static State r_linestart(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "linestart", _start);
+ int _pos = _start;
+ State _r = prim_linestart(_p, _pos, ignored);
+ if (_r.ok) return parser_pass(_p, "linestart", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: linestart");*/ return _r; }
+ return parser_fail(_p, "linestart", _start);
+}
 static State r_list_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "list_2_1", _start);
  int _pos = _start;

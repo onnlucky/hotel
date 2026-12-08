@@ -168,6 +168,9 @@ if not rules["ws"]:
     rules["ws"] = { name="ws", term={ type="and", terms=[{ type="prim", target="ws" }]}, spec=null}
 if not rules["wsnl"]:
     rules["wsnl"] = { name="wsnl", term={ type="and", terms=[{ type="prim", target="wsnl" }]}, spec=null}
+# linestart matches nothing, where only spaces and tabs come before it on its line
+if not rules["linestart"]:
+    rules["linestart"] = { name="linestart", term={ type="and", terms=[{ type="prim", target="linestart" }]}, spec=null}
 if not rules["start"] and ast.rules.size > 0:
     rules["start"] = { name="start", term={ type="and", terms=[{ type="call", target=ast.rules.first.name }]}, spec=null}
 

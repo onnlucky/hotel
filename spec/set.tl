@@ -48,7 +48,23 @@ test "elements are compared by value":
     assert s.has(1.0) and s.has([1, 2]) and s.has("a") and s.has([a=1])
     assert not s.has(2) and not s.has([2, 1])
     assert Set(1, 1, 1.0).size == 1
-    assert try(Set(Array.new), "mutable") == "mutable"
+
+test "mutable elements are compared by identity":
+    a = List.mutable(1, 2)
+    b = List.mutable(1, 2)
+    m = Map.mutable(x=1)
+    s = Set(a, b, a, m, Map.mutable(x=1))
+    assert s.size == 4 and s.has(a) and s.has(b) and s.has(m)
+    assert not s.has([1, 2]) and not s.has(List.mutable(1, 2))
+    a.add(3)
+    assert s.has(a) # changing it does not change where it is
+    ms = Set.mutable(a, a, b)
+    assert ms.size == 2 and ms.has(b)
+    ms.del(a)
+    assert ms.toList == [b]
+    assert Set(Set.mutable(1), Set.mutable(1)).size == 2
+    # a value holding a mutable one is still a value, holding that one by identity
+    assert Set([a, 1], [a, 1]).size == 1 and Set([a], [b]).size == 2
 
 test "elements keep the order they were added in":
     s = Set(3, 1, 2, 1)
@@ -88,7 +104,8 @@ test "a MutableSet":
     assert s.has([1, 2]) and s.size == 5
     assert s.toSet == Set(3, 2, 1, [1, 2], 5)
     assert s.clear.size == 0
-    assert try(s.add(Array.new), "mutable") == "mutable"
+    xs = Array.new
+    assert s.add(xs).add(xs).size == 1
 
 test "a MutableSet grows and deletes":
     s = Set.mutable
@@ -181,7 +198,7 @@ test "literal":
     assert repr([|1, "a"|]) == "[|1,\"a\"|]"
     assert repr([||]) == "[||]"
     assert [|1, 2|].mutable.add(3).toSet == [|1, 2, 3|]
-    assert try([|[1].mutable|], "refused") == "refused"
+    assert [|[1].mutable, [1].mutable|].size == 2
     assert [1 | 2] == [3]
 
 test "operators":

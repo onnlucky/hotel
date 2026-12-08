@@ -32,8 +32,20 @@ test "any number is a key in a literal, objects only take names":
 test "keys are compared by value":
     m = Map([[1, 2], "list"], [[a=1], "map"])
     assert m[[1, 2]] == "list" and m[[a=1]] == "map"
-    assert try(Map([Array.new, 1]), "mutable") == "mutable"
-    assert try([a=1].set(HashMap.new, 1), "mutable") == "mutable"
+
+test "mutable keys are compared by identity":
+    a = List.mutable(1)
+    b = List.mutable(1)
+    m = Map([a, "a"], [b, "b"])
+    assert m.size == 2 and m[a] == "a" and m[b] == "b" and not m.has([1])
+    assert [x=1].set(a, 2)[a] == 2
+    h = Map.mutable
+    h[a] = 1
+    h[b] = 2
+    h[a] += 10
+    assert h[a] == 11 and h[b] == 2 and h.size == 2 and not h.has(List.mutable(1))
+    h.del(a)
+    assert h.size == 1 and h.has(b)
 
 test "entries keep the order they were added in":
     m = [b=1, a=2, 3=3]

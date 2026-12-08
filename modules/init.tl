@@ -406,10 +406,13 @@ _str = o ->
     if isList(o) or isArray(o): return o.flatten(true).map(_str).join
     return "$o"
 
-#. toString(value): a #String representation of #value, using its toString method if it has one
+#. toString(value): a #String representation of #value, using its toString method if it has one;
+#. an object of a class shows its class and fields, with a * when the class has var fields:
+#. `Point(x=3, y=4)`, `*Counter(count=2)`; a value object its fields by name: `{x=1, y=2}`
 toString = o ->
     s = o?toString
     if s: return s
+    if _is_user_object(o) or isObject(o): return _value_text(o, [])
     repr(o)
 
 # a map key as written in a literal: a name as it is, other keys as values
@@ -433,11 +436,15 @@ _value_text = (v, seen ->
             return "[" + v.map(k, x -> _key_text(k, seen) + "=" + text(x)).join(", ") + "]"
         s = v?toString
         if isString(s): return s
-        return "{" + Object.keys(v).filter(k -> k != "class").map(k -> _key_text(k, seen) + "=" + text(Object.get(v, k))).join(", ") + "}"
+        return "{" + Object.keys(v).filter(k -> k != "class").sort.map(k -> _key_text(k, seen) + "=" + text(Object.get(v, k))).join(", ") + "}"
     s = v?toString
     if isString(s): return s
     if _is_user_object(v) and not _names_of(v).has("toString"):
-        return _type_name(v) + "(" + _fields_of(v).map(kv -> _value_text(kv[2], seen)).join(", ") + ")"
+        if seen.any(s -> _same(s, v)): return "<circular>"
+        seen = seen.cat([v])
+        star = { isMutableObject(v) }: "*"
+               {                    }: ""
+        return star + _type_name(v) + "(" + _fields_of(v).map(kv -> kv[1] + "=" + _value_text(kv[2], seen)).join(", ") + ")"
     repr(v)
 )
 
@@ -458,6 +465,24 @@ _install_method(Set, "toString", _collection_toString)
 _install_method(MutableSet, "toString", _collection_toString)
 _install_method(Map, "toString", _collection_toString)
 _install_method(HashMap, "toString", _collection_toString)
+
+# a value as "$v" and print write it: plain values (strings, numbers, chars, booleans, null) as the
+# VM writes them, anything else as toString gives it
+_text_of = v ->
+    { isString(v)                                                       }: v
+    { isNumber(v) or isChar(v) or isBool(v) or _same(v, null) or isUndefined(v) }: _String_cat(v)
+    {                                                                   }: toString(v)
+# "$a $b" when a part is not plain (see _String_text)
+_set_text_fallback(-> args.slice.map(_text_of).join(""))
+# print when a value or option is not plain: the values as one string, the options as text, a
+# missing (undefined) option is its default, a null or false one writes nothing
+_print_option = (v, default -> { isUndefined(v) }: default
+                               { v              }: _text_of(v)
+                               {                }: "")
+_set_print_fallback(->
+    text = args.slice.map(_text_of).join(_print_option(args["sep"], " "))
+    print(text, begin=_print_option(args["begin"], ""), end=_print_option(args["end"], "\n"))
+)
 
 #. String():
 #. call with numbers, interprets them as letters (unicode points)

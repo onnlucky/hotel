@@ -255,6 +255,11 @@ tlHandle tlCOMPARE(intptr_t); // returns one of tlEqual, tlSmaller, tlLarger
 /// hash a value, all values must be host and not contain any non hashable/non host values
 /// hashes will never be 0, zero means error, on error, unhashable handle will be set, unless NULL
 uint32_t tlHandleHash(tlHandle v, tlHandle* unhashable);
+// whether v can be hashed: anything can, except a value object that is not fully constructed, or a
+// value holding one
+bool tlHandleHashable(tlHandle v);
+// the name of the type of v: a user class name, or the name of its kind
+const char* tl_type_name(tlHandle v);
 bool tlHandleEquals(tlHandle left, tlHandle right);
 tlHandle tlHandleCompare(tlHandle left, tlHandle right);
 

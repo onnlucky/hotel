@@ -267,8 +267,8 @@ syntax basics:
       {        }: \"other\"
   loop: / while c: / 10.times: / 1.to(5): i -> ...    with break and continue
   try(expr, fallback)        catch: e -> ...   throw \"msg\"   assert x > 0
-  P = { this.x -> double = -> this.x * 2 }      a class;  P(21).double
-  repr(xs)                   print shows lists as <List@..>, repr shows contents"
+  class P(x): double = -> x * 2              a class;  P(21).double;  var n = 0 a var field, local t = 1 no field
+  print xs, p                print and \"$xs\" write what toString gives: [1, 2] Point(x=1, y=2)"
 
 modulesText = ->
     loadDocs()

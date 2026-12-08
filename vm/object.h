@@ -46,18 +46,27 @@ static inline tlUserObject* tlUserObjectCast(tlHandle v) {
 struct tlUserClass {
     tlHead head;
     tlSym name;
-    bool mutable;
+    bool mutable;          // has var fields (its own or inherited): compares by identity
     tlHandle constructor;
     tlList* extends;
-    tlKeySet* fields;
+    tlKeySet* fields;      // all fields, sorted like any KeySet; an object's slots follow it
+    tlKeySet* varfields;   // the fields that may change after construction
+    tlKeySet* hidden;      // inner classes: not part of equality, hashing or printing
+    tlList* order;         // the field names in the order they were declared, bases first
     tlObject* methods;
     tlObject* classfields;
 };
 
 // for now, all user objects have locks, even though there are two kinds, mutable and immutable
+// A slot that is not set yet is a C null. While the constructor runs, building lists the base
+// classes whose constructor already ran (see _extend), and the object is sealed as soon as all its
+// fields that are not var are set, or when its constructor returns; then unset slots become null.
+// Only the constructor's own `this.x = ...` (_setfield) sets a field that is not var, and only once.
 struct tlUserObject {
     tlLock lock;
     tlUserClass* cls;
+    tlList* building;
+    bool sealed;
     tlHandle fields[];
 };
 

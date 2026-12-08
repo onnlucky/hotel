@@ -91,14 +91,32 @@ void tlbacktrace_fatal(int x) {
 tlHandle _dlopen(tlTask* task, tlArgs* args);
 
 // return a hash
+// values that compare by identity (all mutable values, functions, tasks, ...) hash by identity too
+// (the gc does not move objects, so an address is stable)
 uint32_t tlHandleHash(tlHandle v, tlHandle* unhashable) {
     tlKind* kind = tl_kind(v);
     if (!kind->hash) {
+        if (!kind->equals) {
+            uintptr_t p = (uintptr_t)v;
+            uint32_t hash = murmurhash2a(&p, sizeof(p));
+            return hash | !hash;
+        }
         if (unhashable) *unhashable = v;
         if (!unhashable) warning("no hash for kind: %s", kind->name);
         return 0;
     }
     return kind->hash(v, unhashable);
+}
+bool tlHandleHashable(tlHandle v) {
+    tlKind* kind = tl_kind(v);
+    // only values that hold other values can hold an object that is not fully constructed
+    if (kind != tlListKind && kind != tlObjectKind && kind != tlMapKind && kind != tlSetKind &&
+            kind != tlUserObjectKind) {
+        return kind->hash || !kind->equals;
+    }
+    tlHandle unhashable = null;
+    tlHandleHash(v, &unhashable);
+    return !unhashable;
 }
 // return true if equal, false otherwise
 bool tlHandleEquals(tlHandle left, tlHandle right) {
@@ -1155,23 +1173,48 @@ void tlVmRun(tlVm* vm, tlTask* task) {
 //. [sep=" "] separator between values
 //. [begin=""] text before the values
 //. [end="\n"] text after the values
-//. lists and maps print as <List@...>, use repr(value) to see their contents
+//. values are written as toString(value) gives them: `print [1, "a"]` prints `[1, "a"]`
+//. > print "x", [1, 2], sep=": "
+bool tlTextIsPlain(tlHandle v);
+
+// the hotel function print calls when a value or option is no plain value (see _set_print_fallback)
+static tlHandle s_print_fallback;
+
+// set by init.tl: a print that writes each value with toString, then calls this one
+static tlHandle _set_print_fallback(tlTask* task, tlArgs* args) {
+    s_print_fallback = tlArgsGet(args, 0)? tlArgsGet(args, 0) : tlArgsBlock(args);
+    return tlNull;
+}
+
 static tlHandle _print(tlTask* task, tlArgs* args) {
+    tlHandle opts[3] = {
+        tlArgsGetNamed(args, tlSYM("sep")),
+        tlArgsGetNamed(args, tlSYM("begin")),
+        tlArgsGetNamed(args, tlSYM("end"))
+    };
+    if (s_print_fallback) {
+        bool plain = true;
+        for (int i = 0; plain && i < 3; i++) plain = tlTextIsPlain(opts[i]);
+        for (int i = 0; plain && i < tlArgsSize(args); i++) plain = tlTextIsPlain(tlArgsGet(args, i));
+        if (!plain) return tlInvoke(task, tlArgsFrom(args, s_print_fallback, null, null));
+    }
+
+    // a missing or undefined option is its default, null or false writes nothing
     const char* sep = " ";
-    tlHandle v = tlArgsGetNamed(args, tlSYM("sep"));
-    if (v) {
+    tlHandle v = opts[0];
+    if (v && !tlUndefinedIs(v)) {
         sep = tl_bool(v)? tl_str(v) : "";
     }
 
     const char* begin = "";
-    v = tlArgsGetNamed(args, tlSYM("begin"));
-    if (v) {
+    v = opts[1];
+    if (v && !tlUndefinedIs(v)) {
         begin = tl_bool(v)? tl_str(v) : "";
     }
 
     const char* end = "\n";
-    v = tlArgsGetNamed(args, tlSYM("end"));
-    if (v) {
+    v = opts[2];
+    if (v && !tlUndefinedIs(v)) {
         end = tl_bool(v)? tl_str(v) : "";
     }
 
@@ -1201,6 +1244,8 @@ static tlHandle _assert(tlTask* task, tlArgs* args) {
 void tlVmInitDefaultEnv(tlVm* vm) {
     tlNative* print = tlNativeNew(_print, tlSYM("print"));
     tlVmGlobalSet(vm, tlNativeName(print), print);
+    tlNative* fallback = tlNativeNew(_set_print_fallback, tlSYM("_set_print_fallback"));
+    tlVmGlobalSet(vm, tlNativeName(fallback), fallback);
 
     tlNative* assert = tlNativeNew(_assert, tlSYM("assert"));
     tlVmGlobalSet(vm, tlNativeName(assert), assert);

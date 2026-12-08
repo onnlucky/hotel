@@ -90,6 +90,7 @@ static State r_cscript_2(Parser*, int, int, bool);
 static State r_cscript(Parser*, int, int, bool);
 static State r_close_2(Parser*, int, int, bool);
 static State r_close(Parser*, int, int, bool);
+static State r_linestart(Parser*, int, int, bool);
 static State r_string_1_1_1_1(Parser*, int, int, bool);
 static State r_string_1_1_1(Parser*, int, int, bool);
 static State r_string_1_1(Parser*, int, int, bool);
@@ -1324,6 +1325,14 @@ static State r_close(Parser* _p, const int _start, int _rec, bool ignored) { // 
  _pos = _r.pos;
  tlHandle _v = tlObjectFrom("name", name, "attrs", attrs, "type", type, null);
  return parser_pass(_p, "close", _start, state_ok(_pos, _v), 0);
+}
+static State r_linestart(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "linestart", _start);
+ int _pos = _start;
+ State _r = prim_linestart(_p, _pos, ignored);
+ if (_r.ok) return parser_pass(_p, "linestart", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: linestart");*/ return _r; }
+ return parser_fail(_p, "linestart", _start);
 }
 static State r_string_1_1_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
  parser_enter(_p, "string_1_1_1_1", _start);

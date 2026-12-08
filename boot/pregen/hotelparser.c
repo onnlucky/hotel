@@ -12,6 +12,13 @@ static State r_expr_1(Parser*, int, int, bool);
 static State r_expr_2_1(Parser*, int, int, bool);
 static State r_expr_2(Parser*, int, int, bool);
 static State r_expr(Parser*, int, int, bool);
+static State r_cbody_1(Parser*, int, int, bool);
+static State r_cbody_2(Parser*, int, int, bool);
+static State r_cbody(Parser*, int, int, bool);
+static State r_dollar_2(Parser*, int, int, bool);
+static State r_dollar_3(Parser*, int, int, bool);
+static State r_dollar(Parser*, int, int, bool);
+static State r_call(Parser*, int, int, bool);
 static State r_ifexpr_1_1_1_1(Parser*, int, int, bool);
 static State r_ifexpr_1_1_1(Parser*, int, int, bool);
 static State r_ifexpr_1_1(Parser*, int, int, bool);
@@ -27,7 +34,10 @@ static State r_ifexpr(Parser*, int, int, bool);
 static State r_newvar_2(Parser*, int, int, bool);
 static State r_newvar_3(Parser*, int, int, bool);
 static State r_newvar(Parser*, int, int, bool);
-static State r_call(Parser*, int, int, bool);
+static State r_shift_2_1_1(Parser*, int, int, bool);
+static State r_shift_2_1(Parser*, int, int, bool);
+static State r_shift_2(Parser*, int, int, bool);
+static State r_shift(Parser*, int, int, bool);
 static State r_mexpr2_1_1(Parser*, int, int, bool);
 static State r_mexpr2_1(Parser*, int, int, bool);
 static State r_mexpr2_2(Parser*, int, int, bool);
@@ -40,12 +50,9 @@ static State r_mexpr2_4_4(Parser*, int, int, bool);
 static State r_mexpr2_4(Parser*, int, int, bool);
 static State r_mexpr2_5(Parser*, int, int, bool);
 static State r_mexpr2_6_1(Parser*, int, int, bool);
+static State r_mexpr2_6_2(Parser*, int, int, bool);
 static State r_mexpr2_6(Parser*, int, int, bool);
 static State r_mexpr2(Parser*, int, int, bool);
-static State r_shift_2_1_1(Parser*, int, int, bool);
-static State r_shift_2_1(Parser*, int, int, bool);
-static State r_shift_2(Parser*, int, int, bool);
-static State r_shift(Parser*, int, int, bool);
 static State r_pglist_2_1(Parser*, int, int, bool);
 static State r_pglist_2(Parser*, int, int, bool);
 static State r_pglist(Parser*, int, int, bool);
@@ -58,20 +65,33 @@ static State r_item_1_1(Parser*, int, int, bool);
 static State r_item_1(Parser*, int, int, bool);
 static State r_item_2(Parser*, int, int, bool);
 static State r_item(Parser*, int, int, bool);
+static State r_bodyl_1(Parser*, int, int, bool);
+static State r_bodyl_2_1_1(Parser*, int, int, bool);
+static State r_bodyl_2_1(Parser*, int, int, bool);
+static State r_bodyl_2(Parser*, int, int, bool);
+static State r_bodyl(Parser*, int, int, bool);
 static State r_letter(Parser*, int, int, bool);
-static State r_ref_2(Parser*, int, int, bool);
-static State r_ref_3(Parser*, int, int, bool);
-static State r_ref(Parser*, int, int, bool);
+static State r_cbodyb_1(Parser*, int, int, bool);
+static State r_cbodyb_2_1(Parser*, int, int, bool);
+static State r_cbodyb_2(Parser*, int, int, bool);
+static State r_cbodyb(Parser*, int, int, bool);
 static State r_embed_1(Parser*, int, int, bool);
+static State r_embed_2_1(Parser*, int, int, bool);
 static State r_embed_2(Parser*, int, int, bool);
 static State r_embed(Parser*, int, int, bool);
 static State r_litems_2(Parser*, int, int, bool);
 static State r_litems_3_1(Parser*, int, int, bool);
 static State r_litems_3(Parser*, int, int, bool);
 static State r_litems(Parser*, int, int, bool);
-static State r_mstms_1(Parser*, int, int, bool);
-static State r_mstms_2(Parser*, int, int, bool);
-static State r_mstms(Parser*, int, int, bool);
+static State r_ref_2(Parser*, int, int, bool);
+static State r_ref_3(Parser*, int, int, bool);
+static State r_ref(Parser*, int, int, bool);
+static State r_localvar_1_1(Parser*, int, int, bool);
+static State r_localvar_1_2(Parser*, int, int, bool);
+static State r_localvar_1(Parser*, int, int, bool);
+static State r_localvar_2_1(Parser*, int, int, bool);
+static State r_localvar_2(Parser*, int, int, bool);
+static State r_localvar(Parser*, int, int, bool);
 static State r_fargs_1_1_1(Parser*, int, int, bool);
 static State r_fargs_1_1(Parser*, int, int, bool);
 static State r_fargs_1(Parser*, int, int, bool);
@@ -81,11 +101,12 @@ static State r_compare_2_1_1(Parser*, int, int, bool);
 static State r_compare_2_1(Parser*, int, int, bool);
 static State r_compare_2(Parser*, int, int, bool);
 static State r_compare(Parser*, int, int, bool);
+static State r_mstms_1(Parser*, int, int, bool);
+static State r_mstms_2(Parser*, int, int, bool);
+static State r_mstms(Parser*, int, int, bool);
 static State r_key_1(Parser*, int, int, bool);
 static State r_key(Parser*, int, int, bool);
 static State r_dkey(Parser*, int, int, bool);
-static State r_body_1_1_1(Parser*, int, int, bool);
-static State r_body_1_1(Parser*, int, int, bool);
 static State r_body_1(Parser*, int, int, bool);
 static State r_body_2(Parser*, int, int, bool);
 static State r_body(Parser*, int, int, bool);
@@ -99,9 +120,15 @@ static State r_sign_1(Parser*, int, int, bool);
 static State r_sign_2(Parser*, int, int, bool);
 static State r_sign_3(Parser*, int, int, bool);
 static State r_sign(Parser*, int, int, bool);
-static State r_elifexpr_1_1(Parser*, int, int, bool);
-static State r_elifexpr_1(Parser*, int, int, bool);
-static State r_elifexpr(Parser*, int, int, bool);
+static State r_contline_1_1(Parser*, int, int, bool);
+static State r_contline_1_2(Parser*, int, int, bool);
+static State r_contline_1(Parser*, int, int, bool);
+static State r_contline_2_1(Parser*, int, int, bool);
+static State r_contline_2(Parser*, int, int, bool);
+static State r_contline(Parser*, int, int, bool);
+static State r_classdef_2(Parser*, int, int, bool);
+static State r_classdef_3(Parser*, int, int, bool);
+static State r_classdef(Parser*, int, int, bool);
 static State r_tail_1(Parser*, int, int, bool);
 static State r_tail_2(Parser*, int, int, bool);
 static State r_tail_3_1(Parser*, int, int, bool);
@@ -126,11 +153,6 @@ static State r_mbcall_3_1(Parser*, int, int, bool);
 static State r_mbcall_3(Parser*, int, int, bool);
 static State r_mbcall(Parser*, int, int, bool);
 static State r_op(Parser*, int, int, bool);
-static State r_arg_1(Parser*, int, int, bool);
-static State r_arg_2_1(Parser*, int, int, bool);
-static State r_arg_2(Parser*, int, int, bool);
-static State r_arg_3(Parser*, int, int, bool);
-static State r_arg(Parser*, int, int, bool);
 static State r_vparen_1(Parser*, int, int, bool);
 static State r_vparen_2(Parser*, int, int, bool);
 static State r_vparen_3(Parser*, int, int, bool);
@@ -139,12 +161,21 @@ static State r_block_1(Parser*, int, int, bool);
 static State r_block_2(Parser*, int, int, bool);
 static State r_block_3(Parser*, int, int, bool);
 static State r_block(Parser*, int, int, bool);
+static State r_class(Parser*, int, int, bool);
 static State r_endexpr_2(Parser*, int, int, bool);
 static State r_endexpr(Parser*, int, int, bool);
-static State r_class(Parser*, int, int, bool);
+static State r_arg_1(Parser*, int, int, bool);
+static State r_arg_2_1(Parser*, int, int, bool);
+static State r_arg_2(Parser*, int, int, bool);
+static State r_arg_3(Parser*, int, int, bool);
+static State r_arg(Parser*, int, int, bool);
 static State r_eostmb_2(Parser*, int, int, bool);
 static State r_eostmb(Parser*, int, int, bool);
+static State r_farg_1_1(Parser*, int, int, bool);
+static State r_farg_1_2(Parser*, int, int, bool);
 static State r_farg_1(Parser*, int, int, bool);
+static State r_farg_2_1(Parser*, int, int, bool);
+static State r_farg_2_2(Parser*, int, int, bool);
 static State r_farg_2(Parser*, int, int, bool);
 static State r_farg_3(Parser*, int, int, bool);
 static State r_farg_4_1(Parser*, int, int, bool);
@@ -167,6 +198,9 @@ static State r_function_2(Parser*, int, int, bool);
 static State r_function_3(Parser*, int, int, bool);
 static State r_function(Parser*, int, int, bool);
 static State r_guards(Parser*, int, int, bool);
+static State r_elifexpr_1_1(Parser*, int, int, bool);
+static State r_elifexpr_1(Parser*, int, int, bool);
+static State r_elifexpr(Parser*, int, int, bool);
 static State r_hashbang_2_1_1(Parser*, int, int, bool);
 static State r_hashbang_2_1(Parser*, int, int, bool);
 static State r_hashbang_2(Parser*, int, int, bool);
@@ -195,11 +229,11 @@ static State r_num(Parser*, int, int, bool);
 static State r_wsnl_2_1(Parser*, int, int, bool);
 static State r_wsnl_2(Parser*, int, int, bool);
 static State r_wsnl(Parser*, int, int, bool);
-static State r_mcallarg(Parser*, int, int, bool);
 static State r_set_1(Parser*, int, int, bool);
 static State r_set_2(Parser*, int, int, bool);
 static State r_set(Parser*, int, int, bool);
 static State r_arrow(Parser*, int, int, bool);
+static State r_mcallarg(Parser*, int, int, bool);
 static State r_pow_2_1(Parser*, int, int, bool);
 static State r_pow_2(Parser*, int, int, bool);
 static State r_pow(Parser*, int, int, bool);
@@ -228,12 +262,17 @@ static State r_field(Parser*, int, int, bool);
 static State r_object_1(Parser*, int, int, bool);
 static State r_object_2(Parser*, int, int, bool);
 static State r_object(Parser*, int, int, bool);
-static State r_mustend(Parser*, int, int, bool);
+static State r_bline_1(Parser*, int, int, bool);
+static State r_bline_2_1(Parser*, int, int, bool);
+static State r_bline_2(Parser*, int, int, bool);
+static State r_bline(Parser*, int, int, bool);
+static State r_cname(Parser*, int, int, bool);
 static State r_setarg(Parser*, int, int, bool);
 static State r_mul_2_1_1(Parser*, int, int, bool);
 static State r_mul_2_1(Parser*, int, int, bool);
 static State r_mul_2(Parser*, int, int, bool);
 static State r_mul(Parser*, int, int, bool);
+static State r_mustend(Parser*, int, int, bool);
 static State r_logical_2_1(Parser*, int, int, bool);
 static State r_logical_2(Parser*, int, int, bool);
 static State r_logical(Parser*, int, int, bool);
@@ -246,8 +285,9 @@ static State r_escape_3(Parser*, int, int, bool);
 static State r_escape_4(Parser*, int, int, bool);
 static State r_escape_5(Parser*, int, int, bool);
 static State r_escape_6(Parser*, int, int, bool);
-static State r_escape_7_1(Parser*, int, int, bool);
 static State r_escape_7(Parser*, int, int, bool);
+static State r_escape_8_1(Parser*, int, int, bool);
+static State r_escape_8(Parser*, int, int, bool);
 static State r_escape(Parser*, int, int, bool);
 static State r_mitem_1_1_1_1(Parser*, int, int, bool);
 static State r_mitem_1_1(Parser*, int, int, bool);
@@ -285,6 +325,8 @@ static State r_stm_4_1(Parser*, int, int, bool);
 static State r_stm_4(Parser*, int, int, bool);
 static State r_stm_5_1(Parser*, int, int, bool);
 static State r_stm_5(Parser*, int, int, bool);
+static State r_stm_6_1(Parser*, int, int, bool);
+static State r_stm_6(Parser*, int, int, bool);
 static State r_stm(Parser*, int, int, bool);
 static State r_stms_1(Parser*, int, int, bool);
 static State r_stms_2_1_1(Parser*, int, int, bool);
@@ -368,15 +410,21 @@ static State r_elsepxr_2_1(Parser*, int, int, bool);
 static State r_elsepxr_2(Parser*, int, int, bool);
 static State r_elsepxr(Parser*, int, int, bool);
 static State r_litem(Parser*, int, int, bool);
+static State r_bodyend_1_1_1(Parser*, int, int, bool);
+static State r_bodyend_1_1(Parser*, int, int, bool);
+static State r_bodyend_1(Parser*, int, int, bool);
+static State r_bodyend_2(Parser*, int, int, bool);
+static State r_bodyend(Parser*, int, int, bool);
+static State r_nl(Parser*, int, int, bool);
 static State r_bodynl_1_1_1_1(Parser*, int, int, bool);
 static State r_bodynl_1_1_1(Parser*, int, int, bool);
 static State r_bodynl_1_1(Parser*, int, int, bool);
 static State r_bodynl_1(Parser*, int, int, bool);
 static State r_bodynl_2(Parser*, int, int, bool);
 static State r_bodynl(Parser*, int, int, bool);
-static State r_nl(Parser*, int, int, bool);
 static State r_start_2(Parser*, int, int, bool);
 static State r_start(Parser*, int, int, bool);
+static State r_linestart(Parser*, int, int, bool);
 static State r_eov_2_1_1(Parser*, int, int, bool);
 static State r_eov_2_1(Parser*, int, int, bool);
 static State r_eov_2_2_1(Parser*, int, int, bool);
@@ -446,6 +494,9 @@ static State r_items_2_1(Parser*, int, int, bool);
 static State r_items_2(Parser*, int, int, bool);
 static State r_items(Parser*, int, int, bool);
 static State r_mkey(Parser*, int, int, bool);
+static State r_bodyst_2_1(Parser*, int, int, bool);
+static State r_bodyst_2(Parser*, int, int, bool);
+static State r_bodyst(Parser*, int, int, bool);
 
 static State r_sarg_2(Parser* _p, const int _start, int _rec, bool ignored) { // opt
  parser_enter(_p, "sarg_2", _start);
@@ -550,6 +601,132 @@ static State r_expr(Parser* _p, const int _start, int _rec, bool ignored) { // o
  if (_r.ok) return parser_pass(_p, "expr", _start, _r, 2);
  if (_p->error_line) { /*print("expect: expr");*/ return _r; }
  return parser_fail(_p, "expr", _start);
+}
+static State r_cbody_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "cbody_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_pos(_p, _pos, ignored);
+ if (!_r.ok) { return parser_fail(_p, "cbody_1", _pos); }
+ tlHandle pos = _r.value;
+ _pos = _r.pos;
+ _r = prim_text(_p, _pos, "(", true);
+ if (!_r.ok) { return parser_fail(_p, "cbody_1", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "cbody_1", 2);
+ _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "cbody_1", _pos); }
+ _pos = _r.pos;
+ _r = r_fargs(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "cbody_1", _pos); }
+ tlHandle as = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "cbody_1", 4);
+ _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "cbody_1", _pos); }
+ _pos = _r.pos;
+ const char* _anchor = parser_set_anchor(_p, "a closing ')'");
+ _r = prim_text(_p, _pos, ")", true);
+ if (!_r.ok) { return parser_error(_p, "cbody_1", _start, _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "cbody_1", 7);
+ _r = r_cbodyb(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_error(_p, "cbody_1", _start, _pos); }
+ tlHandle body = _r.value;
+ _pos = _r.pos;
+ _r = state_ok(_pos, ignored?tlNull:tlSTR("class"));
+ if (!_r.ok) { return parser_error(_p, "cbody_1", _start, _pos); }
+ tlHandle type = _r.value;
+ _pos = _r.pos;
+ tlHandle _v = tlObjectFrom("pos", pos, "as", as, "body", body, "type", type, null);
+ _p->anchor = _anchor;
+ return parser_pass(_p, "cbody_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_cbody_2(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "cbody_2", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_pos(_p, _pos, ignored);
+ if (!_r.ok) { return parser_fail(_p, "cbody_2", _pos); }
+ tlHandle pos = _r.value;
+ _pos = _r.pos;
+ _r = r_cbodyb(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "cbody_2", _pos); }
+ tlHandle body = _r.value;
+ _pos = _r.pos;
+ _r = state_ok(_pos, ignored?tlNull:tlSTR("class"));
+ if (!_r.ok) { return parser_fail(_p, "cbody_2", _pos); }
+ tlHandle type = _r.value;
+ _pos = _r.pos;
+ tlHandle _v = tlObjectFrom("pos", pos, "body", body, "type", type, null);
+ return parser_pass(_p, "cbody_2", _start, state_ok(_pos, _v), 0);
+}
+static State r_cbody(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "cbody", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_cbody_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "cbody", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: cbody");*/ return _r; }
+ _r = r_cbody_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "cbody", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: cbody");*/ return _r; }
+ return parser_fail(_p, "cbody", _start);
+}
+static State r_dollar_2(Parser* _p, const int _start, int _rec, bool ignored) { // not
+ parser_enter(_p, "dollar_2", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_text(_p, _pos, "$", true);
+ if (_r.ok) return parser_fail(_p, "dollar_2", _start);
+ return parser_pass(_p, "dollar_2", _start, state_ok(_start, tlNull), 0);
+}
+static State r_dollar_3(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "dollar_3", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_first(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "dollar_3", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: dollar_3");*/ return _r; }
+ _r = prim_text(_p, _pos, "(", ignored);
+ if (_r.ok) return parser_pass(_p, "dollar_3", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: dollar_3");*/ return _r; }
+ return parser_fail(_p, "dollar_3", _start);
+}
+static State r_dollar(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "dollar", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_text(_p, _pos, "$", true);
+ if (!_r.ok) { return parser_fail(_p, "dollar", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "dollar", 1);
+ _r = r_dollar_2(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "dollar", _pos); }
+ _pos = _r.pos;
+ _r = r_dollar_3(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "dollar", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "dollar", 3);
+ tlHandle _v = _r.value;
+ return parser_pass(_p, "dollar", _start, state_ok(_pos, _v), 0);
+}
+static State r_call(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "call", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_value(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "call", _pos); }
+ tlHandle value = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "call", 1);
+ _r = r_tail(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "call", _pos); }
+ tlHandle t = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "call", 2);
+ tlHandle _v = tlNull; if (!ignored) { _v = process_tail(value, t); }
+ return parser_pass(_p, "call", _start, state_ok(_pos, _v), 0);
 }
 static State r_ifexpr_1_1_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
  parser_enter(_p, "ifexpr_1_1_1_1", _start);
@@ -808,22 +985,76 @@ static State r_newvar(Parser* _p, const int _start, int _rec, bool ignored) { //
  tlHandle _v = tlObjectFrom("pos", pos, "name", name, "type", type, null);
  return parser_pass(_p, "newvar", _start, state_ok(_pos, _v), 0);
 }
-static State r_call(Parser* _p, const int _start, int _rec, bool ignored) { // and
- parser_enter(_p, "call", _start);
+static State r_shift_2_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "shift_2_1_1", _start);
  int _pos = _start;
  State _r;
- _r = r_value(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "call", _pos); }
- tlHandle value = _r.value;
+ _r = prim_text(_p, _pos, "<<", ignored);
+ if (_r.ok) return parser_pass(_p, "shift_2_1_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: shift_2_1_1");*/ return _r; }
+ _r = prim_text(_p, _pos, ">>>", ignored);
+ if (_r.ok) return parser_pass(_p, "shift_2_1_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: shift_2_1_1");*/ return _r; }
+ _r = prim_text(_p, _pos, ">>", ignored);
+ if (_r.ok) return parser_pass(_p, "shift_2_1_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: shift_2_1_1");*/ return _r; }
+ return parser_fail(_p, "shift_2_1_1", _start);
+}
+static State r_shift_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "shift_2_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_opnl(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "shift_2_1", _pos); }
  _pos = _r.pos;
- parser_commit(_p, _pos, "call", 1);
- _r = r_tail(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "call", _pos); }
- tlHandle t = _r.value;
+ parser_commit(_p, _pos, "shift_2_1", 1);
+ _r = prim_pos(_p, _pos, ignored);
+ if (!_r.ok) { return parser_fail(_p, "shift_2_1", _pos); }
+ tlHandle pos = _r.value;
  _pos = _r.pos;
- parser_commit(_p, _pos, "call", 2);
- tlHandle _v = tlNull; if (!ignored) { _v = process_tail(value, t); }
- return parser_pass(_p, "call", _start, state_ok(_pos, _v), 0);
+ _r = r_shift_2_1_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "shift_2_1", _pos); }
+ tlHandle op = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "shift_2_1", 3);
+ _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "shift_2_1", _pos); }
+ _pos = _r.pos;
+ _r = r_add(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "shift_2_1", _pos); }
+ tlHandle r = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "shift_2_1", 5);
+ tlHandle _v = tlObjectFrom("pos", pos, "op", op, "r", r, null);
+ return parser_pass(_p, "shift_2_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_shift_2(Parser* _p, const int _start, int _rec, bool ignored) { // star
+ parser_enter(_p, "shift_2", _start);
+ int _pos = _start;
+ tlArray* arr = ignored? 0 : tlArrayNew();
+ State _r;
+step1:;
+ _r = r_shift_2_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) return parser_pass(_p, "shift_2", _start, state_ok(_pos, arr? tlArrayToList(arr) : tlNull), 0);
+ if (arr) tlArrayAdd(arr, _r.value);
+ _pos = _r.pos;
+ goto step1;
+}
+static State r_shift(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "shift", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_add(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "shift", _pos); }
+ tlHandle l = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "shift", 1);
+ _r = r_shift_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "shift", _pos); }
+ tlHandle rs = _r.value;
+ _pos = _r.pos;
+ tlHandle _v = tlNull; if (!ignored) { _v = process_expr(l, rs); }
+ return parser_pass(_p, "shift", _start, state_ok(_pos, _v), 0);
 }
 static State r_mexpr2_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // ahead
  parser_enter(_p, "mexpr2_1_1", _start);
@@ -1075,6 +1306,14 @@ static State r_mexpr2_6_1(Parser* _p, const int _start, int _rec, bool ignored) 
  if (!_r.ok) return parser_fail(_p, "mexpr2_6_1", _start);
  return parser_pass(_p, "mexpr2_6_1", _start, state_ok(_start, tlNull), 0);
 }
+static State r_mexpr2_6_2(Parser* _p, const int _start, int _rec, bool ignored) { // not
+ parser_enter(_p, "mexpr2_6_2", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_contline(_p, _pos, _start == _pos? _rec : 0, true);
+ if (_r.ok) return parser_fail(_p, "mexpr2_6_2", _start);
+ return parser_pass(_p, "mexpr2_6_2", _start, state_ok(_start, tlNull), 0);
+}
 static State r_mexpr2_6(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "mexpr2_6", _start);
  int _pos = _start;
@@ -1085,6 +1324,9 @@ static State r_mexpr2_6(Parser* _p, const int _start, int _rec, bool ignored) { 
  _pos = _r.pos;
  parser_commit(_p, _pos, "mexpr2_6", 1);
  _r = r_mexpr2_6_1(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "mexpr2_6", _pos); }
+ _pos = _r.pos;
+ _r = r_mexpr2_6_2(_p, _pos, _start == _pos? _rec : 0, true);
  if (!_r.ok) { return parser_fail(_p, "mexpr2_6", _pos); }
  _pos = _r.pos;
  tlHandle _v = tlNull; if (!ignored) { _v = e; }
@@ -1116,77 +1358,6 @@ static State r_mexpr2(Parser* _p, const int _start, int _rec, bool ignored) { //
  if (_r.ok) return parser_pass(_p, "mexpr2", _start, _r, 0);
  if (_p->error_line) { /*print("expect: mexpr2");*/ return _r; }
  return parser_fail(_p, "mexpr2", _start);
-}
-static State r_shift_2_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // or
- parser_enter(_p, "shift_2_1_1", _start);
- int _pos = _start;
- State _r;
- _r = prim_text(_p, _pos, "<<", ignored);
- if (_r.ok) return parser_pass(_p, "shift_2_1_1", _start, _r, 0);
- if (_p->error_line) { /*print("expect: shift_2_1_1");*/ return _r; }
- _r = prim_text(_p, _pos, ">>>", ignored);
- if (_r.ok) return parser_pass(_p, "shift_2_1_1", _start, _r, 0);
- if (_p->error_line) { /*print("expect: shift_2_1_1");*/ return _r; }
- _r = prim_text(_p, _pos, ">>", ignored);
- if (_r.ok) return parser_pass(_p, "shift_2_1_1", _start, _r, 0);
- if (_p->error_line) { /*print("expect: shift_2_1_1");*/ return _r; }
- return parser_fail(_p, "shift_2_1_1", _start);
-}
-static State r_shift_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
- parser_enter(_p, "shift_2_1", _start);
- int _pos = _start;
- State _r;
- _r = r_opnl(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_fail(_p, "shift_2_1", _pos); }
- _pos = _r.pos;
- parser_commit(_p, _pos, "shift_2_1", 1);
- _r = prim_pos(_p, _pos, ignored);
- if (!_r.ok) { return parser_fail(_p, "shift_2_1", _pos); }
- tlHandle pos = _r.value;
- _pos = _r.pos;
- _r = r_shift_2_1_1(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "shift_2_1", _pos); }
- tlHandle op = _r.value;
- _pos = _r.pos;
- parser_commit(_p, _pos, "shift_2_1", 3);
- _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_fail(_p, "shift_2_1", _pos); }
- _pos = _r.pos;
- _r = r_add(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "shift_2_1", _pos); }
- tlHandle r = _r.value;
- _pos = _r.pos;
- parser_commit(_p, _pos, "shift_2_1", 5);
- tlHandle _v = tlObjectFrom("pos", pos, "op", op, "r", r, null);
- return parser_pass(_p, "shift_2_1", _start, state_ok(_pos, _v), 0);
-}
-static State r_shift_2(Parser* _p, const int _start, int _rec, bool ignored) { // star
- parser_enter(_p, "shift_2", _start);
- int _pos = _start;
- tlArray* arr = ignored? 0 : tlArrayNew();
- State _r;
-step1:;
- _r = r_shift_2_1(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) return parser_pass(_p, "shift_2", _start, state_ok(_pos, arr? tlArrayToList(arr) : tlNull), 0);
- if (arr) tlArrayAdd(arr, _r.value);
- _pos = _r.pos;
- goto step1;
-}
-static State r_shift(Parser* _p, const int _start, int _rec, bool ignored) { // and
- parser_enter(_p, "shift", _start);
- int _pos = _start;
- State _r;
- _r = r_add(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "shift", _pos); }
- tlHandle l = _r.value;
- _pos = _r.pos;
- parser_commit(_p, _pos, "shift", 1);
- _r = r_shift_2(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "shift", _pos); }
- tlHandle rs = _r.value;
- _pos = _r.pos;
- tlHandle _v = tlNull; if (!ignored) { _v = process_expr(l, rs); }
- return parser_pass(_p, "shift", _start, state_ok(_pos, _v), 0);
 }
 static State r_pglist_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "pglist_2_1", _start);
@@ -1237,7 +1408,7 @@ static State r_stext_2_1_1(Parser* _p, const int _start, int _rec, bool ignored)
  parser_enter(_p, "stext_2_1_1", _start);
  int _pos = _start;
  State _r;
- _r = prim_text(_p, _pos, "$", true);
+ _r = r_dollar(_p, _pos, _start == _pos? _rec : 0, true);
  if (_r.ok) return parser_fail(_p, "stext_2_1_1", _start);
  return parser_pass(_p, "stext_2_1_1", _start, state_ok(_start, tlNull), 0);
 }
@@ -1385,6 +1556,75 @@ static State r_item(Parser* _p, const int _start, int _rec, bool ignored) { // o
  if (_p->error_line) { /*print("expect: item");*/ return _r; }
  return parser_fail(_p, "item", _start);
 }
+static State r_bodyl_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "bodyl_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_linestart(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "bodyl_1", _pos); }
+ _pos = _r.pos;
+ _r = r_bodyst(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "bodyl_1", _pos); }
+ tlHandle b = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "bodyl_1", 2);
+ tlHandle _v = tlNull; if (!ignored) { _v = b; }
+ return parser_pass(_p, "bodyl_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_bodyl_2_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "bodyl_2_1_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "bodyl_2_1_1", _pos); }
+ _pos = _r.pos;
+ _r = r_stms(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "bodyl_2_1_1", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "bodyl_2_1_1", 2);
+ tlHandle _v = _r.value;
+ return parser_pass(_p, "bodyl_2_1_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_bodyl_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // star
+ parser_enter(_p, "bodyl_2_1", _start);
+ int _pos = _start;
+ tlArray* arr = ignored? 0 : tlArrayNew();
+ State _r;
+step1:;
+ _r = r_bodyl_2_1_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) return parser_pass(_p, "bodyl_2_1", _start, state_ok(_pos, arr? tlArrayToList(arr) : tlNull), 0);
+ if (arr) tlArrayAdd(arr, _r.value);
+ _pos = _r.pos;
+ goto step1;
+}
+static State r_bodyl_2(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "bodyl_2", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_stms(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "bodyl_2", _pos); }
+ tlHandle ts = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "bodyl_2", 1);
+ _r = r_bodyl_2_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "bodyl_2", _pos); }
+ tlHandle tss = _r.value;
+ _pos = _r.pos;
+ tlHandle _v = tlNull; if (!ignored) { _v = flatten(prepend(tss, ts)); }
+ return parser_pass(_p, "bodyl_2", _start, state_ok(_pos, _v), 0);
+}
+static State r_bodyl(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "bodyl", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_bodyl_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "bodyl", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: bodyl");*/ return _r; }
+ _r = r_bodyl_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "bodyl", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: bodyl");*/ return _r; }
+ return parser_fail(_p, "bodyl", _start);
+}
 static State r_letter(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "letter", _start);
  int _pos = _start;
@@ -1394,47 +1634,57 @@ static State r_letter(Parser* _p, const int _start, int _rec, bool ignored) { //
  if (_p->error_line) { /*print("expect: letter");*/ return _r; }
  return parser_fail(_p, "letter", _start);
 }
-static State r_ref_2(Parser* _p, const int _start, int _rec, bool ignored) { // not
- parser_enter(_p, "ref_2", _start);
+static State r_cbodyb_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "cbodyb_1", _start);
  int _pos = _start;
  State _r;
- _r = r_opname(_p, _pos, _start == _pos? _rec : 0, true);
- if (_r.ok) return parser_fail(_p, "ref_2", _start);
- return parser_pass(_p, "ref_2", _start, state_ok(_start, tlNull), 0);
+ _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "cbodyb_1", _pos); }
+ _pos = _r.pos;
+ _r = prim_text(_p, _pos, ":", true);
+ if (!_r.ok) { return parser_fail(_p, "cbodyb_1", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "cbodyb_1", 2);
+ _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "cbodyb_1", _pos); }
+ _pos = _r.pos;
+ _r = r_bodynl(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "cbodyb_1", _pos); }
+ tlHandle b = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "cbodyb_1", 4);
+ tlHandle _v = tlNull; if (!ignored) { _v = b; }
+ return parser_pass(_p, "cbodyb_1", _start, state_ok(_pos, _v), 0);
 }
-static State r_ref_3(Parser* _p, const int _start, int _rec, bool ignored) { // not
- parser_enter(_p, "ref_3", _start);
+static State r_cbodyb_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // ahead
+ parser_enter(_p, "cbodyb_2_1", _start);
  int _pos = _start;
  State _r;
- _r = r_reserved(_p, _pos, _start == _pos? _rec : 0, true);
- if (_r.ok) return parser_fail(_p, "ref_3", _start);
- return parser_pass(_p, "ref_3", _start, state_ok(_start, tlNull), 0);
+ _r = r_eostm(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) return parser_fail(_p, "cbodyb_2_1", _start);
+ return parser_pass(_p, "cbodyb_2_1", _start, state_ok(_start, tlNull), 0);
 }
-static State r_ref(Parser* _p, const int _start, int _rec, bool ignored) { // and
- parser_enter(_p, "ref", _start);
+static State r_cbodyb_2(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "cbodyb_2", _start);
  int _pos = _start;
  State _r;
- _r = prim_pos(_p, _pos, ignored);
- if (!_r.ok) { return parser_fail(_p, "ref", _pos); }
- tlHandle pos = _r.value;
+ _r = r_cbodyb_2_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "cbodyb_2", _pos); }
  _pos = _r.pos;
- _r = r_ref_2(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_fail(_p, "ref", _pos); }
- _pos = _r.pos;
- _r = r_ref_3(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_fail(_p, "ref", _pos); }
- _pos = _r.pos;
- _r = r_name(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "ref", _pos); }
- tlHandle name = _r.value;
- _pos = _r.pos;
- parser_commit(_p, _pos, "ref", 4);
- _r = state_ok(_pos, ignored?tlNull:tlSTR("ref"));
- if (!_r.ok) { return parser_fail(_p, "ref", _pos); }
- tlHandle type = _r.value;
- _pos = _r.pos;
- tlHandle _v = tlObjectFrom("pos", pos, "name", name, "type", type, null);
- return parser_pass(_p, "ref", _start, state_ok(_pos, _v), 0);
+ tlHandle _v = tlNull; if (!ignored) { _v = tlListEmpty(); }
+ return parser_pass(_p, "cbodyb_2", _start, state_ok(_pos, _v), 0);
+}
+static State r_cbodyb(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "cbodyb", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_cbodyb_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "cbodyb", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: cbodyb");*/ return _r; }
+ _r = r_cbodyb_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "cbodyb", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: cbodyb");*/ return _r; }
+ return parser_fail(_p, "cbodyb", _start);
 }
 static State r_embed_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "embed_1", _start);
@@ -1470,6 +1720,14 @@ static State r_embed_1(Parser* _p, const int _start, int _rec, bool ignored) { /
  tlHandle _v = tlObjectFrom("pos", pos, "body", body, "type", type, null);
  return parser_pass(_p, "embed_1", _start, state_ok(_pos, _v), 0);
 }
+static State r_embed_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
+ parser_enter(_p, "embed_2_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_text(_p, _pos, "$", true);
+ if (_r.ok) return parser_fail(_p, "embed_2_1", _start);
+ return parser_pass(_p, "embed_2_1", _start, state_ok(_start, tlNull), 0);
+}
 static State r_embed_2(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "embed_2", _start);
  int _pos = _start;
@@ -1478,11 +1736,14 @@ static State r_embed_2(Parser* _p, const int _start, int _rec, bool ignored) { /
  if (!_r.ok) { return parser_fail(_p, "embed_2", _pos); }
  _pos = _r.pos;
  parser_commit(_p, _pos, "embed_2", 1);
+ _r = r_embed_2_1(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "embed_2", _pos); }
+ _pos = _r.pos;
  _r = r_ref(_p, _pos, _start == _pos? _rec : 0, ignored);
  if (!_r.ok) { return parser_fail(_p, "embed_2", _pos); }
  tlHandle e = _r.value;
  _pos = _r.pos;
- parser_commit(_p, _pos, "embed_2", 2);
+ parser_commit(_p, _pos, "embed_2", 3);
  tlHandle _v = tlNull; if (!ignored) { _v = e; }
  return parser_pass(_p, "embed_2", _start, state_ok(_pos, _v), 0);
 }
@@ -1490,9 +1751,6 @@ static State r_embed(Parser* _p, const int _start, int _rec, bool ignored) { // 
  parser_enter(_p, "embed", _start);
  int _pos = _start;
  State _r;
- _r = prim_text(_p, _pos, "$$", ignored);
- if (_r.ok) return parser_pass(_p, "embed", _start, _r, 0);
- if (_p->error_line) { /*print("expect: embed");*/ return _r; }
  _r = r_embed_1(_p, _pos, _start == _pos? _rec : 0, ignored);
  if (_r.ok) return parser_pass(_p, "embed", _start, _r, 0);
  if (_p->error_line) { /*print("expect: embed");*/ return _r; }
@@ -1558,41 +1816,165 @@ static State r_litems(Parser* _p, const int _start, int _rec, bool ignored) { //
  tlHandle _v = tlNull; if (!ignored) { _v = prepend(is, i); }
  return parser_pass(_p, "litems", _start, state_ok(_pos, _v), 0);
 }
-static State r_mstms_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
- parser_enter(_p, "mstms_1", _start);
+static State r_ref_2(Parser* _p, const int _start, int _rec, bool ignored) { // not
+ parser_enter(_p, "ref_2", _start);
  int _pos = _start;
  State _r;
- _r = r_mlcomment(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "mstms_1", _pos); }
- _pos = _r.pos;
- parser_commit(_p, _pos, "mstms_1", 1);
- tlHandle _v = tlNull; if (!ignored) { _v = tlListEmpty(); }
- return parser_pass(_p, "mstms_1", _start, state_ok(_pos, _v), 0);
+ _r = r_opname(_p, _pos, _start == _pos? _rec : 0, true);
+ if (_r.ok) return parser_fail(_p, "ref_2", _start);
+ return parser_pass(_p, "ref_2", _start, state_ok(_start, tlNull), 0);
 }
-static State r_mstms_2(Parser* _p, const int _start, int _rec, bool ignored) { // and
- parser_enter(_p, "mstms_2", _start);
+static State r_ref_3(Parser* _p, const int _start, int _rec, bool ignored) { // not
+ parser_enter(_p, "ref_3", _start);
  int _pos = _start;
  State _r;
- const char* _anchor = parser_set_anchor(_p, "a statement");
- _r = r_stms(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_error(_p, "mstms_2", _start, _pos); }
- _pos = _r.pos;
- parser_commit(_p, _pos, "mstms_2", 2);
- tlHandle _v = _r.value;
- _p->anchor = _anchor;
- return parser_pass(_p, "mstms_2", _start, state_ok(_pos, _v), 0);
+ _r = r_reserved(_p, _pos, _start == _pos? _rec : 0, true);
+ if (_r.ok) return parser_fail(_p, "ref_3", _start);
+ return parser_pass(_p, "ref_3", _start, state_ok(_start, tlNull), 0);
 }
-static State r_mstms(Parser* _p, const int _start, int _rec, bool ignored) { // or
- parser_enter(_p, "mstms", _start);
+static State r_ref(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "ref", _start);
  int _pos = _start;
  State _r;
- _r = r_mstms_1(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (_r.ok) return parser_pass(_p, "mstms", _start, _r, 0);
- if (_p->error_line) { /*print("expect: mstms");*/ return _r; }
- _r = r_mstms_2(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (_r.ok) return parser_pass(_p, "mstms", _start, _r, 0);
- if (_p->error_line) { /*print("expect: mstms");*/ return _r; }
- return parser_fail(_p, "mstms", _start);
+ _r = prim_pos(_p, _pos, ignored);
+ if (!_r.ok) { return parser_fail(_p, "ref", _pos); }
+ tlHandle pos = _r.value;
+ _pos = _r.pos;
+ _r = r_ref_2(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "ref", _pos); }
+ _pos = _r.pos;
+ _r = r_ref_3(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "ref", _pos); }
+ _pos = _r.pos;
+ _r = r_name(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "ref", _pos); }
+ tlHandle name = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "ref", 4);
+ _r = state_ok(_pos, ignored?tlNull:tlSTR("ref"));
+ if (!_r.ok) { return parser_fail(_p, "ref", _pos); }
+ tlHandle type = _r.value;
+ _pos = _r.pos;
+ tlHandle _v = tlObjectFrom("pos", pos, "name", name, "type", type, null);
+ return parser_pass(_p, "ref", _start, state_ok(_pos, _v), 0);
+}
+static State r_localvar_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
+ parser_enter(_p, "localvar_1_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_opname(_p, _pos, _start == _pos? _rec : 0, true);
+ if (_r.ok) return parser_fail(_p, "localvar_1_1", _start);
+ return parser_pass(_p, "localvar_1_1", _start, state_ok(_start, tlNull), 0);
+}
+static State r_localvar_1_2(Parser* _p, const int _start, int _rec, bool ignored) { // not
+ parser_enter(_p, "localvar_1_2", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_reserved(_p, _pos, _start == _pos? _rec : 0, true);
+ if (_r.ok) return parser_fail(_p, "localvar_1_2", _start);
+ return parser_pass(_p, "localvar_1_2", _start, state_ok(_start, tlNull), 0);
+}
+static State r_localvar_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "localvar_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_text(_p, _pos, "local", true);
+ if (!_r.ok) { return parser_fail(_p, "localvar_1", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "localvar_1", 1);
+ _r = r_sp(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "localvar_1", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "localvar_1", 2);
+ _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "localvar_1", _pos); }
+ _pos = _r.pos;
+ _r = prim_text(_p, _pos, "var", true);
+ if (!_r.ok) { return parser_fail(_p, "localvar_1", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "localvar_1", 4);
+ _r = r_sp(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "localvar_1", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "localvar_1", 5);
+ _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "localvar_1", _pos); }
+ _pos = _r.pos;
+ _r = r_localvar_1_1(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "localvar_1", _pos); }
+ _pos = _r.pos;
+ _r = r_localvar_1_2(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "localvar_1", _pos); }
+ _pos = _r.pos;
+ _r = prim_pos(_p, _pos, ignored);
+ if (!_r.ok) { return parser_fail(_p, "localvar_1", _pos); }
+ tlHandle pos = _r.value;
+ _pos = _r.pos;
+ _r = r_name(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "localvar_1", _pos); }
+ tlHandle name = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "localvar_1", 10);
+ _r = state_ok(_pos, ignored?tlNull:tlSTR("localvar"));
+ if (!_r.ok) { return parser_fail(_p, "localvar_1", _pos); }
+ tlHandle type = _r.value;
+ _pos = _r.pos;
+ tlHandle _v = tlObjectFrom("pos", pos, "name", name, "type", type, null);
+ return parser_pass(_p, "localvar_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_localvar_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
+ parser_enter(_p, "localvar_2_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_opname(_p, _pos, _start == _pos? _rec : 0, true);
+ if (_r.ok) return parser_fail(_p, "localvar_2_1", _start);
+ return parser_pass(_p, "localvar_2_1", _start, state_ok(_start, tlNull), 0);
+}
+static State r_localvar_2(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "localvar_2", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_text(_p, _pos, "local", true);
+ if (!_r.ok) { return parser_fail(_p, "localvar_2", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "localvar_2", 1);
+ _r = r_sp(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "localvar_2", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "localvar_2", 2);
+ _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "localvar_2", _pos); }
+ _pos = _r.pos;
+ _r = r_localvar_2_1(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "localvar_2", _pos); }
+ _pos = _r.pos;
+ _r = prim_pos(_p, _pos, ignored);
+ if (!_r.ok) { return parser_fail(_p, "localvar_2", _pos); }
+ tlHandle pos = _r.value;
+ _pos = _r.pos;
+ _r = r_intro(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "localvar_2", _pos); }
+ tlHandle name = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "localvar_2", 6);
+ _r = state_ok(_pos, ignored?tlNull:tlSTR("localdecl"));
+ if (!_r.ok) { return parser_fail(_p, "localvar_2", _pos); }
+ tlHandle type = _r.value;
+ _pos = _r.pos;
+ tlHandle _v = tlObjectFrom("pos", pos, "name", name, "type", type, null);
+ return parser_pass(_p, "localvar_2", _start, state_ok(_pos, _v), 0);
+}
+static State r_localvar(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "localvar", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_localvar_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "localvar", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: localvar");*/ return _r; }
+ _r = r_localvar_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "localvar", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: localvar");*/ return _r; }
+ return parser_fail(_p, "localvar", _start);
 }
 static State r_fargs_1_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "fargs_1_1_1", _start);
@@ -1749,6 +2131,42 @@ static State r_compare(Parser* _p, const int _start, int _rec, bool ignored) { /
  tlHandle _v = tlNull; if (!ignored) { _v = process_expr(l, rs); }
  return parser_pass(_p, "compare", _start, state_ok(_pos, _v), 0);
 }
+static State r_mstms_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "mstms_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_mlcomment(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "mstms_1", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "mstms_1", 1);
+ tlHandle _v = tlNull; if (!ignored) { _v = tlListEmpty(); }
+ return parser_pass(_p, "mstms_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_mstms_2(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "mstms_2", _start);
+ int _pos = _start;
+ State _r;
+ const char* _anchor = parser_set_anchor(_p, "a statement");
+ _r = r_stms(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_error(_p, "mstms_2", _start, _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "mstms_2", 2);
+ tlHandle _v = _r.value;
+ _p->anchor = _anchor;
+ return parser_pass(_p, "mstms_2", _start, state_ok(_pos, _v), 0);
+}
+static State r_mstms(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "mstms", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_mstms_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "mstms", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: mstms");*/ return _r; }
+ _r = r_mstms_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "mstms", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: mstms");*/ return _r; }
+ return parser_fail(_p, "mstms", _start);
+}
 static State r_key_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "key_1", _start);
  int _pos = _start;
@@ -1800,48 +2218,18 @@ static State r_dkey(Parser* _p, const int _start, int _rec, bool ignored) { // a
  tlHandle _v = tlObjectFrom("pos", pos, "name", name, "type", type, null);
  return parser_pass(_p, "dkey", _start, state_ok(_pos, _v), 0);
 }
-static State r_body_1_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
- parser_enter(_p, "body_1_1_1", _start);
- int _pos = _start;
- State _r;
- _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_fail(_p, "body_1_1_1", _pos); }
- _pos = _r.pos;
- _r = r_stms(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "body_1_1_1", _pos); }
- _pos = _r.pos;
- parser_commit(_p, _pos, "body_1_1_1", 2);
- tlHandle _v = _r.value;
- return parser_pass(_p, "body_1_1_1", _start, state_ok(_pos, _v), 0);
-}
-static State r_body_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // star
- parser_enter(_p, "body_1_1", _start);
- int _pos = _start;
- tlArray* arr = ignored? 0 : tlArrayNew();
- State _r;
-step1:;
- _r = r_body_1_1_1(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) return parser_pass(_p, "body_1_1", _start, state_ok(_pos, arr? tlArrayToList(arr) : tlNull), 0);
- if (arr) tlArrayAdd(arr, _r.value);
- _pos = _r.pos;
- goto step1;
-}
 static State r_body_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "body_1", _start);
  int _pos = _start;
  State _r;
  const int __indent = 0;
  const int _indent = _p->indent; _p->indent = __indent;
- _r = r_stms(_p, _pos, _start == _pos? _rec : 0, ignored);
+ _r = r_bodyl(_p, _pos, _start == _pos? _rec : 0, ignored);
  if (!_r.ok) { _p->indent = _indent; return parser_fail(_p, "body_1", _pos); }
- tlHandle ts = _r.value;
+ tlHandle b = _r.value;
  _pos = _r.pos;
  parser_commit(_p, _pos, "body_1", 2);
- _r = r_body_1_1(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { _p->indent = _indent; return parser_fail(_p, "body_1", _pos); }
- tlHandle tss = _r.value;
- _pos = _r.pos;
- tlHandle _v = tlNull; if (!ignored) { _v = flatten(prepend(tss, ts)); }
+ tlHandle _v = tlNull; if (!ignored) { _v = b; }
  _p->indent = _indent;
  return parser_pass(_p, "body_1", _start, state_ok(_pos, _v), 0);
 }
@@ -2002,73 +2390,159 @@ static State r_sign(Parser* _p, const int _start, int _rec, bool ignored) { // o
  if (_p->error_line) { /*print("expect: sign");*/ return _r; }
  return parser_fail(_p, "sign", _start);
 }
-static State r_elifexpr_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // ahead
- parser_enter(_p, "elifexpr_1_1", _start);
+static State r_contline_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "contline_1_1", _start);
  int _pos = _start;
  State _r;
- _r = r_eostm(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) return parser_fail(_p, "elifexpr_1_1", _start);
- return parser_pass(_p, "elifexpr_1_1", _start, state_ok(_start, tlNull), 0);
+ _r = prim_text(_p, _pos, "or", ignored);
+ if (_r.ok) return parser_pass(_p, "contline_1_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: contline_1_1");*/ return _r; }
+ _r = prim_text(_p, _pos, "xor", ignored);
+ if (_r.ok) return parser_pass(_p, "contline_1_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: contline_1_1");*/ return _r; }
+ _r = prim_text(_p, _pos, "and", ignored);
+ if (_r.ok) return parser_pass(_p, "contline_1_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: contline_1_1");*/ return _r; }
+ _r = prim_text(_p, _pos, "isa", ignored);
+ if (_r.ok) return parser_pass(_p, "contline_1_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: contline_1_1");*/ return _r; }
+ return parser_fail(_p, "contline_1_1", _start);
 }
-static State r_elifexpr_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
- parser_enter(_p, "elifexpr_1", _start);
+static State r_contline_1_2(Parser* _p, const int _start, int _rec, bool ignored) { // not
+ parser_enter(_p, "contline_1_2", _start);
  int _pos = _start;
  State _r;
- _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ _r = r_letter(_p, _pos, _start == _pos? _rec : 0, true);
+ if (_r.ok) return parser_fail(_p, "contline_1_2", _start);
+ return parser_pass(_p, "contline_1_2", _start, state_ok(_start, tlNull), 0);
+}
+static State r_contline_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "contline_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_opnl(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "contline_1", _pos); }
  _pos = _r.pos;
- _r = prim_text(_p, _pos, "else", true);
- if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ parser_commit(_p, _pos, "contline_1", 1);
+ _r = r_contline_1_1(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "contline_1", _pos); }
  _pos = _r.pos;
- parser_commit(_p, _pos, "elifexpr_1", 2);
- _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ parser_commit(_p, _pos, "contline_1", 2);
+ _r = r_contline_1_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "contline_1", _pos); }
  _pos = _r.pos;
+ tlHandle _v = _r.value;
+ return parser_pass(_p, "contline_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_contline_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "contline_2_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_text(_p, _pos, "<=", ignored);
+ if (_r.ok) return parser_pass(_p, "contline_2_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: contline_2_1");*/ return _r; }
+ _r = prim_text(_p, _pos, "<", ignored);
+ if (_r.ok) return parser_pass(_p, "contline_2_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: contline_2_1");*/ return _r; }
+ _r = prim_text(_p, _pos, ">=", ignored);
+ if (_r.ok) return parser_pass(_p, "contline_2_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: contline_2_1");*/ return _r; }
+ _r = prim_text(_p, _pos, ">", ignored);
+ if (_r.ok) return parser_pass(_p, "contline_2_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: contline_2_1");*/ return _r; }
+ _r = prim_text(_p, _pos, "==", ignored);
+ if (_r.ok) return parser_pass(_p, "contline_2_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: contline_2_1");*/ return _r; }
+ _r = prim_text(_p, _pos, "!=", ignored);
+ if (_r.ok) return parser_pass(_p, "contline_2_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: contline_2_1");*/ return _r; }
+ _r = r_op(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "contline_2_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: contline_2_1");*/ return _r; }
+ return parser_fail(_p, "contline_2_1", _start);
+}
+static State r_contline_2(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "contline_2", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_opnl(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "contline_2", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "contline_2", 1);
+ _r = r_contline_2_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "contline_2", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "contline_2", 2);
+ tlHandle _v = _r.value;
+ return parser_pass(_p, "contline_2", _start, state_ok(_pos, _v), 0);
+}
+static State r_contline(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "contline", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_contline_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "contline", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: contline");*/ return _r; }
+ _r = r_contline_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "contline", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: contline");*/ return _r; }
+ return parser_fail(_p, "contline", _start);
+}
+static State r_classdef_2(Parser* _p, const int _start, int _rec, bool ignored) { // not
+ parser_enter(_p, "classdef_2", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_letter(_p, _pos, _start == _pos? _rec : 0, true);
+ if (_r.ok) return parser_fail(_p, "classdef_2", _start);
+ return parser_pass(_p, "classdef_2", _start, state_ok(_start, tlNull), 0);
+}
+static State r_classdef_3(Parser* _p, const int _start, int _rec, bool ignored) { // ahead
+ parser_enter(_p, "classdef_3", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_endstm(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) return parser_fail(_p, "classdef_3", _start);
+ return parser_pass(_p, "classdef_3", _start, state_ok(_start, tlNull), 0);
+}
+static State r_classdef(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "classdef", _start);
+ int _pos = _start;
+ State _r;
  _r = prim_pos(_p, _pos, ignored);
- if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ if (!_r.ok) { return parser_fail(_p, "classdef", _pos); }
  tlHandle pos = _r.value;
  _pos = _r.pos;
- _r = prim_text(_p, _pos, "if", true);
- if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ _r = prim_text(_p, _pos, "class", true);
+ if (!_r.ok) { return parser_fail(_p, "classdef", _pos); }
  _pos = _r.pos;
- parser_commit(_p, _pos, "elifexpr_1", 5);
+ parser_commit(_p, _pos, "classdef", 2);
+ _r = r_classdef_2(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "classdef", _pos); }
+ _pos = _r.pos;
  _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ if (!_r.ok) { return parser_fail(_p, "classdef", _pos); }
  _pos = _r.pos;
- _r = r_expr(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
- tlHandle c = _r.value;
+ _r = r_cname(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "classdef", _pos); }
+ tlHandle to = _r.value;
  _pos = _r.pos;
- parser_commit(_p, _pos, "elifexpr_1", 7);
+ parser_commit(_p, _pos, "classdef", 5);
  _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ if (!_r.ok) { return parser_fail(_p, "classdef", _pos); }
  _pos = _r.pos;
- _r = r_block(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
- tlHandle b = _r.value;
+ _r = r_cbody(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "classdef", _pos); }
+ tlHandle value = _r.value;
  _pos = _r.pos;
- parser_commit(_p, _pos, "elifexpr_1", 9);
- _r = r_elifexpr_1_1(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ _r = r_classdef_3(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "classdef", _pos); }
  _pos = _r.pos;
- _r = r_elifexpr(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
- tlHandle els = _r.value;
+ _r = state_ok(_pos, ignored?tlNull:tlSTR("assign"));
+ if (!_r.ok) { return parser_fail(_p, "classdef", _pos); }
+ tlHandle type = _r.value;
  _pos = _r.pos;
- tlHandle _v = tlNull; if (!ignored) { _v = process_elif(c, b, els, pos); }
- return parser_pass(_p, "elifexpr_1", _start, state_ok(_pos, _v), 0);
-}
-static State r_elifexpr(Parser* _p, const int _start, int _rec, bool ignored) { // or
- parser_enter(_p, "elifexpr", _start);
- int _pos = _start;
- State _r;
- _r = r_elifexpr_1(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (_r.ok) return parser_pass(_p, "elifexpr", _start, _r, 0);
- if (_p->error_line) { /*print("expect: elifexpr");*/ return _r; }
- _r = r_elsepxr(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (_r.ok) return parser_pass(_p, "elifexpr", _start, _r, 0);
- if (_p->error_line) { /*print("expect: elifexpr");*/ return _r; }
- return parser_fail(_p, "elifexpr", _start);
+ tlHandle _v = tlObjectFrom("pos", pos, "to", to, "value", value, "type", type, null);
+ return parser_pass(_p, "classdef", _start, state_ok(_pos, _v), 0);
 }
 static State r_tail_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "tail_1", _start);
@@ -2740,85 +3214,6 @@ static State r_op(Parser* _p, const int _start, int _rec, bool ignored) { // or
  if (_p->error_line) { /*print("expect: op");*/ return _r; }
  return parser_fail(_p, "op", _start);
 }
-static State r_arg_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
- parser_enter(_p, "arg_1", _start);
- int _pos = _start;
- State _r;
- _r = r_opassign(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "arg_1", _pos); }
- tlHandle v = _r.value;
- _pos = _r.pos;
- parser_commit(_p, _pos, "arg_1", 1);
- tlHandle _v = tlObjectFrom("v", v, null);
- return parser_pass(_p, "arg_1", _start, state_ok(_pos, _v), 0);
-}
-static State r_arg_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
- parser_enter(_p, "arg_2_1", _start);
- int _pos = _start;
- State _r;
- _r = prim_text(_p, _pos, "=", true);
- if (_r.ok) return parser_fail(_p, "arg_2_1", _start);
- return parser_pass(_p, "arg_2_1", _start, state_ok(_start, tlNull), 0);
-}
-static State r_arg_2(Parser* _p, const int _start, int _rec, bool ignored) { // and
- parser_enter(_p, "arg_2", _start);
- int _pos = _start;
- State _r;
- _r = r_name(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "arg_2", _pos); }
- tlHandle n = _r.value;
- _pos = _r.pos;
- parser_commit(_p, _pos, "arg_2", 1);
- _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_fail(_p, "arg_2", _pos); }
- _pos = _r.pos;
- _r = prim_text(_p, _pos, "=", true);
- if (!_r.ok) { return parser_fail(_p, "arg_2", _pos); }
- _pos = _r.pos;
- parser_commit(_p, _pos, "arg_2", 3);
- _r = r_arg_2_1(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_fail(_p, "arg_2", _pos); }
- _pos = _r.pos;
- _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_fail(_p, "arg_2", _pos); }
- _pos = _r.pos;
- const char* _anchor = parser_set_anchor(_p, "a value");
- _r = r_mexpr(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_error(_p, "arg_2", _start, _pos); }
- tlHandle v = _r.value;
- _pos = _r.pos;
- parser_commit(_p, _pos, "arg_2", 7);
- tlHandle _v = tlObjectFrom("n", n, "v", v, null);
- _p->anchor = _anchor;
- return parser_pass(_p, "arg_2", _start, state_ok(_pos, _v), 0);
-}
-static State r_arg_3(Parser* _p, const int _start, int _rec, bool ignored) { // and
- parser_enter(_p, "arg_3", _start);
- int _pos = _start;
- State _r;
- _r = r_expr(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "arg_3", _pos); }
- tlHandle v = _r.value;
- _pos = _r.pos;
- parser_commit(_p, _pos, "arg_3", 1);
- tlHandle _v = tlObjectFrom("v", v, null);
- return parser_pass(_p, "arg_3", _start, state_ok(_pos, _v), 0);
-}
-static State r_arg(Parser* _p, const int _start, int _rec, bool ignored) { // or
- parser_enter(_p, "arg", _start);
- int _pos = _start;
- State _r;
- _r = r_arg_1(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (_r.ok) return parser_pass(_p, "arg", _start, _r, 0);
- if (_p->error_line) { /*print("expect: arg");*/ return _r; }
- _r = r_arg_2(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (_r.ok) return parser_pass(_p, "arg", _start, _r, 0);
- if (_p->error_line) { /*print("expect: arg");*/ return _r; }
- _r = r_arg_3(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (_r.ok) return parser_pass(_p, "arg", _start, _r, 0);
- if (_p->error_line) { /*print("expect: arg");*/ return _r; }
- return parser_fail(_p, "arg", _start);
-}
 static State r_vparen_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "vparen_1", _start);
  int _pos = _start;
@@ -3074,57 +3469,6 @@ static State r_block(Parser* _p, const int _start, int _rec, bool ignored) { // 
  if (_p->error_line) { /*print("expect: block");*/ return _r; }
  return parser_fail(_p, "block", _start);
 }
-static State r_endexpr_2(Parser* _p, const int _start, int _rec, bool ignored) { // or
- parser_enter(_p, "endexpr_2", _start);
- int _pos = _start;
- State _r;
- _r = prim_text(_p, _pos, ",", ignored);
- if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
- if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
- _r = prim_text(_p, _pos, ";", ignored);
- if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
- if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
- _r = prim_text(_p, _pos, ":", ignored);
- if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
- if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
- _r = r_nl(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
- if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
- _r = r_end(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
- if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
- _r = prim_text(_p, _pos, ")", ignored);
- if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
- if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
- _r = prim_text(_p, _pos, "}", ignored);
- if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
- if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
- _r = prim_text(_p, _pos, "]", ignored);
- if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
- if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
- _r = r_slcomment(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
- if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
- _r = r_postif(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
- if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
- return parser_fail(_p, "endexpr_2", _start);
-}
-static State r_endexpr(Parser* _p, const int _start, int _rec, bool ignored) { // and
- parser_enter(_p, "endexpr", _start);
- int _pos = _start;
- State _r;
- const char* _anchor = parser_set_anchor(_p, "end of expression");
- _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_error(_p, "endexpr", _start, _pos); }
- _pos = _r.pos;
- _r = r_endexpr_2(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_error(_p, "endexpr", _start, _pos); }
- _pos = _r.pos;
- tlHandle _v = _r.value;
- _p->anchor = _anchor;
- return parser_pass(_p, "endexpr", _start, state_ok(_pos, _v), 0);
-}
 static State r_class(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "class", _start);
  int _pos = _start;
@@ -3176,6 +3520,136 @@ static State r_class(Parser* _p, const int _start, int _rec, bool ignored) { // 
  _p->anchor = _anchor;
  return parser_pass(_p, "class", _start, state_ok(_pos, _v), 0);
 }
+static State r_endexpr_2(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "endexpr_2", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_text(_p, _pos, ",", ignored);
+ if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
+ _r = prim_text(_p, _pos, ";", ignored);
+ if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
+ _r = prim_text(_p, _pos, ":", ignored);
+ if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
+ _r = r_nl(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
+ _r = r_end(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
+ _r = prim_text(_p, _pos, ")", ignored);
+ if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
+ _r = prim_text(_p, _pos, "}", ignored);
+ if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
+ _r = prim_text(_p, _pos, "]", ignored);
+ if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
+ _r = r_slcomment(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
+ _r = r_postif(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "endexpr_2", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: endexpr_2");*/ return _r; }
+ return parser_fail(_p, "endexpr_2", _start);
+}
+static State r_endexpr(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "endexpr", _start);
+ int _pos = _start;
+ State _r;
+ const char* _anchor = parser_set_anchor(_p, "end of expression");
+ _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_error(_p, "endexpr", _start, _pos); }
+ _pos = _r.pos;
+ _r = r_endexpr_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_error(_p, "endexpr", _start, _pos); }
+ _pos = _r.pos;
+ tlHandle _v = _r.value;
+ _p->anchor = _anchor;
+ return parser_pass(_p, "endexpr", _start, state_ok(_pos, _v), 0);
+}
+static State r_arg_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "arg_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_opassign(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "arg_1", _pos); }
+ tlHandle v = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "arg_1", 1);
+ tlHandle _v = tlObjectFrom("v", v, null);
+ return parser_pass(_p, "arg_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_arg_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
+ parser_enter(_p, "arg_2_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_text(_p, _pos, "=", true);
+ if (_r.ok) return parser_fail(_p, "arg_2_1", _start);
+ return parser_pass(_p, "arg_2_1", _start, state_ok(_start, tlNull), 0);
+}
+static State r_arg_2(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "arg_2", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_name(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "arg_2", _pos); }
+ tlHandle n = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "arg_2", 1);
+ _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "arg_2", _pos); }
+ _pos = _r.pos;
+ _r = prim_text(_p, _pos, "=", true);
+ if (!_r.ok) { return parser_fail(_p, "arg_2", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "arg_2", 3);
+ _r = r_arg_2_1(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "arg_2", _pos); }
+ _pos = _r.pos;
+ _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "arg_2", _pos); }
+ _pos = _r.pos;
+ const char* _anchor = parser_set_anchor(_p, "a value");
+ _r = r_mexpr(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_error(_p, "arg_2", _start, _pos); }
+ tlHandle v = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "arg_2", 7);
+ tlHandle _v = tlObjectFrom("n", n, "v", v, null);
+ _p->anchor = _anchor;
+ return parser_pass(_p, "arg_2", _start, state_ok(_pos, _v), 0);
+}
+static State r_arg_3(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "arg_3", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_expr(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "arg_3", _pos); }
+ tlHandle v = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "arg_3", 1);
+ tlHandle _v = tlObjectFrom("v", v, null);
+ return parser_pass(_p, "arg_3", _start, state_ok(_pos, _v), 0);
+}
+static State r_arg(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "arg", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_arg_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "arg", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: arg");*/ return _r; }
+ _r = r_arg_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "arg", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: arg");*/ return _r; }
+ _r = r_arg_3(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "arg", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: arg");*/ return _r; }
+ return parser_fail(_p, "arg", _start);
+}
 static State r_eostmb_2(Parser* _p, const int _start, int _rec, bool ignored) { // or
  parser_enter(_p, "eostmb_2", _start);
  int _pos = _start;
@@ -3225,14 +3699,39 @@ static State r_eostmb(Parser* _p, const int _start, int _rec, bool ignored) { //
  tlHandle _v = _r.value;
  return parser_pass(_p, "eostmb", _start, state_ok(_pos, _v), 0);
 }
+static State r_farg_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // opt
+ parser_enter(_p, "farg_1_1", _start);
+ int _pos = _start;
+ tlHandle* _v = tlNull;
+ State _r;
+ _r = r_type(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) { _v = _r.value; _pos = _r.pos; }
+ return parser_pass(_p, "farg_1_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_farg_1_2(Parser* _p, const int _start, int _rec, bool ignored) { // opt
+ parser_enter(_p, "farg_1_2", _start);
+ int _pos = _start;
+ tlHandle* _v = tlNull;
+ State _r;
+ _r = r_deflt(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) { _v = _r.value; _pos = _r.pos; }
+ return parser_pass(_p, "farg_1_2", _start, state_ok(_pos, _v), 0);
+}
 static State r_farg_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "farg_1", _start);
  int _pos = _start;
  State _r;
- _r = prim_text(_p, _pos, "this.", true);
+ _r = prim_text(_p, _pos, "local", true);
  if (!_r.ok) { return parser_fail(_p, "farg_1", _pos); }
  _pos = _r.pos;
  parser_commit(_p, _pos, "farg_1", 1);
+ _r = r_sp(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "farg_1", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "farg_1", 2);
+ _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "farg_1", _pos); }
+ _pos = _r.pos;
  _r = prim_pos(_p, _pos, ignored);
  if (!_r.ok) { return parser_fail(_p, "farg_1", _pos); }
  tlHandle pos = _r.value;
@@ -3241,13 +3740,39 @@ static State r_farg_1(Parser* _p, const int _start, int _rec, bool ignored) { //
  if (!_r.ok) { return parser_fail(_p, "farg_1", _pos); }
  tlHandle name = _r.value;
  _pos = _r.pos;
- parser_commit(_p, _pos, "farg_1", 3);
- _r = state_ok(_pos, ignored?tlNull:tlSTR("field"));
+ parser_commit(_p, _pos, "farg_1", 5);
+ _r = r_farg_1_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "farg_1", _pos); }
+ tlHandle t = _r.value;
+ _pos = _r.pos;
+ _r = r_farg_1_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "farg_1", _pos); }
+ tlHandle d = _r.value;
+ _pos = _r.pos;
+ _r = state_ok(_pos, ignored?tlNull:tlSTR("localarg"));
  if (!_r.ok) { return parser_fail(_p, "farg_1", _pos); }
  tlHandle type = _r.value;
  _pos = _r.pos;
- tlHandle _v = tlObjectFrom("pos", pos, "name", name, "type", type, null);
+ tlHandle _v = tlObjectFrom("pos", pos, "name", name, "t", t, "d", d, "type", type, null);
  return parser_pass(_p, "farg_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_farg_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // opt
+ parser_enter(_p, "farg_2_1", _start);
+ int _pos = _start;
+ tlHandle* _v = tlNull;
+ State _r;
+ _r = r_type(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) { _v = _r.value; _pos = _r.pos; }
+ return parser_pass(_p, "farg_2_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_farg_2_2(Parser* _p, const int _start, int _rec, bool ignored) { // opt
+ parser_enter(_p, "farg_2_2", _start);
+ int _pos = _start;
+ tlHandle* _v = tlNull;
+ State _r;
+ _r = r_deflt(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) { _v = _r.value; _pos = _r.pos; }
+ return parser_pass(_p, "farg_2_2", _start, state_ok(_pos, _v), 0);
 }
 static State r_farg_2(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "farg_2", _start);
@@ -3257,13 +3782,13 @@ static State r_farg_2(Parser* _p, const int _start, int _rec, bool ignored) { //
  if (!_r.ok) { return parser_fail(_p, "farg_2", _pos); }
  _pos = _r.pos;
  parser_commit(_p, _pos, "farg_2", 1);
+ _r = r_sp(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "farg_2", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "farg_2", 2);
  _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
  if (!_r.ok) { return parser_fail(_p, "farg_2", _pos); }
  _pos = _r.pos;
- _r = prim_text(_p, _pos, "this.", true);
- if (!_r.ok) { return parser_fail(_p, "farg_2", _pos); }
- _pos = _r.pos;
- parser_commit(_p, _pos, "farg_2", 3);
  _r = prim_pos(_p, _pos, ignored);
  if (!_r.ok) { return parser_fail(_p, "farg_2", _pos); }
  tlHandle pos = _r.value;
@@ -3273,11 +3798,19 @@ static State r_farg_2(Parser* _p, const int _start, int _rec, bool ignored) { //
  tlHandle name = _r.value;
  _pos = _r.pos;
  parser_commit(_p, _pos, "farg_2", 5);
+ _r = r_farg_2_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "farg_2", _pos); }
+ tlHandle t = _r.value;
+ _pos = _r.pos;
+ _r = r_farg_2_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "farg_2", _pos); }
+ tlHandle d = _r.value;
+ _pos = _r.pos;
  _r = state_ok(_pos, ignored?tlNull:tlSTR("varfield"));
  if (!_r.ok) { return parser_fail(_p, "farg_2", _pos); }
  tlHandle type = _r.value;
  _pos = _r.pos;
- tlHandle _v = tlObjectFrom("pos", pos, "name", name, "type", type, null);
+ tlHandle _v = tlObjectFrom("pos", pos, "name", name, "t", t, "d", d, "type", type, null);
  return parser_pass(_p, "farg_2", _start, state_ok(_pos, _v), 0);
 }
 static State r_farg_3(Parser* _p, const int _start, int _rec, bool ignored) { // and
@@ -3708,6 +4241,74 @@ static State r_guards(Parser* _p, const int _start, int _rec, bool ignored) { //
  _pos = _r.pos;
  tlHandle _v = tlObjectFrom("pos", pos, "guards", guards, "type", type, null);
  return parser_pass(_p, "guards", _start, state_ok(_pos, _v), 0);
+}
+static State r_elifexpr_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // ahead
+ parser_enter(_p, "elifexpr_1_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_eostm(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) return parser_fail(_p, "elifexpr_1_1", _start);
+ return parser_pass(_p, "elifexpr_1_1", _start, state_ok(_start, tlNull), 0);
+}
+static State r_elifexpr_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "elifexpr_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ _pos = _r.pos;
+ _r = prim_text(_p, _pos, "else", true);
+ if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "elifexpr_1", 2);
+ _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ _pos = _r.pos;
+ _r = prim_pos(_p, _pos, ignored);
+ if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ tlHandle pos = _r.value;
+ _pos = _r.pos;
+ _r = prim_text(_p, _pos, "if", true);
+ if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "elifexpr_1", 5);
+ _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ _pos = _r.pos;
+ _r = r_expr(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ tlHandle c = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "elifexpr_1", 7);
+ _r = r_ws(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ _pos = _r.pos;
+ _r = r_block(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ tlHandle b = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "elifexpr_1", 9);
+ _r = r_elifexpr_1_1(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ _pos = _r.pos;
+ _r = r_elifexpr(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "elifexpr_1", _pos); }
+ tlHandle els = _r.value;
+ _pos = _r.pos;
+ tlHandle _v = tlNull; if (!ignored) { _v = process_elif(c, b, els, pos); }
+ return parser_pass(_p, "elifexpr_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_elifexpr(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "elifexpr", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_elifexpr_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "elifexpr", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: elifexpr");*/ return _r; }
+ _r = r_elsepxr(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "elifexpr", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: elifexpr");*/ return _r; }
+ return parser_fail(_p, "elifexpr", _start);
 }
 static State r_hashbang_2_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
  parser_enter(_p, "hashbang_2_1_1", _start);
@@ -4155,18 +4756,6 @@ static State r_wsnl(Parser* _p, const int _start, int _rec, bool ignored) { // a
  if (_p->error_line) { /*print("expect: wsnl");*/ return _r; }
  return parser_fail(_p, "wsnl", _start);
 }
-static State r_mcallarg(Parser* _p, const int _start, int _rec, bool ignored) { // and
- parser_enter(_p, "mcallarg", _start);
- int _pos = _start;
- State _r;
- _r = r_mcall(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "mcallarg", _pos); }
- tlHandle v = _r.value;
- _pos = _r.pos;
- parser_commit(_p, _pos, "mcallarg", 1);
- tlHandle _v = tlObjectFrom("v", v, null);
- return parser_pass(_p, "mcallarg", _start, state_ok(_pos, _v), 0);
-}
 static State r_set_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "set_1", _start);
  int _pos = _start;
@@ -4254,6 +4843,18 @@ static State r_arrow(Parser* _p, const int _start, int _rec, bool ignored) { // 
  if (_r.ok) return parser_pass(_p, "arrow", _start, _r, 0);
  if (_p->error_line) { /*print("expect: arrow");*/ return _r; }
  return parser_fail(_p, "arrow", _start);
+}
+static State r_mcallarg(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "mcallarg", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_mcall(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "mcallarg", _pos); }
+ tlHandle v = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "mcallarg", 1);
+ tlHandle _v = tlObjectFrom("v", v, null);
+ return parser_pass(_p, "mcallarg", _start, state_ok(_pos, _v), 0);
 }
 static State r_pow_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "pow_2_1", _start);
@@ -4482,6 +5083,9 @@ static State r_assign(Parser* _p, const int _start, int _rec, bool ignored) { //
  parser_enter(_p, "assign", _start);
  int _pos = _start;
  State _r;
+ _r = r_localvar(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "assign", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: assign");*/ return _r; }
  _r = r_newvar(_p, _pos, _start == _pos? _rec : 0, ignored);
  if (_r.ok) return parser_pass(_p, "assign", _start, _r, 0);
  if (_p->error_line) { /*print("expect: assign");*/ return _r; }
@@ -4846,18 +5450,71 @@ static State r_object(Parser* _p, const int _start, int _rec, bool ignored) { //
  if (_p->error_line) { /*print("expect: object");*/ return _r; }
  return parser_fail(_p, "object", _start);
 }
-static State r_mustend(Parser* _p, const int _start, int _rec, bool ignored) { // and
- parser_enter(_p, "mustend", _start);
+static State r_bline_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "bline_1", _start);
  int _pos = _start;
  State _r;
- _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { return parser_fail(_p, "mustend", _pos); }
+ _r = r_mlcomment(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "bline_1", _pos); }
  _pos = _r.pos;
- _r = r_end(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { return parser_fail(_p, "mustend", _pos); }
+ parser_commit(_p, _pos, "bline_1", 1);
+ tlHandle _v = tlNull; if (!ignored) { _v = tlListEmpty(); }
+ return parser_pass(_p, "bline_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_bline_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
+ parser_enter(_p, "bline_2_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_end(_p, _pos, _start == _pos? _rec : 0, true);
+ if (_r.ok) return parser_fail(_p, "bline_2_1", _start);
+ return parser_pass(_p, "bline_2_1", _start, state_ok(_start, tlNull), 0);
+}
+static State r_bline_2(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "bline_2", _start);
+ int _pos = _start;
+ State _r;
+ if (_p->indent != parser_indent(_p, _pos)) { return parser_fail(_p, "bline_2", _pos); }
+ _r = r_bline_2_1(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "bline_2", _pos); }
  _pos = _r.pos;
+ _r = r_stms(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "bline_2", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "bline_2", 3);
  tlHandle _v = _r.value;
- return parser_pass(_p, "mustend", _start, state_ok(_pos, _v), 0);
+ return parser_pass(_p, "bline_2", _start, state_ok(_pos, _v), 0);
+}
+static State r_bline(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "bline", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_bline_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "bline", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: bline");*/ return _r; }
+ _r = r_bline_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "bline", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: bline");*/ return _r; }
+ return parser_fail(_p, "bline", _start);
+}
+static State r_cname(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "cname", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_pos(_p, _pos, ignored);
+ if (!_r.ok) { return parser_fail(_p, "cname", _pos); }
+ tlHandle pos = _r.value;
+ _pos = _r.pos;
+ _r = r_intro(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "cname", _pos); }
+ tlHandle name = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "cname", 2);
+ _r = state_ok(_pos, ignored?tlNull:tlSTR("local"));
+ if (!_r.ok) { return parser_fail(_p, "cname", _pos); }
+ tlHandle type = _r.value;
+ _pos = _r.pos;
+ tlHandle _v = tlObjectFrom("pos", pos, "name", name, "type", type, null);
+ return parser_pass(_p, "cname", _start, state_ok(_pos, _v), 0);
 }
 static State r_setarg(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "setarg", _start);
@@ -4947,6 +5604,19 @@ static State r_mul(Parser* _p, const int _start, int _rec, bool ignored) { // an
  _pos = _r.pos;
  tlHandle _v = tlNull; if (!ignored) { _v = process_expr(l, rs); }
  return parser_pass(_p, "mul", _start, state_ok(_pos, _v), 0);
+}
+static State r_mustend(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "mustend", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "mustend", _pos); }
+ _pos = _r.pos;
+ _r = r_end(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "mustend", _pos); }
+ _pos = _r.pos;
+ tlHandle _v = _r.value;
+ return parser_pass(_p, "mustend", _start, state_ok(_pos, _v), 0);
 }
 static State r_logical_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "logical_2_1", _start);
@@ -5106,33 +5776,44 @@ static State r_escape_6(Parser* _p, const int _start, int _rec, bool ignored) { 
  parser_enter(_p, "escape_6", _start);
  int _pos = _start;
  State _r;
- _r = prim_text(_p, _pos, "\\\\", ignored);
+ _r = prim_text(_p, _pos, "$$", ignored);
  if (!_r.ok) { return parser_fail(_p, "escape_6", _pos); }
  _pos = _r.pos;
  parser_commit(_p, _pos, "escape_6", 1);
- tlHandle _v = tlNull; if (!ignored) { _v = tlINT('\\'); }
+ tlHandle _v = tlNull; if (!ignored) { _v = tlINT('$'); }
  return parser_pass(_p, "escape_6", _start, state_ok(_pos, _v), 0);
-}
-static State r_escape_7_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
- parser_enter(_p, "escape_7_1", _start);
- int _pos = _start;
- State _r;
- _r = prim_text(_p, _pos, "\"", true);
- if (_r.ok) return parser_fail(_p, "escape_7_1", _start);
- return parser_pass(_p, "escape_7_1", _start, state_ok(_start, tlNull), 0);
 }
 static State r_escape_7(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "escape_7", _start);
  int _pos = _start;
  State _r;
- _r = r_escape_7_1(_p, _pos, _start == _pos? _rec : 0, true);
+ _r = prim_text(_p, _pos, "\\\\", ignored);
  if (!_r.ok) { return parser_fail(_p, "escape_7", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "escape_7", 1);
+ tlHandle _v = tlNull; if (!ignored) { _v = tlINT('\\'); }
+ return parser_pass(_p, "escape_7", _start, state_ok(_pos, _v), 0);
+}
+static State r_escape_8_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
+ parser_enter(_p, "escape_8_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_text(_p, _pos, "\"", true);
+ if (_r.ok) return parser_fail(_p, "escape_8_1", _start);
+ return parser_pass(_p, "escape_8_1", _start, state_ok(_start, tlNull), 0);
+}
+static State r_escape_8(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "escape_8", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_escape_8_1(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "escape_8", _pos); }
  _pos = _r.pos;
  _r = prim_any(_p, _pos, ignored);
- if (!_r.ok) { return parser_fail(_p, "escape_7", _pos); }
+ if (!_r.ok) { return parser_fail(_p, "escape_8", _pos); }
  _pos = _r.pos;
  tlHandle _v = _r.value;
- return parser_pass(_p, "escape_7", _start, state_ok(_pos, _v), 0);
+ return parser_pass(_p, "escape_8", _start, state_ok(_pos, _v), 0);
 }
 static State r_escape(Parser* _p, const int _start, int _rec, bool ignored) { // or
  parser_enter(_p, "escape", _start);
@@ -5157,6 +5838,9 @@ static State r_escape(Parser* _p, const int _start, int _rec, bool ignored) { //
  if (_r.ok) return parser_pass(_p, "escape", _start, _r, 0);
  if (_p->error_line) { /*print("expect: escape");*/ return _r; }
  _r = r_escape_7(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "escape", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: escape");*/ return _r; }
+ _r = r_escape_8(_p, _pos, _start == _pos? _rec : 0, ignored);
  if (_r.ok) return parser_pass(_p, "escape", _start, _r, 0);
  if (_p->error_line) { /*print("expect: escape");*/ return _r; }
  return parser_fail(_p, "escape", _start);
@@ -5717,7 +6401,7 @@ static State r_stm_4(Parser* _p, const int _start, int _rec, bool ignored) { // 
  parser_enter(_p, "stm_4", _start);
  int _pos = _start;
  State _r;
- _r = r_newvar(_p, _pos, _start == _pos? _rec : 0, ignored);
+ _r = r_localvar(_p, _pos, _start == _pos? _rec : 0, ignored);
  if (!_r.ok) { return parser_fail(_p, "stm_4", _pos); }
  tlHandle to = _r.value;
  _pos = _r.pos;
@@ -5744,21 +6428,51 @@ static State r_stm_5(Parser* _p, const int _start, int _rec, bool ignored) { // 
  parser_enter(_p, "stm_5", _start);
  int _pos = _start;
  State _r;
- _r = r_mexpr(_p, _pos, _start == _pos? _rec : 0, ignored);
+ _r = r_newvar(_p, _pos, _start == _pos? _rec : 0, ignored);
  if (!_r.ok) { return parser_fail(_p, "stm_5", _pos); }
- tlHandle e = _r.value;
+ tlHandle to = _r.value;
  _pos = _r.pos;
  parser_commit(_p, _pos, "stm_5", 1);
  _r = r_stm_5_1(_p, _pos, _start == _pos? _rec : 0, true);
  if (!_r.ok) { return parser_fail(_p, "stm_5", _pos); }
  _pos = _r.pos;
- tlHandle _v = tlNull; if (!ignored) { _v = e; }
+ _r = state_ok(_pos, ignored?tlNull:tlSTR("assign"));
+ if (!_r.ok) { return parser_fail(_p, "stm_5", _pos); }
+ tlHandle type = _r.value;
+ _pos = _r.pos;
+ tlHandle _v = tlObjectFrom("to", to, "type", type, null);
  return parser_pass(_p, "stm_5", _start, state_ok(_pos, _v), 0);
+}
+static State r_stm_6_1(Parser* _p, const int _start, int _rec, bool ignored) { // ahead
+ parser_enter(_p, "stm_6_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_endstm(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) return parser_fail(_p, "stm_6_1", _start);
+ return parser_pass(_p, "stm_6_1", _start, state_ok(_start, tlNull), 0);
+}
+static State r_stm_6(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "stm_6", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_mexpr(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "stm_6", _pos); }
+ tlHandle e = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "stm_6", 1);
+ _r = r_stm_6_1(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "stm_6", _pos); }
+ _pos = _r.pos;
+ tlHandle _v = tlNull; if (!ignored) { _v = e; }
+ return parser_pass(_p, "stm_6", _start, state_ok(_pos, _v), 0);
 }
 static State r_stm(Parser* _p, const int _start, int _rec, bool ignored) { // or
  parser_enter(_p, "stm", _start);
  int _pos = _start;
  State _r;
+ _r = r_classdef(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "stm", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: stm");*/ return _r; }
  _r = r_stm_1(_p, _pos, _start == _pos? _rec : 0, ignored);
  if (_r.ok) return parser_pass(_p, "stm", _start, _r, 0);
  if (_p->error_line) { /*print("expect: stm");*/ return _r; }
@@ -5772,6 +6486,9 @@ static State r_stm(Parser* _p, const int _start, int _rec, bool ignored) { // or
  if (_r.ok) return parser_pass(_p, "stm", _start, _r, 0);
  if (_p->error_line) { /*print("expect: stm");*/ return _r; }
  _r = r_stm_5(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "stm", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: stm");*/ return _r; }
+ _r = r_stm_6(_p, _pos, _start == _pos? _rec : 0, ignored);
  if (_r.ok) return parser_pass(_p, "stm", _start, _r, 0);
  if (_p->error_line) { /*print("expect: stm");*/ return _r; }
  return parser_fail(_p, "stm", _start);
@@ -7113,6 +7830,87 @@ static State r_litem(Parser* _p, const int _start, int _rec, bool ignored) { // 
  if (_p->error_line) { /*print("expect: litem");*/ return _r; }
  return parser_fail(_p, "litem", _start);
 }
+static State r_bodyend_1_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "bodyend_1_1_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_end(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "bodyend_1_1_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: bodyend_1_1_1");*/ return _r; }
+ _r = prim_text(_p, _pos, ")", ignored);
+ if (_r.ok) return parser_pass(_p, "bodyend_1_1_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: bodyend_1_1_1");*/ return _r; }
+ _r = prim_text(_p, _pos, "}", ignored);
+ if (_r.ok) return parser_pass(_p, "bodyend_1_1_1", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: bodyend_1_1_1");*/ return _r; }
+ return parser_fail(_p, "bodyend_1_1_1", _start);
+}
+static State r_bodyend_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // ahead
+ parser_enter(_p, "bodyend_1_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_bodyend_1_1_1(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) return parser_fail(_p, "bodyend_1_1", _start);
+ return parser_pass(_p, "bodyend_1_1", _start, state_ok(_start, tlNull), 0);
+}
+static State r_bodyend_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "bodyend_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "bodyend_1", _pos); }
+ _pos = _r.pos;
+ _r = r_bodyend_1_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "bodyend_1", _pos); }
+ _pos = _r.pos;
+ tlHandle _v = _r.value;
+ return parser_pass(_p, "bodyend_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_bodyend_2(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "bodyend_2", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "bodyend_2", _pos); }
+ _pos = _r.pos;
+ const char* _anchor = parser_set_anchor(_p, "no indentation here, the line above opens no block (a ':' missing?)");
+ _r = r_end(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_error(_p, "bodyend_2", _start, _pos); }
+ _pos = _r.pos;
+ tlHandle _v = _r.value;
+ _p->anchor = _anchor;
+ return parser_pass(_p, "bodyend_2", _start, state_ok(_pos, _v), 0);
+}
+static State r_bodyend(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "bodyend", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_bodyend_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "bodyend", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: bodyend");*/ return _r; }
+ _r = r_bodyend_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "bodyend", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: bodyend");*/ return _r; }
+ return parser_fail(_p, "bodyend", _start);
+}
+static State r_nl(Parser* _p, const int _start, int _rec, bool ignored) { // or
+ parser_enter(_p, "nl", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_text(_p, _pos, "\r\n", ignored);
+ if (_r.ok) return parser_pass(_p, "nl", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: nl");*/ return _r; }
+ _r = prim_text(_p, _pos, "\n\r", ignored);
+ if (_r.ok) return parser_pass(_p, "nl", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: nl");*/ return _r; }
+ _r = prim_text(_p, _pos, "\n", ignored);
+ if (_r.ok) return parser_pass(_p, "nl", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: nl");*/ return _r; }
+ _r = prim_text(_p, _pos, "\r", ignored);
+ if (_r.ok) return parser_pass(_p, "nl", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: nl");*/ return _r; }
+ return parser_fail(_p, "nl", _start);
+}
 static State r_bodynl_1_1_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
  parser_enter(_p, "bodynl_1_1_1_1", _start);
  int _pos = _start;
@@ -7196,24 +7994,6 @@ static State r_bodynl(Parser* _p, const int _start, int _rec, bool ignored) { //
  if (_p->error_line) { /*print("expect: bodynl");*/ return _r; }
  return parser_fail(_p, "bodynl", _start);
 }
-static State r_nl(Parser* _p, const int _start, int _rec, bool ignored) { // or
- parser_enter(_p, "nl", _start);
- int _pos = _start;
- State _r;
- _r = prim_text(_p, _pos, "\r\n", ignored);
- if (_r.ok) return parser_pass(_p, "nl", _start, _r, 0);
- if (_p->error_line) { /*print("expect: nl");*/ return _r; }
- _r = prim_text(_p, _pos, "\n\r", ignored);
- if (_r.ok) return parser_pass(_p, "nl", _start, _r, 0);
- if (_p->error_line) { /*print("expect: nl");*/ return _r; }
- _r = prim_text(_p, _pos, "\n", ignored);
- if (_r.ok) return parser_pass(_p, "nl", _start, _r, 0);
- if (_p->error_line) { /*print("expect: nl");*/ return _r; }
- _r = prim_text(_p, _pos, "\r", ignored);
- if (_r.ok) return parser_pass(_p, "nl", _start, _r, 0);
- if (_p->error_line) { /*print("expect: nl");*/ return _r; }
- return parser_fail(_p, "nl", _start);
-}
 static State r_start_2(Parser* _p, const int _start, int _rec, bool ignored) { // opt
  parser_enter(_p, "start_2", _start);
  int _pos = _start;
@@ -7254,6 +8034,14 @@ static State r_start(Parser* _p, const int _start, int _rec, bool ignored) { // 
  _pos = _r.pos;
  tlHandle _v = tlObjectFrom("pos", pos, "body", body, "type", type, null);
  return parser_pass(_p, "start", _start, state_ok(_pos, _v), 0);
+}
+static State r_linestart(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "linestart", _start);
+ int _pos = _start;
+ State _r = prim_linestart(_p, _pos, ignored);
+ if (_r.ok) return parser_pass(_p, "linestart", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: linestart");*/ return _r; }
+ return parser_fail(_p, "linestart", _start);
 }
 static State r_eov_2_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // opt
  parser_enter(_p, "eov_2_1_1", _start);
@@ -8247,6 +9035,55 @@ static State r_mkey(Parser* _p, const int _start, int _rec, bool ignored) { // o
  if (_r.ok) return parser_pass(_p, "mkey", _start, _r, 0);
  if (_p->error_line) { /*print("expect: mkey");*/ return _r; }
  return parser_fail(_p, "mkey", _start);
+}
+static State r_bodyst_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "bodyst_2_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "bodyst_2_1", _pos); }
+ _pos = _r.pos;
+ _r = r_bline(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "bodyst_2_1", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "bodyst_2_1", 2);
+ tlHandle _v = _r.value;
+ return parser_pass(_p, "bodyst_2_1", _start, state_ok(_pos, _v), 0);
+}
+static State r_bodyst_2(Parser* _p, const int _start, int _rec, bool ignored) { // star
+ parser_enter(_p, "bodyst_2", _start);
+ int _pos = _start;
+ tlArray* arr = ignored? 0 : tlArrayNew();
+ State _r;
+step1:;
+ _r = r_bodyst_2_1(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) return parser_pass(_p, "bodyst_2", _start, state_ok(_pos, arr? tlArrayToList(arr) : tlNull), 0);
+ if (arr) tlArrayAdd(arr, _r.value);
+ _pos = _r.pos;
+ goto step1;
+}
+static State r_bodyst(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "bodyst", _start);
+ int _pos = _start;
+ State _r;
+ const int __indent = parser_indent(_p, _pos);
+ if (_p->indent > __indent) return parser_fail(_p, "bodyst", _pos);
+ const int _indent = _p->indent; _p->indent = __indent;
+ _r = r_stms(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { _p->indent = _indent; return parser_fail(_p, "bodyst", _pos); }
+ tlHandle ts = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "bodyst", 2);
+ _r = r_bodyst_2(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { _p->indent = _indent; return parser_fail(_p, "bodyst", _pos); }
+ tlHandle tss = _r.value;
+ _pos = _r.pos;
+ _r = r_bodyend(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { _p->indent = _indent; return parser_fail(_p, "bodyst", _pos); }
+ _pos = _r.pos;
+ tlHandle _v = tlNull; if (!ignored) { _v = flatten(prepend(tss, ts)); }
+ _p->indent = _indent;
+ return parser_pass(_p, "bodyst", _start, state_ok(_pos, _v), 0);
 }
 
 #ifndef NO_VALUE
