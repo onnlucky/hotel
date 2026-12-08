@@ -174,6 +174,18 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
 - Cmd-Up and Cmd-Down (Ctrl on other systems) move the line, or the lines of the selection, up or
   down, as they are (not indented again). Cmd-/ comments them out with `#`, or back in. Cmd-S saves,
   also when an overlay has the focus.
+- Cmd-J joins the line with the next line that is not empty (empty lines between go), or all lines of
+  the selection. The spaces at the join go, and what fits there comes in: nothing after `(` `[` `{`
+  or before `)` `]` `}` `,` `.`, a space when the expression goes on (after an operator, `->` or `:`,
+  before `else`, or into a line indented deeper), `, ` between the elements of a list or the
+  arguments of a call, `; ` between statements. Line comments go to the end, two of them as one.
+- Typing `(` `[` `{` or `"` also types its closing one only when that makes the brackets and quotes
+  of the line better: `test.foo` -> `test(` gives `test().foo`, but `"` before `test"` does not
+  pair, the line already has the closing one, while `"` in the middle of a string gives two
+  (`"hello "|"world"`), as four quotes are better than three. Brackets do not pair before a name,
+  number, string or bracket (that is about to be wrapped), nor in a comment or a string (except in
+  `$( )`). Typing a closing one over the same one skips it, unless the line needs it: `f((x|)` and
+  `)` inserts. With a selection they wrap it. `'` never pairs.
 - The cursor on a name highlights it everywhere it is that same name, its definitions underlined:
   a variable is told apart by scope (a parameter `n` of one function is not the `n` of another, a
   name defined in an `if` block is not the one around it), a member or field (`p.len`, `this.x`,
@@ -182,7 +194,9 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   fields of that name in several classes). With Cmd down, a name that can be followed is underlined.
 - Cmd-R renames: it selects the name everywhere it is that name, so what you type replaces them all;
   Escape goes back to one cursor. Only names the file defines; renaming a member also renames every
-  member of that name, `xs.size` too when a class has a field `size`.
+  member of that name, `xs.size` too when a class has a field `size`. Cmd-R never reloads the page,
+  also not when the focus is outside the editor (Shift-Cmd-R still does), except in Safari, which
+  reloads anyway. Cmd-N and F2 rename too, for Safari.
 - Scripts run with the directory of the file as working directory, so `io.File("input.txt")`
   finds files next to it.
 

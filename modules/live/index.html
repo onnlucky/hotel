@@ -2891,13 +2891,177 @@ const nameLinks = ViewPlugin.fromClass(class {
 })
 
 // Cmd-Up/Down move the lines of the selection (as they are, not indented again), Cmd-I goes to the
-// definition of the name at the cursor, Cmd-R selects it everywhere to rename it
+// definition of the name at the cursor, Cmd-J joins lines. Cmd-R (rename) is taken on the window,
+// so that it never reloads the page, see below
 const nameKeys = Prec.highest(keymap.of([
   { key: "Mod-ArrowUp", run: moveLineUp },
   { key: "Mod-ArrowDown", run: moveLineDown },
   { key: "Mod-i", run: view => jumpToDefinition(view, view.state.selection.main.head) || true },
-  { key: "Mod-r", run: selectSameNames },
+  { key: "Mod-j", run: joinLines },
 ]))
+
+// ---- brackets and quotes ----
+
+// the brackets of text (a line, or more): code, strings with their $( ) parts, 'c' chars, # and
+// (# #) comments. open: the brackets still open at the end, as {ch, at} ('"' for a string, "$(" for
+// a $( ) in one), unmatched: the closing brackets that close nothing, comment: where the last line
+// comment starts (-1 if none)
+const OPENS = { ")": "(", "]": "[", "}": "{" }
+function scanBrackets(text) {
+  const open = []
+  let unmatched = 0, comment = -1
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i], top = open.length ? open[open.length - 1].ch : null
+    if (top === '"') {
+      if (ch === "\\") i++
+      else if (ch === '"') open.pop()
+      else if (ch === "$" && text[i + 1] === "$") i++
+      else if (ch === "$" && text[i + 1] === "(") { open.push({ ch: "$(", at: i }); i++ }
+      continue
+    }
+    if (ch === '"') open.push({ ch, at: i })
+    else if (ch === "'") { const m = /'(\\.|[^'\\\n])'/y; m.lastIndex = i; if (m.exec(text)) i = m.lastIndex - 1 }
+    else if (ch === "(" && text[i + 1] === "#") {
+      const close = text.indexOf("#)", i + 2), eol = text.indexOf("\n", i)
+      if (close >= 0 && (eol < 0 || close < eol)) { i = close + 1; continue }
+      comment = i
+      if (eol < 0) break
+      i = eol
+    } else if (ch === "#") {
+      comment = i
+      const eol = text.indexOf("\n", i)
+      if (eol < 0) break
+      i = eol
+    } else if (ch === "(" || ch === "[" || ch === "{") open.push({ ch, at: i })
+    else if (OPENS[ch]) {
+      const want = OPENS[ch]
+      // close the bracket it belongs to, the ones open inside it count as not closed (but not
+      // past the start of a string: that ) is just unmatched)
+      let j = open.length - 1
+      while (j >= 0 && open[j].ch !== want && !(want === "(" && open[j].ch === "$(") && open[j].ch !== '"') j--
+      if (j < 0 || open[j].ch === '"') { unmatched++; continue }
+      unmatched += open.length - 1 - j
+      open.length = j
+    }
+  }
+  return { open, unmatched, comment }
+}
+// how wrong the brackets and quotes of a line are: the ones not closed, and not opened
+const bracketScore = text => { const s = scanBrackets(text); return s.unmatched + s.open.length }
+
+// typing ( [ { or " inserts its closing one too only when that makes the brackets of the line better,
+// not when the line already has the one that closes it (`test.foo` -> `test(10).foo` pairs,
+// `test"` -> `"test"` does not). Not before a name, number or opening bracket: that is about to be
+// wrapped. Typing a closing one over the same one skips it when that is better than inserting it.
+// With a selection, it is wrapped
+const PAIRS = { "(": ")", "[": "]", "{": "}", '"': '"' }
+const VALUE_START = /[\w$@"'(\[{]/
+function typeBracket(state, range, ch) {
+  const line = state.doc.lineAt(range.head), col = range.head - line.from, text = line.text
+  const before = text.slice(0, col), after = text.slice(col)
+  if (!range.empty) {
+    if (!PAIRS[ch]) return null
+    return { changes: [{ from: range.from, insert: ch }, { from: range.to, insert: PAIRS[ch] }],
+      range: EditorSelection.range(range.anchor + 1, range.head + 1) }
+  }
+  const alone = { changes: { from: range.head, insert: ch }, range: EditorSelection.cursor(range.head + 1) }
+  const next = after[0] ?? "", prev = before[before.length - 1] ?? ""
+  const inString = scanBrackets(before).open.at(-1)?.ch === '"'
+  // (a " after it that ends the string it is in starts nothing: `"$(|"` pairs; and a " typed in a
+  // string wraps nothing, it splits it: `"hello |world"` gets two, as 4 quotes are better than 3)
+  const wraps = inString && (ch === '"' || next === '"') ? false : VALUE_START.test(next)
+  const options = []
+  if (next === ch && (OPENS[ch] || (ch === '"' && inString)))
+    options.push({ score: bracketScore(text), edit: { range: EditorSelection.cursor(range.head + 1) } })
+  options.push({ score: bracketScore(before + ch + after), edit: alone })
+  if (PAIRS[ch] && !wraps && !(ch === '"' && !inString && /[\w$@]/.test(prev)))
+    options.push({ score: bracketScore(before + ch + PAIRS[ch] + after), edit: {
+      changes: { from: range.head, insert: ch + PAIRS[ch] }, range: EditorSelection.cursor(range.head + 1) } })
+  // the best one; on a tie the first: skipping, then inserting it alone
+  return options.reduce((a, b) => b.score < a.score ? b : a).edit
+}
+const bracketInput = Prec.highest(EditorView.inputHandler.of((view, from, to, text) => {
+  if (text.length !== 1 || !(PAIRS[text] || OPENS[text] || text === "'") || view.composing || view.state.readOnly) return false
+  const sel = view.state.selection.main
+  if (from !== sel.from || to !== sel.to) return false
+  const changes = view.state.changeByRange(range => typeBracket(view.state, range, text) ?? {
+    changes: { from: range.from, to: range.to, insert: text }, range: EditorSelection.cursor(range.from + 1) })
+  view.dispatch(changes, { scrollIntoView: true, userEvent: "input.type" })
+  return true
+}))
+
+// Cmd-J joins the line with the next one that is not empty (or the lines of the selection), with
+// what fits between them: nothing after an opening bracket or before a closing one or a `.`, a
+// space in an expression that goes on, else, as when they were separate lines, `, ` between the
+// elements of a list or the arguments of a call, `; ` between statements. Line comments go to the
+// end, joined into one
+function joinSeparator(left, right, deeper, inside) {
+  if (/^([)\]},;]|\.(?!\d))/.test(right) || /[(\[{.]$/.test(left)) return ""
+  if (/([-+*\/%<>=!&|^~,;:?]|\b(and|or|xor|not|isa))$/.test(left)) return " "
+  if (/^([+*\/%<>=&|^?:]|(and|or|xor|isa|else)\b)/.test(right)) return " "
+  if (inside?.ch === '"') return " "
+  // in brackets lines are elements, whatever their indent; unless the brackets hold a block
+  // (`f(xs.map: x ->` ...), then they are statements
+  if (inside && !/->|:\s*\n/.test(inside.text)) return ", "
+  // a line indented deeper goes on with the statement above it
+  return deeper ? " " : "; "
+}
+const indentOf = text => /^\s*/.exec(text)[0]
+function joinLines(view) {
+  const { state } = view, doc = state.doc
+  const nextFilled = n => { while (n <= doc.lines && !doc.line(n).text.trim()) n++; return n <= doc.lines ? n : null }
+  const changes = [], cursors = []
+  let done = 0 // the last line joined, to not join lines twice for cursors on the same lines
+  for (const range of state.selection.ranges) {
+    const first = doc.lineAt(range.from).number
+    if (first <= done) continue
+    let last = range.empty ? null : doc.lineAt(range.to).number
+    if (last === first) last = null
+    // where the statement the line is in starts: the last line above it that is not indented
+    let start = first
+    while (start > 1 && (indentOf(doc.line(start).text).length > 0 || !doc.line(start).text.trim()) && first - start < 1000) start--
+    const prefix = doc.sliceString(doc.line(start).from, doc.line(first).from)
+    const firstText = doc.line(first).text
+    const indent = indentOf(firstText)
+    let leftIndent = indent.length // of the line joined last
+    const split = t => { const c = scanBrackets(t).comment; return c < 0 ? [t, ""] : [t.slice(0, c), t.slice(c)] }
+    let [code, comment] = split(firstText)
+    code = code.trim(); comment = comment.trim()
+    let at = indent.length + code.length, n = first, joined = 0
+    for (;;) {
+      const r = nextFilled(n + 1)
+      if (r === null || (last !== null && r > last && joined > 0)) break
+      if (last === null && joined > 0) break
+      const rightText = doc.line(r).text
+      let [rc, rcom] = split(rightText)
+      rc = rc.trim(); rcom = rcom.trim()
+      let sep = ""
+      if (code && rc) {
+        const s = scanBrackets(prefix + indent + code)
+        const top = s.open.at(-1)
+        const inside = top && { ch: top.ch, text: (prefix + indent + code).slice(top.at) }
+        sep = joinSeparator(code, rc, indentOf(rightText).length > leftIndent, inside)
+      }
+      if (rc) { at = indent.length + code.length + sep.length; code = code + sep + rc }
+      if (rcom && comment) {
+        if (!rc) at = indent.length + code.length + (code ? 1 : 0) + comment.length + 1
+        comment = comment + " " + rcom.replace(/^\(?#+\s*/, "")
+      } else if (rcom) comment = rcom
+      leftIndent = indentOf(rightText).length
+      n = r; joined++
+    }
+    if (!joined) continue
+    const insert = indent + code + (comment ? (code ? " " : "") + comment : "")
+    changes.push({ from: doc.line(first).from, to: doc.line(n).to, insert })
+    cursors.push({ from: doc.line(first).from, at })
+    done = n
+  }
+  if (!changes.length) return true
+  const set = state.changes(changes)
+  view.dispatch({ changes: set, selection: EditorSelection.create(cursors.map(c => EditorSelection.cursor(set.mapPos(c.from, -1) + c.at))),
+    scrollIntoView: true, userEvent: "input.join" })
+  return true
+}
 
 // ---- the editor ----
 
@@ -2999,6 +3163,7 @@ const view = new EditorView({
     basicSetup,
     tabKeys,
     nameKeys,
+    bracketInput,
     nameMarks,
     nameLink,
     nameLinks,
@@ -3049,6 +3214,16 @@ window.addEventListener("keydown", e => {
   if (!isMod(e) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s") return
   e.preventDefault(); e.stopPropagation()
   save()
+}, { capture: true })
+// Cmd-R renames wherever the focus is, instead of the browser reloading the page (Shift-Cmd-R
+// still does). Safari reloads anyway, so Cmd-N does it too (where the browser lets the page have
+// it), and F2
+window.addEventListener("keydown", e => {
+  const plainF2 = e.key === "F2" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+  if (!plainF2 && (!isMod(e) || e.altKey || e.shiftKey || !["r", "n"].includes(e.key.toLowerCase()))) return
+  e.preventDefault(); e.stopPropagation()
+  view.focus()
+  selectSameNames(view)
 }, { capture: true })
 showFile()
 offerKept()
