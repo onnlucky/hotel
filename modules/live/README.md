@@ -196,7 +196,8 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   Escape goes back to one cursor. Only names the file defines; renaming a member also renames every
   member of that name, `xs.size` too when a class has a field `size`. Cmd-R never reloads the page,
   also not when the focus is outside the editor (Shift-Cmd-R still does), except in Safari, which
-  reloads anyway. Cmd-N and F2 rename too, for Safari.
+  reloads anyway. Ctrl-R (also on a Mac) and F2 rename too, for Safari; after Safari reloaded, a
+  hint in the header says so.
 - Scripts run with the directory of the file as working directory, so `io.File("input.txt")`
   finds files next to it.
 

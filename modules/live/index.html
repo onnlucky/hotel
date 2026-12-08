@@ -28,6 +28,7 @@
   header h1 { font-size: 15px; margin: 0; font-weight: 600; }
   #file { color: var(--muted); font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
   #status { margin-left: auto; color: var(--muted); font-size: 13px; }
+  #hint { font-size: 13px; white-space: nowrap; flex-shrink: 0; padding: 2px 8px; border-radius: 4px; background: var(--panel); border: 1px solid var(--line); cursor: pointer; }
   button { font: inherit; padding: 4px 12px; border-radius: 6px; cursor: pointer;
     border: 1px solid var(--line); background: var(--panel); color: var(--fg); }
   button:hover { border-color: var(--accent); }
@@ -229,6 +230,7 @@
   <h1>hotel live</h1>
   <span id="file"></span>
   <span id="status">starting</span>
+  <span id="hint" hidden title="click to hide"></span>
   <span class="run-choice" id="run-choice" title="which run of every function and block shows its values; the numbers after a function pick it for that one">
     <span>runs</span>
     <button data-choice="first">first</button>
@@ -3216,15 +3218,25 @@ window.addEventListener("keydown", e => {
   save()
 }, { capture: true })
 // Cmd-R renames wherever the focus is, instead of the browser reloading the page (Shift-Cmd-R
-// still does). Safari reloads anyway, so Cmd-N does it too (where the browser lets the page have
-// it), and F2
+// still does). Safari reloads anyway, so Ctrl-R (also on a Mac) and F2 rename too
 window.addEventListener("keydown", e => {
   const plainF2 = e.key === "F2" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
-  if (!plainF2 && (!isMod(e) || e.altKey || e.shiftKey || !["r", "n"].includes(e.key.toLowerCase()))) return
+  const r = e.key.toLowerCase() === "r" && (isMod(e) || e.ctrlKey) && !e.altKey && !e.shiftKey
+  if (!plainF2 && !r) return
   e.preventDefault(); e.stopPropagation()
   view.focus()
   selectSameNames(view)
 }, { capture: true })
+// browsers show only their own text when leaving a page with unsaved changes, so after Safari
+// reloaded (Cmd-R does, the page cannot stop it) a hint says how to rename instead
+const SAFARI = /^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(navigator.userAgent)
+if (SAFARI && performance.getEntriesByType("navigation")[0]?.type === "reload") {
+  const hint = document.getElementById("hint")
+  hint.textContent = "Safari reloads on Cmd-R: rename with Ctrl-R or F2"
+  hint.hidden = false
+  hint.onclick = () => { hint.hidden = true }
+  setTimeout(() => { hint.hidden = true }, 15 * 1000)
+}
 showFile()
 offerKept()
 showRuns()
