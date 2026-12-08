@@ -309,8 +309,10 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   `first`, `last`, `min`, `max` give `key, value` (`k, v = counts.max`); `min`/`max`/`sort`
   compare values; `sort` gives a Map, `toList` `[key, value]` lists.
 - `get(key, default)` on Map, MutableMap, List and MutableList returns `default` for a missing key/index.
-- `Map.mutable(default=0)`: missing keys read as `0` (not stored). `Map.mutable: List.mutable`:
-  missing keys call the block with the key and store the result (`groups[k].add(x)`, memoizing).
+- `Map.mutable(default=0)`: missing keys read as `0` (not stored, so a read never changes the map;
+  a mutable default throws, it would be shared). `Map.mutable: List.mutable`: missing keys call the
+  block with the key and store the result, also on a read (`groups[k].add(x)`, memoizing);
+  `m.get(k, fallback)` and `m.has(k)` never store.
 - MutableList: `add` (returns the list, and the index as second result), `addAll`, `remove(at)`,
   `toList`, `clear`, `cat`.
 - Strings: `size split(on, trim=true, keepempty=false) find replace upper lower trim startsWith endsWith reverse each map times`; `"x".eval` evaluates code.

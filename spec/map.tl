@@ -89,6 +89,21 @@ test "Map.mutable takes maps, pairs, names, and a default or block":
     sets[7].add(1)
     assert sets.keys == [|7|] and sets[7].toList == [1]
 
+test "a default is not stored when read, so it cannot be mutable; a block's value is stored":
+    flags = Map.mutable(default=false)
+    if flags["x"]: assert false
+    assert not flags.has("x") and flags.size == 0
+    assert Map.mutable(default=[1, 2])["x"] == [1, 2]
+    assert try(Map.mutable(default=List.mutable), "refused") == "refused"
+    assert try(Map.mutable(default=Set.mutable), "refused") == "refused"
+    assert try(Map.mutable(default=Map.mutable), "refused") == "refused"
+    # a value from the block is stored on the first read, so changing it changes the map
+    groups = Map.mutable: List.mutable
+    groups["a"]
+    assert groups.has("a")
+    # get with its own default does not store
+    assert groups.get("b", false) == false and not groups.has("b")
+
 test "mutable gives a MutableMap copy":
     m = [a=1]
     c = m.mutable

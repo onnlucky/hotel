@@ -172,6 +172,14 @@ static tlHandle newWithDefault(tlTask* task, tlArgs* args, tlHashMap** res) {
     tlHashMap* hash = tlHashMapNew();
     tlHandle deflt = tlArgsGetNamed(args, s_default);
     if (deflt && !tlUndefinedIs(deflt)) hash->deflt = deflt;
+    // the default is not stored, so a mutable one would be one value shared by all missing keys:
+    // `m[k].add(x)` would change it, and not the map
+    const char* make = tlArrayIs(deflt)? "List.mutable" : tlMutableSetIs(deflt)? "Set.mutable"
+            : tlHashMapIs(deflt)? "Map.mutable" : tlBufferIs(deflt)? "Buffer.new" : null;
+    if (make) {
+        TL_THROW("default= cannot be a %s, all missing keys would share it; use a block: Map.mutable: k -> %s",
+                tl_kind(deflt)->name, make);
+    }
     tlHandle block = tlArgsBlock(args);
     if (block) {
         if (hash->deflt) TL_THROW("expected a default or a block, not both");
@@ -185,8 +193,8 @@ static tlHandle newWithDefault(tlTask* task, tlArgs* args, tlHashMap** res) {
 //. #MutableMap with the entries of a map, like `[1=true, "a"=false].mutable`
 //. filled with the entries of the #Maps, #Objects, #MutableMaps and [key, value] #Lists given,
 //. then the named arguments, except default
-//. [default] returned by #get (so also `map[key]`) for a missing key; it is not stored,
-//. so use a #block for mutable defaults like a #MutableList
+//. [default] returned by #get (so also `map[key]`) for a missing key; it is not stored, so it
+//. cannot be mutable (a #MutableList, #MutableSet, #MutableMap or #Buffer): use a #block for those
 //. [block] called as `block(key)` for a missing key, the result is stored and returned
 //. > counts = Map.mutable(default=0); counts["a"] += 1; counts["a"] == 1
 //. > groups = Map.mutable: List.mutable; groups["a"].add(1); groups["a"].size == 1
