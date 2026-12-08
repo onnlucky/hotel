@@ -145,7 +145,7 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   (Cmd/Ctrl-S) writes it.
 - The bar at the top: `hotel`, the file, and under it how many statements ran and how long that
   took (and `cached io` / `cached random`, see below); on the right **Commands**, **Re-run** and
-  **Save**. Between them a status message (saved, a jump, disconnected, a hint) that goes after a
+  **Save** (and a green ↻ before them when tl or the editor changed, see Save and reload). Between them a status message (saved, a jump, disconnected, a hint) that goes after a
   while or on a click; it never moves the buttons or changes the bar's height.
 - Closing or reloading the page with unsaved changes to a file asks first. Browsers only allow
   their own question there ("Leave site?"): leave discards, stay keeps the page open to save.
@@ -215,14 +215,18 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   |---|---|---|---|---|
   | `s s` | save (Cmd-S) | | `j d` | jump to definition (Cmd-I) |
   | `s n` | save as | | `j n` / `j p` | jump to the next / previous use |
-  | `r s` | restart | | `j e` / `j E` | jump to the next / previous error |
+  | `r r` | re-run | | `j e` / `j E` | jump to the next / previous error |
   | `r n` | rename (Cmd-R) | | `j l` | join lines (Cmd-J) |
   | `f m` | format | | `t c` | comment or uncomment (Cmd-/) |
   | `p p` | paste (Cmd-V) | | `m u` / `m d` | move lines up / down (Cmd-Up, Cmd-Down) |
   | `p i` | paste and indent | | `f r` | find and replace (Cmd-F) |
   | `p t` | paste and translate | | `g l` | go to line |
-  | `s r` | save and reload | | `.` | repeat the last jump (Cmd-.) |
-- Save and reload, for working on the editor or on tl itself: saves (the scratch file too), then
+  | `v f` / `v s` | show the first / second run of every body | | `.` | repeat the last jump (Cmd-.) |
+  | `v p` / `v l` | show the second last / last run of every body | | | |
+- Save and reload, for working on the editor or on tl itself: when the `tl` binary, a module
+  (`modules/*.tl`, `*.tlb`) or a file of the editor (`modules/live/*.tl`, `*.html`, `*.js`) changed
+  since the server started (the page asks `/build` every second), a green ↻ shows before
+  Commands. Clicking it saves (the scratch file too), then
   the server replaces itself with a fresh `tl --editor` of the same binary, file and port (an exec:
   same process, same terminal, Ctrl-C still stops it), and the page reloads once the new one
   answers. A new `server.tl`, `index.html`, `edits.js` or a rebuilt `tl` all take effect. When the

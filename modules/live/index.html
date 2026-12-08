@@ -38,6 +38,9 @@
   #status.note { color: var(--fg); cursor: pointer; }
   #status.bad { color: var(--err); }
   header button { flex-shrink: 0; white-space: nowrap; }
+  #upgrade { padding: 4px 9px; font-weight: 600; color: var(--ok); border-color: color-mix(in srgb, var(--ok) 60%, var(--line));
+    background: color-mix(in srgb, var(--ok) 12%, var(--panel)); }
+  #upgrade[hidden] { display: none; }
   button { font: inherit; padding: 4px 12px; border-radius: 6px; cursor: pointer;
     border: 1px solid var(--line); background: var(--panel); color: var(--fg); }
   button:hover { border-color: var(--accent); }
@@ -258,6 +261,7 @@
   <h1>hotel</h1>
   <div id="where"><span id="file"></span><span id="stats">starting</span></div>
   <span id="status"></span>
+  <button id="upgrade" hidden aria-label="save and reload the editor">↻</button>
   <button id="commands" title="all commands and their keys (Cmd/Ctrl-K)">Commands</button>
   <button id="restart" title="run the whole script from scratch, reading files and drawing random numbers fresh">Re-run</button>
   <button id="save" title="save (Cmd/Ctrl-S)">Save</button>
@@ -3169,6 +3173,17 @@ async function saveAs() {
 // save, have the server replace itself with a fresh tl (same binary, file and port, see reload in
 // server.tl), and reload the page once the new one answers: for working on the editor or tl itself.
 // The server's boot id tells the new one from the old one, so no guessing how long a restart takes
+// a new tl or a changed editor (or module) shows a button to save and reload: polled every second
+const upgradeEl = document.getElementById("upgrade")
+upgradeEl.onmousedown = e => e.preventDefault()
+upgradeEl.onclick = () => saveAndReload()
+setInterval(async () => {
+  const res = await fetch("/build").then(r => r.ok ? r.json() : null).catch(() => null)
+  if (!res) return // not reachable, or reloading
+  const n = res.changed.length
+  upgradeEl.hidden = !n
+  upgradeEl.title = n ? `tl or the editor changed (${res.changed.slice(0, 3).join(", ")}${n > 3 ? ` and ${n - 3} more` : ""}): save and reload the editor to upgrade` : ""
+}, 1000)
 async function saveAndReload() {
   const boot = await fetch("/boot").then(r => r.text()).catch(() => null)
   const res = await post("/reload", { source: view.state.doc.toString() }).catch(e => ({ error: String(e) }))
@@ -3274,7 +3289,6 @@ const needsClipboard = () => navigator.clipboard?.readText ? null : "this browse
 const COMMANDS = [
   { id: "save", title: "Save", keys: "ss", shortcut: modKey("S"), run: () => save() },
   { id: "saveAs", title: "Save as…", keys: "sn", run: () => saveAs() },
-  { id: "reload", title: "Save and reload: restart tl and this page", keys: "sr", run: () => saveAndReload() },
   { id: "restart", title: "Re-run: run the whole script from scratch", keys: "rr", run: () => restartEl.click() },
   { id: "rename", title: "Rename", keys: "rn", shortcut: modKey("R"), when: needsDefinition, run: selectSameNames },
   { id: "format", title: state => state.selection.main.empty ? "Format the file" : "Format the selected lines", keys: "fm", run: formatCode },

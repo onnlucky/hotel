@@ -2399,6 +2399,29 @@ reload = req ->
     )
     {reloading=true}
 
+# a new build: the files this editor runs from are the tl binary, the modules (of the server and of
+# the scripts) and the editor's own; the page asks every second which of them changed since this
+# server started, and then offers to save and reload (above)
+BUILD_EXT = [".tl", ".tlb", ".html", ".js"]
+buildFiles = ->
+    files = List.mutable
+    if system?exe: files.add(system.exe)
+    [dirname(here), here].each: d ->
+        io.Dir(d).each: n -> if BUILD_EXT.any(e -> n.endsWith(e)): files.add("$d/$n")
+    files
+buildStamps = ->
+    stamps = Map.mutable
+    buildFiles().each: f -> stamps[f] = _Path_stat(f).mtime
+    stamps
+STARTED = buildStamps()
+buildChanged = ->
+    now = buildStamps()
+    changed = List.mutable
+    # the script being edited is not part of it, also when it is in there (example.tl)
+    now.each: f, t -> if f != $file and STARTED.get(f, null) != t: changed.add(shown(f))
+    STARTED.each: f, t -> if f != $file and not now.has(f): changed.add(shown(f))
+    {changed=changed.sort}
+
 # the scratch file keeps what was typed, it is saved on every run
 autosave = req ->
     if not $file and isString(req?source): io.File(SCRATCH).write(req.source)
@@ -2446,4 +2469,5 @@ server.serve: conn ->
     { url == "/saveas"  }: reply(conn, JSON, json.toString(saveAs(conn.body)))
     { url == "/reload"  }: reply(conn, JSON, json.toString(reload(conn.body)))
     { url == "/boot"    }: reply(conn, "text/plain; charset=utf-8", BOOT)
+    { url == "/build"   }: reply(conn, JSON, json.toString(buildChanged()))
     {                   }: conn.status = 404; reply(conn, "text/plain", "not found")
