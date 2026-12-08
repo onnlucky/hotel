@@ -17,9 +17,11 @@
 # three and the last three runs are kept (see "tracing" below), and the page picks which shows.
 
 QUOTA = 15_000_000 # calls one statement may make before it is stopped
-# the quota statements run with now: the page can double it when a statement ran out (mode
-# "moreQuota"), it stays doubled until the server stops
+TIME = 0.5         # seconds one statement may run before it is stopped (waiting for io does not count)
+# the quota and time statements run with now: the page can double them when a statement ran out
+# (mode "moreQuota"), they stay doubled until the server stops
 var $quota = QUOTA
+var $time = TIME
 DEPTH = 10_000    # how deep one statement may recurse
 PREVIEW = 30      # max characters of a value preview
 CHILDREN = 500    # max children listed when inspecting a value
@@ -1052,7 +1054,7 @@ errorText = e ->
 
 # ---- running statements ----
 
-isLimit = msg -> msg == "Out of quota" or msg == "Out of recursion" or msg == "Out of C stack"
+isLimit = msg -> msg == "Out of quota" or msg == "Out of time" or msg == "Out of recursion" or msg == "Out of C stack"
 
 # ---- the frames of an error ----
 # A statement that fails keeps the stack of where it threw (Task.errorStack of its task, for any
@@ -1258,7 +1260,7 @@ splitExpression = text ->
 explainAssert = text, prev ->
     parts, ops = splitExpression(text.trim[7:])
     journal = newJournal()
-    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape)
+    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time)
     $current = t
     t.run(-> parts.map(p -> try(preview(p.eval(frame=prev, {}).run), "?")))
     values = try(t.value, null)
@@ -1294,7 +1296,7 @@ evalStatement = statement, prev, runs, shape, journal, prepare ->
     shape["module"] = module
     if site: shape["site"] = site
     if passive: shape["passive"] = true
-    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape)
+    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time)
     shape["task"] = t
     $current = t
     TRACE_STATE[2] = runs
@@ -1333,7 +1335,7 @@ runStatement = statement, prev, rerun, prepare ->
     $current = t
     t.run(-> summarize(runs))
     traces = try(t.value, [])
-    res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun), prints=log, passive=shape.get("passive", false), module=shape.get("module", null), quota=$quota})
+    res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun), prints=log, passive=shape.get("passive", false), module=shape.get("module", null), quota=$quota, time=$time})
     # a statement that ends in a print shows what that printed last; one that has no value (null)
     # what it printed last
     if res.status != "ok": return res
@@ -1363,10 +1365,12 @@ restart = ->
     drawnUpto.clear
     $ranTo = 0
 
-# a statement that ran out of quota stops the run: the statements below it do not run, each could
-# take as long again (a loop that never ends, say), and they would mostly fail on what it did not
-# define. The page offers to run it again with twice the quota (mode "moreQuota").
-outOfQuota = res -> res.status == "limit" and res.value == "Out of quota"
+# a statement that ran out of quota or time stops the run: the statements below it do not run,
+# each could take as long again (a loop that never ends, say), and they would mostly fail on what it
+# did not define. The page offers to run it again with twice the quota and time (mode "moreQuota").
+outOfQuota = res -> res.status == "limit" and (res.value == "Out of quota" or res.value == "Out of time")
+# one that ran out of less than there is now runs again
+hadLess = res -> outOfQuota(res) and (res.quota < $quota or res.time < $time)
 
 # the statements below one that ran out of quota or returned from the script (see RETURNED) do not run
 stopsRun = res -> outOfQuota(res) or (res?returned or false)
@@ -1375,7 +1379,7 @@ runUpTo = statements, target, version ->
     # how many statements at the top are unchanged since they ran (one that ran out of a smaller
     # quota than there is now runs again)
     var $same = 0
-    while $same < cache.size and $same < statements.size and cache[$same + 1].source == statements[$same + 1].text and not (outOfQuota(cache[$same + 1]) and cache[$same + 1].quota < $quota):
+    while $same < cache.size and $same < statements.size and cache[$same + 1].source == statements[$same + 1].text and not hadLess(cache[$same + 1]):
         $same += 1
     # put back what the statements that will run again changed, newest first
     while cache.size > $same: undo(cache.pop)
@@ -1556,7 +1560,7 @@ focusRerun = statements, line, col ->
     runs = HashMap.new
     PRINTING[1] = newPrintLog()
     TRACE_STATE[2] = runs
-    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape)
+    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time)
     $current = t
     t.run(->
         v = _env["_call_with_args"](fn, f.args)
@@ -1604,8 +1608,8 @@ focusResponse = statements, error ->
     {results=results, total=statements.size, traced=traced(statements, entries, f), names=topNames(), focus=focus}
 
 # req: {source, line, mode}; mode "edit" runs up to the statement on line, "all" runs
-# everything, "restart" runs everything from scratch, "moreQuota" doubles the quota and runs
-# everything (see outOfQuota), "error" stops at the statement on line (see pauseAll), "focus"
+# everything, "restart" runs everything from scratch, "moreQuota" doubles the quota and time and
+# runs everything (see outOfQuota), "error" stops at the statement on line (see pauseAll), "focus"
 # focuses on a run (req.path, req.body, req.line, req.col: see focusEnter) and
 # "focusEdit" calls it again as now written (req.line, req.col: where it starts now; focusRerun)
 run = req ->
@@ -1628,7 +1632,9 @@ run = req ->
     resumeAll()
     leaveFocus()
     if req?mode == "restart": restart()
-    if req?mode == "moreQuota": $quota *= 2
+    if req?mode == "moreQuota":
+        $quota *= 2
+        $time *= 2
     if req?mode == "focus":
         if runUpTo(statements, statements.size, version):
             why = focusEnter(req, statements)
@@ -1658,7 +1664,9 @@ allResults = statements ->
                 {                                                }: null
         results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=stack})
     # stopped at a statement that ran out of quota: where, and the quota it had
-    quotaStop = { cache.size > 0 and outOfQuota(cache[-1]) }: {from=statements[cache.size].from, line=statements[cache.size].line, quota=cache[-1].quota}
+    what = { cache.size > 0 and cache[-1].value == "Out of time" }: "time"
+           {                                                    }: "quota"
+    quotaStop = { cache.size > 0 and outOfQuota(cache[-1]) }: {from=statements[cache.size].from, line=statements[cache.size].line, quota=cache[-1].quota, time=cache[-1].time, what=what}
                 {                                          }: null
     # the script returned in the last statement that ran: where
     returned = { cache.size > 0 and (cache[-1]?returned or false) }: {from=statements[cache.size].from, line=statements[cache.size].line}

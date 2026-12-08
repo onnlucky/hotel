@@ -1163,19 +1163,23 @@ window.addEventListener("keydown", e => {
   else if (stopped) exitStop(true)
 })
 
-// A statement that ran out of quota stops the run: the statements below it do not run (each could
-// take as long again). The bar says so, and runs it again with twice the quota, which then stays.
+// A statement that ran out of quota or time stops the run: the statements below it do not run (each
+// could take as long again). The bar says so, and runs it again with twice both, which then stays.
 const calls = n => n >= 1e9 && n % 1e8 === 0 ? `${n / 1e9}G` : n >= 1e6 && n % 1e5 === 0 ? `${n / 1e6}M` : n >= 1e3 && n % 100 === 0 ? `${n / 1e3}k` : String(n)
+const seconds = t => `${+t.toFixed(3)} s`
 function showQuotaBar(q) {
   const below = shown.res.total - shown.res.results.length
-  const parts = [el("span", "stop-msg", `\u2717 out of quota on line ${q.line}, after ${calls(q.quota)} calls`)]
-  const more = el("button", "quota-more", `run with ${calls(q.quota * 2)} calls`)
-  more.title = "run it again, and the statements below it, with twice the quota (it stays doubled until the server stops)"
+  const time = q.what === "time"
+  const msg = time ? `\u2717 out of time on line ${q.line}, after running ${seconds(q.time)}` : `\u2717 out of quota on line ${q.line}, after ${calls(q.quota)} calls`
+  const more2 = time ? seconds(q.time * 2) : `${calls(q.quota * 2)} calls`
+  const parts = [el("span", "stop-msg", msg)]
+  const more = el("button", "quota-more", `run with ${more2}`)
+  more.title = `run it again, and the statements below it, with twice the time and quota (${seconds(q.time * 2)}, ${calls(q.quota * 2)} calls); they stay doubled until the server stops`
   more.onmousedown = e => e.preventDefault()
   more.onclick = () => {
     clearTimeout(editTimer); clearTimeout(idleTimer)
     more.disabled = true
-    more.textContent = `running with ${calls(q.quota * 2)} calls\u2026`
+    more.textContent = `running with ${more2}\u2026`
     run("moreQuota")
   }
   parts.push(more)
@@ -1363,7 +1367,7 @@ async function run(mode, at) {
     const l = doc.lineAt(Math.min(focused.pos, doc.length))
     Object.assign(extra, { line: l.number, col: focused.pos - l.from, path: focused.path, body: focused.body })
   }
-  statusEl.textContent = focusing ? "running the focused run" : mode === "moreQuota" ? "running with twice the quota" : "running"
+  statusEl.textContent = focusing ? "running the focused run" : mode === "moreQuota" ? "running with twice the quota and time" : "running"
   const started = performance.now()
   let res
   try {

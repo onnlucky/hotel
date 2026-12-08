@@ -153,9 +153,11 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
 - Editing a statement above ones that already ran restarts the script and runs up to it.
 - Each statement runs in a Task with a quota and a recursion limit: endless loops and endless
   recursion show `Out of quota` / `Out of recursion` instead of hanging the editor.
-  A statement that runs out of quota (15M calls) stops the run: the statements below it do not
-  run, as each could take as long again. A bar above the editor says so, and its button runs it
-  again with twice the quota; the quota stays doubled until the server stops.
+  A statement also gets 0.5 s of run time (time waiting for io does not count), which stops code
+  that allocates a lot in few calls (`Out of time`). A statement that runs out of quota (15M calls)
+  or time stops the run: the statements below it do not run, as each could take as long again. A
+  bar above the editor says so, and its button runs it again with twice the quota and time; they
+  stay doubled until the server stops.
 - A `return` that returns from the script (at the top level, also in a block or guard there,
   not in a function or `( )`) ends the run there, as `tl` ends the script: the statement shows
   what it returned, the lines below are dimmed and do not run.
