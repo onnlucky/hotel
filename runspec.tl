@@ -53,7 +53,8 @@ if args.size > 0:
     args.each: n ->
         runtest(n + ".tl")
 
-percent = ($pass / $total * 100)
+percent = { $total == 0 }: 0
+          {             }: $pass / $total * 100
 percent = { percent >= 100       }: 100
           { percent.round == 100 }: 99
           {                      }: percent.round

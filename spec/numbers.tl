@@ -25,12 +25,21 @@ test "stay int dispite operations":
     assert isInt(2**31)
     assert isBignum(2**64)
 
-test "float stays float":
+test "float only when asked for, and it stays float":
     big = 8543688244379927653322881
-    assert isFloat(10 / 2)
-    assert isFloat(big / 2)
-    assert isFloat(10.0 * 256)
-    assert isFloat(2.0**64)
+    assert not isFloat(10 / 2) and 10 / 2 == 5 and isInt(10 / 2)
+    assert isInt(big / big) and big / 2 == big // 2 + 0.5
+    assert isDecimal(10.0 * 256) and 10.0 * 256 == 2560
+    assert isFloat(Float(10) / 2)
+    assert isFloat(Float(big) / 2)
+    assert isFloat(Float(10.0) * 256)
+    assert isFloat(Float(2.0) ** 64)
+    assert isFloat(1 + Float(1)) and isFloat(Float(1) + 0.5)
+    assert isFloat(sin(Float(1))) and isFloat(sqrt(Float(2)))
+    assert isFloat(1 /. 2) and 1 /. 2 == 0.5
+    assert Float(0.1) + Float(0.2) != 0.3
+    assert Float(0.5) == 0.5 and Float(2) == 2
+    assert Float("1.5") == 1.5 and Float("x") == null
 
 test "times":
     res = Array.new
@@ -70,6 +79,7 @@ test "null is almost 0":
     assert null * 1 == 0
     assert null * 1.1 == 0
     assert 1.1 * null == 0
+    assert null / 2 == 0 and 0.5 + null == 0.5
 
     assert sin(null) == sin(0)
     assert cos(null) == cos(0)
@@ -111,7 +121,8 @@ test "large small ints mix with bignums":
     big = 10 ** 30
     assert 1099511627776 * big == (2 ** 40) * big
     assert big + 2 ** 40 - big == 2 ** 40
-    off = big / 4 / 10 ** 29 - 2.5 # was 1.5e8: only the lowest 32 bits were converted
+    assert big / 4 / 10 ** 29 == 2.5 # exact now
+    off = Float(big) / 4 / 10 ** 29 - 2.5 # was 1.5e8: only the lowest 32 bits were converted
     assert off.abs < 0.000001
 
 test "modulo and integer division are floored":
@@ -165,3 +176,157 @@ test "gcd and lcm":
     assert lcm(10 ** 30, 7) == 7 * 10 ** 30
     all = [18, 14, 22].reduce(1): a, b -> lcm(a, b)
     assert all == 1386
+
+test "decimals are exact":
+    assert 0.1 + 0.2 == 0.3
+    assert 0.3 - 0.1 == 0.2
+    assert 1.1 * 1.1 == 1.21
+    assert 0.1 * 3 == 0.3
+    assert isDecimal(0.5) and isNumber(0.5) and not isFloat(0.5) and not isInt(0.5)
+    assert 0.5 == 1 / 2 and 1.0 == 1 and 0.50 == 0.5 and -0.5 == -1 / 2
+    assert 1_000.5 == 1000.5 and 0.000_1 == 0.0001
+    var sum = 0
+    10.times: sum += 0.1
+    assert sum == 1 and toString(sum) == "1.0"
+
+test "the digits after the point are kept, and are the precision":
+    assert toString(0.10) == "0.10" and 0.10.precision == 2
+    assert toString(2.50 + 1) == "3.50"
+    assert toString(2.50 * 2) == "5.00"
+    assert toString(0.5 * 0.2) == "0.1"      # at least 1 digit, more only when needed
+    assert toString(1.5 * 1.5) == "2.25"
+    assert toString(10.00 / 4) == "2.50"
+    assert toString(1.0) == "1.0" and toString(-0.05) == "-0.05" and toString(0.001) == "0.001"
+    assert 5.precision == 0 and Float(1).precision == null
+    assert "$(1.50)" == "1.50"
+
+test "division is exact up to the precision, then rounded half away from zero":
+    assert 1 / 4 == 0.25 and isInt(6 / 3)
+    assert 1 / 3 == 0.333333 and 2 / 3 == 0.666667 and -2 / 3 == -0.666667
+    assert 1 / 8 == 0.125 and 1 / 64 == 0.015625 and 1 / 128 == 0.007813
+    assert 10.00 / 3 == 3.333333
+    assert 0.0000001 / 3 == 0.0000000 and 0.00000010 / 3 == 0.00000003    # an operand's precision wins
+    assert try(1 / 0, "error") == "error" and try(1.5 / 0.0, "error") == "error"
+
+test "division gives the leftover as second result":
+    q, r = 10.00 / 3
+    assert q == 3.333333 and r == 0.000001 and q * 3 + r == 10
+    q2, r2 = 7 / 2
+    assert q2 == 3.5 and r2 == 0
+    q3, r3 = 2 / 3
+    assert q3 == 0.666667 and r3 == -0.000001
+    q4, m4 = 7 // 2
+    assert q4 == 3 and m4 == 1
+    q5, m5 = -7.5 // 2
+    assert q5 == -4 and m5 == 0.5
+    assert [7 / 2] == [3.5]   # elsewhere only the quotient
+
+test "Decimal.precision":
+    assert Decimal.precision == 6
+    assert(Decimal.precision(2): 10.00 / 3 == 3.33)
+    v = Decimal.precision(2):
+        q, r = 10.00 / 3
+        [q, r]
+    assert v == [3.33, 0.01]
+    assert Decimal.precision == 6
+    assert(Decimal.precision(2): 19.99 * 1.21 == 24.19)
+    assert(Decimal.precision(2): 0.0825 * 19.99 == 1.6492)    # the rate has 4 digits, so has the result
+    assert(Decimal.precision(10): 1 / 3 == 0.3333333333)
+    assert(Decimal.precision(0): 7 / 2 == 4)
+    # an error in the block puts the precision back
+    try(Decimal.precision(2): throw "x")
+    assert Decimal.precision == 6
+    # and a non-local return too
+    f = ->
+        Decimal.precision(1): return 1 / 3
+        0
+    assert f() == 0.3 and Decimal.precision == 6
+    # a task started inside gets the precision
+    third = -> !(1 / 3)
+    t = Decimal.precision(3): third()
+    assert t.value == 0.333
+    # a block that pauses (yields, waits) comes back to the precision it set, and puts it back after
+    v2 = Decimal.precision(3):
+        Task.yield
+        x = 1 / 3
+        Task.yield
+        [x, 1 / 3]
+    assert v2 == [0.333, 0.333] and Decimal.precision == 6
+    old = Decimal.precision(4)
+    assert old == 6 and 1 / 3 == 0.3333
+    Decimal.precision(old)
+    assert 1 / 3 == 0.333333
+
+test "rounding":
+    assert 2.5.round == 3 and (-2.5).round == -3 and 2.4.round == 2 and isInt(2.5.round)
+    assert 3.14159.round(2) == 3.14 and toString(3.14159.round(2)) == "3.14"
+    assert 0.125.round(2) == 0.13 and (-0.125).round(2) == -0.13
+    assert toString(5.round(2)) == "5.00" and toString(2.5.round(3)) == "2.500"
+    assert 2.7.floor == 2 and (-2.7).floor == -3 and 2.1.ceil == 3 and (-2.1).ceil == -2
+    assert 2.7.trunc == 2 and (-2.7).trunc == -2
+    assert 2.5 == (-2.5).abs and toString((-2.50).abs) == "2.50"
+    assert Float(2.5).round == 3 and Float(3.14159).round(2) == Float(3.14)
+
+test "decimals compare and hash by value with other numbers":
+    assert 0.5 < 1 and 1 > 0.5 and 0.5 > 1 / 3 and 0.30 == 0.3 and compare(0.3, 0.30) == 0
+    assert 2.0 == 2 and [2.0] == [2] and [|1.5, 1.50, 3 / 2|].size == 1
+    m = Map.mutable()
+    m[0.5] = 1
+    m[1 / 2] += 1
+    m[2.0] = "a"
+    assert m[0.50] == 2 and m[2] == "a"
+    big = 10 ** 30
+    assert big + 0.5 > big and (big + 0.5) * 2 == 2 * big + 1
+    assert [|big, big + 0.0|].size == 1
+    assert [3.5, 1, 2.25, -0.5].sort == [-0.5, 1, 2.25, 3.5]
+    assert [1.5, 2.5].sum == 4 and [1, 2].mean == 1.5
+    assert ["a", "b", "c"][2.0] == "b"
+
+test "powers, roots and other math":
+    assert 1.5 ** 2 == 2.25 and 0.1 ** 3 == 0.001 and 2 ** -1 == 0.5 and 2 ** -2 == 0.25
+    assert 3 ** -1 == 0.333333 and isInt(2 ** 2.0)
+    assert 1.05 ** 10 == 1.628895
+    assert 2 ** 0.5 == 1.414214 and 4 ** 0.5 == 2
+    assert sqrt(2) == 1.414214 and sqrt(16) == 4 and isInt(sqrt(16)) and sqrt(2.25) == 1.5
+    assert toString(sqrt(2.25)) == "1.50" and sqrt(0.0001) == 0.01
+    assert(Decimal.precision(20): sqrt(2) == 1.41421356237309504880)
+    assert try(sqrt(-1), "error") == "error"
+    assert sin(0) == 0 and cos(0) == 1 and sin(1) == 0.841471 and atan2(1, 1) == 0.785398
+    assert gcd(6.0, 4) == 2 and lcm(1.0, 3) == 3
+
+test "Decimal() and Number() make decimals":
+    assert Decimal(Float(0.1)) == 0.1 and Decimal(Float(0.1)).precision == 1
+    assert Decimal(Float(1) / 3) == Decimal("0.3333333333333333")
+    assert toString(Decimal(1, 2)) == "1.00" and Decimal(3.14159, 2) == 3.14
+    assert Decimal("12.50").precision == 2 and Decimal("1e-3") == 0.001 and Decimal("1.5e3") == 1500
+    assert Decimal("abc") == null
+    assert Number("0.001") == 0.001 and isDecimal(Number("0.5")) and Number("12.50").precision == 2
+    assert json.parse("[0.1, 1e-2, 2.50]") == [0.1, 0.01, 2.5]
+    assert json.toString([0.1, 2.50]) == "[0.1,2.50]"
+
+test "a decimal literal keeps its digits through the compiler":
+    assert toString(0.50) == "0.50" and toString(0.5) == "0.5"
+    assert toString(-0.50) == "-0.50"
+    assert 123456789012345678901234567890.5 * 2 == 246913578024691357802469135781
+    assert toString(0.000000000000000000001) == "0.000000000000000000001"
+
+test "small and big numbers give the same results":
+    # the same numbers scaled into bignums go the slow way; results must agree
+    big = 10 ** 30
+    _random_seed(42)
+    500.times:
+        a = (random(20001) - 10000) / 10 ** random(5)
+        b = (random(20001) - 10000) / 10 ** random(5)
+        assert a + b == (a + big) + b - big
+        assert a - b == (a + big) - b - big
+        assert(Decimal.precision(10): a * b * big == (a * big) * b)   # exact at 10 digits
+        assert compare(a, b) == compare(a + big, b + big)
+        if b != 0:
+            q, r = a / b
+            qb, rb = (a * big) / (b * big)
+            assert q == qb and r * big == rb
+            # the leftover is exact; q * b itself is rounded at 6 digits, so check it with more
+            assert(Decimal.precision(30): q * b + r == a)
+            assert a // b == (a * big) // (b * big)
+            mb = (a * big) % (b * big)
+            assert mb == (a % b) * big

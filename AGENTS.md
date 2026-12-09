@@ -141,7 +141,9 @@ the layout free (`v = (catch: e -> return 0` then `risky())` lined up under `cat
 
 ### Values
 ```hotel
-42  1_000_000  0xff  0b101  3.14  -1      # Number (ints are bignums when needed)
+42  1_000_000  0xff  0b101  -1            # Number: Int, a bignum when needed
+3.14  0.10  1.0                           # Decimal: exact, keeps its digits ("0.10"); 0.1 + 0.2 == 0.3
+Float(0.1)  Float(x)                      # Float (a double): only when asked for
 "text $name $(expr + 1)"                  # String; interpolation with $name / $(expr) ("$a$b": a then b,
                                           # a name ends at a `$`, write $($total)); any other `$` is
                                           # just a `$` ("costs $5"), `$$` is one `$`; `$true`, `$null`
@@ -185,10 +187,18 @@ Buffer.new  Regex("[0-9]+")               # misc
 ### Operators
 `+ - * / // /. % ** << >> >>> & | ^ ~` · `== != < <= > >=` · `and or xor not` · `isa`
 
-- `7 / 2 == 3.5`, `7 // 2 == 3` (integer div), `/.` float div, `**` power.
-- `%` and `//` are floored, as in Python, for ints, bignums and floats alike: the remainder has
+- `7 / 2 == 3.5`, `7 // 2 == 3` (integer div), `/.` float div (a Float), `**` power.
+- Numbers are exact (Int, bignum, Decimal); a Float on either side makes the result a Float.
+  A Decimal's digits after the point are its precision. A result keeps the digits of its most
+  precise operand, is exact up to `Decimal.precision` (6 by default) digits, and is rounded half
+  away from zero beyond that: `1 / 3 == 0.333333`, `2.50 * 2` is `5.00`, `0.1 * 0.1 == 0.01`.
+  `Decimal.precision(2): 10.00 / 3` is `3.33`; `x.round(2)`, `Decimal(x, 2)` round to 2 digits.
+  `sqrt`, `sin`, `**` with a fraction give a Decimal at that precision too (a Float for a Float).
+- `/` and `//` give a second result: `q, r = 10.00 / 3` the leftover `a - q * b`, `q, m = 7 // 2`
+  the modulo. Only `q, r = ...` (or a tail result) sees it; as an argument or element it is `q`.
+- `%` and `//` are floored, as in Python, for all numbers alike: the remainder has
   the sign of the divisor, `-1 % 5 == 4`, `-7 // 2 == -4`, and `a == (a // b) * b + a % b`.
-- Integer `/ 0`, `// 0`, `% 0` throw (`//` and `%` also by `0.0`).
+- `/ 0`, `// 0`, `% 0` throw (also by `0.0`); a Float division by `0` gives infinity.
 - `"a" + "b"` concatenates; a String and anything else gives the other as `toString` writes it
   (`"n is " + 3 == "n is 3"`, like `"n is $n"`); `"ab" * 3` throws: use `"ab".times(3)`.
 - `and` binds tighter than `or`, as in most languages: `a or b and c` is `a or (b and c)`
@@ -372,7 +382,9 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   `repr(x)` gives the VM's own text (`<Point@0x..>`).
 - Type checks: `isNumber isString isList isSet isMap isObject isFunction isDefined isUndefined`,
   `isMutableList isMutableSet isMutableMap` (`isArray`/`isHashMap` are the old names).
-- `Number("42")` parses (returns `null` on failure). `String(x)`, `repr(x)`, `toString(x)`.
+- `Number("42")` parses (returns `null` on failure), `Number("0.10")` is a Decimal. `String(x)`,
+  `repr(x)`, `toString(x)`. `Float(x)` and `Decimal(x, digits?)` convert; `isDecimal`, `isFloat`,
+  `isInt`; `x.precision` gives a Decimal's digits; `round(digits)`, `floor`, `ceil`, `trunc`, `abs`.
 - `gcd(a, b, ...)` and `lcm(a, b, ...)` on whole numbers of any size, never negative (`gcd() == 0`,
   `lcm() == 1`); `xs.reduce(1): a, b -> lcm(a, b)` for a list.
 - Lists: `size each map filter reduce(initial=…) find indexOf any all count isEmpty sum min max mean median sort sort((a,b -> a > b)) join flatten random randomize slice`. `xs.reduce(0): acc, x -> acc + x` (or `initial=0`).

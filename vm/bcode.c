@@ -573,6 +573,17 @@ tlNum* readBignum(tlBuffer* buf, int size, const char** error) {
     return res;
 }
 
+// a decimal as its text, like "12.50" (the digits after the point are its precision)
+tlHandle readDecimal(tlBuffer* buf, int size, const char** error) {
+    if (tlBufferSize(buf) < size) FAIL("not enough data");
+    char text[size + 1];
+    tlBufferRead(buf, text, size);
+    text[size] = 0;
+    tlHandle res = tlDecimalParse(text, size);
+    if (!res) FAIL("bad decimal");
+    return res;
+}
+
 tlHandle readsizedvalue(tlBuffer* buf, tlList* data, tlBModule* mod, uint8_t b1, const char** error) {
     int size = readsize(buf);
     assert(size > 0);
@@ -591,6 +602,7 @@ tlHandle readsizedvalue(tlBuffer* buf, tlList* data, tlBModule* mod, uint8_t b1,
             trace("bytecode %d", size);
             return readbytecode(buf, data, mod, size, error);
         case 0xE6: return readBignum(buf, size, error);
+        case 0xE7: return readDecimal(buf, size, error);
         default:
             FAIL("not a sized value");
     }

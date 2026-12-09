@@ -7,6 +7,7 @@
 #include "serialize.h"
 
 #include "value.h"
+#include "number.h"
 #include "sym.h"
 #include "buffer.h"
 #include "string.h"
@@ -90,7 +91,7 @@ static tlHandle parsenum(tlBuffer* buf) {
     tlBufferRead(buf, b, i); b[i] = 0;
     trace("number: %s (len: %d)", b, i);
     if (f) {
-        return tlFLOAT(strtod(b, 0));
+        return tlDecimalParse(b, i);
     } else {
         return tlINT((int)strtol(b, 0, 10));
     }
@@ -307,8 +308,13 @@ static bool pprint(tlBuffer* buf, tlHandle h, bool askey, bool print, int depth)
         tlBufferWrite(buf, b, n);
         return false;
     }
+    if (kind == tlDecimalKind) {
+        const char* s = tl_str(h);
+        tlBufferWrite(buf, s, strlen(s));
+        return false;
+    }
     if (kind == tlFloatKind) {
-        n = snprintf(b, sizeof(b) - 1, "%g", tl_double(h));
+        n = tlFloatFormat(tl_double(h), b, sizeof(b) - 1);
         tlBufferWrite(buf, b, n);
         return false;
     }

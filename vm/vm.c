@@ -124,6 +124,9 @@ bool tlHandleEquals(tlHandle left, tlHandle right) {
     tlKind* kleft = tl_kind(left);
     tlKind* kright = tl_kind(right);
     if (kleft != kright) {
+        if ((tlNumberIs(left) || tlCharIs(left)) && (tlNumberIs(right) || tlCharIs(right))) {
+            return tlNumberCompare(left, right) == tlEqual;
+        }
         if (kleft == tlIntKind && kright == tlFloatKind) return tlFloatKind->equals(left, right);
         if (kleft == tlFloatKind && kright == tlIntKind) return tlFloatKind->equals(left, right);
         if (kleft == tlCharKind && kright == tlFloatKind) return tlFloatKind->equals(left, right);
@@ -156,6 +159,9 @@ tlHandle tlHandleCompare(tlHandle left, tlHandle right) {
     tlKind* kleft = tl_kind(left);
     tlKind* kright = tl_kind(right);
     if (kleft != kright) {
+        if ((tlNumberIs(left) || tlCharIs(left)) && (tlNumberIs(right) || tlCharIs(right))) {
+            return tlNumberCompare(left, right);
+        }
         if (kleft == tlIntKind && kright == tlFloatKind) return tlFloatKind->cmp(left, right);
         if (kleft == tlFloatKind && kright == tlIntKind) return tlFloatKind->cmp(left, right);
         if (kleft == tlCharKind && kright == tlFloatKind) return tlFloatKind->cmp(left, right);
@@ -370,9 +376,7 @@ static tlHandle _brrshift(tlTask* task, tlArgs* args) {
 static tlHandle _neg(tlTask* task, tlArgs* args) {
     tlHandle v = tlArgsGet(args, 0);
     if (tlNullIs(v)) return tlINT(0);
-    if (tlIntIs(v)) return tlNUM(-tlIntToInt(v)); // -TL_MIN_INT does not fit an Int
-    if (tlFloatIs(v)) return tlFLOAT(-tl_double(v));
-    if (tlNumberIs(v)) return tlNumNeg(tlNumTo(v));
+    if (tlNumberIs(v)) return tlNumberNeg(v); // -TL_MIN_INT does not fit an Int
     TL_THROW("'-' is not an operator for: %s", tl_preview(v));
 }
 tlHandle _String_text(tlTask* task, tlArgs* args); // in string.c
@@ -393,8 +397,7 @@ static tlHandle _add(tlTask* task, tlArgs* args) {
         if (tlListIs(l)) return l;
     }
     if (tlIntIs(l) && tlIntIs(r)) return tlNUM(tlIntToInt(l) + tlIntToInt(r));
-    if ((tlFloatIs(l) && tlNumberIs(r)) || (tlNumberIs(l) && tlFloatIs(r))) return tlFLOAT(tl_double(l) + tl_double(r));
-    if (tlNumberIs(l) && tlNumberIs(r)) return tlNumAdd(tlNumTo(l), tlNumTo(r));
+    if (tlNumberIs(l) && tlNumberIs(r)) return tlNumberAdd(task, l, r, false);
     if (tlBinIs(l) && tlBinIs(r)) return tlBinCat(tlBinAs(l), tlBinAs(r));
     if (tlNumberIs(l) && tlBinIs(r)) return tlBinFrom2(l, r);
     if (tlBinIs(l) && tlNumberIs(r)) return tlBinFrom2(l, r);
@@ -421,8 +424,7 @@ static tlHandle _sub(tlTask* task, tlArgs* args) {
         if (tlNumberIs(l)) return l;
     }
     if (tlIntIs(l) && tlIntIs(r)) return tlNUM(tlIntToInt(l) - tlIntToInt(r));
-    if ((tlFloatIs(l) && tlNumberIs(r)) || (tlNumberIs(l) && tlFloatIs(r))) return tlFLOAT(tl_double(l) - tl_double(r));
-    if (tlNumberIs(l) && tlNumberIs(r)) return tlNumSub(tlNumTo(l), tlNumTo(r));
+    if (tlNumberIs(l) && tlNumberIs(r)) return tlNumberAdd(task, l, r, true);
     if (bothSets(l, r)) return tlSetOperation(task, '-', l, r);
     TL_THROW("'-' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
@@ -441,16 +443,21 @@ static tlHandle _mul(tlTask* task, tlArgs* args) {
             return tlNUM(tl_int(l) * tl_int(r));
         }
     }
-    if ((tlFloatIs(l) && tlNumberIs(r)) || (tlNumberIs(l) && tlFloatIs(r))) return tlFLOAT(tl_double(l) * tl_double(r));
-    if (tlNumberIs(l) && tlNumberIs(r)) return tlNumMul(tlNumTo(l), tlNumTo(r));
+    if (tlNumberIs(l) && tlNumberIs(r)) return tlNumberMul(task, l, r);
     TL_THROW("'*' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
+//. div(l, r): `l / r`, the quotient and the leftover `l - q * r` as a second result
+//. the quotient keeps the digits of the most precise of l and r, and is exact up to the task's
+//. precision (Decimal.precision, 6 by default), beyond that rounded half away from zero; a Float on
+//. either side gives a Float (and no leftover)
+//. > 1 / 4 == 0.25
+//. > 1 / 3 == 0.333333
+//. > share, left = 10.00 / 3   # with Decimal.precision(2): 3.33 and 0.01
 static tlHandle _div(tlTask* task, tlArgs* args) {
-    // TODO normal div should return a big decimal
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
     if (tlNullIs(l)) l = tlZero;
     if (tlNullIs(r)) r = tlZero;
-    if (tlNumberIs(l) && tlNumberIs(r)) return tlFLOAT(tl_double(l) / tl_double(r));
+    if (tlNumberIs(l) && tlNumberIs(r)) return tlNumberDiv(task, l, r);
     TL_THROW("'/' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 static tlHandle _idiv(tlTask* task, tlArgs* args) {
@@ -459,7 +466,8 @@ static tlHandle _idiv(tlTask* task, tlArgs* args) {
     if (tlNullIs(r)) r = tlZero;
     if (!tlNumberIs(l) || !tlNumberIs(r)) TL_THROW("'//' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
     if (tl_double(r) == 0) TL_THROW("divide by zero");
-    return tlNumberFloorDiv(l, r); // floored, see there
+    // floored, see there; the modulo is a second result: `q, m = a // b`
+    return tlResultFrom(tlNumberFloorDiv(l, r), tlNumberMod(l, r), null);
 }
 static tlHandle _fdiv(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
@@ -480,22 +488,13 @@ static tlHandle _pow(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
     if (tlNullIs(r)) return tlOne;
     if (tlNullIs(l)) return tlZero;
-    if ((tlFloatIs(l) && tlNumberIs(r)) || (tlNumberIs(l) && tlFloatIs(r))) return tlFLOAT(pow(tl_double(l), tl_double(r)));
-    if (tlNumberIs(l) && tlNumberIs(r)) {
-        int p = tl_int(r); // TODO check if really small? or will that work out as zero anyhow?
-        if (p < 0) return tlFLOAT(pow(tl_double(l), p));
-        if (p < 1000) return tlNumPow(tlNumTo(l), p);
-        TL_THROW("'**' out of range: %s ** %d", tl_str(l), p);
-    }
+    if (tlNumberIs(l) && tlNumberIs(r)) return tlNumberPow(task, l, r);
     TL_THROW("'**' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 static tlHandle _sqrt(tlTask* task, tlArgs* args) {
     tlHandle a = tlArgsGet(args, 0);
     if (tlNullIs(a)) return tlZero;
-    if (tlNumberIs(a)) {
-        double res = sqrt(tl_double(a));
-        return tlFLOAT(res);
-    }
+    if (tlNumberIs(a)) return tlNumberSqrt(task, a);
     TL_THROW("sqrt needs a number, not: %s", tl_preview(a));
 }
 
@@ -506,6 +505,7 @@ static tlHandle wholeNumber(tlHandle v) {
         double d = tl_double(v);
         if (isfinite(d) && d == floor(d)) return tlNumberFromDouble(d);
     }
+    if (tlDecimalIs(v) && tlNumberCompare(v, tlNumberFloorDiv(v, tlOne)) == tlEqual) return tlNumberFloorDiv(v, tlOne);
     return null;
 }
 
@@ -591,45 +591,45 @@ static tlHandle _random_seed(tlTask* task, tlArgs* args) {
     return tlNull;
 }
 static tlHandle _sin(tlTask* task, tlArgs* args) {
-    double in = tl_double(tlArgsGet(args, 0));
-    return tlFLOAT(sin(in));
+    tlHandle v = tlArgsGet(args, 0);
+    return tlNumberFromMath(task, v, sin(tl_double(v)));
 }
 static tlHandle _cos(tlTask* task, tlArgs* args) {
-    double in = tl_double(tlArgsGet(args, 0));
-    return tlFLOAT(cos(in));
+    tlHandle v = tlArgsGet(args, 0);
+    return tlNumberFromMath(task, v, cos(tl_double(v)));
 }
 static tlHandle _tan(tlTask* task, tlArgs* args) {
-    double in = tl_double(tlArgsGet(args, 0));
-    return tlFLOAT(tan(in));
+    tlHandle v = tlArgsGet(args, 0);
+    return tlNumberFromMath(task, v, tan(tl_double(v)));
 }
 static tlHandle _asin(tlTask* task, tlArgs* args) {
-    double in = tl_double(tlArgsGet(args, 0));
-    return tlFLOAT(asin(in));
+    tlHandle v = tlArgsGet(args, 0);
+    return tlNumberFromMath(task, v, asin(tl_double(v)));
 }
 static tlHandle _acos(tlTask* task, tlArgs* args) {
-    double in = tl_double(tlArgsGet(args, 0));
-    return tlFLOAT(acos(in));
+    tlHandle v = tlArgsGet(args, 0);
+    return tlNumberFromMath(task, v, acos(tl_double(v)));
 }
 static tlHandle _atan(tlTask* task, tlArgs* args) {
-    double in = tl_double(tlArgsGet(args, 0));
-    return tlFLOAT(atan(in));
+    tlHandle v = tlArgsGet(args, 0);
+    return tlNumberFromMath(task, v, atan(tl_double(v)));
 }
 static tlHandle _atan2(tlTask* task, tlArgs* args) {
-    double a = tl_double(tlArgsGet(args, 0));
-    double b = tl_double(tlArgsGet(args, 1));
-    return tlFLOAT(atan2(a, b));
+    tlHandle va = tlArgsGet(args, 0), vb = tlArgsGet(args, 1);
+    double res = atan2(tl_double(va), tl_double(vb));
+    return tlNumberFromMath(task, tlFloatIs(vb)? vb : va, res);
 }
 static tlHandle _sinh(tlTask* task, tlArgs* args) {
-    double in = tl_double(tlArgsGet(args, 0));
-    return tlFLOAT(sinh(in));
+    tlHandle v = tlArgsGet(args, 0);
+    return tlNumberFromMath(task, v, sinh(tl_double(v)));
 }
 static tlHandle _cosh(tlTask* task, tlArgs* args) {
-    double in = tl_double(tlArgsGet(args, 0));
-    return tlFLOAT(cosh(in));
+    tlHandle v = tlArgsGet(args, 0);
+    return tlNumberFromMath(task, v, cosh(tl_double(v)));
 }
 static tlHandle _tanh(tlTask* task, tlArgs* args) {
-    double in = tl_double(tlArgsGet(args, 0));
-    return tlFLOAT(tanh(in));
+    tlHandle v = tlArgsGet(args, 0);
+    return tlNumberFromMath(task, v, tanh(tl_double(v)));
 }
 
 // TODO remove and use tlNUMBER or such instead?

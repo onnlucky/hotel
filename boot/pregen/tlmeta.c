@@ -425,35 +425,25 @@ static int digitFromChar(int c, int radix) {
     return 0;
 }
 
-/// make a float from: a tlINT(1/-1), tlList(tlINT('0'-'9')), tlList(tlINT('0'-'9')), radix
-static tlFloat* Float(tlHandle s, tlHandle whole, tlHandle frac, int radix) {
-    double res = 0;
-    if (whole) {
-        tlList* l = tlListAs(whole);
-        for (int i = 0; i < tlListSize(l); i++) {
-            res = res * radix + digitFromChar((int)tl_int(tlListGet(l, i)), radix);
-        }
-    }
-    if (frac) {
-        double n = 0;
-        double d = 1;
-        tlList* l = tlListAs(frac);
-        for (int i = 0; i < tlListSize(l); i++) {
-            n = n * radix + digitFromChar((int)tl_int(tlListGet(l, i)), radix);
-            d *= radix;
-        }
-        res += n / d;
-    }
-    res *= tl_int(s);
-    return tlFLOAT(res);
+/// make a decimal from: a tlINT(1/-1), tlList(tlINT('0'-'9')), tlList(tlINT('0'-'9')), exponent
+/// the digits after the point are kept: `0.10` is a Decimal with 2 digits
+static tlHandle FloatExp(tlHandle s, tlHandle whole, tlHandle frac, tlHandle exp) {
+    int wn = whole? tlListSize(tlListAs(whole)) : 0;
+    int fn = frac? tlListSize(tlListAs(frac)) : 0;
+    char buf[wn + fn + 32];
+    int n = 0;
+    buf[n++] = (s && tl_int(s) < 0)? '-' : '+';
+    for (int i = 0; i < wn; i++) buf[n++] = (char)tl_int(tlListGet(tlListAs(whole), i));
+    if (!wn) buf[n++] = '0';
+    buf[n++] = '.';
+    for (int i = 0; i < fn; i++) buf[n++] = (char)tl_int(tlListGet(tlListAs(frac), i));
+    if (exp && exp != tlNull) n += snprintf(buf + n, 24, "e%d", tl_int(exp));
+    buf[n] = 0;
+    return tlDecimalParse(buf, n);
 }
 
-static tlHandle FloatExp(tlHandle s, tlHandle whole, tlHandle frac, tlHandle exp) {
-    tlFloat* f = Float(s, whole, frac, 10);
-    if (!exp || exp == tlNull) return f;
-
-    double d = tl_double(f);
-    return tlFLOAT(d * pow(10, tl_int(exp)));
+static tlHandle Float(tlHandle s, tlHandle whole, tlHandle frac, int radix) {
+    return FloatExp(s, whole, frac, null);
 }
 
 /// make a number from: a tlINT(1/-1), tlList(tlINT('0'-'9')), radix

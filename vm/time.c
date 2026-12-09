@@ -7,6 +7,7 @@
 
 #include "value.h"
 #include "journal.h"
+#include "number.h"
 
 static tlSym _s_sec;
 static tlSym _s_min;
@@ -94,15 +95,15 @@ static tlHandle _gmtime(tlTask* task, tlArgs* args) {
     return object_from_tm(&tm);
 }
 
-//. time([object]): returns a timestamp (float) from a time object (see #locatime()), if no such object is given, it will return the current time with microsecond precision (as localtime). A timestamp is the number of seconds since 1970. See unix manual "man 2 time".
+//. time([object]): returns a timestamp (a Decimal) from a time object (see #locatime()), if no such object is given, it will return the current time with microsecond precision (as localtime). A timestamp is the number of seconds since 1970. See unix manual "man 2 time".
 static tlHandle _time(tlTask* task, tlArgs* args) {
-    if (tlArgsSize(args) == 0) return tlFLOAT(now(task));
+    if (tlArgsSize(args) == 0) return tlDecimalFromDoubleRounded(now(task), 6);
 
     tlObject* from = tlObjectCast(tlArgsGet(args, 0));
     if (!from) TL_THROW("expect a map");
     struct tm tm;
     object_to_tm(from, &tm);
-    return tlFLOAT(mktime(&tm));
+    return tlNumberFromDouble(mktime(&tm));
 }
 
 //. strptime(format, input): returns a time object (see #localtime()) based on a #format string and an #input.
@@ -120,7 +121,7 @@ static tlHandle _strptime(tlTask* task, tlArgs* args) {
     if (!out) return tlNull;
 
     if (tl_bool(tlArgsGetNamed(args, _s_timestamp))) {
-        return tlResultFrom(tlFLOAT(mktime(&tm)), tlINT(out - in), null);
+        return tlResultFrom(tlNumberFromDouble(mktime(&tm)), tlINT(out - in), null);
     }
     return tlResultFrom(object_from_tm(&tm), tlINT(out - in), null);
 }

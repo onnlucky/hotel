@@ -24,6 +24,7 @@
 # raw     1110 0100 size byte*size  -> raw bytes
 # bcode   1110 0101 size byte*size  -> byte code
 # number  1110 0110 size byte*size  -> bignum encoded number
+# number  1110 0111 size byte*size  -> decimal, as its text ("12.50")
 
 # references, direct literals, lengths   0     1      2     3   4   5   6   7   8
 # 11.. .... -> 6 bits literals, indexed [null, false, true, "", [], {}, -2, -1, 0, 1, ...]
@@ -61,6 +62,10 @@ encodeInt = i ->
 
 encodeFloat = f ->
     Bin(0b1100_1001) + f.bytes
+
+encodeDecimal = d ->
+    s = d.toString
+    Bin(0b1110_0111, encodeInt(s.bytes), s)
 
 encodeNumber = num ->
     pos = num >= 0
@@ -886,7 +891,7 @@ compile = (text, ast ->
         { term == "false"     }: ["false"]
         { term == "true"      }: ["true"]
         { isNumber(term) }:
-            { isFloat(term) }: ["data", term]
+            { isFloat(term) or isDecimal(term) }: ["data", term]
             { term < 0      }: ["data", term]
             { term >= 2^25  }: ["data", term]
             {               }: ["int", term]
@@ -1026,6 +1031,7 @@ compile = (text, ast ->
     # the key of a value in dataIndex: values that are == but of another type, like 1 and 1.0 or
     # 99 and 'c', are different data
     dataKey = v ->
+        { isDecimal(v) }: ["Decimal", v.toString] # 0.5 and 0.50 are == but print differently
         { isList(v)   }: ["List"] + v.map(x -> dataKey(x))
         { isObject(v) }: ["Object"] + Object.map(v, (k, x -> [k, dataKey(x)]))
         {             }: [_type_name(v), v]
@@ -1037,7 +1043,7 @@ compile = (text, ast ->
         globalsIndex = HashMap.new
         functions = HashMap.new
         data = v, code ->
-            if not code and not isFloat(v) and not isChar(v):
+            if not code and not isFloat(v) and not isDecimal(v) and not isChar(v):
                 ref = encodeLiteral v
                 if ref: return ref
             key = dataKey(v)
@@ -1047,6 +1053,7 @@ compile = (text, ast ->
                   { isObject(v) }: encodeMap(Object.map(v, (k, v -> [this.data(k), this.data(v)])).flatten)
                   { isString(v) }: encodeString(v)
                   { isFloat(v)  }: encodeFloat(v)
+                  { isDecimal(v) }: encodeDecimal(v)
                   { isNumber(v) }: encodeNumber(v)
                   {             }: Error("don't know how to encode: $(repr(v))").throw
             _, at = this.datas.add(bin)

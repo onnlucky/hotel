@@ -545,6 +545,7 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
 
     tlTask* ntask = tlTaskNew(tlTaskGetVm(task), task->locals);
     ntask->maxdepth = task->maxdepth;
+    ntask->precision = task->precision;
     ntask->journal = task->journal;
     ntask->tape = task->tape;
     tlTaskEval(ntask, v);
@@ -572,6 +573,7 @@ static tlHandle _Task_new_none(tlTask* task, tlArgs* args) {
     tlTask* ntask = tlTaskNew(tlVmCurrent(task), task->locals);
     ntask->limit = tl_int_or(tlArgsGet(args, 0), -1) + 1; // 0 means disabled, 1 means at limit, so off by one ...
     ntask->maxdepth = tl_int_or(tlArgsGetNamed(args, tlSYM("depth")), task->maxdepth);
+    ntask->precision = task->precision;
     if (ntask->maxdepth < 0) TL_THROW("depth must be >= 0");
     tlHandle time = tlArgsGetNamed(args, tlSYM("time"));
     if (time && !tlNullIs(time) && !tlUndefinedIs(time)) {

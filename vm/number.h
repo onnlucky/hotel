@@ -16,6 +16,21 @@ tlHandle tlNumberMod(tlHandle l, tlHandle r);
 tlHandle tlNumberGcd(tlHandle l, tlHandle r);
 tlHandle tlNumberLcm(tlHandle l, tlHandle r);
 
+tlHandle tlNumberAdd(tlTask* task, tlHandle l, tlHandle r, bool sub);
+tlHandle tlNumberMul(tlTask* task, tlHandle l, tlHandle r);
+tlHandle tlNumberDiv(tlTask* task, tlHandle l, tlHandle r);
+tlHandle tlNumberPow(tlTask* task, tlHandle l, tlHandle r);
+tlHandle tlNumberSqrt(tlTask* task, tlHandle v);
+tlHandle tlNumberNeg(tlHandle v);
+tlHandle tlNumberCompare(tlHandle l, tlHandle r);
+tlHandle tlNumberFromMath(tlTask* task, tlHandle v, double d);
+tlHandle tlDecimalParse(const char* s, int len);
+tlHandle tlDecimalFromDouble(double d);
+tlHandle tlDecimalFromDoubleRounded(double d, int digits);
+int tlTaskPrecision(tlTask* task);
+void tlTaskSetPrecision(tlTask* task, int precision);
+
+int tlFloatFormat(double d, char* buf, int size);
 int64_t tlNumberToInt64(tlHandle h);
 tlHandle tlNumberFromDouble(double d);
 

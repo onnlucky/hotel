@@ -31,7 +31,7 @@ int sub_offset(int first, int last, int size, int* offset) {
 // returns offset from index based number
 int at_offset_raw(tlHandle v) {
     if (tlIntIs(v)) return tl_int(v) - 1;
-    if (tlFloatIs(v)) return ((int)tl_double(v)) - 1;
+    if (tlFloatIs(v) || tlDecimalIs(v)) return tl_int(v) - 1;
     return -1;
 }
 
@@ -41,7 +41,7 @@ int at_offset(tlHandle v, int size) {
 
     int at;
     if (tlIntIs(v)) at = tl_int(v);
-    else if (tlFloatIs(v)) at = (int)tl_double(v);
+    else if (tlFloatIs(v) || tlDecimalIs(v)) at = tl_int(v);
     else return -1;
 
     if (at < 0) at = size + at + 1;
@@ -58,7 +58,7 @@ int at_offset_min(tlHandle v, int size) {
 
     int at;
     if (tlIntIs(v)) at = tl_int(v);
-    else if (tlFloatIs(v)) at = (int)tl_double(v);
+    else if (tlFloatIs(v) || tlDecimalIs(v)) at = tl_int(v);
     else return -1;
 
     if (at < 0) at = size + at + 1;
@@ -75,7 +75,7 @@ int at_offset_max(tlHandle v, int size) {
 
     int at;
     if (tlIntIs(v)) at = tl_int(v);
-    else if (tlFloatIs(v)) at = (int)tl_double(v);
+    else if (tlFloatIs(v) || tlDecimalIs(v)) at = tl_int(v);
     else return -1;
 
     if (at < 0) at = size + at + 1;
@@ -224,10 +224,8 @@ static tlHandle _isBool(tlTask* task, tlArgs* args) { return tlBOOL(tlBoolIs(tlA
 static tlHandle _isInt(tlTask* task, tlArgs* args) { return tlBOOL(tlIntIs(tlArgsGet(args, 0))); }
 static tlHandle _isFloat(tlTask* task, tlArgs* args) { return tlBOOL(tlFloatIs(tlArgsGet(args, 0))); }
 static tlHandle _isBignum(tlTask* task, tlArgs* args) { return tlBOOL(tlNumIs(tlArgsGet(args, 0))); }
-static tlHandle _isNumber(tlTask* task, tlArgs* args) {
-    tlHandle v = tlArgsGet(args, 0);
-    return tlBOOL(tlIntIs(v) || tlFloatIs(v) || tlNumIs(v));
-}
+static tlHandle _isDecimal(tlTask* task, tlArgs* args) { return tlBOOL(tlDecimalIs(tlArgsGet(args, 0))); }
+static tlHandle _isNumber(tlTask* task, tlArgs* args) { return tlBOOL(tlNumberIs(tlArgsGet(args, 0))); }
 static tlHandle _isChar(tlTask* task, tlArgs* args) { return tlBOOL(tlCharIs(tlArgsGet(args, 0))); }
 static tlHandle _isString(tlTask* task, tlArgs* args) { return tlBOOL(tlStringIs(tlArgsGet(args, 0))); }
 static tlHandle _isList(tlTask* task, tlArgs* args) { return tlBOOL(tlListIs(tlArgsGet(args, 0))); }
@@ -253,6 +251,7 @@ static const tlNativeCbs __value_natives[] = {
     { "isInt", _isInt },
     { "isFloat", _isFloat },
     { "isBignum", _isBignum },
+    { "isDecimal", _isDecimal },
     { "isNumber", _isNumber },
     { "isChar", _isChar },
     { "isString", _isString },

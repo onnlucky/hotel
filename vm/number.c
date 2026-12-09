@@ -3,7 +3,7 @@
 // most of the int/float/char/bignum implementations are here, for now bignum is libtommath based
 
 // TODO move *all* int and float related stuff here
-// TODO replace libtommath for a bigdecimal implementation, see number_test.c, slower, but 0.1 + 0.2 == 0.3
+// Decimal (see "** decimal **" below) is libtommath based too: a bignum coefficient and a scale
 
 #include <tommath.h>
 
@@ -13,6 +13,12 @@
 #include "value.h"
 #include "string.h"
 #include "buffer.h"
+#include "task.h"
+#include "frame.h"
+
+static tlHandle decimalTrunc(tlDecimal* d);
+static double decimalToDouble(tlDecimal* d);
+static tlHandle exactFloorDivMod(tlHandle l, tlHandle r, tlHandle* mod);
 
 // ** int **
 
@@ -220,8 +226,18 @@ tlHandle tlFLOAT(double d) {
     return f;
 }
 
+// the shortest text that reads back as d (0.1 is "0.1", 0.1 + 0.2 is "0.30000000000000004")
+int tlFloatFormat(double d, char* buf, int size) {
+    int len = 0;
+    for (int p = 1; p <= 17; p++) {
+        len = snprintf(buf, size, "%.*g", p, d);
+        if (!isfinite(d) || strtod(buf, null) == d) break;
+    }
+    return len;
+}
+
 static const char* floattoString(tlHandle v, char* buf, int size) {
-    snprintf(buf, size, "%.17g", tl_double(v)); return buf;
+    tlFloatFormat(tl_double(v), buf, size); return buf;
 }
 static uint32_t floatHash(tlHandle h, tlHandle* unhashable) {
     double d = tlFloatAs(h)->value;
@@ -268,8 +284,8 @@ static tlHandle _float_abs(tlTask* task, tlArgs* args) {
 static tlHandle _float_floor(tlTask* task, tlArgs* args) {
     return tlNumberFromDouble(floor(tl_double(tlArgsTarget(args))));
 }
-static tlHandle _float_round(tlTask* task, tlArgs* args) {
-    return tlNumberFromDouble(round(tl_double(tlArgsTarget(args))));
+static tlHandle _float_trunc(tlTask* task, tlArgs* args) {
+    return tlNumberFromDouble(trunc(tl_double(tlArgsTarget(args))));
 }
 static tlHandle _float_ceil(tlTask* task, tlArgs* args) {
     return tlNumberFromDouble(ceil(tl_double(tlArgsTarget(args))));
@@ -285,7 +301,7 @@ static tlHandle _float_toString(tlTask* task, tlArgs* args) {
     }
 
     if (base == 10) {
-        len = snprintf(buf, sizeof(buf), "%.17g", c);
+        len = tlFloatFormat(c, buf, sizeof(buf));
     } else if (base == 16) {
         len = snprintf(buf, sizeof(buf), "%a", c);
     } else {
@@ -343,6 +359,11 @@ tlNum* tlNumTo(tlHandle h) {
     if (tlNumIs(h)) return tlNumAs(h);
     // (not through tl_int, which is an int: a small int above 2**31 would be cut off)
     if (tlIntIs(h)) return tlNumNew(tlIntToInt(h));
+    if (tlDecimalIs(h)) {
+        tlHandle n = decimalTrunc(tlDecimalAs(h));
+        if (tlNumIs(n)) return tlNumAs(n);
+        return tlNumNew(tlIntToInt(n));
+    }
     // a float: its whole part
     tlHandle n = tlNumberFromDouble(trunc(tl_double(h)));
     if (tlNumIs(n)) return tlNumAs(n);
@@ -408,6 +429,7 @@ tlHandle tlNumberFloorDiv(tlHandle l, tlHandle r) {
         return tlNUM(q); // TL_MIN_INT // -1 does not fit a small int
     }
     if (tlFloatIs(l) || tlFloatIs(r)) return tlNumberFromDouble(floor(tl_double(l) / tl_double(r)));
+    if (tlDecimalIs(l) || tlDecimalIs(r)) return exactFloorDivMod(l, r, null);
     tlNum* rn = tlNumTo(r);
     mp_int q; mp_init(&q);
     mp_int m; mp_init(&m);
@@ -426,6 +448,11 @@ tlHandle tlNumberMod(tlHandle l, tlHandle r) {
         double b = tl_double(r), m = fmod(tl_double(l), b);
         if (m != 0 && ((m < 0) != (b < 0))) m += b;
         return tlFLOAT(m);
+    }
+    if (tlDecimalIs(l) || tlDecimalIs(r)) {
+        tlHandle mod = null;
+        exactFloorDivMod(l, r, &mod);
+        return mod;
     }
     return tlNumMod(tlNumTo(l), tlNumTo(r)); // mp_mod is floored already
 }
@@ -604,6 +631,722 @@ static tlKind _tlNumKind = {
 tlKind* tlNumKind;
 
 
+// ** decimal **
+
+// A Decimal is an exact decimal number: coef / 10^scale, where coef is an Int or a Num and scale > 0
+// (with scale 0 it would be an Int or a Num). The scale, the digits after the point, is also its
+// precision: `0.10` has scale 2 and prints as "0.10", it is == 0.1.
+//
+// One rule decides the digits of every result (see resultScale): a result keeps at least the digits
+// of its most precise operand (the floor), and it is exact up to the larger of that and the task's
+// precision (6 unless set with Decimal.precision); beyond it, it is rounded half away from zero.
+// Trailing zeros past the floor are dropped. So: 0.1 + 0.2 == 0.3, 2.50 * 2 == 5.00, 1 / 4 == 0.25,
+// 1 / 3 == 0.333333, 10.00 / 3 == 3.333333 (with Decimal.precision(2): 3.33).
+// A Float only appears when asked for (Float(x)); a Float in an operation makes the result a Float.
+
+struct tlDecimal {
+    tlHead* head;
+    int scale;      // > 0
+    tlHandle coef;  // an Int or a Num
+};
+tlKind* tlDecimalKind;
+
+#define TL_DEFAULT_PRECISION 6
+#define TL_MAX_PRECISION 10000
+
+static inline int imax(int a, int b) { return a > b? a : b; }
+
+int tlTaskPrecision(tlTask* task) {
+    // stored off by one, so a new (zeroed) task has the default
+    if (!task || !task->precision) return TL_DEFAULT_PRECISION;
+    return task->precision - 1;
+}
+void tlTaskSetPrecision(tlTask* task, int precision) {
+    task->precision = precision + 1;
+}
+
+// powers of ten that fit an int64
+static const int64_t POW10[] = {
+    1LL, 10LL, 100LL, 1000LL, 10000LL, 100000LL, 1000000LL, 10000000LL, 100000000LL,
+    1000000000LL, 10000000000LL, 100000000000LL, 1000000000000LL, 10000000000000LL,
+    100000000000000LL, 1000000000000000LL, 10000000000000000LL, 100000000000000000LL,
+    1000000000000000000LL,
+};
+
+static bool mulPow10Small(int64_t c, int n, int64_t* out) {
+    if (n < 0 || n > 18) return false;
+    return !__builtin_mul_overflow(c, POW10[n], out);
+}
+
+// an exact number as small parts: coef and scale, if its coef is an Int
+static bool smallParts(tlHandle h, int64_t* c, int* s) {
+    if (tlIntIs(h)) { *c = tlIntToInt(h); *s = 0; return true; }
+    if (tlDecimalIs(h)) {
+        tlDecimal* d = tlDecimalAs(h);
+        if (!tlIntIs(d->coef)) return false;
+        *c = tlIntToInt(d->coef); *s = d->scale; return true;
+    }
+    if (tlCharIs(h)) { *c = tlCharAs(h)->value; *s = 0; return true; }
+    if (tlNullIs(h)) { *c = 0; *s = 0; return true; }
+    return false;
+}
+
+// an exact number (Int, Num, Decimal, Char, null) as parts: c (mp_init'ed by caller) and its scale
+static int exactParts(tlHandle h, mp_int* c) {
+    if (tlIntIs(h)) { mp_set_signed(c, tlIntToInt(h)); return 0; }
+    if (tlNumIs(h)) { mp_copy(&tlNumAs(h)->value, c); return 0; }
+    if (tlDecimalIs(h)) { tlDecimal* d = tlDecimalAs(h); exactParts(d->coef, c); return d->scale; }
+    if (tlCharIs(h)) { mp_set_signed(c, tlCharAs(h)->value); return 0; }
+    mp_zero(c);
+    return 0;
+}
+
+static int scaleOf(tlHandle h) {
+    return tlDecimalIs(h)? tlDecimalAs(h)->scale : 0;
+}
+
+// out = a * 10^n, n >= 0; out may be a
+static void mulPow10(mp_int* a, int n, mp_int* out) {
+    if (n <= 0) { if (a != out) mp_copy(a, out); return; }
+    mp_int p; mp_init(&p);
+    if (n <= 18) mp_set_signed(&p, POW10[n]);
+    else { mp_set(&p, 10); mp_expt_d(&p, n, &p); }
+    mp_mul(a, &p, out);
+    mp_clear(&p);
+}
+
+// q = n / d, rounded half away from zero
+static void divRound(mp_int* n, mp_int* d, mp_int* q) {
+    mp_int quo, rem; mp_init(&quo); mp_init(&rem);
+    mp_div(n, d, &quo, &rem); // truncated, rem has the sign of n
+    if (!mp_iszero(&rem)) {
+        mp_mul_2(&rem, &rem);
+        if (mp_cmp_mag(&rem, d) != MP_LT) {
+            if ((n->sign == MP_NEG) != (d->sign == MP_NEG)) mp_sub_d(&quo, 1, &quo);
+            else mp_add_d(&quo, 1, &quo);
+        }
+    }
+    mp_exch(&quo, q);
+    mp_clear(&quo); mp_clear(&rem);
+}
+
+// c from scale `from` to scale `to`, rounding when it gets less digits
+static void rescale(mp_int* c, int from, int to) {
+    if (to >= from) { mulPow10(c, to - from, c); return; }
+    mp_int d; mp_init(&d); mp_set(&d, 1);
+    mulPow10(&d, from - to, &d);
+    divRound(c, &d, c);
+    mp_clear(&d);
+}
+
+// drop trailing zeros while the scale is larger than floor; returns the new scale
+static int trimTo(mp_int* c, int scale, int floor) {
+    if (scale <= floor) return scale;
+    if (mp_iszero(c)) return floor;
+    mp_int q; mp_init(&q);
+    while (scale > floor) {
+        mp_digit r;
+        mp_div_d(c, 10, &q, &r);
+        if (r) break;
+        mp_exch(&q, c);
+        scale--;
+    }
+    mp_clear(&q);
+    return scale;
+}
+
+static int64_t roundSmall(int64_t c, int64_t p) {
+    // c / p rounded half away from zero, p > 0
+    int64_t q = c / p, r = c % p;
+    if (r < 0) r = -r;
+    if (r >= p - r) q += c < 0? -1 : 1;
+    return q;
+}
+
+// a number from c / 10^scale; an Int or Num for scale 0; takes c
+static tlHandle decimalFrom(mp_int c, int scale) {
+    if (scale <= 0) {
+        if (scale < 0) mulPow10(&c, -scale, &c);
+        return tlNumberFrom(c);
+    }
+    tlDecimal* d = tlAlloc(tlDecimalKind, sizeof(tlDecimal));
+    d->scale = scale;
+    d->coef = tlNumberFrom(c);
+    return d;
+}
+
+static tlHandle decimalSmall(int64_t c, int scale) {
+    if (scale <= 0) return tlNUM(c);
+    tlDecimal* d = tlAlloc(tlDecimalKind, sizeof(tlDecimal));
+    d->scale = scale;
+    d->coef = tlNUM(c);
+    return d;
+}
+
+// round an exact result with `scale` digits to the result rule: at most max(floor, precision)
+// digits, trailing zeros dropped down to floor
+static tlHandle decimalResult(mp_int c, int scale, int floor, int precision) {
+    int cap = imax(floor, precision);
+    if (scale > cap) { rescale(&c, scale, cap); scale = cap; }
+    scale = trimTo(&c, scale, floor);
+    return decimalFrom(c, scale);
+}
+
+static tlHandle decimalResultSmall(int64_t c, int scale, int floor, int precision) {
+    int cap = imax(floor, precision);
+    if (scale > cap) {
+        if (scale - cap > 18) c = 0;
+        else c = roundSmall(c, POW10[scale - cap]);
+        scale = cap;
+    }
+    if (c == 0) scale = floor;
+    while (scale > floor && c % 10 == 0) { c /= 10; scale--; }
+    return decimalSmall(c, scale);
+}
+
+tlHandle tlDecimalFromParts(tlHandle coef, int scale) {
+    mp_int c; mp_init(&c);
+    exactParts(coef, &c);
+    return decimalFrom(c, scale);
+}
+
+// parse a decimal number: [+-]digits[.digits][e[+-]digits], underscores between digits are allowed;
+// returns null if it is not one
+tlHandle tlDecimalParse(const char* s, int len) {
+    if (len < 0) len = (int)strlen(s);
+    char digits[len + 2];
+    int n = 0, scale = 0, i = 0;
+    bool neg = false, point = false, any = false;
+    if (i < len && (s[i] == '-' || s[i] == '+')) { neg = s[i] == '-'; i++; }
+    digits[n++] = neg? '-' : '+';
+    for (; i < len; i++) {
+        char ch = s[i];
+        if (ch >= '0' && ch <= '9') { digits[n++] = ch; any = true; if (point) scale++; continue; }
+        if (ch == '_' && any) continue;
+        if (ch == '.' && !point) { point = true; continue; }
+        break;
+    }
+    if (!any) return null;
+    if (i < len && (s[i] == 'e' || s[i] == 'E')) {
+        i++;
+        bool eneg = false;
+        if (i < len && (s[i] == '-' || s[i] == '+')) { eneg = s[i] == '-'; i++; }
+        if (i >= len) return null;
+        long e = 0;
+        for (; i < len; i++) {
+            if (s[i] < '0' || s[i] > '9') return null;
+            e = e * 10 + (s[i] - '0');
+            if (e > 100000) return null;
+        }
+        scale += eneg? (int)e : -(int)e;
+    }
+    if (i != len) return null;
+    digits[n] = 0;
+    mp_int c; mp_init(&c);
+    mp_read_radix(&c, digits[0] == '+'? digits + 1 : digits, 10);
+    return decimalFrom(c, scale);
+}
+
+// the shortest decimal that reads back as d; null for inf and nan
+tlHandle tlDecimalFromDouble(double d) {
+    if (!isfinite(d)) return null;
+    if (d == trunc(d) && d >= (double)TL_MIN_INT && d <= (double)TL_MAX_INT) return tlINT((intptr_t)d);
+    char buf[64];
+    for (int p = 1; p <= 17; p++) {
+        snprintf(buf, sizeof(buf), "%.*g", p, d);
+        if (strtod(buf, null) == d) break;
+    }
+    return tlDecimalParse(buf, -1);
+}
+
+// d rounded to digits after the point (trailing zeros dropped); null for inf and nan
+tlHandle tlDecimalFromDoubleRounded(double d, int digits) {
+    if (!isfinite(d)) return null;
+    tlHandle exact = tlDecimalFromDouble(d);
+    if (scaleOf(exact) <= digits) return exact;
+    mp_int c; mp_init(&c);
+    int s = exactParts(exact, &c);
+    return decimalResult(c, s, 0, digits);
+}
+
+static char* decimalToCString(tlDecimal* d, char* buf, int size, bool alloc) {
+    mp_int c; mp_init(&c);
+    exactParts(d->coef, &c);
+    bool neg = c.sign == MP_NEG;
+    mp_abs(&c, &c);
+    int n = 0;
+    mp_radix_size(&c, 10, &n); // includes the terminating zero
+    char digits[n + 1];
+    mp_toradix(&c, digits, 10);
+    mp_clear(&c);
+    int len = (int)strlen(digits);
+    int whole = len - d->scale;
+    int total = (neg? 1 : 0) + (whole > 0? whole : 1) + 1 + d->scale + 1;
+    if (alloc || total > size) { buf = malloc_atomic(total); }
+    char* p = buf;
+    if (neg) *p++ = '-';
+    if (whole > 0) { memcpy(p, digits, whole); p += whole; }
+    else *p++ = '0';
+    *p++ = '.';
+    for (int i = whole; i < 0; i++) *p++ = '0';
+    int from = whole > 0? whole : 0;
+    memcpy(p, digits + from, len - from); p += len - from;
+    *p = 0;
+    return buf;
+}
+
+static const char* decimaltoString(tlHandle v, char* buf, int size) {
+    return decimalToCString(tlDecimalAs(v), buf, size, false);
+}
+
+static double decimalToDouble(tlDecimal* d) {
+    if (tlIntIs(d->coef) && d->scale <= 22) {
+        int64_t c = tlIntToInt(d->coef);
+        if (c > -(1LL << 53) && c < (1LL << 53)) {
+            static const double P[] = { 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+                    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22 };
+            return (double)c / P[d->scale]; // both exact, so correctly rounded
+        }
+    }
+    char* s = decimalToCString(d, null, 0, true);
+    return strtod(s, null);
+}
+
+// the whole part of a decimal (towards zero) as an Int or Num
+static tlHandle decimalTrunc(tlDecimal* d) {
+    mp_int c; mp_init(&c);
+    exactParts(d->coef, &c);
+    mp_int p; mp_init(&p); mp_set(&p, 1); mulPow10(&p, d->scale, &p);
+    mp_int r; mp_init(&r);
+    mp_div(&c, &p, &c, &r);
+    mp_clear(&p); mp_clear(&r);
+    return tlNumberFrom(c);
+}
+
+static tlHandle decimalFloorCeil(tlDecimal* d, bool ceil) {
+    mp_int c; mp_init(&c);
+    exactParts(d->coef, &c);
+    mp_int p; mp_init(&p); mp_set(&p, 1); mulPow10(&p, d->scale, &p);
+    mp_int r; mp_init(&r);
+    mp_div(&c, &p, &c, &r);
+    if (!mp_iszero(&r)) {
+        if (ceil && r.sign != MP_NEG) mp_add_d(&c, 1, &c);
+        if (!ceil && r.sign == MP_NEG) mp_sub_d(&c, 1, &c);
+    }
+    mp_clear(&p); mp_clear(&r);
+    return tlNumberFrom(c);
+}
+
+// numbers that are == hash the same: a decimal with no fraction like an Int or Num, else like a Float
+static uint32_t decimalHash(tlHandle h, tlHandle* unhashable) {
+    tlDecimal* d = tlDecimalAs(h);
+    mp_int c; mp_init(&c);
+    int s = trimTo(&c, exactParts(d, &c), 0);
+    if (s == 0) {
+        tlHandle n = tlNumberFrom(c);
+        return tl_kind(n)->hash(n, null);
+    }
+    mp_clear(&c);
+    double v = decimalToDouble(d);
+    return murmurhash2a((uint8_t*)&v, sizeof(double)) + 3;
+}
+
+static bool decimalEquals(tlHandle left, tlHandle right);
+static tlHandle decimalCmp(tlHandle left, tlHandle right);
+
+static tlKind _tlDecimalKind = {
+    .name = "Decimal",
+    .toString = decimaltoString,
+    .hash = decimalHash,
+    .equals = decimalEquals,
+    .cmp = decimalCmp,
+};
+
+// ** arithmetic on all numbers **
+// Int, Num and Decimal are exact; a Float on either side makes it a Float operation
+
+static inline bool anyFloat(tlHandle l, tlHandle r) { return tlFloatIs(l) || tlFloatIs(r); }
+
+tlHandle tlNumberCompare(tlHandle l, tlHandle r) {
+    if (anyFloat(l, r)) {
+        double a = tl_double(l), b = tl_double(r);
+        if (a < b) return tlSmaller;
+        if (a > b) return tlLarger;
+        if (a == b) return tlEqual;
+        return null; // NaN
+    }
+    int64_t ca, cb; int sa, sb;
+    if (smallParts(l, &ca, &sa) && smallParts(r, &cb, &sb)) {
+        int s = imax(sa, sb);
+        int64_t A, B;
+        if (mulPow10Small(ca, s - sa, &A) && mulPow10Small(cb, s - sb, &B)) {
+            return A < B? tlSmaller : A > B? tlLarger : tlEqual;
+        }
+    }
+    mp_int a, b; mp_init(&a); mp_init(&b);
+    sa = exactParts(l, &a); sb = exactParts(r, &b);
+    int s = imax(sa, sb);
+    mulPow10(&a, s - sa, &a); mulPow10(&b, s - sb, &b);
+    int cmp = mp_cmp(&a, &b);
+    mp_clear(&a); mp_clear(&b);
+    return cmp < 0? tlSmaller : cmp > 0? tlLarger : tlEqual;
+}
+
+static bool decimalEquals(tlHandle left, tlHandle right) {
+    return tlNumberCompare(left, right) == tlEqual;
+}
+static tlHandle decimalCmp(tlHandle left, tlHandle right) {
+    return tlNumberCompare(left, right);
+}
+
+tlHandle tlNumberAdd(tlTask* task, tlHandle l, tlHandle r, bool sub) {
+    if (anyFloat(l, r)) return tlFLOAT(sub? tl_double(l) - tl_double(r) : tl_double(l) + tl_double(r));
+    int64_t ca, cb; int sa, sb;
+    if (smallParts(l, &ca, &sa) && smallParts(r, &cb, &sb)) {
+        int s = imax(sa, sb);
+        int64_t A, B, res;
+        if (mulPow10Small(ca, s - sa, &A) && mulPow10Small(cb, s - sb, &B)) {
+            bool overflow = sub? __builtin_sub_overflow(A, B, &res) : __builtin_add_overflow(A, B, &res);
+            if (!overflow) return decimalSmall(res, s);
+        }
+    }
+    mp_int a, b; mp_init(&a); mp_init(&b);
+    sa = exactParts(l, &a); sb = exactParts(r, &b);
+    int s = imax(sa, sb);
+    mulPow10(&a, s - sa, &a); mulPow10(&b, s - sb, &b);
+    if (sub) mp_sub(&a, &b, &a); else mp_add(&a, &b, &a);
+    mp_clear(&b);
+    return decimalFrom(a, s);
+}
+
+tlHandle tlNumberMul(tlTask* task, tlHandle l, tlHandle r) {
+    if (anyFloat(l, r)) return tlFLOAT(tl_double(l) * tl_double(r));
+    int precision = tlTaskPrecision(task);
+    int64_t ca, cb; int sa, sb;
+    if (smallParts(l, &ca, &sa) && smallParts(r, &cb, &sb)) {
+        int64_t res;
+        if (!__builtin_mul_overflow(ca, cb, &res)) {
+            return decimalResultSmall(res, sa + sb, imax(sa, sb), precision);
+        }
+    }
+    mp_int a, b; mp_init(&a); mp_init(&b);
+    sa = exactParts(l, &a); sb = exactParts(r, &b);
+    mp_mul(&a, &b, &a);
+    mp_clear(&b);
+    return decimalResult(a, sa + sb, imax(sa, sb), precision);
+}
+
+// l / r, rounded to the result rule; *rem gets the leftover l - q * r (exact); r must not be zero
+static tlHandle numberDivide(tlHandle l, tlHandle r, int floor, int precision, tlHandle* rem) {
+    int cap = imax(floor, precision);
+    int64_t ca, cb; int sa, sb;
+    if (smallParts(l, &ca, &sa) && smallParts(r, &cb, &sb) && cb != 0) {
+        // all in int64: n = ca * 10^(sb + cap - sa), q = round(n / cb), leftover ca * 10^(t - sa) - q * cb
+        int64_t n;
+        if (mulPow10Small(ca, sb + cap - sa, &n) && !(n == INT64_MIN && cb == -1)) {
+            int64_t q = n / cb, m = n % cb;
+            int64_t am = m < 0? -m : m, ab = cb < 0? -cb : cb;
+            if (am >= ab - am) q += ((n < 0) != (cb < 0))? -1 : 1;
+            int qs = cap;
+            if (q == 0) qs = floor;
+            while (qs > floor && q % 10 == 0) { q /= 10; qs--; }
+            if (!rem) return decimalSmall(q, qs);
+            int t = imax(sa, qs + sb);
+            int64_t A, QB, R;
+            if (mulPow10Small(ca, t - sa, &A) && !__builtin_mul_overflow(q, cb, &QB) &&
+                    mulPow10Small(QB, t - (qs + sb), &QB) && !__builtin_sub_overflow(A, QB, &R)) {
+                int rs = t;
+                if (R == 0) rs = floor;
+                while (rs > floor && R % 10 == 0) { R /= 10; rs--; }
+                *rem = decimalSmall(R, rs);
+                return decimalSmall(q, qs);
+            }
+        }
+    }
+    mp_int a, b, q; mp_init(&a); mp_init(&b); mp_init(&q);
+    sa = exactParts(l, &a); sb = exactParts(r, &b);
+    // q at scale cap: a * 10^(sb + cap - sa) / b, where cap >= sa
+    mp_int n; mp_init(&n);
+    mulPow10(&a, sb + cap - sa, &n);
+    divRound(&n, &b, &q);
+    mp_clear(&n);
+    int qs = trimTo(&q, cap, floor);
+    if (rem) {
+        // l - q * r, at scale max(sa, qs + sb)
+        mp_int qb; mp_init(&qb);
+        mp_mul(&q, &b, &qb);
+        int t = imax(sa, qs + sb);
+        mulPow10(&a, t - sa, &a);
+        mulPow10(&qb, t - (qs + sb), &qb);
+        mp_sub(&a, &qb, &a);
+        mp_clear(&qb);
+        int rs = trimTo(&a, t, floor);
+        *rem = decimalFrom(a, rs);
+    } else {
+        mp_clear(&a);
+    }
+    mp_clear(&b);
+    return decimalFrom(q, qs);
+}
+
+static bool numberIsZero(tlHandle h) {
+    if (tlIntIs(h)) return h == tlZero;
+    if (tlDecimalIs(h)) return tlDecimalAs(h)->coef == tlZero;
+    if (tlNullIs(h)) return true;
+    if (tlNumIs(h)) return false;
+    return tl_double(h) == 0;
+}
+
+// l / r: the quotient and the leftover (l - q * r) as two results; a Float gives one Float
+tlHandle tlNumberDiv(tlTask* task, tlHandle l, tlHandle r) {
+    if (anyFloat(l, r)) return tlFLOAT(tl_double(l) / tl_double(r));
+    if (numberIsZero(r)) TL_THROW("divide by zero: %s / 0", tl_str(l));
+    tlHandle rem = null;
+    tlHandle q = numberDivide(l, r, imax(scaleOf(l), scaleOf(r)), tlTaskPrecision(task), &rem);
+    return tlResultFrom(q, rem, null);
+}
+
+// floored division and modulo of exact numbers at their common scale; the quotient is whole
+static tlHandle exactFloorDivMod(tlHandle l, tlHandle r, tlHandle* mod) {
+    mp_int a, b, q, m; mp_init(&a); mp_init(&b); mp_init(&q); mp_init(&m);
+    int sa = exactParts(l, &a), sb = exactParts(r, &b);
+    int s = imax(sa, sb);
+    mulPow10(&a, s - sa, &a); mulPow10(&b, s - sb, &b);
+    mp_div(&a, &b, &q, &m);
+    if (!mp_iszero(&m) && m.sign != b.sign) {
+        mp_sub_d(&q, 1, &q);
+        mp_add(&m, &b, &m);
+    }
+    mp_clear(&a); mp_clear(&b);
+    if (mod) *mod = decimalFrom(m, s); else mp_clear(&m);
+    return tlNumberFrom(q);
+}
+
+static tlHandle decimalPowInt(tlHandle base, intptr_t p, int precision) {
+    int sb = scaleOf(base);
+    mp_int c; mp_init(&c);
+    exactParts(base, &c);
+    mp_expt_d(&c, (mp_digit)(p < 0? -p : p), &c);
+    if (p >= 0) return decimalResult(c, sb * (int)p, sb, precision);
+    tlHandle pos = decimalFrom(c, sb * (int)-p);
+    if (numberIsZero(pos)) return null;
+    return numberDivide(tlOne, pos, sb, precision, null);
+}
+
+// a value as a whole number if it is one (2 or 2.0), else null
+static tlHandle wholeOf(tlHandle h) {
+    if (tlIntIs(h) || tlNumIs(h)) return h;
+    if (tlDecimalIs(h)) {
+        mp_int c; mp_init(&c);
+        int s = trimTo(&c, exactParts(h, &c), 0);
+        if (s == 0) return tlNumberFrom(c);
+        mp_clear(&c);
+    }
+    return null;
+}
+
+tlHandle tlNumberPow(tlTask* task, tlHandle l, tlHandle r) {
+    if (anyFloat(l, r)) return tlFLOAT(pow(tl_double(l), tl_double(r)));
+    int precision = tlTaskPrecision(task);
+    tlHandle whole = wholeOf(r);
+    if (whole && tlIntIs(whole)) {
+        intptr_t p = tlIntToInt(whole);
+        if (p >= 100000 || p <= -100000) TL_THROW("'**' out of range: %s ** %s", tl_str(l), tl_str(r));
+        if (!tlDecimalIs(l) && p >= 0) {
+            mp_int c; mp_init(&c);
+            exactParts(l, &c);
+            mp_expt_d(&c, (mp_digit)p, &c);
+            return tlNumberFrom(c);
+        }
+        tlHandle res = decimalPowInt(l, p, precision);
+        if (!res) TL_THROW("divide by zero: %s ** %s", tl_str(l), tl_str(r));
+        return res;
+    }
+    if (whole) TL_THROW("'**' out of range: %s ** %s", tl_str(l), tl_str(r));
+    // a fractional power: through a double, rounded to the result rule
+    double d = pow(tl_double(l), tl_double(r));
+    tlHandle res = tlDecimalFromDoubleRounded(d, imax(imax(scaleOf(l), scaleOf(r)), precision));
+    if (!res) TL_THROW("'**' has no number result: %s ** %s", tl_str(l), tl_str(r));
+    return res;
+}
+
+tlHandle tlNumberSqrt(tlTask* task, tlHandle v) {
+    if (tlFloatIs(v)) return tlFLOAT(sqrt(tl_double(v)));
+    mp_int c; mp_init(&c);
+    int s = exactParts(v, &c);
+    if (c.sign == MP_NEG) TL_THROW("sqrt of a negative number: %s", tl_str(v));
+    int cap = imax(s, tlTaskPrecision(task));
+    // sqrt(c / 10^s) * 10^(cap + 1) == sqrt(c * 10^(2 * (cap + 1) - s))
+    mulPow10(&c, 2 * (cap + 1) - s, &c);
+    mp_sqrt(&c, &c);
+    rescale(&c, cap + 1, cap);
+    int rs = trimTo(&c, cap, s);
+    return decimalFrom(c, rs);
+}
+
+// a result of a math function (sin, cos, ...) on v: a Float for a Float, else a Decimal rounded to
+// the task's precision (or to the digits of v, if it has more)
+tlHandle tlNumberFromMath(tlTask* task, tlHandle v, double d) {
+    if (tlFloatIs(v)) return tlFLOAT(d);
+    tlHandle res = tlDecimalFromDoubleRounded(d, imax(scaleOf(v), tlTaskPrecision(task)));
+    if (!res) TL_THROW("no number result for: %s", tl_str(v));
+    return res;
+}
+
+tlHandle tlNumberNeg(tlHandle v) {
+    if (tlIntIs(v)) return tlNUM(-tlIntToInt(v));
+    if (tlFloatIs(v)) return tlFLOAT(-tl_double(v));
+    if (tlNumIs(v)) return tlNumNeg(tlNumAs(v));
+    mp_int c; mp_init(&c);
+    int s = exactParts(v, &c);
+    mp_neg(&c, &c);
+    return decimalFrom(c, s);
+}
+
+static tlHandle _decimal_abs(tlTask* task, tlArgs* args) {
+    tlHandle v = tlArgsTarget(args);
+    if (tlNumberCompare(v, tlZero) == tlSmaller) return tlNumberNeg(v);
+    return v;
+}
+static tlHandle _decimal_floor(tlTask* task, tlArgs* args) {
+    return decimalFloorCeil(tlDecimalAs(tlArgsTarget(args)), false);
+}
+static tlHandle _decimal_ceil(tlTask* task, tlArgs* args) {
+    return decimalFloorCeil(tlDecimalAs(tlArgsTarget(args)), true);
+}
+static tlHandle _decimal_trunc(tlTask* task, tlArgs* args) {
+    return decimalTrunc(tlDecimalAs(tlArgsTarget(args)));
+}
+
+//. Number.round(digits=0): the number rounded half away from zero to #digits after the point
+//. without digits it is a whole number; with them it has exactly that many digits (it keeps them)
+//. > 2.5.round == 3
+//. > 3.14159.round(2) == 3.14
+//. > toString(5.round(2)) == "5.00"
+static tlHandle _number_round(tlTask* task, tlArgs* args) {
+    tlHandle v = tlArgsTarget(args);
+    tlHandle d = tlArgsGet(args, 0);
+    int digits = d? tl_int(d) : 0;
+    if (digits < 0 || digits > TL_MAX_PRECISION) TL_THROW("round(digits) needs 0 to %d digits", TL_MAX_PRECISION);
+    if (tlFloatIs(v)) {
+        double x = tl_double(v);
+        if (!d) return tlNumberFromDouble(round(x));
+        double p = pow(10, digits);
+        return tlFLOAT(round(x * p) / p);
+    }
+    mp_int c; mp_init(&c);
+    int s = exactParts(v, &c);
+    rescale(&c, s, digits);
+    return decimalFrom(c, digits);
+}
+
+//. Number.precision: the digits after the point this number has: 0 for whole numbers, 2 for 0.10,
+//. null for a Float
+static tlHandle _number_precision(tlTask* task, tlArgs* args) {
+    tlHandle v = tlArgsTarget(args);
+    if (tlFloatIs(v)) return tlNull;
+    return tlINT(scaleOf(v));
+}
+
+static tlHandle _decimal_toString(tlTask* task, tlArgs* args) {
+    int base = tl_int_or(tlArgsGet(args, 0), 10);
+    if (base != 10) TL_THROW("a Decimal can only be written in base 10");
+    return tlStringFromTake(decimalToCString(tlDecimalAs(tlArgsTarget(args)), null, 0, true), 0);
+}
+static tlHandle _decimal_hash(tlTask* task, tlArgs* args) {
+    return tlINT(decimalHash(tlArgsTarget(args), null));
+}
+
+//. object Float: a binary floating point number (a double); only made when asked for: Float(x)
+//. Float(x): x as a Float; x can be a number or a String
+//. > Float(0.1) + Float(0.2) != 0.3
+static tlHandle _Float(tlTask* task, tlArgs* args) {
+    tlHandle v = tlArgsGet(args, 0);
+    if (tlFloatIs(v)) return v;
+    if (tlNumberIs(v) || tlCharIs(v)) return tlFLOAT(tl_double(v));
+    if (tlStringIs(v)) {
+        const char* s = tlStringData(tlStringAs(v));
+        char* end = null;
+        double d = strtod(s, &end);
+        if (end == s || *end) return tlNull;
+        return tlFLOAT(d);
+    }
+    TL_THROW("Float() needs a number or a string, not: %s", tl_str(v));
+}
+
+//. object Decimal: an exact decimal number, like 0.1 or 2.50, its digits after the point are its
+//. precision; results of operations keep the digits of the most precise number, and are exact up
+//. to the precision of the task (6 by default, see Decimal.precision), beyond that rounded
+//. Decimal(x, digits): x as an exact number; a Float becomes the shortest decimal that reads as it,
+//. with digits it is rounded to that many digits after the point (see round)
+//. > Decimal(Float(0.1)) == 0.1
+//. > Decimal(1, 2) == 1.00
+static tlHandle _Decimal(tlTask* task, tlArgs* args) {
+    tlHandle v = tlArgsGet(args, 0);
+    tlHandle d = tlArgsGet(args, 1);
+    tlHandle res = null;
+    if (tlFloatIs(v)) {
+        res = tlDecimalFromDouble(tl_double(v));
+        if (!res) TL_THROW("Decimal() cannot hold: %s", tl_str(v));
+    } else if (tlNumberIs(v)) {
+        res = v;
+    } else if (tlCharIs(v)) {
+        res = tlINT(tlCharAs(v)->value);
+    } else if (tlStringIs(v)) {
+        tlString* str = tlStringAs(v);
+        res = tlDecimalParse(tlStringData(str), tlStringSize(str));
+        if (!res) return tlNull;
+    } else {
+        TL_THROW("Decimal() needs a number or a string, not: %s", tl_str(v));
+    }
+    if (!d) return res;
+    int digits = tl_int(d);
+    if (digits < 0 || digits > TL_MAX_PRECISION) TL_THROW("Decimal(x, digits) needs 0 to %d digits", TL_MAX_PRECISION);
+    mp_int c; mp_init(&c);
+    int s = exactParts(res, &c);
+    rescale(&c, s, digits);
+    return decimalFrom(c, digits);
+}
+
+typedef struct PrecisionFrame {
+    tlFrame frame;
+    int old;
+} PrecisionFrame;
+
+static tlHandle resumePrecision(tlTask* task, tlFrame* _frame, tlHandle value, tlHandle error) {
+    tlTaskSetPrecision(task, ((PrecisionFrame*)_frame)->old);
+    if (!value) return null; // an error or unwind passes on
+    tlTaskPopFrame(task, _frame);
+    return value;
+}
+
+//. Decimal.precision(digits, [block]): the digits that results of `/`, `*`, `**`, sqrt, sin, ...
+//. get at most (unless an operand has more); 6 by default
+//. without arguments it gives the current precision; with digits and a block, the block runs with
+//. that precision; with only digits it sets it for the rest of the task (returns the old one)
+//. > Decimal.precision == 6
+//. > Decimal.precision(2): 10.00 / 3 == 3.33
+static tlHandle _Decimal_precision(tlTask* task, tlArgs* args) {
+    int old = tlTaskPrecision(task);
+    tlHandle n = tlArgsGet(args, 0);
+    tlHandle block = tlArgsBlock(args);
+    if (!n || tlNullIs(n)) return tlINT(old);
+    if (!tlNumberIs(n)) TL_THROW("Decimal.precision(digits) needs a number, not: %s", tl_str(n));
+    int p = tl_int(n);
+    if (p < 0 || p > TL_MAX_PRECISION) TL_THROW("Decimal.precision(digits) needs 0 to %d digits", TL_MAX_PRECISION);
+    tlTaskSetPrecision(task, p);
+    if (!block) return tlINT(old);
+
+    PrecisionFrame* frame = tlFrameAlloc(resumePrecision, sizeof(PrecisionFrame));
+    frame->old = old;
+    tlTaskPushFrame(task, (tlFrame*)frame);
+    tlHandle res = tlEval(task, tlCallFrom(block, null));
+    if (!res) return null; // paused or threw: the frame puts the precision back
+    tlTaskPopFrame(task, (tlFrame*)frame);
+    tlTaskSetPrecision(task, old);
+    return res;
+}
+
 // ** various conversions **
 tlHandle tlPARSENUM(const char* s, int radix) {
     mp_int n;
@@ -622,6 +1365,7 @@ int64_t tlNumberToInt64(tlHandle h) {
     if (tlFloatIs(h)) return (int64_t)tlFloatAs(h)->value;
     if (tlNumIs(h)) return tlNumToInt(tlNumAs(h));
     if (tlCharIs(h)) return tlCharAs(h)->value;
+    if (tlDecimalIs(h)) return tlNumberToInt64(decimalTrunc(tlDecimalAs(h)));
     return INT64_MIN;
 }
 
@@ -631,6 +1375,7 @@ int tl_int(tlHandle h) {
     else if (tlFloatIs(h)) i = (int64_t)tlFloatAs(h)->value;
     else if (tlNumIs(h)) i = tlNumToInt(tlNumAs(h));
     else if (tlCharIs(h)) i = tlCharAs(h)->value;
+    else if (tlDecimalIs(h)) i = tlNumberToInt64(h);
     else { assert(false); return INT_MIN; }
 
     //if (!(i > INT_MIN && i < INT_MAX)) fatal("bad number: %s %lld", tl_str(h), i);
@@ -645,6 +1390,7 @@ int tl_int_or(tlHandle h, int d) {
     else if (tlFloatIs(h)) i = (int64_t)tlFloatAs(h)->value;
     else if (tlNumIs(h)) i = tlNumToInt(tlNumAs(h));
     else if (tlCharIs(h)) i = tlCharAs(h)->value;
+    else if (tlDecimalIs(h)) i = tlNumberToInt64(h);
     else return d;
 
     //if (!(i > INT_MIN && i < INT_MAX)) fatal("bad number: %s %lld", tl_str(h), i);
@@ -659,6 +1405,7 @@ double tl_double(tlHandle h) {
     if (tlIntIs(h)) return tlIntToDouble(h);
     if (tlNumIs(h)) return tlNumToDouble(tlNumAs(h));
     if (tlCharIs(h)) return tlCharAs(h)->value;
+    if (tlDecimalIs(h)) return decimalToDouble(tlDecimalAs(h));
     assert(false);
     return NAN;
 }
@@ -668,135 +1415,62 @@ double tl_double_or(tlHandle h, double d) {
     if (tlIntIs(h)) return tlIntToDouble(h);
     if (tlNumIs(h)) return tlNumToDouble(tlNumAs(h));
     if (tlCharIs(h)) return tlCharAs(h)->value;
+    if (tlDecimalIs(h)) return decimalToDouble(tlDecimalAs(h));
     return d;
 }
 
-//// math operators
+//// math operators (as methods: `1.+(2)`; the operators themselves are in vm.c)
 
 static tlHandle _number_add(tlTask* task, tlArgs* args) {
-    tlHandle lhs = tlArgsLhs(args);
-    tlHandle rhs = tlArgsRhs(args);
-
-    if (tlIntIs(lhs) && tlIntIs(rhs)) {
-        return tlNUM(tlIntToInt(lhs) + tlIntToInt(rhs));
-    }
-
+    tlHandle lhs = tlArgsLhs(args), rhs = tlArgsRhs(args);
+    if (tlIntIs(lhs) && tlIntIs(rhs)) return tlNUM(tlIntToInt(lhs) + tlIntToInt(rhs));
     if (!tlNumberIs(lhs) || !tlNumberIs(rhs)) return tlUndef();
-
-    if (tlFloatIs(lhs) || tlFloatIs(rhs)) {
-        return tlFLOAT(tl_double(lhs) + tl_double(rhs));
-    } else {
-        return tlNumAdd(tlNumTo(lhs), tlNumTo(rhs));
-    }
+    return tlNumberAdd(task, lhs, rhs, false);
 }
 
 static tlHandle _number_sub(tlTask* task, tlArgs* args) {
-    tlHandle lhs = tlArgsLhs(args);
-    tlHandle rhs = tlArgsRhs(args);
-
-    if (tlIntIs(lhs) && tlIntIs(rhs)) {
-        return tlNUM(tlIntToInt(lhs) - tlIntToInt(rhs));
-    }
-
+    tlHandle lhs = tlArgsLhs(args), rhs = tlArgsRhs(args);
+    if (tlIntIs(lhs) && tlIntIs(rhs)) return tlNUM(tlIntToInt(lhs) - tlIntToInt(rhs));
     if (!tlNumberIs(lhs) || !tlNumberIs(rhs)) return tlUndef();
-
-    if (tlFloatIs(lhs) || tlFloatIs(rhs)) {
-        return tlFLOAT(tl_double(lhs) - tl_double(rhs));
-    } else {
-        return tlNumSub(tlNumTo(lhs), tlNumTo(rhs));
-    }
+    return tlNumberAdd(task, lhs, rhs, true);
 }
-
-#define TL_MIN_HALF (TL_MIN_INT >> (sizeof(intptr_t) * 8 / 2))
-#define TL_MAX_HALF (TL_MAX_INT >> (sizeof(intptr_t) * 8 / 2))
 
 static tlHandle _number_mul(tlTask* task, tlArgs* args) {
-    tlHandle lhs = tlArgsLhs(args);
-    tlHandle rhs = tlArgsRhs(args);
-
-    if (tlIntIs(lhs) && tlIntIs(rhs)) {
-        intptr_t l = tlIntToInt(lhs);
-        intptr_t r = tlIntToInt(rhs);
-
-        // check for overflow
-        if (l > TL_MIN_HALF && l < TL_MAX_HALF && r > TL_MIN_HALF && r < TL_MAX_HALF) {
-            return tlINT(l * r);
-        }
-    }
-
+    tlHandle lhs = tlArgsLhs(args), rhs = tlArgsRhs(args);
     if (!tlNumberIs(lhs) || !tlNumberIs(rhs)) return tlUndef();
-
-    if (tlFloatIs(lhs) || tlFloatIs(rhs)) {
-        return tlFLOAT(tl_double(lhs) * tl_double(rhs));
-    } else {
-        return tlNumMul(tlNumTo(lhs), tlNumTo(rhs));
-    }
+    return tlNumberMul(task, lhs, rhs);
 }
 
-// TODO should return bigdecimal's instead
 static tlHandle _number_div(tlTask* task, tlArgs* args) {
-    tlHandle lhs = tlArgsLhs(args);
-    tlHandle rhs = tlArgsRhs(args);
-
-    if (tlIntIs(lhs) && tlIntIs(rhs)) {
-        return tlFLOAT(tlIntToInt(lhs) / (double)tlIntToInt(rhs));
-    }
-
+    tlHandle lhs = tlArgsLhs(args), rhs = tlArgsRhs(args);
     if (!tlNumberIs(lhs) || !tlNumberIs(rhs)) return tlUndef();
-
-    if (tlFloatIs(lhs) || tlFloatIs(rhs)) {
-        return tlFLOAT(tl_double(lhs) / tl_double(rhs));
-    } else {
-        return tlFLOAT(tl_double(lhs) / tl_double(rhs));
-        // TODO when tlNum is bigdecimal
-        //return tlNumDiv(tlNumTo(lhs), tlNumTo(rhs));
-    }
+    return tlNumberDiv(task, lhs, rhs);
 }
 
 static tlHandle _number_idiv(tlTask* task, tlArgs* args) {
-    tlHandle lhs = tlArgsLhs(args);
-    tlHandle rhs = tlArgsRhs(args);
+    tlHandle lhs = tlArgsLhs(args), rhs = tlArgsRhs(args);
     if (!tlNumberIs(lhs) || !tlNumberIs(rhs)) return tlUndef();
     if (tl_double(rhs) == 0) TL_THROW("divide by zero");
-    return tlNumberFloorDiv(lhs, rhs);
+    return tlResultFrom(tlNumberFloorDiv(lhs, rhs), tlNumberMod(lhs, rhs), null);
 }
 
 static tlHandle _number_fdiv(tlTask* task, tlArgs* args) {
-    tlHandle lhs = tlArgsLhs(args);
-    tlHandle rhs = tlArgsRhs(args);
-
-    if (tlIntIs(lhs) && tlIntIs(rhs)) {
-        return tlFLOAT(tlIntToInt(lhs) / (double)tlIntToInt(rhs));
-    }
-
+    tlHandle lhs = tlArgsLhs(args), rhs = tlArgsRhs(args);
     if (!tlNumberIs(lhs) || !tlNumberIs(rhs)) return tlUndef();
-
     return tlFLOAT(tl_double(lhs) / tl_double(rhs));
 }
 
 static tlHandle _number_mod(tlTask* task, tlArgs* args) {
-    tlHandle lhs = tlArgsLhs(args);
-    tlHandle rhs = tlArgsRhs(args);
+    tlHandle lhs = tlArgsLhs(args), rhs = tlArgsRhs(args);
     if (!tlNumberIs(lhs) || !tlNumberIs(rhs)) return tlUndef();
     if (tl_double(rhs) == 0) TL_THROW("modulo by zero");
     return tlNumberMod(lhs, rhs);
 }
 
 static tlHandle _number_pow(tlTask* task, tlArgs* args) {
-    tlHandle lhs = tlArgsLhs(args);
-    tlHandle rhs = tlArgsRhs(args);
-
+    tlHandle lhs = tlArgsLhs(args), rhs = tlArgsRhs(args);
     if (!tlNumberIs(lhs) || !tlNumberIs(rhs)) return tlUndef();
-
-    if ((tlFloatIs(lhs) || tlFloatIs(rhs))) {
-        return tlFLOAT(pow(tl_double(lhs), tl_double(rhs)));
-    }
-
-    // TODO check if really small? or will that work out as zero anyhow?
-    int p = tl_int(rhs);
-    if (p < 0) return tlFLOAT(pow(tl_double(lhs), p));
-    if (p < 1000) return tlNumPow(tlNumTo(lhs), p);
-    TL_THROW("'**' out of range: %s ** %d", tl_str(lhs), p);
+    return tlNumberPow(task, lhs, rhs);
 }
 
 // TODO shifting should work on arbitrary size number include tlNUM
@@ -841,9 +1515,8 @@ static tlHandle _number_rrshift(tlTask* task, tlArgs* args) {
 
 static tlHandle number_cmp(tlHandle lhs, tlHandle rhs) {
     if (tlIntIs(lhs) && tlIntIs(rhs)) return intCmp(lhs, rhs);
-    if (tlNumIs(lhs) || tlNumIs(rhs)) return numCmp(lhs, rhs);
-    if (tlFloatIs(lhs) || tlFloatIs(rhs)) return floatCmp(lhs, rhs);
-    return tlUndef();
+    if (!tlNumberIs(lhs) || !tlNumberIs(rhs)) return tlUndef();
+    return tlNumberCompare(lhs, rhs);
 }
 
 static tlHandle _number_lt(tlTask* task, tlArgs* args) {
@@ -946,8 +1619,10 @@ void number_init() {
         "toChar", _int_toChar,
         "toString", _int_toString,
         "floor", _int_self,
-        "round", _int_self,
+        "round", _number_round,
         "ceil", _int_self,
+        "trunc", _int_self,
+        "precision", _number_precision,
         "times", null,
         "to", null,
 
@@ -983,8 +1658,10 @@ void number_init() {
         "bytes", _float_bytes,
         "abs", _float_abs,
         "floor", _float_floor,
-        "round", _float_round,
+        "round", _number_round,
         "ceil", _float_ceil,
+        "trunc", _float_trunc,
+        "precision", _number_precision,
         "toString", _float_toString,
 
         "+", _number_add,
@@ -1011,6 +1688,11 @@ void number_init() {
         "toString", _num_toString,
         "abs", _num_abs,
         "bytes", _num_bytes,
+        "floor", _int_self,
+        "round", _number_round,
+        "ceil", _int_self,
+        "trunc", _int_self,
+        "precision", _number_precision,
 
         "+", _number_add,
         "-", _number_sub,
@@ -1040,6 +1722,52 @@ void number_init() {
     tlObjectSet_(nconstructor, s__methods, _tlNumKind.klass);
     tl_register_global("Num", nconstructor);
 
+    tlObject* fconstructor = tlClassObjectFrom(
+        "call", _Float,
+        "_methods", null,
+        null
+    );
+    tlObjectSet_(fconstructor, s__methods, _tlFloatKind.klass);
+    tl_register_global("Float", fconstructor);
+
+    _tlDecimalKind.klass = tlClassObjectFrom(
+        "hash", _decimal_hash,
+        "toString", _decimal_toString,
+        "abs", _decimal_abs,
+        "floor", _decimal_floor,
+        "round", _number_round,
+        "ceil", _decimal_ceil,
+        "trunc", _decimal_trunc,
+        "precision", _number_precision,
+
+        "+", _number_add,
+        "-", _number_sub,
+        "*", _number_mul,
+        "/", _number_div,
+        "//", _number_idiv,
+        "/.", _number_fdiv,
+        "%", _number_mod,
+        "**", _number_pow,
+
+        "<<", _number_lshift,
+        ">>", _number_rshift,
+        ">>>", _number_rrshift,
+
+        "<", _number_lt,
+        "<=", _number_lte,
+        ">", _number_gt,
+        ">=", _number_gte,
+        null
+    );
+    tlObject* dconstructor = tlClassObjectFrom(
+        "call", _Decimal,
+        "precision", _Decimal_precision,
+        "_methods", null,
+        null
+    );
+    tlObjectSet_(dconstructor, s__methods, _tlDecimalKind.klass);
+    tl_register_global("Decimal", dconstructor);
+
     _tlCharKind.klass = tlClassObjectFrom(
         "hash", _char_hash,
         "toString", _char_toString,
@@ -1057,6 +1785,7 @@ void number_init() {
 
     INIT_KIND(tlFloatKind);
     INIT_KIND(tlNumKind);
+    INIT_KIND(tlDecimalKind);
     INIT_KIND(tlCharKind);
 }
 

@@ -48,6 +48,7 @@ struct tlTask {
     struct tlJournal* journal; // if set, changes to mutable values are recorded here (journal.h)
     struct tlTape* tape; // if set, outside effects are recorded here, and replayed (journal.h)
     int taping; // inside a recorded effect, effects inside it are not recorded themselves
+    int precision; // digits of decimal results, plus one (0: the default); see tlTaskPrecision
     uintptr_t stackbase;  // C stack position where the task started running (stack.c)
     uintptr_t stacklimit; // while the C stack stays above this, tlStackCheck has nothing to check
 };

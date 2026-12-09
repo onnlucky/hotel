@@ -164,6 +164,7 @@ TL_REF_TYPE(tlBin);
 TL_REF_TYPE(tlUndefined);
 TL_REF_TYPE(tlFloat);
 TL_REF_TYPE(tlNum);
+TL_REF_TYPE(tlDecimal);
 TL_REF_TYPE(tlChar);
 TL_REF_TYPE(tlKeySet);
 TL_REF_TYPE(tlSet);
@@ -215,7 +216,8 @@ tlHandle tlFLOAT(double d);
 tlHandle tlNUM(intptr_t n);
 tlHandle tlCHAR(int c);
 tlHandle tlPARSENUM(const char* s, int radix);
-static inline bool tlNumberIs(tlHandle v) { return tlIntIs(v) || tlFloatIs(v) || tlNumIs(v); }
+tlHandle tlDecimalParse(const char* s, int len); // "12.50", "1e-3"; null if not a number
+static inline bool tlNumberIs(tlHandle v) { return tlIntIs(v) || tlFloatIs(v) || tlNumIs(v) || tlDecimalIs(v); }
 static inline tlHandle tlNumberCast(tlHandle v) { return tlNumberIs(v)? v : null; }
 
 // tlString and tlSYM can only be used after tl_init()
