@@ -122,6 +122,11 @@
   .cm-line.live-print::after { content: "\203a\00a0\00a0" attr(data-value); color: var(--out); font-style: normal; }
   .cm-line.live-print.live-unrun::after { content: "\203a\00a0\00a0" attr(data-value); color: var(--muted); font-style: italic; }
   .cm-line.live-stale::after { opacity: 0.4; }
+  /* several results (`q, r = 10 / 3`): the ones after the first are dimmed, as most uses only see
+     the first; the text is monospace, so --first (in ch) is where the first one ends */
+  .cm-line.live-multi::after {
+    background: linear-gradient(to right, currentColor var(--first), color-mix(in srgb, currentColor 40%, transparent) var(--first));
+    -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
   /* the overlay of a print: all output of the script, one line per call of print */
   .print-log { margin-left: -14px; white-space: pre; }
   .print-line { padding: 0 4px; border-radius: 3px; color: var(--muted); }
@@ -530,9 +535,13 @@ const valueLines = EditorView.decorations.compute([results, "doc", room], state 
     // an error inside a function or block: it stops at it (or picks its frame when stopped there),
     // or focuses on the run that threw it when it was caught
     const jump = r.jump && !v.spec.stale && !focused && (r.jump.stop ? !stopped || stopped.from === r.jump.stop : !stopped) ? r.jump : null
-    const cls = `live-${p.kind} live-${status}${v.spec.stale ? " live-stale" : ""}${stack || jump ? " live-stack" : ""}`
     const value = r.values && p.kind === "end" ? fitValues(r.values, roomAfter(state.field(room), doc.lineAt(p.at))) : r.value ?? ""
+    // several values: the ones after the first are dimmed (the `→  ` or `↳  ` before it is 3 wide)
+    const multi = r.values?.length > 1 && !r.print && (p.kind === "end" || p.kind === "below") &&
+      value.startsWith(r.values[0] + ", ")
+    const cls = `live-${p.kind} live-${status}${v.spec.stale ? " live-stale" : ""}${stack || jump ? " live-stack" : ""}${multi ? " live-multi" : ""}`
     const attributes = { "data-value": value }
+    if (multi) attributes.style = `--first: ${3 + [...r.values[0]].length}ch`
     if (stack) { attributes["data-stmt"] = String(r.from); attributes.title = "click to see what led to this error" }
     if (r.trace && r.status === "error") {
       const what = r.origin ? "thrown here" : "the call here threw it"
