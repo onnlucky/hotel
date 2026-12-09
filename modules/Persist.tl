@@ -60,7 +60,7 @@ new = name ->
 
     while fd.find("\n"):
         cmd = _from_repr(fd.rbuf)
-        assert fd.read(1) == "\n"
+        assert fd.read(1) == Bytes("\n")
         replay(cmd)
 
     return {

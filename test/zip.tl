@@ -1,6 +1,6 @@
 test = "hello world"
-assert zlib.inflate(zlib.deflate(Bin("hello world"), 9)).toString == "hello world"
-assert zlib.inflate(zlib.deflate(Bin("hello world"), 9, true), true).toString == "hello world"
+assert String(zlib.inflate(zlib.deflate(Bytes("hello world"), 9))) == "hello world"
+assert String(zlib.inflate(zlib.deflate(Bytes("hello world"), 9, true), true)) == "hello world"
 
 data = io.File("../vm/bcode.c").read
 assert data.size > zlib.deflate(data).size

@@ -29,7 +29,7 @@ readchunklen = stream, len ->
     b = stream.readByte
     if not isNumber(b): return null
     c = b.toChar.lower
-    if c == "\r": assert stream.read(1) == "\n"; return len
+    if c == "\r": assert stream.read(1) == Bytes("\n"); return len
     digit = "0123456789abcdef".find(c)
     if digit: return readchunklen(stream, len * 16 + digit - 1)
 
@@ -37,7 +37,7 @@ readchunk = stream, into ->
     len = readchunklen(stream, 0)
     if len == 0: return null
     res = into.write(stream.read(len))
-    assert stream.read(2) == "\r\n"
+    assert stream.read(2) == Bytes("\r\n")
     return res
 
 readsomechunks = stream, into, min ->
@@ -63,7 +63,7 @@ InflateStream = stream, gzip ->
         read = ->
             zlib.inflate(stream.read, gzip)
         readString = ->
-            this.read.toString
+            String(this.read)
     }
 
 # TODO read text encoding and not assume utf8
@@ -119,23 +119,27 @@ class WebSocket(socket, local req):
         opcode = socket.read(1)[1]
         masklen = socket.read(1)[1]
         len = masklen & 0b0111_1111
-        length = { len == 127 }: socket.read(8)
-                 { len == 126 }: socket.read(2)
+        # a longer length follows in 2 or 8 bytes, highest first
+        length = { len == 127 }: socket.read(8).reduce(0): n, b -> n * 256 + b
+                 { len == 126 }: socket.read(2).reduce(0): n, b -> n * 256 + b
                  {            }: len
-        mask =   { masklen & 0b1000_0000 == 0 }: null
-                 {                            }: socket.read(4)
+        mask =   { (masklen & 0b1000_0000) == 0 }: null
+                 {                              }: socket.read(4)
 
         encoded = socket.read(length)
         #log.info("websocket<<", length, repr(mask), encoded.size)
-        decoded = { mask }: Bin(encoded.map(b, n -> b ^ mask[1 + (n - 1) % 4])).toString
-                  {      }: encoded.toString
+        decoded = { mask }: String(Bytes(encoded.map(b, n -> b ^ mask[1 + (n - 1) % 4])))
+                  {      }: String(encoded)
         assert decoded
         return decoded
 
+    # a text frame; its length in 1, 3 or 9 bytes
     write = msg ->
-        assert msg.size < 126
-        #log.info("websocket>>", msg)
-        socket.write(129, msg.size, msg)
+        bytes = msg.bytes
+        n = bytes.size
+        { n < 126     }: socket.write(129, n, bytes)
+        { n < 1 << 16 }: socket.write(129, 126, n >> 8, n & 0xFF, bytes)
+        {             }: socket.write(129, 127, [56, 48, 40, 32, 24, 16, 8, 0].map(s -> n >> s & 0xFF), bytes)
 
 HttpConnection = conn ->
     _Mutable_new {

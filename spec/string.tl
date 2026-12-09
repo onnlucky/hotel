@@ -53,8 +53,8 @@ test "map external function":
     assert "hello".map(test) == [null,null,null,null,null]
 
 test "from various constructors":
-    assert String(Bin("hello")) == "hello"
-    assert String(Bin("hel"), Buffer.new("lo")) == "hello"
+    assert String(Bytes("hello")) == "hello"
+    assert String(Bytes("hel"), Buffer.new("lo")) == "hello"
     assert String(Buffer.new("hello")) == "hello"
     assert String(104,101,108,108,111) == "hello"
     assert String([104,101,108,108,111]) == "hello"

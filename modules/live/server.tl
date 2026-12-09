@@ -94,6 +94,8 @@ readOnlyNow = -> isDefined(readOnlyFn) and readOnlyFn()
 READ_ONLY = isDefined(readOnlyFn)
 
 isMutable = v -> isMutableList(v) or isMutableMap(v) or isMutableSet(v) or _type_name(v) == "Image"
+                  or _type_name(v) == "MutableBytes"
+isBytesValue = v -> _type_name(v) == "Bytes" or _type_name(v) == "MutableBytes"
 # an object of a class with var fields shows with a *, like a mutable collection: *Counter(count=1)
 isMutableObjectFn = vmNative("isMutableObject")
 mutableMark = v -> { isDefined(isMutableObjectFn) and isMutableObjectFn(v) }: "*"
@@ -141,6 +143,7 @@ isContainer = v -> isDefined(v) and v != null and shapeOf(v) != null
 sizeOf = v ->
     if isString(v) or isList(v) or isMutableList(v) or isSet(v) or isMutableSet(v): return v.size
     if isMap(v) or isMutableMap(v): return v.size
+    if isBytesValue(v): return v.size
     null
 
 # what toString of an object (or a value of a user class) gives, when it has one of its own, or
@@ -208,6 +211,7 @@ atomText = v, limit ->
     r = try(repr(v), "<$(_type_name(v))>")
     { r.startsWith("<Class@") }: return "class " + withoutAddress(r)[8:-2]
     { _type_name(v) == "Buffer" }: return "<Buffer $(v.size) bytes>"
+    { _type_name(v) == "MutableBytes" }: return "*" + r
     {}: return withoutAddress(r)
 
 # values that may have a toString of their own: objects and values of classes of the script (not

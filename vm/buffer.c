@@ -8,6 +8,7 @@
 
 #include "value.h"
 #include "string.h"
+#include "mutablebytes.h"
 
 #define INIT_SIZE 128
 #define MAX_SIZE_INCREMENT (8*1024)
@@ -243,7 +244,7 @@ static tlHandle _buffer_rewind(tlTask* task, tlArgs* args) {
     tlBufferRewind(buf, -1);
     return buf;
 }
-//. read(max): read #max bytes from the buffer returning them as a #Bin (binary list)
+//. read(max): read #max bytes from the buffer returning them as #Bytes
 //. if no #max is not given, read all bytes from the buffer
 static tlHandle _buffer_read(tlTask* task, tlArgs* args) {
     tlBuffer* buf = tlBufferAs(tlArgsTarget(args));
@@ -295,15 +296,24 @@ int buffer_write_object(tlBuffer* buf, tlHandle v, const char** error) {
     if (tlNullIs(v)) {
         return 0;
     }
-    if (tlIntIs(v)) {
-        return tlBufferWriteByte(buf, tlIntToInt(v));
-    }
     if (tlNumberIs(v)) {
-        return tlBufferWriteByte(buf, (int)tl_double(v));
+        int byte = tlByteOf(v);
+        if (byte < 0) {
+            // GC owned, so the caller can use it as long as it likes
+            char* msg = malloc_atomic(120);
+            snprintf(msg, 120, "a byte is a whole number from 0 to 255, not %s", tl_preview(v));
+            if (error) *error = msg;
+            return 0;
+        }
+        return tlBufferWriteByte(buf, byte);
     }
     if (tlBinIs(v)) {
         tlBin* bin = tlBinAs(v);
         return tlBufferWrite(buf, tlBinData(bin), tlBinSize(bin));
+    }
+    if (tlMutableBytesIs(v)) {
+        tlMutableBytes* mb = tlMutableBytesAs(v);
+        return tlBufferWrite(buf, (const char*)tlMutableBytesData(mb), tlMutableBytesSize(mb));
     }
     if (tlStringIs(v)) {
         tlString* str = tlStringAs(v);
@@ -343,15 +353,12 @@ int buffer_write_object(tlBuffer* buf, tlHandle v, const char** error) {
         return len;
     }
 
-    if (error) *error = "expected a String or Buffer or Bin, or list of those";
+    if (error) *error = "expected bytes (numbers from 0 to 255), a String, Bytes or Buffer, or a list of those";
     return 0;
 }
 
-//. write(bytes*): write all passed in arguments as bytes
-//. bytes can be {String}'s or {Bin}'s or other {Buffer}'s or numbers or chars.
-//. But also lists or arrays or args containing these. {null}s will be ignored.
-//. Numbers are interpreted as a single byte by masking with `0xFF`. Chars are
-//. interpreted as char.toString and all bytes of the utf8 encoding are added.
+//. write(bytes*): write the bytes of all arguments: numbers from 0 to 255 (others throw), Strings
+//. as utf8, Bytes, MutableBytes, other Buffers (read empty) and lists of those; nulls are ignored
 static tlHandle _buffer_write(tlTask* task, tlArgs* args) {
     tlBuffer* buf = tlBufferAs(tlArgsTarget(args));
 

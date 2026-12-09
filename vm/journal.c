@@ -10,6 +10,7 @@
 #include "hashmap.h"
 #include "array.h"
 #include "mutableset.h"
+#include "mutablebytes.h"
 
 static tlKind _tlJournalKind = { .name = "Journal" };
 tlKind* tlJournalKind;
@@ -123,7 +124,8 @@ static tlHandle _journal_exempt(tlTask* task, tlArgs* args) {
     if (tlArrayIs(v)) tlArrayJournalExempt(tlArrayAs(v));
     else if (tlHashMapIs(v)) tlHashMapJournalExempt(tlHashMapAs(v));
     else if (tlMutableSetIs(v)) tlMutableSetJournalExempt(tlMutableSetAs(v));
-    else TL_THROW("expected an Array, HashMap or MutableSet");
+    else if (tlMutableBytesIs(v)) tlMutableBytesJournalExempt(tlMutableBytesAs(v));
+    else TL_THROW("expected a MutableList, MutableMap, MutableSet or MutableBytes");
     return v;
 }
 

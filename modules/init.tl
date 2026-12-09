@@ -399,7 +399,7 @@ _install(Int._methods, "to", _to)
 
 _str = o ->
     if isString(o): return o
-    if isBin(o): return o.toString
+    if isBytes(o) or isMutableBytes(o): return _bytes_text(o)
     if isBuffer(o): return o.readString
     if isNumber(o): return o.toChar
     if isList(o) or isArray(o): return o.flatten(true).map(_str).join
@@ -483,10 +483,10 @@ _set_print_fallback(->
     print(text, begin=_print_option(args["begin"], ""), end=_print_option(args["end"], "\n"))
 )
 
-#. String():
-#. call with numbers, interprets them as letters (unicode points)
-#. call with binaries or buffers, interprets them as utf8 letters
-#. TODO allow configuration on what to do for invalid utf8 and/or invalid unicode points
+#. String(*values): the text of all values together: a String as it is, Bytes, MutableBytes and
+#. Buffers read as utf8 (each invalid part as U+FFFD), a number as the character of that code point,
+#. lists flattened, anything else as toString writes it
+#. > String(Bytes(104, 105)) == "hi"
 _install_constructor(String, (String = (->
     if args.size == 0: return ""
     if args.size == 1: return _str(args[1])
@@ -506,10 +506,6 @@ _install_method(String, "each", _each)
 _install_method(String, "map", _map)
 _install_method(String, "random", _get_random)
 
-_install(Bin._methods, "find", _find)
-_install(Bin._methods, "each", _each)
-_install(Bin._methods, "map", _map)
-_install(Bin._methods, "random", _get_random)
 
 #. String.split: split the string wherever args[1] occurs, returns a list of string fragments
 _install_method(String, "split", _split)
@@ -961,6 +957,18 @@ _install_method(Array, "all", _all)
 _install_method(Array, "count", _count)
 _install_method(Array, "isEmpty", _isEmpty)
 _install_method(Array, "indexOf", _indexOf)
+
+# Bytes and MutableBytes: the bytes as numbers from 0 to 255
+[Bytes, MutableBytes].each: cls ->
+    _install_method(cls, "each", _each)
+    _install_method(cls, "map", _map)
+    _install_method(cls, "reduce", _reduce)
+    _install_method(cls, "random", _get_random)
+    _install_method(cls, "any", _any)
+    _install_method(cls, "all", _all)
+    _install_method(cls, "count", _count)
+    _install_method(cls, "isEmpty", _isEmpty)
+    _install_method(cls, "indexOf", _indexOf)
 
 _install_method(MutableSet, "random", _get_random)
 _install_method(MutableSet, "each", _each)

@@ -5,7 +5,7 @@ test "toString":
     assert json.toString({hello=42}) == "{\"hello\":42}"
 
 test "toBin":
-    assert json.toBin({hello=42}) == Bin("{\"hello\":42}")
+    assert json.toBin({hello=42}) == Bytes("{\"hello\":42}")
 
 test "toBuffer":
     assert json.toBuffer({hello=42}).readString == "{\"hello\":42}"

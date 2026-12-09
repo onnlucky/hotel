@@ -63,7 +63,7 @@ test "string - chars":
     assert test.find(49, from=2) == 10
 
 test "bin":
-    test = Bin(1,2,3,4,5,6,7,8,9,10)
+    test = Bytes(1,2,3,4,5,6,7,8,9,10)
     assert test.find(1) == 1
     assert test.find(2) == 2
     assert not test.find(99)

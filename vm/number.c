@@ -531,7 +531,7 @@ tlNum* tlNumFromBuffer(tlBuffer* buf, int len) {
 
 static tlHandle _Num_fromBytes(tlTask* task, tlArgs* args) {
     tlBin* bin = tlBinCast(tlArgsGet(args, 0));
-    if (!bin) TL_THROW("expected a Bin as args[1]");
+    if (!bin) TL_THROW("expected Bytes as args[1]");
     return tlNumFromBin(bin);
 }
 

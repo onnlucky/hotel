@@ -10,7 +10,10 @@ if args[2] == "-c":
     name = args[1][:-4].replace("/", "_").replace(".", "_")
     buf = Buffer.new
     buf.write "const char $(name)[] = {"
-    bytes.each: b -> buf.write "0x", b.toString(16), ","
+    var at = 0
+    while at < bytes.size:
+        at += 1
+        buf.write "0x", bytes[at].toString(16), ","
     buf.write "};\n"
     buf.write "const int ", name, "_len = ", bytes.size.toString, ";\n"
     len = io.File(args[1] + "b.h").write(buf)

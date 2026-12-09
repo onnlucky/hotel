@@ -8,6 +8,7 @@
 #include "bcode.h"
 #include "string.h"
 #include "regex.h"
+#include "mutablebytes.h"
 
 // returns length of to be returned elements, and fills in (0-based!) offset on where to start
 // negative indexes means size - index
@@ -233,6 +234,7 @@ static tlHandle _isObject(tlTask* task, tlArgs* args) { return tlBOOL(tlObjectIs
 static tlHandle _isSet(tlTask* task, tlArgs* args) { return tlBOOL(tlSetIs(tlArgsGet(args, 0))); }
 static tlHandle _isMap(tlTask* task, tlArgs* args) { return tlBOOL(tlMapIs(tlArgsGet(args, 0))); }
 static tlHandle _isBin(tlTask* task, tlArgs* args) { return tlBOOL(tlBinIs(tlArgsGet(args, 0))); }
+static tlHandle _isMutableBytes(tlTask* task, tlArgs* args) { return tlBOOL(tlMutableBytesIs(tlArgsGet(args, 0))); }
 
 static tlHandle _isArray(tlTask* task, tlArgs* args) { return tlBOOL(tlArrayIs(tlArgsGet(args, 0))); }
 static tlHandle _isMutableSet(tlTask* task, tlArgs* args) { return tlBOOL(tlMutableSetIs(tlArgsGet(args, 0))); }
@@ -260,7 +262,9 @@ static const tlNativeCbs __value_natives[] = {
 
     { "isSet", _isSet },
     { "isMap", _isMap },
-    { "isBin", _isBin },
+    { "isBytes", _isBin },
+    { "isBin", _isBin }, // deprecated name
+    { "isMutableBytes", _isMutableBytes },
 
     { "isArray", _isArray },
     { "isHashMap", _isHashMap },

@@ -458,8 +458,13 @@ static tlHandle _string_size(tlTask* task, tlArgs* args) {
     tlString* str = tlStringAs(tlArgsTarget(args));
     return tlINT(tlStringChars(str));
 }
+//. bytes: the utf8 bytes of the #String, as #Bytes: `"€".bytes == Bytes(0xE2, 0x82, 0xAC)`
+static tlHandle _string_toBytes(tlTask* task, tlArgs* args) {
+    tlString* str = tlStringAs(tlArgsTarget(args));
+    return tlBinFromCopy(tlStringData(str), tlStringSize(str));
+}
+
 //. byteSize: the number of bytes of the #String in utf8, at least its size: `"€".byteSize == 3`
-//. (`bytes` is an older name for it)
 static tlHandle _string_bytes(tlTask* task, tlArgs* args) {
     tlString* str = tlStringAs(tlArgsTarget(args));
     return tlINT(tlStringSize(str));
@@ -883,7 +888,7 @@ void string_init() {
         "isInterned", _string_isInterned,
         "size", _string_size,
         "byteSize", _string_bytes,
-        "bytes", _string_bytes,
+        "bytes", _string_toBytes,
         "hash", _string_hash,
         "startsWith", _string_startsWith,
         "endsWith", _string_endsWith,

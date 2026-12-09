@@ -1,13 +1,13 @@
 test "basic":
     buf = Buffer.new("hello world")
     test "reading a buffer empties it":
-        assert buf.read(5) == Bin("hello")
-        assert buf.read(1) == Bin(" ")
-        assert buf.read(5) == Bin("world")
+        assert buf.read(5) == Bytes("hello")
+        assert buf.read(1) == Bytes(" ")
+        assert buf.read(5) == Bytes("world")
         assert buf.size == 0
     test "rewinding undoes reading":
         assert buf.rewind.size == "hello world".size
-        assert buf.read() == Bin("hello world")
+        assert buf.read() == Bytes("hello world")
     test "but writing discards rewindable bytes":
         assert buf.size == 0
         buf.write("1")
@@ -18,7 +18,7 @@ test "basic":
 test "find":
     buf = Buffer.new("hello world")
     assert buf.find("world") == 7
-    assert buf.find(Bin("world")) == 7
+    assert buf.find(Bytes("world")) == 7
     assert buf.find(Buffer.new("world")) == 7
 
     # bytes are 0-255 by forcing int and masking bits

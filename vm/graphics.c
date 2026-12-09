@@ -739,10 +739,11 @@ static void putPixels(tlImage* img, const uint8_t* data, int bpp, intptr_t x0, i
     }
 }
 
-// the bytes of a Buffer, String or Bin argument
+// the bytes of a Buffer, String, Bytes or MutableBytes argument
 static bool bytesArg(tlHandle v, const uint8_t** data, intptr_t* len) {
     if (tlBufferIs(v)) { *data = (const uint8_t*)tlBufferData(tlBufferAs(v)); *len = tlBufferSize(tlBufferAs(v)); return true; }
-    if (tlBinIs(v)) { *data = (const uint8_t*)tlBinData(tlBinAs(v)); *len = tlBinSize(tlBinAs(v)); return true; }
+    int n;
+    if (tlBytesData(v, data, &n)) { *len = n; return true; }
     if (tlStringIs(v)) { *data = (const uint8_t*)tlStringData(tlStringAs(v)); *len = tlStringSize(tlStringAs(v)); return true; }
     return false;
 }

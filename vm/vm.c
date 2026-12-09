@@ -19,6 +19,7 @@
 #include "number.h"
 #include "string.h"
 #include "bin.h"
+#include "mutablebytes.h"
 #include "sym.h"
 #include "list.h"
 #include "keyset.h"
@@ -131,10 +132,6 @@ bool tlHandleEquals(tlHandle left, tlHandle right) {
         if (kleft == tlFloatKind && kright == tlIntKind) return tlFloatKind->equals(left, right);
         if (kleft == tlSymKind && kright == tlStringKind) return tlSymKind->equals(left, right);
         if (kleft == tlStringKind && kright == tlSymKind) return tlSymKind->equals(left, right);
-        if (kleft == tlBinKind && kright == tlStringKind) return tlBinKind->equals(left, right);
-        if (kleft == tlStringKind && kright == tlBinKind) return tlBinKind->equals(left, right);
-        if (kleft == tlBinKind && kright == tlSymKind) return tlBinKind->equals(left, tlStringFromSym(right));
-        if (kleft == tlSymKind && kright == tlBinKind) return tlBinKind->equals(tlStringFromSym(left), right);
         return false;
     }
     if (!kleft->equals) return false;
@@ -168,10 +165,6 @@ tlHandle tlHandleCompare(tlHandle left, tlHandle right) {
 
         if (kleft == tlSymKind && kright == tlStringKind) return tlSymKind->cmp(left, right);
         if (kleft == tlStringKind && kright == tlSymKind) return tlSymKind->cmp(left, right);
-        if (kleft == tlBinKind && kright == tlStringKind) return tlBinKind->cmp(left, right);
-        if (kleft == tlStringKind && kright == tlBinKind) return tlBinKind->cmp(left, right);
-        if (kleft == tlBinKind && kright == tlSymKind) return tlBinKind->cmp(left, tlStringFromSym(right));
-        if (kleft == tlSymKind && kright == tlBinKind) return tlBinKind->cmp(tlStringFromSym(left), right);
         return null;
         // TODO maybe return undefined because compare cannot be done here?
         // but actually, we need to let the interpreter execute user level code here
@@ -389,8 +382,15 @@ static tlHandle _add(tlTask* task, tlArgs* args) {
     if (tlIntIs(l) && tlIntIs(r)) return tlNUM(tlIntToInt(l) + tlIntToInt(r));
     if (tlNumberIs(l) && tlNumberIs(r)) return tlNumberAdd(task, l, r, false);
     if (tlBinIs(l) && tlBinIs(r)) return tlBinCat(tlBinAs(l), tlBinAs(r));
-    if (tlNumberIs(l) && tlBinIs(r)) return tlBinFrom2(l, r);
-    if (tlBinIs(l) && tlNumberIs(r)) return tlBinFrom2(l, r);
+    {
+        // Bytes or MutableBytes on both sides: their bytes together, as Bytes
+        const uint8_t *ld, *rd; int llen, rlen;
+        if (tlBytesData(l, &ld, &llen) && tlBytesData(r, &rd, &rlen)) {
+            char* data = malloc_atomic(llen + rlen + 1);
+            memcpy(data, ld, llen); memcpy(data + llen, rd, rlen); data[llen + rlen] = 0;
+            return tlBinFromTake(data, llen + rlen);
+        }
+    }
 
     if (tlStringIs(l) && tlStringIs(r)) return tlStringCat(tlStringAs(l), tlStringAs(r));
     // a string and something else: the other as toString gives it, like "$l$r"
@@ -640,11 +640,12 @@ static tlHandle _base64encode(tlTask* task, tlArgs* args) {
     //static const char* u64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
     tlString* str = tlStringCast(tlArgsGet(args, 0));
-    tlBin* bin = tlBinCast(tlArgsGet(args, 0));
-    if (!str && !bin) TL_THROW("expect a String or Bin");
-
-    const uint8_t* data = str? (const uint8_t*)tlStringData(str) : (const uint8_t*)tlBinData(bin);
-    int len = str? tlStringSize(str) : tlBinSize(bin);
+    const uint8_t* data; int len;
+    if (str) {
+        data = (const uint8_t*)tlStringData(str); len = tlStringSize(str);
+    } else if (!tlBytesData(tlArgsGet(args, 0), &data, &len)) {
+        TL_THROW("expected a String or Bytes");
+    }
 
     int pad = len % 3;
     uint8_t* out = malloc_atomic(((len + 2) / 3) * 4 + 1);
@@ -908,6 +909,7 @@ void tl_init() {
 
     idset_init();
     mutableset_init();
+    mutablebytes_init();
     graphics_record_init();
     weakmap_init();
 

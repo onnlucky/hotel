@@ -279,7 +279,7 @@ modulesText = ->
     out.add("modules (use them by name, they load on first use):")
     mods.each: m -> out.add("  " + pad(m, 12) + firstLine(findDoc([m])))
     out.add("")
-    out.add("built in: String List Map Object HashMap Array Set Buffer Bin Regex Task Number")
+    out.add("built in: String List Map Object HashMap Array Set Buffer Bytes Regex Task Number")
     out.add("explore with tab or /doc, e.g.  io.<tab>  or  /doc io")
     out.toList.join("\n")
 

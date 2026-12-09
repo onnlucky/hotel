@@ -45,7 +45,9 @@ toBuffer = o ->
     buf = Buffer.new
     into_buf(buf, o, 0, IdentitySet.new)
     return buf
-toBin = o -> toBuffer(o).read
+#. toBytes(value): the json text of #value as utf8 #Bytes (`toBin` is its old name)
+toBytes = o -> toBuffer(o).read
+toBin = toBytes
 toString = o -> toBuffer(o).readString
 
-{{ parse, toBuffer, toBin, toString }}
+{{ parse, toBuffer, toBytes, toBin, toString }}

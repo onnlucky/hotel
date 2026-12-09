@@ -660,6 +660,12 @@ int tlBinSize(tlBin* bin);
 const char* tlBinData(tlBin* bin);
 int tlBinGet(tlBin* bin, int at);
 void tlBinSet_(tlBin* bin, int at, char byte);
+// Bytes or MutableBytes: their data; false for other values
+bool tlBytesData(tlHandle v, const uint8_t** data, int* len);
+// the byte (0 to 255) a number is, or -1
+int tlByteOf(tlHandle v);
+// add the bytes of v (numbers 0 to 255, Strings, Bytes, MutableBytes, Buffers, lists) to buf
+bool tlBytesWrite(tlBuffer* buf, tlHandle v, const char** error);
 
 tlArray* tlArrayNew();
 int tlArraySize(tlArray* array);

@@ -52,44 +52,46 @@ encodeLiteral = v ->
 encodeInt = i ->
     assert i >= 0
     if i >>  0 < 1 << 7: return i
-    if i >>  7 < 1 << 6: return Bin(0b1000_0000 | i >> 7, i & 0b0111_1111)
-    if i >> 13 < 1 << 6: return Bin(0b1000_0000 | i >> 13, 0b1000_0000 | (i >> 7 & 0b0011_1111), i & 0b0111_1111)
-    if i >> 19 < 1 << 6: return Bin(0b1000_0000 | i >> 19, 0b1000_0000 | (i >> 13 & 0b0011_1111),
+    if i >>  7 < 1 << 6: return Bytes(0b1000_0000 | i >> 7, i & 0b0111_1111)
+    if i >> 13 < 1 << 6: return Bytes(0b1000_0000 | i >> 13, 0b1000_0000 | (i >> 7 & 0b0011_1111), i & 0b0111_1111)
+    if i >> 19 < 1 << 6: return Bytes(0b1000_0000 | i >> 19, 0b1000_0000 | (i >> 13 & 0b0011_1111),
                                     0b1000_0000 | (i >> 7 & 0b0011_1111), i & 0b0111_1111)
-    if i >> 25 < 1 << 6: return Bin(0b1000_0000 | i >> 25, 0b1000_0000 | (i >> 19 & 0b0011_1111),
+    if i >> 25 < 1 << 6: return Bytes(0b1000_0000 | i >> 25, 0b1000_0000 | (i >> 19 & 0b0011_1111),
                                     0b1000_0000 | (i >> 13 & 0b0011_1111), 0b1000_0000 | (i >> 7 & 0b0011_1111), i & 0b0111_1111)
     assert false
 
 encodeFloat = f ->
-    Bin(0b1100_1001) + f.bytes
+    Bytes(0b1100_1001) + f.bytes
 
 encodeDecimal = d ->
     s = d.toString
-    Bin(0b1110_0111, encodeInt(s.byteSize), s)
+    Bytes(0b1110_0111, encodeInt(s.byteSize), s)
 
 encodeNumber = num ->
     pos = num >= 0
     n = num.abs
-    if n < 1 <<   7: return Bin(0b1100_0000 | 0,                           n << 1 | bool(pos,0,1))
-    if n < 1 <<  15: return Bin(0b1100_0000 | 1,                   n >> 7, n << 1 | bool(pos,0,1))
-    if n < 1 <<  23: return Bin(0b1100_0000 | 2,          n >> 15, n >> 7, n << 1 | bool(pos,0,1))
-    if n < 1 <<  31: return Bin(0b1100_0000 | 3, n >> 23, n >> 15, n >> 7, n << 1 | bool(pos,0,1))
-
-    if n < 1 <<  39: return Bin(0b1100_0000 | 4,                            n >> 31, n >> 23, n >> 15, n >> 7, n << 1 | bool(pos,0,1))
-    if n < 1 <<  47: return Bin(0b1100_0000 | 5,                   n >> 39, n >> 31, n >> 23, n >> 15, n >> 7, n << 1 | bool(pos,0,1))
-    if n < 1 <<  55: return Bin(0b1100_0000 | 6,          n >> 47, n >> 39, n >> 31, n >> 23, n >> 15, n >> 7, n << 1 | bool(pos,0,1))
+    # the number in 1 to 8 bytes, highest first; the last byte has the sign in its lowest bit
+    var count = 1
+    while count < 8 and n >= 1 << (8 * count - 1): count += 1
     # not `1 << 63`: shifts are 64 bit signed, that overflows to a negative number
-    if n < 2 **  63: return Bin(0b1100_0000 | 7, n >> 55, n >> 47, n >> 39, n >> 31, n >> 23, n >> 15, n >> 7, n << 1 | bool(pos,0,1))
+    if count < 8 or n < 2 ** 63:
+        bytes = List.mutable(0b1100_0000 | (count - 1))
+        var k = count - 1
+        while k > 0:
+            bytes.add(n >> (8 * k - 1) & 0xFF)
+            k -= 1
+        bytes.add((n << 1 | bool(pos, 0, 1)) & 0xFF)
+        return Bytes(bytes)
 
     # from here on num is always a bignum (Num), whose bytes are 7 bits + sign then 8 bit digits;
     # Int.bytes is a different (32 bit) format
     bytes = num.bytes
-    return Bin(0b1110_0110, encodeInt(bytes.size), bytes)
+    return Bytes(0b1110_0110, encodeInt(bytes.size), bytes)
 
 encodeString = s ->
     assert isString s
-    if s.byteSize < 32: return Bin(0b0000_0000 | s.byteSize, s)
-    return Bin(0b1110_0000, encodeInt(s.byteSize), s)
+    if s.byteSize < 32: return Bytes(0b0000_0000 | s.byteSize, s)
+    return Bytes(0b1110_0000, encodeInt(s.byteSize), s)
 
 encodeList = l ->
     if l.size < 32:
@@ -182,8 +184,8 @@ writeCode = mod, c, scope ->
     debuginfo = Object.set(c.debuginfo or {}, {pos=calls.toList})
     head.write(mod.data(debuginfo))
 
-    if head.size + buf.size < 32: return Bin(0b1010_0000 | (head.size + buf.size), head, buf)
-    return Bin(0b1110_0101, encodeInt(head.size + buf.size), head, buf)
+    if head.size + buf.size < 32: return Bytes(0b1010_0000 | (head.size + buf.size), head, buf)
+    return Bytes(0b1110_0101, encodeInt(head.size + buf.size), head, buf)
 
 opname = op ->
     { op == "or"  }: op
@@ -1157,7 +1159,7 @@ name_from = envs, name ->
 
 load = bytes ->
     start = time()
-    bytes = { isBin(bytes)    }: Buffer.new(bytes)
+    bytes = { isBytes(bytes)  }: Buffer.new(bytes)
             { isBuffer(bytes) }: bytes
             {                 }: ast = parse(bytes)
                                  #print "parse", args["name"], (time() - start)

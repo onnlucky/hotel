@@ -167,10 +167,13 @@ List(1, 2)  Set(1, 2)  Map(a=1)           # constructors take elements, same as 
 [1, 2].mutable  [|1|].mutable  [a=1].mutable  # mutable copies: MutableList, MutableSet, MutableMap
 List.mutable(1, 2)  Set.mutable(1)  Map.mutable(default=0)  # new mutable ones
 m.toList  m.toSet  m.toMap  xs.toSet  s.toList  # convert (back) to immutable
-Buffer.new  Regex("[0-9]+")               # misc
+Bytes(0x48, "i", [1, 2])  "€".bytes       # Bytes (immutable, by value): numbers 0 to 255, text as utf8
+Bytes.mutable(1, 2)  b.mutable            # MutableBytes, by identity; String(b) reads bytes as utf8
+Buffer.new  Regex("[0-9]+")               # misc; a Buffer is a stream: write at the end, read the front
 ```
 - `Array` and `HashMap` (and `.new` on them, `MutableList.new`, `MutableMap.new`) are deprecated
-  names for `MutableList` and `MutableMap`; write `List.mutable` and `Map.mutable` instead.
+  names for `MutableList` and `MutableMap`; write `List.mutable` and `Map.mutable` instead. `Bin` and
+  `isBin` are the old names of `Bytes` and `isBytes`.
 - Set elements and Map keys compare by value (`1 == 1.0`, `[1, 2]` equals another `[1, 2]`);
   mutable values (MutableList/Set/Map, objects of a class with var fields) are Set elements and Map
   keys by identity, as `==` compares them; a list holding one is still a value. MutableMap keys are in
@@ -380,7 +383,7 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
 | Module | Exports |
 |---|---|
 | `io` | `File`, `Dir`, `Path`, `Socket`, `stdin/stdout/stderr`, `shell`, `run`, `getenv`, `chdir`, `mkdir`, `wait` |
-| `json` | `parse`, `toString`, `toBuffer`, `toBin` |
+| `json` | `parse`, `toString`, `toBuffer`, `toBytes` (`toBin` its old name) |
 | `http` | `get`, `post`, `send`, `listen`, `Server`, `WebSocket` |
 | `html` | `parse`, `escape`, `unescape` |
 | `log` | `log.info(...)`, `log.error(...)`, levels |
@@ -422,14 +425,20 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   `toList`, `clear`, `cat`.
 - Strings: `size split(on, trim=true, keepempty=false) find replace upper lower trim startsWith endsWith reverse each map times`; `"x".eval` evaluates code.
   Text is utf8 and a character is a code point (`"e\u{301}".size == 2`, no normalization): `size`
-  counts characters, `byteSize` bytes (`bytes` is its old name). `s[i]`, `each` and `map` give
+  counts characters, `byteSize` bytes, `bytes` gives them as Bytes. `s[i]`, `each` and `map` give
   characters as Strings of one character (the same String each time for ascii); `s.code(i)` (first
   without i) gives a code point, `n.toChar` and `[104, 0x20AC].toChar` the reverse, throwing for a
   number that is no code point (a surrogate, past 0x10FFFF). `"\u{1F600}"` and `"€"` escape one.
-  Bytes become a String (`String(bin)`, `readString`) with each invalid utf8 part as U+FFFD; a Buffer
+  Bytes become a String (`String(bytes)`, `readString`) with each invalid utf8 part as U+FFFD; a Buffer
   leaves a character cut short at its end for the next read. A String may hold a zero byte. `upper`
   and `lower` map all of unicode (one character to one: `"ß".upper == "ß"`), `trim` takes unicode
   spaces too. `"…"` and `'…'` end on their line (a parse error otherwise); for more use `"""`/`'''`.
+- Bytes and MutableBytes: a byte is a whole number from 0 to 255, anything else throws (mask with
+  `n & 0xFF` to keep the low 8 bits). `b[i]` is a number, `b[2:3]` Bytes; `find startsWith endsWith`
+  take a byte, String or Bytes; `toList toHex reverse map each reduce any all count`; `Bytes + Bytes`.
+  A Bytes never equals a String (`Bytes("a") != "a"`); `toString` writes code, `Bytes(0x01, "text")`,
+  printable runs as text. MutableBytes `b[i] = byte` (past the end grows with zeros), `add insert
+  remove splice pop clear reverseInPlace`, `toBytes`; File `read` and Buffer `read` give Bytes.
 - Drawing: `g = Graphics.new(w, h)` has the drawing methods of gtl's Graphics (`color moveTo lineTo arc
   rectangle fill stroke fillText image ...`, each returns `g`) but records them instead of drawing,
   nothing reads back; the live editor draws it in an overlay, `g.writeHTML(file)` writes a page.

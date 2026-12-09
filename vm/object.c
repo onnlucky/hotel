@@ -10,6 +10,8 @@
 #include "array.h"
 #include "hashmap.h"
 #include "mutableset.h"
+#include "mutablebytes.h"
+#include "bin.h"
 #include "graphics.h"
 #include "journal.h"
 #include "args.h"
@@ -1337,6 +1339,7 @@ static intptr_t mutableVersion(tlHandle v) {
     if (tlArrayIs(v)) return tlArrayVersion(tlArrayAs(v));
     if (tlHashMapIs(v)) return tlHashMapVersion(tlHashMapAs(v));
     if (tlMutableSetIs(v)) return tlMutableSetVersion(tlMutableSetAs(v));
+    if (tlMutableBytesIs(v)) return tlMutableBytesVersion(tlMutableBytesAs(v));
     if (tlGraphicsIs(v)) return tlGraphicsSize(tlGraphicsAs(v));
     if (tlImageIs(v)) return tlImageVersion(tlImageAs(v));
     return -1;
@@ -1355,10 +1358,12 @@ static tlHandle _mutable_version(tlTask* task, tlArgs* args) {
 // value object); the compiler wraps the target of `x[k] = v` and `x[k] op= v` in it
 static tlHandle _settable(tlTask* task, tlArgs* args) {
     tlHandle v = tlArgsGet(args, 0);
-    const char* kind = tlListIs(v)? "List" : tlMapIs(v)? "Map" : tlSetIs(v)? "Set" : tlStringIs(v)? "String" : null;
+    const char* kind = tlListIs(v)? "List" : tlMapIs(v)? "Map" : tlSetIs(v)? "Set" : tlStringIs(v)? "String"
+                     : tlBinIs(v)? "Bytes" : null;
     if (kind) {
         const char* how = tlListIs(v)? "; make it with .mutable or List.mutable()"
-                        : tlMapIs(v)? "; make it with .mutable or Map.mutable()" : "";
+                        : tlMapIs(v)? "; make it with .mutable or Map.mutable()"
+                        : tlBinIs(v)? "; make it with .mutable or Bytes.mutable()" : "";
         TL_THROW("cannot set an element of %s: a %s cannot change%s", tl_preview(v), kind, how);
     }
     if (tlObjectIs(v)) {
@@ -1790,6 +1795,15 @@ static void pv_value(Preview* p, tlHandle v, int depth) {
     }
     if (tlMapIs(v)) { pv_map(p, tlMapAs(v), depth); return; }
     if (tlHashMapIs(v)) { pv_str(p, "*"); pv_map(p, tlHashMapToMap(tlHashMapAs(v)), depth); return; }
+    {
+        const uint8_t* d; int n;
+        if (tlBytesData(v, &d, &n)) {
+            if (tlMutableBytesIs(v)) pv_str(p, "*");
+            tlString* code = tlBytesCode(d, n, PREVIEW_MAX);
+            pv_write(p, tlStringData(code), tlStringSize(code));
+            return;
+        }
+    }
     if (tlUserObjectIs(v)) {
         tlUserObject* oop = tlUserObjectAs(v);
         tlUserClass* cls = oop->cls;

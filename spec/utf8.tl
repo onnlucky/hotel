@@ -1,5 +1,5 @@
 test "euro":
-    s = String(Bin(0xE2, 0x82, 0xAC))
+    s = String(Bytes(0xE2, 0x82, 0xAC))
     assert s.byteSize == 3
     assert s.size == 1
     assert s[1] == "€" and s.code(1) == 0x20AC
@@ -78,7 +78,7 @@ test "size counts characters, byteSize counts bytes":
     assert s.map(c -> c.byteSize) == [1, 2, 3, 4]
     assert s.map(c -> c.code) == [0x61, 0xE9, 0x20AC, 0x1F600]
     assert "".size == 0 and "".byteSize == 0
-    assert "€".bytes == 3                                   # the older name
+    assert "€".bytes == Bytes(0xE2, 0x82, 0xAC)
 
 test "indexing, slicing and reversing go by character":
     s = "a😀b€c"
@@ -146,22 +146,22 @@ test "repr writes control characters so they read back":
 
 test "invalid utf8 from bytes becomes U+FFFD, one for each invalid part":
     fffd = 0xFFFD.toChar
-    assert String(Bin(0x80)) == fffd                          # a stray continuation byte
-    assert String(Bin(0x61, 0x80, 0x62)) == "a" + fffd + "b"
-    assert String(Bin(0xE2, 0x82)) == fffd                    # cut short at the end
-    assert String(Bin(0x61, 0xE2, 0x82, 0x62)) == "a" + fffd + "b"
-    assert String(Bin(0xC0, 0xAF)) == fffd + fffd             # an overlong form
-    assert String(Bin(0xED, 0xA0, 0x80)) == fffd.times(3)     # a surrogate
-    assert String(Bin(0xF4, 0x90, 0x80, 0x80)) == fffd.times(4) # past U+10FFFF
-    assert String(Bin(0xF8, 0x88, 0x80, 0x80, 0x80)).size == 5 # no 5 byte forms
-    assert String(Bin(0xFF)) == fffd
-    assert String(Bin(0xEF, 0xBF, 0xBD)) == fffd              # a real U+FFFD stays one
-    assert String(Bin(0xF0, 0x9F, 0x98, 0x80)) == "😀"
+    assert String(Bytes(0x80)) == fffd                          # a stray continuation byte
+    assert String(Bytes(0x61, 0x80, 0x62)) == "a" + fffd + "b"
+    assert String(Bytes(0xE2, 0x82)) == fffd                    # cut short at the end
+    assert String(Bytes(0x61, 0xE2, 0x82, 0x62)) == "a" + fffd + "b"
+    assert String(Bytes(0xC0, 0xAF)) == fffd + fffd             # an overlong form
+    assert String(Bytes(0xED, 0xA0, 0x80)) == fffd.times(3)     # a surrogate
+    assert String(Bytes(0xF4, 0x90, 0x80, 0x80)) == fffd.times(4) # past U+10FFFF
+    assert String(Bytes(0xF8, 0x88, 0x80, 0x80, 0x80)).size == 5 # no 5 byte forms
+    assert String(Bytes(0xFF)) == fffd
+    assert String(Bytes(0xEF, 0xBF, 0xBD)) == fffd              # a real U+FFFD stays one
+    assert String(Bytes(0xF0, 0x9F, 0x98, 0x80)) == "😀"
 
 test "a buffer leaves a character cut short at its end for the next read":
-    b = Buffer.new(Bin(0x61, 0xE2, 0x82))
+    b = Buffer.new(Bytes(0x61, 0xE2, 0x82))
     assert b.readString == "a"
-    b.write(Bin(0xAC))
+    b.write(Bytes(0xAC))
     assert b.readString == "€"
 
 # ---- zero bytes ----

@@ -29,7 +29,7 @@ ioloop = ->
 
 # a part of an effect key: values that tell effects apart, anything else by how it prints
 keyOf = v ->
-    if v == null or isString(v) or isNumber(v) or isBin(v) or v == true or v == false: return v
+    if v == null or isString(v) or isNumber(v) or isBytes(v) or v == true or v == false: return v
     if isList(v): return v.map(keyOf)
     repr(v)
 
@@ -180,7 +180,7 @@ Stream = {
         _flush = ->
             this._buffering.set(false)
             this._write(null)
-        #. write: many of Buffer, String, Binary, or byte (any number) or lists of those; nulls are ignored
+        #. write: many of Buffer, String, Bytes, or byte (0 to 255) or lists of those; nulls are ignored
         #. returns bytes written, unless {buffer} has been called, will return null
         _write_ = values ->
             if this._buffering.get: this.wbuf.write(values); return null
@@ -230,7 +230,7 @@ Server = {
 File = {
     call = name -> { name = name, class = this.class }
     class = {
-        #. read(buf?): read the whole file as a #Bin, or into #buf if given; returns null for an empty file
+        #. read(buf?): read the whole file as #Bytes, or into #buf if given; returns null for an empty file
         read = buf ->
             bin = effect(["File.read", this.name], -> this._read)
             if not buf: return bin
@@ -253,7 +253,7 @@ File = {
             buf.readString
         )
 
-        #. write(values*): replace the contents of the file with the values (Strings, Bins, Buffers, bytes)
+        #. write(values*): replace the contents of the file with the values (Strings, Bytes, Buffers, bytes)
         write = v ->
             values = args[1:]
             effect(["File.write", this.name, values], -> this._write(values))
