@@ -448,8 +448,8 @@ static tlHandle _mul(tlTask* task, tlArgs* args) {
 }
 //. div(l, r): `l / r`, the quotient and the leftover `l - q * r` as a second result
 //. the quotient keeps the digits of the most precise of l and r, and is exact up to the task's
-//. precision (Decimal.precision, 6 by default), beyond that rounded half away from zero; a Float on
-//. either side gives a Float (and no leftover)
+//. precision (Decimal.precision, 6 by default), beyond that rounded (Decimal.rounding, half away
+//. from zero by default); a Float on either side gives a Float (and no leftover)
 //. > 1 / 4 == 0.25
 //. > 1 / 3 == 0.333333
 //. > share, left = 10.00 / 3   # with Decimal.precision(2): 3.33 and 0.01

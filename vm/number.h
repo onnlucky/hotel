@@ -28,6 +28,7 @@ tlHandle tlDecimalParse(const char* s, int len);
 tlHandle tlDecimalFromDouble(double d);
 tlHandle tlDecimalFromDoubleRounded(double d, int digits);
 int tlTaskPrecision(tlTask* task);
+int tlTaskRounding(tlTask* task);
 void tlTaskSetPrecision(tlTask* task, int precision);
 
 int tlFloatFormat(double d, char* buf, int size);

@@ -637,9 +637,10 @@ tlKind* tlNumKind;
 // (with scale 0 it would be an Int or a Num). The scale, the digits after the point, is also its
 // precision: `0.10` has scale 2 and prints as "0.10", it is == 0.1.
 //
-// One rule decides the digits of every result (see resultScale): a result keeps at least the digits
+// One rule decides the digits of every result (see decimalResult): a result keeps at least the digits
 // of its most precise operand (the floor), and it is exact up to the larger of that and the task's
-// precision (6 unless set with Decimal.precision); beyond it, it is rounded half away from zero.
+// precision (6 unless set with Decimal.precision); beyond it, it is rounded by the task's rounding
+// mode (half away from zero unless set with Decimal.rounding).
 // Trailing zeros past the floor are dropped. So: 0.1 + 0.2 == 0.3, 2.50 * 2 == 5.00, 1 / 4 == 0.25,
 // 1 / 3 == 0.333333, 10.00 / 3 == 3.333333 (with Decimal.precision(2): 3.33).
 // A Float only appears when asked for (Float(x)); a Float in an operation makes the result a Float.
@@ -663,6 +664,37 @@ int tlTaskPrecision(tlTask* task) {
 }
 void tlTaskSetPrecision(tlTask* task, int precision) {
     task->precision = precision + 1;
+}
+
+// how a result that has more digits than it may keep is rounded (Decimal.rounding); a new (zeroed)
+// task has ROUND_HALF
+enum { ROUND_HALF = 0, ROUND_EVEN, ROUND_FLOOR, ROUND_CEIL, ROUND_TRUNC, ROUND_MODES };
+static const char* ROUND_NAMES[] = { "half", "even", "floor", "ceil", "trunc" };
+
+int tlTaskRounding(tlTask* task) {
+    return task? task->rounding : ROUND_HALF;
+}
+
+// a rounding mode by name, -1 if it is not one
+static int roundingFrom(tlHandle h) {
+    if (!h || !tlStringIs(h)) return -1;
+    const char* name = tlStringData(tlStringAs(h));
+    for (int i = 0; i < ROUND_MODES; i++) if (!strcmp(name, ROUND_NAMES[i])) return i;
+    return -1;
+}
+
+// whether a result truncated towards zero gets one more unit away from zero; neg: the exact value
+// is negative; half: the dropped part compared to one half (-1, 0, 1); exact: nothing was dropped;
+// odd: the truncated result is odd. All rounding goes through here.
+static bool roundAway(int mode, bool neg, int half, bool exact, bool odd) {
+    if (exact) return false;
+    switch (mode) {
+        case ROUND_EVEN: return half > 0 || (half == 0 && odd);
+        case ROUND_FLOOR: return neg;
+        case ROUND_CEIL: return !neg;
+        case ROUND_TRUNC: return false;
+        default: return half >= 0;
+    }
 }
 
 // powers of ten that fit an int64
@@ -715,27 +747,29 @@ static void mulPow10(mp_int* a, int n, mp_int* out) {
     mp_clear(&p);
 }
 
-// q = n / d, rounded half away from zero
-static void divRound(mp_int* n, mp_int* d, mp_int* q) {
+// q = n / d, rounded by mode
+static void divRound(mp_int* n, mp_int* d, mp_int* q, int mode) {
     mp_int quo, rem; mp_init(&quo); mp_init(&rem);
     mp_div(n, d, &quo, &rem); // truncated, rem has the sign of n
     if (!mp_iszero(&rem)) {
+        bool neg = (n->sign == MP_NEG) != (d->sign == MP_NEG);
         mp_mul_2(&rem, &rem);
-        if (mp_cmp_mag(&rem, d) != MP_LT) {
-            if ((n->sign == MP_NEG) != (d->sign == MP_NEG)) mp_sub_d(&quo, 1, &quo);
-            else mp_add_d(&quo, 1, &quo);
+        int half = mp_cmp_mag(&rem, d);
+        half = half == MP_LT? -1 : half == MP_GT? 1 : 0;
+        if (roundAway(mode, neg, half, false, mp_isodd(&quo))) {
+            if (neg) mp_sub_d(&quo, 1, &quo); else mp_add_d(&quo, 1, &quo);
         }
     }
     mp_exch(&quo, q);
     mp_clear(&quo); mp_clear(&rem);
 }
 
-// c from scale `from` to scale `to`, rounding when it gets less digits
-static void rescale(mp_int* c, int from, int to) {
+// c from scale `from` to scale `to`, rounding by mode when it gets less digits
+static void rescale(mp_int* c, int from, int to, int mode) {
     if (to >= from) { mulPow10(c, to - from, c); return; }
     mp_int d; mp_init(&d); mp_set(&d, 1);
     mulPow10(&d, from - to, &d);
-    divRound(c, &d, c);
+    divRound(c, &d, c, mode);
     mp_clear(&d);
 }
 
@@ -755,11 +789,12 @@ static int trimTo(mp_int* c, int scale, int floor) {
     return scale;
 }
 
-static int64_t roundSmall(int64_t c, int64_t p) {
-    // c / p rounded half away from zero, p > 0
+// c / p rounded by mode, p > 0
+static int64_t roundSmall(int64_t c, int64_t p, int mode) {
     int64_t q = c / p, r = c % p;
     if (r < 0) r = -r;
-    if (r >= p - r) q += c < 0? -1 : 1;
+    int half = r < p - r? -1 : r > p - r? 1 : 0;
+    if (roundAway(mode, c < 0, half, r == 0, q % 2 != 0)) q += c < 0? -1 : 1;
     return q;
 }
 
@@ -785,18 +820,21 @@ static tlHandle decimalSmall(int64_t c, int scale) {
 
 // round an exact result with `scale` digits to the result rule: at most max(floor, precision)
 // digits, trailing zeros dropped down to floor
-static tlHandle decimalResult(mp_int c, int scale, int floor, int precision) {
+static tlHandle decimalResult(mp_int c, int scale, int floor, int precision, int mode) {
     int cap = imax(floor, precision);
-    if (scale > cap) { rescale(&c, scale, cap); scale = cap; }
+    if (scale > cap) { rescale(&c, scale, cap, mode); scale = cap; }
     scale = trimTo(&c, scale, floor);
     return decimalFrom(c, scale);
 }
 
-static tlHandle decimalResultSmall(int64_t c, int scale, int floor, int precision) {
+static tlHandle decimalResultSmall(int64_t c, int scale, int floor, int precision, int mode) {
     int cap = imax(floor, precision);
     if (scale > cap) {
-        if (scale - cap > 18) c = 0;
-        else c = roundSmall(c, POW10[scale - cap]);
+        if (scale - cap > 18) {
+            // all digits dropped: c is less than one unit, only floor, ceil (or 0) are left
+            bool away = roundAway(mode, c < 0, -1, c == 0, false);
+            c = away? (c < 0? -1 : 1) : 0;
+        } else c = roundSmall(c, POW10[scale - cap], mode);
         scale = cap;
     }
     if (c == 0) scale = floor;
@@ -859,14 +897,17 @@ tlHandle tlDecimalFromDouble(double d) {
     return tlDecimalParse(buf, -1);
 }
 
-// d rounded to digits after the point (trailing zeros dropped); null for inf and nan
-tlHandle tlDecimalFromDoubleRounded(double d, int digits) {
+// d rounded to digits after the point by mode (trailing zeros dropped); null for inf and nan
+static tlHandle decimalFromDoubleRounded(double d, int digits, int mode) {
     if (!isfinite(d)) return null;
     tlHandle exact = tlDecimalFromDouble(d);
     if (scaleOf(exact) <= digits) return exact;
     mp_int c; mp_init(&c);
     int s = exactParts(exact, &c);
-    return decimalResult(c, s, 0, digits);
+    return decimalResult(c, s, 0, digits, mode);
+}
+tlHandle tlDecimalFromDoubleRounded(double d, int digits) {
+    return decimalFromDoubleRounded(d, digits, ROUND_HALF);
 }
 
 static char* decimalToCString(tlDecimal* d, char* buf, int size, bool alloc) {
@@ -1021,23 +1062,23 @@ tlHandle tlNumberAdd(tlTask* task, tlHandle l, tlHandle r, bool sub) {
 
 tlHandle tlNumberMul(tlTask* task, tlHandle l, tlHandle r) {
     if (anyFloat(l, r)) return tlFLOAT(tl_double(l) * tl_double(r));
-    int precision = tlTaskPrecision(task);
+    int precision = tlTaskPrecision(task), mode = tlTaskRounding(task);
     int64_t ca, cb; int sa, sb;
     if (smallParts(l, &ca, &sa) && smallParts(r, &cb, &sb)) {
         int64_t res;
         if (!__builtin_mul_overflow(ca, cb, &res)) {
-            return decimalResultSmall(res, sa + sb, imax(sa, sb), precision);
+            return decimalResultSmall(res, sa + sb, imax(sa, sb), precision, mode);
         }
     }
     mp_int a, b; mp_init(&a); mp_init(&b);
     sa = exactParts(l, &a); sb = exactParts(r, &b);
     mp_mul(&a, &b, &a);
     mp_clear(&b);
-    return decimalResult(a, sa + sb, imax(sa, sb), precision);
+    return decimalResult(a, sa + sb, imax(sa, sb), precision, mode);
 }
 
 // l / r, rounded to the result rule; *rem gets the leftover l - q * r (exact); r must not be zero
-static tlHandle numberDivide(tlHandle l, tlHandle r, int floor, int precision, tlHandle* rem) {
+static tlHandle numberDivide(tlHandle l, tlHandle r, int floor, int precision, int mode, tlHandle* rem) {
     int cap = imax(floor, precision);
     int64_t ca, cb; int sa, sb;
     if (smallParts(l, &ca, &sa) && smallParts(r, &cb, &sb) && cb != 0) {
@@ -1046,7 +1087,9 @@ static tlHandle numberDivide(tlHandle l, tlHandle r, int floor, int precision, t
         if (mulPow10Small(ca, sb + cap - sa, &n) && !(n == INT64_MIN && cb == -1)) {
             int64_t q = n / cb, m = n % cb;
             int64_t am = m < 0? -m : m, ab = cb < 0? -cb : cb;
-            if (am >= ab - am) q += ((n < 0) != (cb < 0))? -1 : 1;
+            bool neg = (n < 0) != (cb < 0);
+            int half = am < ab - am? -1 : am > ab - am? 1 : 0;
+            if (roundAway(mode, neg, half, m == 0, q % 2 != 0)) q += neg? -1 : 1;
             int qs = cap;
             if (q == 0) qs = floor;
             while (qs > floor && q % 10 == 0) { q /= 10; qs--; }
@@ -1068,7 +1111,7 @@ static tlHandle numberDivide(tlHandle l, tlHandle r, int floor, int precision, t
     // q at scale cap: a * 10^(sb + cap - sa) / b, where cap >= sa
     mp_int n; mp_init(&n);
     mulPow10(&a, sb + cap - sa, &n);
-    divRound(&n, &b, &q);
+    divRound(&n, &b, &q, mode);
     mp_clear(&n);
     int qs = trimTo(&q, cap, floor);
     if (rem) {
@@ -1102,7 +1145,7 @@ tlHandle tlNumberDiv(tlTask* task, tlHandle l, tlHandle r) {
     if (anyFloat(l, r)) return tlFLOAT(tl_double(l) / tl_double(r));
     if (numberIsZero(r)) TL_THROW("divide by zero: %s / 0", tl_str(l));
     tlHandle rem = null;
-    tlHandle q = numberDivide(l, r, imax(scaleOf(l), scaleOf(r)), tlTaskPrecision(task), &rem);
+    tlHandle q = numberDivide(l, r, imax(scaleOf(l), scaleOf(r)), tlTaskPrecision(task), tlTaskRounding(task), &rem);
     return tlResultFrom(q, rem, null);
 }
 
@@ -1122,15 +1165,15 @@ static tlHandle exactFloorDivMod(tlHandle l, tlHandle r, tlHandle* mod) {
     return tlNumberFrom(q);
 }
 
-static tlHandle decimalPowInt(tlHandle base, intptr_t p, int precision) {
+static tlHandle decimalPowInt(tlHandle base, intptr_t p, int precision, int mode) {
     int sb = scaleOf(base);
     mp_int c; mp_init(&c);
     exactParts(base, &c);
     mp_expt_d(&c, (mp_digit)(p < 0? -p : p), &c);
-    if (p >= 0) return decimalResult(c, sb * (int)p, sb, precision);
+    if (p >= 0) return decimalResult(c, sb * (int)p, sb, precision, mode);
     tlHandle pos = decimalFrom(c, sb * (int)-p);
     if (numberIsZero(pos)) return null;
-    return numberDivide(tlOne, pos, sb, precision, null);
+    return numberDivide(tlOne, pos, sb, precision, mode, null);
 }
 
 // a value as a whole number if it is one (2 or 2.0), else null
@@ -1147,7 +1190,7 @@ static tlHandle wholeOf(tlHandle h) {
 
 tlHandle tlNumberPow(tlTask* task, tlHandle l, tlHandle r) {
     if (anyFloat(l, r)) return tlFLOAT(pow(tl_double(l), tl_double(r)));
-    int precision = tlTaskPrecision(task);
+    int precision = tlTaskPrecision(task), mode = tlTaskRounding(task);
     tlHandle whole = wholeOf(r);
     if (whole && tlIntIs(whole)) {
         intptr_t p = tlIntToInt(whole);
@@ -1158,14 +1201,14 @@ tlHandle tlNumberPow(tlTask* task, tlHandle l, tlHandle r) {
             mp_expt_d(&c, (mp_digit)p, &c);
             return tlNumberFrom(c);
         }
-        tlHandle res = decimalPowInt(l, p, precision);
+        tlHandle res = decimalPowInt(l, p, precision, mode);
         if (!res) TL_THROW("divide by zero: %s ** %s", tl_str(l), tl_str(r));
         return res;
     }
     if (whole) TL_THROW("'**' out of range: %s ** %s", tl_str(l), tl_str(r));
     // a fractional power: through a double, rounded to the result rule
     double d = pow(tl_double(l), tl_double(r));
-    tlHandle res = tlDecimalFromDoubleRounded(d, imax(imax(scaleOf(l), scaleOf(r)), precision));
+    tlHandle res = decimalFromDoubleRounded(d, imax(imax(scaleOf(l), scaleOf(r)), precision), mode);
     if (!res) TL_THROW("'**' has no number result: %s ** %s", tl_str(l), tl_str(r));
     return res;
 }
@@ -1176,19 +1219,27 @@ tlHandle tlNumberSqrt(tlTask* task, tlHandle v) {
     int s = exactParts(v, &c);
     if (c.sign == MP_NEG) TL_THROW("sqrt of a negative number: %s", tl_str(v));
     int cap = imax(s, tlTaskPrecision(task));
-    // sqrt(c / 10^s) * 10^(cap + 1) == sqrt(c * 10^(2 * (cap + 1) - s))
-    mulPow10(&c, 2 * (cap + 1) - s, &c);
-    mp_sqrt(&c, &c);
-    rescale(&c, cap + 1, cap);
-    int rs = trimTo(&c, cap, s);
-    return decimalFrom(c, rs);
+    // sqrt(c / 10^s) * 10^cap == sqrt(n) with n = c * 10^(2 * cap - s); r = floor(sqrt(n)), and the
+    // dropped part is more than a half when 4n > (2r + 1)^2 (never equal: one is even, one odd)
+    mp_int n, r, t; mp_init(&n); mp_init(&r); mp_init(&t);
+    mulPow10(&c, 2 * cap - s, &n);
+    mp_sqrt(&n, &r);
+    mp_sqr(&r, &t);
+    bool exact = mp_cmp(&t, &n) == MP_EQ;
+    mp_mul_2(&r, &t); mp_add_d(&t, 1, &t); mp_sqr(&t, &t);
+    mp_mul_2d(&n, 2, &n);
+    int half = mp_cmp(&n, &t) == MP_GT? 1 : -1;
+    if (roundAway(tlTaskRounding(task), false, half, exact, mp_isodd(&r))) mp_add_d(&r, 1, &r);
+    mp_clear(&n); mp_clear(&t); mp_clear(&c);
+    int rs = trimTo(&r, cap, s);
+    return decimalFrom(r, rs);
 }
 
 // a result of a math function (sin, cos, ...) on v: a Float for a Float, else a Decimal rounded to
 // the task's precision (or to the digits of v, if it has more)
 tlHandle tlNumberFromMath(tlTask* task, tlHandle v, double d) {
     if (tlFloatIs(v)) return tlFLOAT(d);
-    tlHandle res = tlDecimalFromDoubleRounded(d, imax(scaleOf(v), tlTaskPrecision(task)));
+    tlHandle res = decimalFromDoubleRounded(d, imax(scaleOf(v), tlTaskPrecision(task)), tlTaskRounding(task));
     if (!res) TL_THROW("no number result for: %s", tl_str(v));
     return res;
 }
@@ -1218,25 +1269,49 @@ static tlHandle _decimal_trunc(tlTask* task, tlArgs* args) {
     return decimalTrunc(tlDecimalAs(tlArgsTarget(args)));
 }
 
-//. Number.round(digits=0): the number rounded half away from zero to #digits after the point
+// the rounding mode of a `rounding=` argument, or the task's; -1 if it names no mode
+static int roundingArg(tlTask* task, tlArgs* args) {
+    tlHandle name = tlArgsGetNamed(args, tlSYM("rounding"));
+    if (!name || tlNullIs(name)) return tlTaskRounding(task);
+    return roundingFrom(name);
+}
+#define ROUNDING_ERROR(what) TL_THROW("%s: rounding must be \"half\", \"even\", \"floor\", \"ceil\" or \"trunc\", not: %s", \
+        what, tl_str(tlArgsGetNamed(args, tlSYM("rounding"))))
+
+static double roundDouble(double x, int mode) {
+    switch (mode) {
+        case ROUND_EVEN: return nearbyint(x); // the default floating point mode: ties to even
+        case ROUND_FLOOR: return floor(x);
+        case ROUND_CEIL: return ceil(x);
+        case ROUND_TRUNC: return trunc(x);
+        default: return round(x);
+    }
+}
+
+//. Number.round(digits=0, rounding): the number rounded to #digits after the point; half away from
+//. zero, unless the task's rounding (Decimal.rounding) or [rounding] says otherwise
 //. without digits it is a whole number; with them it has exactly that many digits (it keeps them)
+//. [rounding] "half" (2.5 is 3, -2.5 is -3), "even" (2.5 is 2, 3.5 is 4), "floor", "ceil" or "trunc"
 //. > 2.5.round == 3
 //. > 3.14159.round(2) == 3.14
 //. > toString(5.round(2)) == "5.00"
+//. > 0.125.round(2, rounding="even") == 0.12
 static tlHandle _number_round(tlTask* task, tlArgs* args) {
     tlHandle v = tlArgsTarget(args);
     tlHandle d = tlArgsGet(args, 0);
     int digits = d? tl_int(d) : 0;
     if (digits < 0 || digits > TL_MAX_PRECISION) TL_THROW("round(digits) needs 0 to %d digits", TL_MAX_PRECISION);
+    int mode = roundingArg(task, args);
+    if (mode < 0) ROUNDING_ERROR("round");
     if (tlFloatIs(v)) {
         double x = tl_double(v);
-        if (!d) return tlNumberFromDouble(round(x));
+        if (!d) return tlNumberFromDouble(roundDouble(x, mode));
         double p = pow(10, digits);
-        return tlFLOAT(round(x * p) / p);
+        return tlFLOAT(roundDouble(x * p, mode) / p);
     }
     mp_int c; mp_init(&c);
     int s = exactParts(v, &c);
-    rescale(&c, s, digits);
+    rescale(&c, s, digits, mode);
     return decimalFrom(c, digits);
 }
 
@@ -1277,8 +1352,8 @@ static tlHandle _Float(tlTask* task, tlArgs* args) {
 //. object Decimal: an exact decimal number, like 0.1 or 2.50, its digits after the point are its
 //. precision; results of operations keep the digits of the most precise number, and are exact up
 //. to the precision of the task (6 by default, see Decimal.precision), beyond that rounded
-//. Decimal(x, digits): x as an exact number; a Float becomes the shortest decimal that reads as it,
-//. with digits it is rounded to that many digits after the point (see round)
+//. Decimal(x, digits, rounding): x as an exact number; a Float becomes the shortest decimal that
+//. reads as it, with digits it is rounded to that many digits after the point (see round)
 //. > Decimal(Float(0.1)) == 0.1
 //. > Decimal(1, 2) == 1.00
 static tlHandle _Decimal(tlTask* task, tlArgs* args) {
@@ -1302,22 +1377,44 @@ static tlHandle _Decimal(tlTask* task, tlArgs* args) {
     if (!d) return res;
     int digits = tl_int(d);
     if (digits < 0 || digits > TL_MAX_PRECISION) TL_THROW("Decimal(x, digits) needs 0 to %d digits", TL_MAX_PRECISION);
+    int mode = roundingArg(task, args);
+    if (mode < 0) ROUNDING_ERROR("Decimal");
     mp_int c; mp_init(&c);
     int s = exactParts(res, &c);
-    rescale(&c, s, digits);
+    rescale(&c, s, digits, mode);
     return decimalFrom(c, digits);
 }
 
-typedef struct PrecisionFrame {
+// a block that runs with a setting of the task (precision or rounding), which is put back after
+typedef struct SettingFrame {
     tlFrame frame;
+    bool rounding; // else precision
     int old;
-} PrecisionFrame;
+} SettingFrame;
 
-static tlHandle resumePrecision(tlTask* task, tlFrame* _frame, tlHandle value, tlHandle error) {
-    tlTaskSetPrecision(task, ((PrecisionFrame*)_frame)->old);
+static void settingRestore(tlTask* task, SettingFrame* frame) {
+    if (frame->rounding) task->rounding = frame->old;
+    else tlTaskSetPrecision(task, frame->old);
+}
+
+static tlHandle resumeSetting(tlTask* task, tlFrame* _frame, tlHandle value, tlHandle error) {
+    settingRestore(task, (SettingFrame*)_frame);
     if (!value) return null; // an error or unwind passes on
     tlTaskPopFrame(task, _frame);
     return value;
+}
+
+// run block with the setting already changed; old is what to put back
+static tlHandle settingRun(tlTask* task, tlHandle block, bool rounding, int old) {
+    SettingFrame* frame = tlFrameAlloc(resumeSetting, sizeof(SettingFrame));
+    frame->rounding = rounding;
+    frame->old = old;
+    tlTaskPushFrame(task, (tlFrame*)frame);
+    tlHandle res = tlEval(task, tlCallFrom(block, null));
+    if (!res) return null; // paused or threw: the frame puts the setting back
+    tlTaskPopFrame(task, (tlFrame*)frame);
+    settingRestore(task, frame);
+    return res;
 }
 
 //. Decimal.precision(digits, [block]): the digits that results of `/`, `*`, `**`, sqrt, sin, ...
@@ -1336,15 +1433,29 @@ static tlHandle _Decimal_precision(tlTask* task, tlArgs* args) {
     if (p < 0 || p > TL_MAX_PRECISION) TL_THROW("Decimal.precision(digits) needs 0 to %d digits", TL_MAX_PRECISION);
     tlTaskSetPrecision(task, p);
     if (!block) return tlINT(old);
+    return settingRun(task, block, false, old);
+}
 
-    PrecisionFrame* frame = tlFrameAlloc(resumePrecision, sizeof(PrecisionFrame));
-    frame->old = old;
-    tlTaskPushFrame(task, (tlFrame*)frame);
-    tlHandle res = tlEval(task, tlCallFrom(block, null));
-    if (!res) return null; // paused or threw: the frame puts the precision back
-    tlTaskPopFrame(task, (tlFrame*)frame);
-    tlTaskSetPrecision(task, old);
-    return res;
+//. Decimal.rounding(mode, [block]): how results that get less digits are rounded: by `/`, `*`,
+//. `**`, sqrt, sin, ..., and by round and Decimal(x, digits); "half" by default
+//. [mode] "half": half away from zero (2.5 is 3, -2.5 is -3, 0.125 is 0.13 at 2 digits)
+//. [mode] "even": half to even, unbiased (2.5 is 2, 3.5 is 4, 0.125 is 0.12)
+//. [mode] "floor" towards minus infinity, "ceil" towards infinity, "trunc" towards zero; with
+//. "floor" the leftover of `/` by a positive number is never negative
+//. without arguments it gives the current mode; with a mode and a block, the block runs with
+//. that mode; with only a mode it sets it for the rest of the task (returns the old one)
+//. > Decimal.rounding == "half"
+//. > Decimal.rounding("floor"): 20.00 / 3 == 6.666666
+static tlHandle _Decimal_rounding(tlTask* task, tlArgs* args) {
+    int old = tlTaskRounding(task);
+    tlHandle name = tlArgsGet(args, 0);
+    tlHandle block = tlArgsBlock(args);
+    if (!name || tlNullIs(name)) return tlSTR(ROUND_NAMES[old]);
+    int mode = roundingFrom(name);
+    if (mode < 0) TL_THROW("Decimal.rounding: mode must be \"half\", \"even\", \"floor\", \"ceil\" or \"trunc\", not: %s", tl_str(name));
+    task->rounding = mode;
+    if (!block) return tlSTR(ROUND_NAMES[old]);
+    return settingRun(task, block, true, old);
 }
 
 // ** various conversions **
@@ -1762,6 +1873,7 @@ void number_init() {
     tlObject* dconstructor = tlClassObjectFrom(
         "call", _Decimal,
         "precision", _Decimal_precision,
+        "rounding", _Decimal_rounding,
         "_methods", null,
         null
     );

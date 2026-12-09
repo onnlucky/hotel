@@ -193,6 +193,9 @@ Buffer.new  Regex("[0-9]+")               # misc
   precise operand, is exact up to `Decimal.precision` (6 by default) digits, and is rounded half
   away from zero beyond that: `1 / 3 == 0.333333`, `2.50 * 2` is `5.00`, `0.1 * 0.1 == 0.01`.
   `Decimal.precision(2): 10.00 / 3` is `3.33`; `x.round(2)`, `Decimal(x, 2)` round to 2 digits.
+  `Decimal.rounding("even"): …` changes how all of these round: `"half"` (away from zero, the
+  default), `"even"`, `"floor"`, `"ceil"`, `"trunc"`; `x.round(2, rounding="even")` for one call.
+  Like the precision it belongs to the task (a block puts it back, new tasks inherit it).
   `sqrt`, `sin`, `**` with a fraction give a Decimal at that precision too (a Float for a Float).
 - `/` and `//` give a second result: `q, r = 10.00 / 3` the leftover `a - q * b`, `q, m = 7 // 2`
   the modulo. Only `q, r = ...` (or a tail result) sees it; as an argument or element it is `q`.

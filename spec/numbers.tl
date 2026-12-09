@@ -318,23 +318,83 @@ test "a decimal literal keeps its digits through the compiler":
     assert 123456789012345678901234567890.5 * 2 == 246913578024691357802469135781
     assert toString(0.000000000000000000001) == "0.000000000000000000001"
 
-test "small and big numbers give the same results":
+test "small and big numbers give the same results, in every rounding mode":
     # the same numbers scaled into bignums go the slow way; results must agree
     big = 10 ** 30
     _random_seed(42)
-    500.times:
-        a = (random(20001) - 10000) / 10 ** random(5)
-        b = (random(20001) - 10000) / 10 ** random(5)
-        assert a + b == (a + big) + b - big
-        assert a - b == (a + big) - b - big
-        assert(Decimal.precision(10): a * b * big == (a * big) * b)   # exact at 10 digits
-        assert compare(a, b) == compare(a + big, b + big)
-        if b != 0:
-            q, r = a / b
-            qb, rb = (a * big) / (b * big)
-            assert q == qb and r * big == rb
-            # the leftover is exact; q * b itself is rounded at 6 digits, so check it with more
-            assert(Decimal.precision(30): q * b + r == a)
-            assert a // b == (a * big) // (b * big)
-            mb = (a * big) % (b * big)
-            assert mb == (a % b) * big
+    ["half", "even", "floor", "ceil", "trunc"].each: mode ->
+        Decimal.rounding(mode):
+            200.times:
+                a = (random(20001) - 10000) / 10 ** random(5)
+                b = (random(20001) - 10000) / 10 ** random(5)
+                assert a + b == (a + big) + b - big
+                assert a - b == (a + big) - b - big
+                assert(Decimal.precision(10): a * b * big == (a * big) * b)   # exact at 10 digits
+                assert compare(a, b) == compare(a + big, b + big)
+                if b != 0:
+                    q, r = a / b
+                    qb, rb = (a * big) / (b * big)
+                    assert q == qb and r * big == rb
+                    # the leftover is exact; q * b itself is rounded at 6 digits, so check it with more
+                    assert(Decimal.precision(30): q * b + r == a)
+                    assert a // b == (a * big) // (b * big)
+                    mb = (a * big) % (b * big)
+                    assert mb == (a % b) * big
+
+test "rounding modes":
+    assert Decimal.rounding == "half"
+    modes = ["half", "even", "floor", "ceil", "trunc"]
+    assert modes.map(m -> 2.5.round(rounding=m)) == [3, 2, 2, 3, 2]
+    assert modes.map(m -> (-2.5).round(rounding=m)) == [-3, -2, -3, -2, -2]
+    assert modes.map(m -> 3.5.round(rounding=m)) == [4, 4, 3, 4, 3]
+    assert modes.map(m -> 0.125.round(2, rounding=m)) == [0.13, 0.12, 0.12, 0.13, 0.12]
+    assert modes.map(m -> (-0.125).round(2, rounding=m)) == [-0.13, -0.12, -0.13, -0.12, -0.12]
+    assert modes.map(m -> 2.7.round(rounding=m)) == [3, 3, 2, 3, 2]
+    assert modes.map(m -> Decimal(1.005, 2, rounding=m)) == [1.01, 1.00, 1.00, 1.01, 1.00]
+    assert modes.map(m -> Float(2.5).round(rounding=m)) == [3, 2, 2, 3, 2]
+    assert modes.map(m -> Float(-2.5).round(rounding=m)) == [-3, -2, -3, -2, -2]
+    assert try(Decimal.rounding("up"), "error") == "error" and Decimal.rounding == "half"
+    assert try(2.5.round(rounding="up"), "error") == "error"
+
+test "the rounding mode applies to all results":
+    assert(Decimal.rounding("even"): 2.5.round == 2)
+    assert(Decimal.rounding("even"): Decimal.precision(2): 1 / 8 == 0.12)
+    assert(Decimal.precision(2): 1 / 8 == 0.13)
+    assert(Decimal.rounding("even"): Decimal.precision(2): 0.25 * 0.5 == 0.12)
+    assert(Decimal.rounding("floor"): 2 / 3 == 0.666666)
+    assert(Decimal.rounding("ceil"): sqrt(2) == 1.414214)
+    assert(Decimal.rounding("floor"): sqrt(2) == 1.414213)
+    assert(Decimal.rounding("trunc"): -2 / 3 == -0.666666)
+    assert(Decimal.rounding("floor"): -2 / 3 == -0.666667)
+    assert(Decimal.rounding("floor"): sin(1) == 0.841470)
+
+test "with floor rounding the leftover of a division is never negative":
+    q, r = 20.00 / 3
+    assert q == 6.666667 and r == -0.000001
+    v = Decimal.rounding("floor"):
+        Decimal.precision(2):
+            q2, r2 = 20.00 / 3
+            [q2, r2]
+    assert v == [6.66, 0.02]
+    w = Decimal.rounding("floor"):
+        q3, r3 = -20.00 / 3
+        [q3, r3]
+    assert w == [-6.666667, 0.000001]
+
+test "Decimal.rounding blocks and tasks":
+    # a block puts the mode back, also after an error; a task started inside gets it
+    try(Decimal.rounding("even"): throw "x")
+    assert Decimal.rounding == "half"
+    half = -> !(2.5.round)
+    t = Decimal.rounding("even"): half()
+    assert t.value == 2
+    # rounding and precision blocks each put back only their own setting
+    r = Decimal.rounding("even"):
+        Decimal.precision(2):
+            Decimal.rounding("floor")     # for the rest of the task: until the "even" block ends
+        [Decimal.rounding, Decimal.precision]
+    assert r == ["floor", 6] and Decimal.rounding == "half"
+    old = Decimal.rounding("ceil")
+    assert old == "half" and 1 / 3 == 0.333334
+    Decimal.rounding(old)
+    assert 1 / 3 == 0.333333
