@@ -1,16 +1,21 @@
 all: main
 
+# the tl that runs the generator, and tlmeta that turns tlmeta.tlg into tlmeta.tl; `make pregen` in the
+# repo passes its own
+TL?=tl
+TLMETA?=tlmeta
+
 xmlparser.c: tlmeta.tl abstract.tl xml.tlg
-	tl tlmeta.tl xml.tlg xmlparser.c
+	$(TL) tlmeta.tl xml.tlg xmlparser.c
 
 jsonparser.c: tlmeta.tl abstract.tl json.tlg
-	tl tlmeta.tl json.tlg jsonparser.c
+	$(TL) tlmeta.tl json.tlg jsonparser.c
 
 hotelparser.c: tlmeta.tl abstract.tl hotel.tlg
-	tl tlmeta.tl hotel.tlg hotelparser.c
+	$(TL) tlmeta.tl hotel.tlg hotelparser.c
 
 tlmeta.tl: tlmeta.tlg
-	tlmeta tlmeta.tlg tlmeta.tl
+	$(TLMETA) tlmeta.tlg tlmeta.tl
 
 main: tlmeta.c xmlparser.c jsonparser.c hotelparser.c main.c
 	cc -std=c99 -g -O2 -I../include/ -L../ -L/usr/local/lib -Wall -Wno-unused-function main.c -o main -ltl -lm -lpthread -ldl -lgc

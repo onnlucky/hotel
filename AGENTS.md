@@ -57,7 +57,7 @@ make BUILD=debug         # -O0 for stepping in a debugger; the default is -O2, B
 | `modules/completion.tl` | Names, members (`membersOf`) and docs (`tldoc.txt`) for completion, shared by the REPL and the live editor |
 | `docindex.tl` | Builds `modules/tldoc.txt` (installed next to the modules) from the doc comments; the REPL reads it for `/doc` and completion |
 | `hotelparser/hotel.tlg` | **The grammar** (PEG, tlmeta). Source of truth for syntax |
-| `boot/`, `boot/pregen/` | Pre-generated parser C and compiled init/compiler, used to bootstrap without an installed `tl` |
+| `boot/`, `boot/pregen/` | Pre-generated parser C and compiled init/compiler: `tl` is always built from `boot/pregen` (copied to `boot/`), never with an installed `tl` |
 | `cmodules/` | Optional native modules: openssl, zlib, audio, sdl |
 | `spec/*.tl` | Behaviour specs, the best reference for how built-ins behave |
 | `test/`, `test/noboot/` | More tests; `noboot` compares output against `.ref` files |
@@ -459,4 +459,5 @@ Operators that do not apply say `'*' is not an operator for: "ab" and 3`.
 - Add or extend a `spec/*.tl` test (`test "name": assert …`) for behaviour changes; run it
   with `./runspec.sh <name>`.
 - Changing `modules/init.tl` or `modules/compiler.tl` only takes effect after
-  regenerating the boot files (`make pregen`, needs a working `tl`) and rebuilding `tl`.
+  regenerating the boot files with `make pregen` (it uses the checkout's own `./tl` and `./tlmeta`, then
+  rebuilds `tl`); so does a change to `hotelparser/*.tlg` or `hotelparser/tlmeta.c`.

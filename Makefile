@@ -49,21 +49,11 @@ modules/tldoc.txt: docindex.tl vm/*.c modules/*.tl tl
 # these targets require a working language
 BOOTFILES:=boot/init.tlb.h boot/compiler.tlb.h boot/hotelparser.o boot/jsonparser.o boot/xmlparser.o
 
-# so we check if there is a working version installed and build them, or copy pre generated (perhaps older) versions
-BOOT?=$(shell tl --version | grep hotel)
-ifneq ($(BOOT),)
-boot/init.tlb boot/init.tlb.h: modules/init.tl tlcompiler
-	./tlcompiler modules/init.tl -c
-	cp modules/init.tlb.h boot/init.tlb.h
-boot/compiler.tlb boot/compiler.tlb.h: modules/compiler.tl tlcompiler
-	./tlcompiler modules/compiler.tl -c
-	cp modules/compiler.tlb.h boot/compiler.tlb.h
-boot/tlmeta.c boot/hotelparser.c boot/jsonparser.c boot/xmlparser.c: hotelparser/*.tlg hotelparser/tlmeta.c
-	$(MAKE) -C hotelparser boot
-else
-boot/init.tlb.h boot/compiler.tlb.h boot/tlmeta.c boot/hotelparser.c boot/jsonparser.c boot/xmlparser.c: boot/pregen/
-	cp boot/pregen/* boot/
-endif
+# they always come from boot/pregen (committed), never from an installed tl: that may be older
+# than this checkout and unable to compile it
+PREGEN:=init.tlb.h compiler.tlb.h tlmeta.c hotelparser.c jsonparser.c xmlparser.c
+$(addprefix boot/,$(PREGEN)): boot/%: boot/pregen/%
+	cp $< $@
 
 boot/hotelparser.o: Makefile include/*.h config.h boot/hotelparser.c boot/tlmeta.c
 	$(CC) $(subst -Wall,,$(CFLAGS)) -c boot/hotelparser.c -o boot/hotelparser.o
@@ -72,21 +62,19 @@ boot/jsonparser.o: Makefile include/*.h config.h boot/jsonparser.c boot/tlmeta.c
 boot/xmlparser.o: Makefile include/*.h config.h boot/xmlparser.c boot/tlmeta.c
 	$(CC) $(subst -Wall,,$(CFLAGS)) -c boot/xmlparser.c -o boot/xmlparser.o
 
-# regenerate the precompiled init and compiler module
-boot/pregen/init.tlb.h: modules/init.tl tl
+# regenerate boot/pregen with this checkout's own tl and tlmeta (and its tlmeta-base.tl, hence the
+# checkout on the module path), then rebuild tl from it; needed
+# after a change to modules/init.tl, modules/compiler.tl, hotelparser/*.tlg or hotelparser/tlmeta.c
+pregen: tl tlmeta
 	TL_MODULE_PATH=./modules:./cmodules ./tl ./tlcompiler modules/init.tl -c
-	cp modules/init.tlb.h boot/pregen/init.tlb.h
-boot/pregen/compiler.tlb.h: modules/compiler.tl tl
 	TL_MODULE_PATH=./modules:./cmodules ./tl ./tlcompiler modules/compiler.tl -c
-	cp modules/compiler.tlb.h boot/pregen/compiler.tlb.h
-boot/pregen/tlmeta.c boot/pregen/hotelparser.c boot/pregen/jsonparser.c boot/pregen/xmlparser.c: hotelparser/*.tlg hotelparser/tlmeta.c
-	$(MAKE) -C hotelparser boot
-	cp boot/tlmeta.c boot/pregen/
-	cp boot/hotelparser.c boot/pregen/
-	cp boot/jsonparser.c boot/pregen/
-	cp boot/xmlparser.c boot/pregen/
-pregen: boot/pregen/init.tlb.h boot/pregen/compiler.tlb.h boot/pregen/tlmeta.c boot/pregen/hotelparser.c boot/pregen/jsonparser.c boot/pregen/xmlparser.c
-
+	cp modules/init.tlb.h modules/compiler.tlb.h boot/pregen/
+	rm -f hotelparser/tlmeta.tl
+	TL_MODULE_PATH=$(CURDIR)/modules:$(CURDIR)/cmodules:$(CURDIR) \
+		$(MAKE) -C hotelparser boot TL="$(CURDIR)/tl" TLMETA="$(CURDIR)/tl $(CURDIR)/tlmeta"
+	cp boot/tlmeta.c boot/hotelparser.c boot/jsonparser.c boot/xmlparser.c boot/pregen/
+	$(MAKE) tl
+.PHONY: pregen
 
 # handy start target
 run: tl
