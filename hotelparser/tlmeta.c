@@ -438,8 +438,24 @@ static tlHandle FloatExp(tlHandle s, tlHandle whole, tlHandle frac, tlHandle exp
     return tlDecimalParse(buf, n);
 }
 
-static tlHandle Float(tlHandle s, tlHandle whole, tlHandle frac, int radix) {
+static tlHandle DecimalLit(tlHandle s, tlHandle whole, tlHandle frac) {
     return FloatExp(s, whole, frac, null);
+}
+
+/// make a Float from: a tlINT(1/-1), tlList(tlINT('0'-'9')), tlList(tlINT('0'-'9')): `1.1f`, `1f`
+/// read from the text as a double, not through a Decimal
+static tlHandle FloatLit(tlHandle s, tlHandle whole, tlHandle frac) {
+    int wn = whole? tlListSize(tlListAs(whole)) : 0;
+    int fn = frac? tlListSize(tlListAs(frac)) : 0;
+    char buf[wn + fn + 4];
+    int n = 0;
+    buf[n++] = (s && tl_int(s) < 0)? '-' : '+';
+    for (int i = 0; i < wn; i++) buf[n++] = (char)tl_int(tlListGet(tlListAs(whole), i));
+    if (!wn) buf[n++] = '0';
+    buf[n++] = '.';
+    for (int i = 0; i < fn; i++) buf[n++] = (char)tl_int(tlListGet(tlListAs(frac), i));
+    buf[n] = 0;
+    return tlFLOAT(strtod(buf, null));
 }
 
 /// make a number from: a tlINT(1/-1), tlList(tlINT('0'-'9')), radix

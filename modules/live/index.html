@@ -333,7 +333,7 @@ function token(stream, state) {
   if (stream.peek() === "#") { stream.skipToEnd(); return "comment" }
   if (stream.peek() === '"') { stream.next(); state.inString = true; return token(stream, state) }
   if (stream.match(/^'(\\.|[^'\\])'/)) return "string"
-  if (stream.match(/^0x[0-9a-fA-F_]+|^0b[01_]+|^\d[\d_]*(\.\d+)?/)) return "number"
+  if (stream.match(/^0x[0-9a-fA-F_]+|^0b[01_]+|^\d[\d_]*(\.\d[\d_]*)?(f(?![\w$]))?/)) return "number"
   if (stream.match(/^->|^[-+*\/%<>=!&|^~?:]+/)) return "operator"
   const word = stream.match(/^\$?[A-Za-z_][\w$]*/)
   if (word) {

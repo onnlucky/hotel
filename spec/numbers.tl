@@ -177,6 +177,14 @@ test "gcd and lcm":
     all = [18, 14, 22].reduce(1): a, b -> lcm(a, b)
     assert all == 1386
 
+test "1f and 1.1f are Floats, read straight from the text":
+    assert isFloat(1f) and isFloat(1.1f) and isFloat(-2.5f) and isFloat(0.5f)
+    assert 1f == 1 and 1.1f == Float(1.1) and 1.1f == Float("1.1")
+    assert 0.1f + 0.2f != 0.3 and 0.1 + 0.2 == 0.3
+    assert 2.5f.floor == 2 and isFloat(2 * 1.5f)
+    assert 0.1f == Float(0.1)      # the nearest double, not through a Decimal
+    assert isInt(0xff) and 0xff == 255
+
 test "decimals are exact":
     assert 0.1 + 0.2 == 0.3
     assert 0.3 - 0.1 == 0.2

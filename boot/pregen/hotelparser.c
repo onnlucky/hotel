@@ -444,6 +444,9 @@ static State r_num_4_1(Parser*, int, int, bool);
 static State r_num_4(Parser*, int, int, bool);
 static State r_num_5_1(Parser*, int, int, bool);
 static State r_num_5(Parser*, int, int, bool);
+static State r_num_6(Parser*, int, int, bool);
+static State r_num_7(Parser*, int, int, bool);
+static State r_num_8(Parser*, int, int, bool);
 static State r_num(Parser*, int, int, bool);
 static State r_mcallarg(Parser*, int, int, bool);
 static State r_retif_2(Parser*, int, int, bool);
@@ -8413,14 +8416,13 @@ static State r_num_2(Parser* _p, const int _start, int _rec, bool ignored) { // 
  tlHandle _v = tlNull; if (!ignored) { _v = Number(null, w, 2); }
  return parser_pass(_p, "num_2", _start, state_ok(_pos, _v), 0);
 }
-static State r_num_3_1(Parser* _p, const int _start, int _rec, bool ignored) { // opt
+static State r_num_3_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
  parser_enter(_p, "num_3_1", _start);
  int _pos = _start;
- tlHandle* _v = tlNull;
  State _r;
- _r = prim_text(_p, _pos, "f", ignored);
- if (_r.ok) { _v = _r.value; _pos = _r.pos; }
- return parser_pass(_p, "num_3_1", _start, state_ok(_pos, _v), 0);
+ _r = r_letter(_p, _pos, _start == _pos? _rec : 0, true);
+ if (_r.ok) return parser_fail(_p, "num_3_1", _start);
+ return parser_pass(_p, "num_3_1", _start, state_ok(_start, tlNull), 0);
 }
 static State r_num_3(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "num_3", _start);
@@ -8445,20 +8447,23 @@ static State r_num_3(Parser* _p, const int _start, int _rec, bool ignored) { // 
  tlHandle f = _r.value;
  _pos = _r.pos;
  parser_commit(_p, _pos, "num_3", 4);
+ _r = prim_text(_p, _pos, "f", true);
+ if (!_r.ok) { return parser_fail(_p, "num_3", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "num_3", 5);
  _r = r_num_3_1(_p, _pos, _start == _pos? _rec : 0, true);
  if (!_r.ok) { return parser_fail(_p, "num_3", _pos); }
  _pos = _r.pos;
- tlHandle _v = tlNull; if (!ignored) { _v = Float(s, w, f, 10); }
+ tlHandle _v = tlNull; if (!ignored) { _v = FloatLit(s, w, f); }
  return parser_pass(_p, "num_3", _start, state_ok(_pos, _v), 0);
 }
-static State r_num_4_1(Parser* _p, const int _start, int _rec, bool ignored) { // opt
+static State r_num_4_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
  parser_enter(_p, "num_4_1", _start);
  int _pos = _start;
- tlHandle* _v = tlNull;
  State _r;
- _r = prim_text(_p, _pos, "f", ignored);
- if (_r.ok) { _v = _r.value; _pos = _r.pos; }
- return parser_pass(_p, "num_4_1", _start, state_ok(_pos, _v), 0);
+ _r = r_letter(_p, _pos, _start == _pos? _rec : 0, true);
+ if (_r.ok) return parser_fail(_p, "num_4_1", _start);
+ return parser_pass(_p, "num_4_1", _start, state_ok(_start, tlNull), 0);
 }
 static State r_num_4(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "num_4", _start);
@@ -8478,20 +8483,23 @@ static State r_num_4(Parser* _p, const int _start, int _rec, bool ignored) { // 
  tlHandle f = _r.value;
  _pos = _r.pos;
  parser_commit(_p, _pos, "num_4", 3);
+ _r = prim_text(_p, _pos, "f", true);
+ if (!_r.ok) { return parser_fail(_p, "num_4", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "num_4", 4);
  _r = r_num_4_1(_p, _pos, _start == _pos? _rec : 0, true);
  if (!_r.ok) { return parser_fail(_p, "num_4", _pos); }
  _pos = _r.pos;
- tlHandle _v = tlNull; if (!ignored) { _v = Float(s, null, f, 10); }
+ tlHandle _v = tlNull; if (!ignored) { _v = FloatLit(s, null, f); }
  return parser_pass(_p, "num_4", _start, state_ok(_pos, _v), 0);
 }
-static State r_num_5_1(Parser* _p, const int _start, int _rec, bool ignored) { // opt
+static State r_num_5_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
  parser_enter(_p, "num_5_1", _start);
  int _pos = _start;
- tlHandle* _v = tlNull;
  State _r;
- _r = prim_text(_p, _pos, "f", ignored);
- if (_r.ok) { _v = _r.value; _pos = _r.pos; }
- return parser_pass(_p, "num_5_1", _start, state_ok(_pos, _v), 0);
+ _r = r_letter(_p, _pos, _start == _pos? _rec : 0, true);
+ if (_r.ok) return parser_fail(_p, "num_5_1", _start);
+ return parser_pass(_p, "num_5_1", _start, state_ok(_start, tlNull), 0);
 }
 static State r_num_5(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "num_5", _start);
@@ -8507,11 +8515,79 @@ static State r_num_5(Parser* _p, const int _start, int _rec, bool ignored) { // 
  tlHandle w = _r.value;
  _pos = _r.pos;
  parser_commit(_p, _pos, "num_5", 2);
+ _r = prim_text(_p, _pos, "f", true);
+ if (!_r.ok) { return parser_fail(_p, "num_5", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "num_5", 3);
  _r = r_num_5_1(_p, _pos, _start == _pos? _rec : 0, true);
  if (!_r.ok) { return parser_fail(_p, "num_5", _pos); }
  _pos = _r.pos;
- tlHandle _v = tlNull; if (!ignored) { _v = Number(s, w, 10); }
+ tlHandle _v = tlNull; if (!ignored) { _v = FloatLit(s, w, null); }
  return parser_pass(_p, "num_5", _start, state_ok(_pos, _v), 0);
+}
+static State r_num_6(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "num_6", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_sign(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "num_6", _pos); }
+ tlHandle s = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "num_6", 1);
+ _r = r_decn(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "num_6", _pos); }
+ tlHandle w = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "num_6", 2);
+ _r = prim_text(_p, _pos, ".", true);
+ if (!_r.ok) { return parser_fail(_p, "num_6", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "num_6", 3);
+ _r = r_decn(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "num_6", _pos); }
+ tlHandle f = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "num_6", 4);
+ tlHandle _v = tlNull; if (!ignored) { _v = DecimalLit(s, w, f); }
+ return parser_pass(_p, "num_6", _start, state_ok(_pos, _v), 0);
+}
+static State r_num_7(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "num_7", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_sign(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "num_7", _pos); }
+ tlHandle s = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "num_7", 1);
+ _r = prim_text(_p, _pos, ".", true);
+ if (!_r.ok) { return parser_fail(_p, "num_7", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "num_7", 2);
+ _r = r_decn(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "num_7", _pos); }
+ tlHandle f = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "num_7", 3);
+ tlHandle _v = tlNull; if (!ignored) { _v = DecimalLit(s, null, f); }
+ return parser_pass(_p, "num_7", _start, state_ok(_pos, _v), 0);
+}
+static State r_num_8(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "num_8", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_sign(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "num_8", _pos); }
+ tlHandle s = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "num_8", 1);
+ _r = r_decn(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (!_r.ok) { return parser_fail(_p, "num_8", _pos); }
+ tlHandle w = _r.value;
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "num_8", 2);
+ tlHandle _v = tlNull; if (!ignored) { _v = Number(s, w, 10); }
+ return parser_pass(_p, "num_8", _start, state_ok(_pos, _v), 0);
 }
 static State r_num(Parser* _p, const int _start, int _rec, bool ignored) { // or
  parser_enter(_p, "num", _start);
@@ -8530,6 +8606,15 @@ static State r_num(Parser* _p, const int _start, int _rec, bool ignored) { // or
  if (_r.ok) return parser_pass(_p, "num", _start, _r, 0);
  if (_p->error_line) { /*print("expect: num");*/ return _r; }
  _r = r_num_5(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "num", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: num");*/ return _r; }
+ _r = r_num_6(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "num", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: num");*/ return _r; }
+ _r = r_num_7(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "num", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: num");*/ return _r; }
+ _r = r_num_8(_p, _pos, _start == _pos? _rec : 0, ignored);
  if (_r.ok) return parser_pass(_p, "num", _start, _r, 0);
  if (_p->error_line) { /*print("expect: num");*/ return _r; }
  return parser_fail(_p, "num", _start);

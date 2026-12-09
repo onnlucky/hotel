@@ -143,7 +143,7 @@ the layout free (`v = (catch: e -> return 0` then `risky())` lined up under `cat
 ```hotel
 42  1_000_000  0xff  0b101  -1            # Number: Int, a bignum when needed
 3.14  0.10  1.0                           # Decimal: exact, keeps its digits ("0.10"); 0.1 + 0.2 == 0.3
-Float(0.1)  Float(x)                      # Float (a double): only when asked for
+1.5f  1f  Float(x)                        # Float (a double): only when asked for; 1.5f is read as text
 "text $name $(expr + 1)"                  # String; interpolation with $name / $(expr) ("$a$b": a then b,
                                           # a name ends at a `$`, write $($total)); any other `$` is
                                           # just a `$` ("costs $5"), `$$` is one `$`; `$true`, `$null`
