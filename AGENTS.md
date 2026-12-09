@@ -290,6 +290,9 @@ v = (catch: e -> return 0         # 0 if risky() throws, and the function goes o
 v = try(risky(), "fallback")      # value or fallback on error
 assert x > 0, "message"
 ```
+`assert` throws when given a block (`assert f(2): ... == y` gives the block to assert, not f: write
+`assert(f(2): ...) == y`). `assert(x)` alone checks x; with more after it, it is a call like any
+other: `assert(x).abs == 2` checks x and calls `.abs` on its result, `assert (x) == 2` only checks x.
 
 ### Objects and classes
 ```hotel

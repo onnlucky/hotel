@@ -1233,9 +1233,15 @@ static tlHandle _print(tlTask* task, tlArgs* args) {
     return tlNull;
 }
 
+//. assert(conditions...): throws "Assertion Failed" with the code of the condition when one is false
+//. a block is an error: in `assert f x: block == y` the block goes to assert, not to f (a block
+//. after a call without parentheses goes to the outer call); write `assert(f(x): block) == y`
 static tlHandle _assert(tlTask* task, tlArgs* args) {
     tlString* str = tlStringCast(tlArgsGetNamed(args, tlSYM("string")));
     if (!str) str = tlStringEmpty();
+    if (tlArgsBlock(args)) {
+        TL_THROW("assert was given a block, so it checks nothing: the block goes to assert, not to the call before the ':'; write assert(call: block)");
+    }
     for (int i = 0; i < 1000; i++) {
         tlHandle v = tlArgsGet(args, i);
         if (!v) break;

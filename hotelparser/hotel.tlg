@@ -311,7 +311,9 @@ selfref*: pos=pos !opname !reserved name=("return"|"goto"|"break"|"continue") !l
         | "!"."("..@"a closing ')'" pos=pos body=body ..")" type=<async>
         | "!". pos=pos body=stms &eostm type=<async>
         | p=pos "assert" " ". !met !"(" !":" b=pos args=margs e=pos &eostm           -> process_assert(args, tlNull, p, b, e, _p)
-        | p=pos "assert"."("..@"a closing ')'" b=pos CI args=args e=pos ..")" t=tail -> process_assert(args, t, p, b, e, _p)
+// `assert(x)` as a whole statement; with more after it, `assert(x).abs == 2` is a call in an
+// expression (like `f(x).abs == 2`); no @ here: a failure after an @ is an error, not a backtrack
+        | p=pos "assert"."(".. b=pos CI args=args e=pos ..")" t=tail &eostm          -> process_assert(args, t, p, b, e, _p)
         | e=mbcall &eostm !contline                                                  -> e
         | expr
      stm: classdef

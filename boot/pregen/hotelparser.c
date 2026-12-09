@@ -22,6 +22,7 @@ static State r_mexpr2_4_2(Parser*, int, int, bool);
 static State r_mexpr2_4_3(Parser*, int, int, bool);
 static State r_mexpr2_4_4(Parser*, int, int, bool);
 static State r_mexpr2_4(Parser*, int, int, bool);
+static State r_mexpr2_5_1(Parser*, int, int, bool);
 static State r_mexpr2_5(Parser*, int, int, bool);
 static State r_mexpr2_6_1(Parser*, int, int, bool);
 static State r_mexpr2_6_2(Parser*, int, int, bool);
@@ -911,6 +912,14 @@ static State r_mexpr2_4(Parser* _p, const int _start, int _rec, bool ignored) { 
  tlHandle _v = tlNull; if (!ignored) { _v = process_assert(args, tlNull, p, b, e, _p); }
  return parser_pass(_p, "mexpr2_4", _start, state_ok(_pos, _v), 0);
 }
+static State r_mexpr2_5_1(Parser* _p, const int _start, int _rec, bool ignored) { // ahead
+ parser_enter(_p, "mexpr2_5_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_eostm(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) return parser_fail(_p, "mexpr2_5_1", _start);
+ return parser_pass(_p, "mexpr2_5_1", _start, state_ok(_start, tlNull), 0);
+}
 static State r_mexpr2_5(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "mexpr2_5", _start);
  int _pos = _start;
@@ -933,36 +942,37 @@ static State r_mexpr2_5(Parser* _p, const int _start, int _rec, bool ignored) { 
  _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
  if (!_r.ok) { return parser_fail(_p, "mexpr2_5", _pos); }
  _pos = _r.pos;
- const char* _anchor = parser_set_anchor(_p, "a closing ')'");
  _r = prim_pos(_p, _pos, ignored);
- if (!_r.ok) { return parser_error(_p, "mexpr2_5", _start, _pos); }
+ if (!_r.ok) { return parser_fail(_p, "mexpr2_5", _pos); }
  tlHandle b = _r.value;
  _pos = _r.pos;
  const int __indent = 0;
  const int _indent = _p->indent; _p->indent = __indent;
  _r = r_args(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { _p->indent = _indent; return parser_error(_p, "mexpr2_5", _start, _pos); }
+ if (!_r.ok) { _p->indent = _indent; return parser_fail(_p, "mexpr2_5", _pos); }
  tlHandle args = _r.value;
  _pos = _r.pos;
- parser_commit(_p, _pos, "mexpr2_5", 9);
+ parser_commit(_p, _pos, "mexpr2_5", 8);
  _r = prim_pos(_p, _pos, ignored);
- if (!_r.ok) { _p->indent = _indent; return parser_error(_p, "mexpr2_5", _start, _pos); }
+ if (!_r.ok) { _p->indent = _indent; return parser_fail(_p, "mexpr2_5", _pos); }
  tlHandle e = _r.value;
  _pos = _r.pos;
  _r = r_wsnl(_p, _pos, _start == _pos? _rec : 0, true);
- if (!_r.ok) { _p->indent = _indent; return parser_error(_p, "mexpr2_5", _start, _pos); }
+ if (!_r.ok) { _p->indent = _indent; return parser_fail(_p, "mexpr2_5", _pos); }
  _pos = _r.pos;
  _r = prim_text(_p, _pos, ")", true);
- if (!_r.ok) { _p->indent = _indent; return parser_error(_p, "mexpr2_5", _start, _pos); }
+ if (!_r.ok) { _p->indent = _indent; return parser_fail(_p, "mexpr2_5", _pos); }
  _pos = _r.pos;
- parser_commit(_p, _pos, "mexpr2_5", 12);
+ parser_commit(_p, _pos, "mexpr2_5", 11);
  _r = r_tail(_p, _pos, _start == _pos? _rec : 0, ignored);
- if (!_r.ok) { _p->indent = _indent; return parser_error(_p, "mexpr2_5", _start, _pos); }
+ if (!_r.ok) { _p->indent = _indent; return parser_fail(_p, "mexpr2_5", _pos); }
  tlHandle t = _r.value;
  _pos = _r.pos;
- parser_commit(_p, _pos, "mexpr2_5", 13);
+ parser_commit(_p, _pos, "mexpr2_5", 12);
+ _r = r_mexpr2_5_1(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { _p->indent = _indent; return parser_fail(_p, "mexpr2_5", _pos); }
+ _pos = _r.pos;
  tlHandle _v = tlNull; if (!ignored) { _v = process_assert(args, t, p, b, e, _p); }
- _p->anchor = _anchor;
  _p->indent = _indent;
  return parser_pass(_p, "mexpr2_5", _start, state_ok(_pos, _v), 0);
 }

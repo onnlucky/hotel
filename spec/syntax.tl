@@ -453,3 +453,25 @@ test "return takes guards or an if with a block, as an assignment does":
         return if done
         "went on"
     assert went(true) == null and went(false) == "went on"
+
+test "assert(x) followed by more is a call in an expression, like f(x)":
+    # as a whole statement assert(...) checks its arguments
+    x = -2.5
+    assert(x == -2.5)
+    assert (x == -2.5)
+    assert(x < 0, "a message")
+    assert try("assert(1 == 2)".eval, "threw") == "threw"
+    # with more after it, it parses as any call does: assert(x).abs == 2.5 is (assert(x)).abs == 2.5
+    assert try("assert(-2.5).abs == 2.5".eval, "threw") == "threw"   # null has no 'abs'
+    assert try("y = assert(1) + 1".eval, "threw") == 1
+    assert try("y = assert(false) + 1".eval, "threw") == "threw"
+    # a missing ')' is still reported
+    assert try("assert(1 == 1".eval, "threw") == "threw"
+
+test "assert throws when given a block":
+    # a block after a call without parentheses goes to the outer call: here to assert
+    # (Decimal.precision(2) without its block still ran: it sets the precision for the rest of the
+    # task, so the outer block puts it back)
+    r = Decimal.precision(6): try("assert Decimal.precision(2): 10.00 / 3 == 3.33".eval, "threw")
+    assert r == "threw" and Decimal.precision == 6
+    assert(Decimal.precision(2): 10.00 / 3 == 3.33)
