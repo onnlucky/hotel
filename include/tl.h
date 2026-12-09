@@ -217,6 +217,7 @@ tlHandle tlNUM(intptr_t n);
 tlHandle tlCHAR(int c);
 tlHandle tlPARSENUM(const char* s, int radix);
 tlHandle tlDecimalParse(const char* s, int len); // "12.50", "1e-3"; null if not a number
+int tlFloatCode(double d, char* buf, int size); // a Float as hotel code: "1.5f", "Float(\"1e+20\")"
 static inline bool tlNumberIs(tlHandle v) { return tlIntIs(v) || tlFloatIs(v) || tlNumIs(v) || tlDecimalIs(v); }
 static inline tlHandle tlNumberCast(tlHandle v) { return tlNumberIs(v)? v : null; }
 

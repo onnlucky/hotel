@@ -185,6 +185,22 @@ test "1f and 1.1f are Floats, read straight from the text":
     assert 0.1f == Float(0.1)      # the nearest double, not through a Decimal
     assert isInt(0xff) and 0xff == 255
 
+test "a Float is written plain, and as code with an f":
+    x = 1.5f
+    assert "$x" == "1.5" and toString(x) == "1.5" and "$(2f)" == "2"
+    assert repr(x) == "1.5f" and repr(-2f) == "-2f"
+    assert [1.5f, 2f, 0.1, 3].toString == "[1.5f, 2f, 0.1, 3]"
+    assert [|0.5f|].toString == "[|0.5f|]" and [a=1.5f].toString == "[a=1.5f]"
+    assert toString({x=2f}) == "{x=2f}"
+    # no literal for an exponent, inf or nan
+    assert repr(Float(10 ** 20)) == "Float(\"1e+20\")" and repr(Float(1) /. 0) == "Float(\"inf\")"
+    # code reads back as the same values, so does the serialized form
+    xs = [1.5f, 2f, 0.1, Float(10 ** 20), -0.25f]
+    back = xs.toString.eval
+    assert back == xs and back.map(isFloat) == [true, true, false, true, true]
+    data = _from_repr(_to_repr(xs))
+    assert data == xs and data.map(isFloat) == [true, true, false, true, true]
+
 test "decimals are exact":
     assert 0.1 + 0.2 == 0.3
     assert 0.3 - 0.1 == 0.2

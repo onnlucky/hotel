@@ -32,6 +32,7 @@ int tlTaskRounding(tlTask* task);
 void tlTaskSetPrecision(tlTask* task, int precision);
 
 int tlFloatFormat(double d, char* buf, int size);
+int tlFloatCode(double d, char* buf, int size);
 int64_t tlNumberToInt64(tlHandle h);
 tlHandle tlNumberFromDouble(double d);
 

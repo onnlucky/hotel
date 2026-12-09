@@ -73,13 +73,14 @@ static tlHandle parsesym(tlBuffer* buf) {
 }
 static tlHandle parsenum(tlBuffer* buf) {
     int i;
-    bool f = false;
-    // check if all the chars are valid for numbers
+    bool f = false, isfloat = false;
+    // check if all the chars are valid for numbers; a Float ends in an f
     for (i = 0;; i++) {
         char c = tlBufferReadByte(buf);
         if (c >= '0' && c <= '9') continue;
         if (c == '-' || c == '+' || c == 'e' || c == 'E') continue;
         if (c == '.' && !f) { f = true; continue; }
+        if (c == 'f' && i > 0) isfloat = true;
         break;
     }
 
@@ -90,6 +91,10 @@ static tlHandle parsenum(tlBuffer* buf) {
     tlBufferRewind(buf, i + 1);
     tlBufferRead(buf, b, i); b[i] = 0;
     trace("number: %s (len: %d)", b, i);
+    if (isfloat) {
+        tlBufferReadByte(buf); // the f
+        return tlFLOAT(strtod(b, null));
+    }
     if (f) {
         return tlDecimalParse(b, i);
     } else {
@@ -314,7 +319,9 @@ static bool pprint(tlBuffer* buf, tlHandle h, bool askey, bool print, int depth)
         return false;
     }
     if (kind == tlFloatKind) {
-        n = tlFloatFormat(tl_double(h), b, sizeof(b) - 1);
+        // repr as hotel code (`1.5f`, `Float("1e+20")`); as data the text with an f (`1e+20f`)
+        if (print) n = tlFloatCode(tl_double(h), b, sizeof(b) - 1);
+        else n = tlFloatFormat(tl_double(h), b, sizeof(b) - 2), b[n++] = 'f', b[n] = 0;
         tlBufferWrite(buf, b, n);
         return false;
     }

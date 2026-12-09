@@ -331,7 +331,7 @@ hotelCode = v, depth ->
     code = x -> hotelCode(x, depth + 1)
     { isUndefined(v) }: return "undefined"
     { v == null      }: return "null"
-    { isNumber(v)    }: return toString(v)
+    { isNumber(v)    }: return repr(v)
     { isList(v)      }: return "[" + v.map(code).join(", ") + "]"
     { isArray(v)     }: return "[" + v.toList.map(code).join(", ") + "]"
     { isSet(v)       }: return "[|" + v.toList.map(code).join(", ") + "|]"

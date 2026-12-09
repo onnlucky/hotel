@@ -1845,6 +1845,7 @@ static void pv_value(Preview* p, tlHandle v, int depth) {
     }
     if (tlNativeIs(v)) { pv_str(p, "function "); pv_str(p, tlSymData(tlNativeName(tlNativeAs(v)))); return; }
     tlKind* kind = tl_kind(v);
+    if (tlFloatIs(v)) { char b[80]; tlFloatCode(tl_double(v), b, sizeof(b)); pv_str(p, b); return; }
     if (kind && kind->name && (tlNumberIs(v) || tlBoolIs(v) || v == tlNull)) { pv_str(p, tl_str(v)); return; }
     pv_str(p, "<");
     pv_str(p, kind && kind->name? kind->name : "value");

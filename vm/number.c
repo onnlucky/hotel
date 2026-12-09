@@ -236,6 +236,14 @@ int tlFloatFormat(double d, char* buf, int size) {
     return len;
 }
 
+// d as hotel code: `1.5f`, `1f`; one without a literal (an exponent, inf, nan) as `Float("1e+20")`
+int tlFloatCode(double d, char* buf, int size) {
+    char text[64];
+    tlFloatFormat(d, text, sizeof(text));
+    bool literal = isfinite(d) && !strchr(text, 'e');
+    return snprintf(buf, size, literal? "%sf" : "Float(\"%s\")", text);
+}
+
 static const char* floattoString(tlHandle v, char* buf, int size) {
     tlFloatFormat(tl_double(v), buf, size); return buf;
 }
@@ -1333,7 +1341,8 @@ static tlHandle _decimal_hash(tlTask* task, tlArgs* args) {
 }
 
 //. object Float: a binary floating point number (a double); only made when asked for: Float(x)
-//. Float(x): x as a Float; x can be a number or a String
+//. Float(x): x as a Float; x can be a number or a String; `1.5f` is a Float literal
+//. a Float prints plain (`print 1.5f` writes 1.5), and as code in collections and repr: `[1.5f]`
 //. > Float(0.1) + Float(0.2) != 0.3
 static tlHandle _Float(tlTask* task, tlArgs* args) {
     tlHandle v = tlArgsGet(args, 0);

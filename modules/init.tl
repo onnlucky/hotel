@@ -423,7 +423,7 @@ _key_text = (k, seen ->
 
 # a value as hotel code, inside the text of a collection; seen holds the collections around it
 _value_text = (v, seen ->
-    if isString(v) or isChar(v): return repr(v)
+    if isString(v) or isChar(v) or isFloat(v): return repr(v)
     collection = isList(v) or isArray(v) or isSet(v) or isMutableSet(v) or isMap(v) or isHashMap(v)
     if collection or isObject(v):
         if seen.any(s -> _same(s, v)): return "<circular>"

@@ -383,6 +383,9 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   what a `toString` method of its own returns. Strings, numbers, chars, booleans and null are written
   natively (`vm/string.c` `_String_text`, `vm/vm.c` `_print`), anything else via hotel's `toString`.
   `repr(x)` gives the VM's own text (`<Point@0x..>`).
+  A Float is plain on its own (`print 1.5f` writes `1.5`) and code where values are written as code:
+  in collections, `repr`, error messages and the live editor (`[1.5f, 2f]`, `Float("1e+20")` when
+  it has no literal); `tlFloatCode` in `vm/number.c`.
 - Type checks: `isNumber isString isList isSet isMap isObject isFunction isDefined isUndefined`,
   `isMutableList isMutableSet isMutableMap` (`isArray`/`isHashMap` are the old names).
 - `Number("42")` parses (returns `null` on failure), `Number("0.10")` is a Decimal. `String(x)`,
