@@ -11,6 +11,7 @@ static State r_list_2(Parser*, int, int, bool);
 static State r_list_3(Parser*, int, int, bool);
 static State r_list(Parser*, int, int, bool);
 static State r_mlindent(Parser*, int, int, bool);
+static State r_jucode(Parser*, int, int, bool);
 static State r_binn_2_1(Parser*, int, int, bool);
 static State r_binn_2_2_1_1(Parser*, int, int, bool);
 static State r_binn_2_2_1(Parser*, int, int, bool);
@@ -24,14 +25,18 @@ static State r_object_2(Parser*, int, int, bool);
 static State r_object_3(Parser*, int, int, bool);
 static State r_object(Parser*, int, int, bool);
 static State r_start(Parser*, int, int, bool);
+static State r_ucode(Parser*, int, int, bool);
 static State r_letter(Parser*, int, int, bool);
 static State r_escape_1(Parser*, int, int, bool);
 static State r_escape_2(Parser*, int, int, bool);
 static State r_escape_3(Parser*, int, int, bool);
 static State r_escape_4(Parser*, int, int, bool);
 static State r_escape_5(Parser*, int, int, bool);
-static State r_escape_6_1(Parser*, int, int, bool);
 static State r_escape_6(Parser*, int, int, bool);
+static State r_escape_7(Parser*, int, int, bool);
+static State r_escape_8(Parser*, int, int, bool);
+static State r_escape_9_1(Parser*, int, int, bool);
+static State r_escape_9(Parser*, int, int, bool);
 static State r_escape(Parser*, int, int, bool);
 static State r_exp(Parser*, int, int, bool);
 static State r_end_2(Parser*, int, int, bool);
@@ -189,6 +194,14 @@ static State r_mlindent(Parser* _p, const int _start, int _rec, bool ignored) { 
  if (_r.ok) return parser_pass(_p, "mlindent", _start, _r, 0);
  if (_p->error_line) { /*print("expect: mlindent");*/ return _r; }
  return parser_fail(_p, "mlindent", _start);
+}
+static State r_jucode(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "jucode", _start);
+ int _pos = _start;
+ State _r = prim_jucode(_p, _pos, ignored);
+ if (_r.ok) return parser_pass(_p, "jucode", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: jucode");*/ return _r; }
+ return parser_fail(_p, "jucode", _start);
 }
 static State r_binn_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // plus
  parser_enter(_p, "binn_2_1", _start);
@@ -405,6 +418,14 @@ static State r_start(Parser* _p, const int _start, int _rec, bool ignored) { // 
  tlHandle _v = tlNull; if (!ignored) { _v = v; }
  return parser_pass(_p, "start", _start, state_ok(_pos, _v), 0);
 }
+static State r_ucode(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "ucode", _start);
+ int _pos = _start;
+ State _r = prim_ucode(_p, _pos, ignored);
+ if (_r.ok) return parser_pass(_p, "ucode", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: ucode");*/ return _r; }
+ return parser_fail(_p, "ucode", _start);
+}
 static State r_letter(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "letter", _start);
  int _pos = _start;
@@ -469,26 +490,59 @@ static State r_escape_5(Parser* _p, const int _start, int _rec, bool ignored) { 
  tlHandle _v = tlNull; if (!ignored) { _v = tlINT('\\'); }
  return parser_pass(_p, "escape_5", _start, state_ok(_pos, _v), 0);
 }
-static State r_escape_6_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
- parser_enter(_p, "escape_6_1", _start);
- int _pos = _start;
- State _r;
- _r = prim_text(_p, _pos, "\"", true);
- if (_r.ok) return parser_fail(_p, "escape_6_1", _start);
- return parser_pass(_p, "escape_6_1", _start, state_ok(_start, tlNull), 0);
-}
 static State r_escape_6(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "escape_6", _start);
  int _pos = _start;
  State _r;
- _r = r_escape_6_1(_p, _pos, _start == _pos? _rec : 0, true);
+ _r = prim_text(_p, _pos, "\\/", ignored);
  if (!_r.ok) { return parser_fail(_p, "escape_6", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "escape_6", 1);
+ tlHandle _v = tlNull; if (!ignored) { _v = tlINT('/'); }
+ return parser_pass(_p, "escape_6", _start, state_ok(_pos, _v), 0);
+}
+static State r_escape_7(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "escape_7", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_text(_p, _pos, "\\b", ignored);
+ if (!_r.ok) { return parser_fail(_p, "escape_7", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "escape_7", 1);
+ tlHandle _v = tlNull; if (!ignored) { _v = tlINT('\b'); }
+ return parser_pass(_p, "escape_7", _start, state_ok(_pos, _v), 0);
+}
+static State r_escape_8(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "escape_8", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_text(_p, _pos, "\\f", ignored);
+ if (!_r.ok) { return parser_fail(_p, "escape_8", _pos); }
+ _pos = _r.pos;
+ parser_commit(_p, _pos, "escape_8", 1);
+ tlHandle _v = tlNull; if (!ignored) { _v = tlINT('\f'); }
+ return parser_pass(_p, "escape_8", _start, state_ok(_pos, _v), 0);
+}
+static State r_escape_9_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
+ parser_enter(_p, "escape_9_1", _start);
+ int _pos = _start;
+ State _r;
+ _r = prim_text(_p, _pos, "\"", true);
+ if (_r.ok) return parser_fail(_p, "escape_9_1", _start);
+ return parser_pass(_p, "escape_9_1", _start, state_ok(_start, tlNull), 0);
+}
+static State r_escape_9(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "escape_9", _start);
+ int _pos = _start;
+ State _r;
+ _r = r_escape_9_1(_p, _pos, _start == _pos? _rec : 0, true);
+ if (!_r.ok) { return parser_fail(_p, "escape_9", _pos); }
  _pos = _r.pos;
  _r = prim_any(_p, _pos, ignored);
- if (!_r.ok) { return parser_fail(_p, "escape_6", _pos); }
+ if (!_r.ok) { return parser_fail(_p, "escape_9", _pos); }
  _pos = _r.pos;
  tlHandle _v = _r.value;
- return parser_pass(_p, "escape_6", _start, state_ok(_pos, _v), 0);
+ return parser_pass(_p, "escape_9", _start, state_ok(_pos, _v), 0);
 }
 static State r_escape(Parser* _p, const int _start, int _rec, bool ignored) { // or
  parser_enter(_p, "escape", _start);
@@ -510,6 +564,18 @@ static State r_escape(Parser* _p, const int _start, int _rec, bool ignored) { //
  if (_r.ok) return parser_pass(_p, "escape", _start, _r, 0);
  if (_p->error_line) { /*print("expect: escape");*/ return _r; }
  _r = r_escape_6(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "escape", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: escape");*/ return _r; }
+ _r = r_escape_7(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "escape", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: escape");*/ return _r; }
+ _r = r_escape_8(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "escape", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: escape");*/ return _r; }
+ _r = r_jucode(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "escape", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: escape");*/ return _r; }
+ _r = r_escape_9(_p, _pos, _start == _pos? _rec : 0, ignored);
  if (_r.ok) return parser_pass(_p, "escape", _start, _r, 0);
  if (_p->error_line) { /*print("expect: escape");*/ return _r; }
  return parser_fail(_p, "escape", _start);

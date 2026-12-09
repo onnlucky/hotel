@@ -298,6 +298,85 @@ static State prim_rlindent(Parser* p, int pos, bool ignored) {
     return ml_indent(p, pos, "'''", "rlindent");
 }
 
+static int hexdigit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// `ucode` in a grammar: the escape of a code point in a text, `\u{1F600}` (1 to 6 hex digits) or
+// `€` (4, as JSON writes them), as the String of it; an error for one that is no code point
+static State prim_ucode(Parser* p, int pos, bool ignored) {
+    const char* in = p->input + pos;
+    if (in[0] != '\\' || in[1] != 'u') return parser_fail(p, "ucode", pos);
+    int c = 0, n = 0, end;
+    if (in[2] == '{') {
+        while (hexdigit(in[3 + n]) >= 0 && n < 7) { c = c * 16 + hexdigit(in[3 + n]); n++; }
+        if (n == 0 || n > 6 || in[3 + n] != '}') {
+            const char* prev = parser_set_anchor(p, "1 to 6 hex digits and a '}' after '\\u{'");
+            State s = parser_error(p, "ucode", pos + 3 + n, pos + 3 + n);
+            parser_set_anchor(p, prev);
+            return s;
+        }
+        end = pos + 4 + n;
+    } else {
+        for (; n < 4; n++) {
+            if (hexdigit(in[2 + n]) < 0) return parser_fail(p, "ucode", pos); // `\users` is just text
+            c = c * 16 + hexdigit(in[2 + n]);
+        }
+        end = pos + 6;
+    }
+    if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) {
+        const char* prev = parser_set_anchor(p, "a code point: 0 to 10FFFF, but no surrogate (D800 to DFFF)");
+        State s = parser_error(p, "ucode", pos, end);
+        parser_set_anchor(p, prev);
+        return s;
+    }
+#ifndef NO_VALUE
+    return state_ok(end, ignored? tlNull : tlStringFromCode(c));
+#else
+    return state_ok(end, tlNull);
+#endif
+}
+
+// the code of `\uXXXX` at in, or -1
+static int hex4escape(const char* in) {
+    if (in[0] != '\\' || in[1] != 'u') return -1;
+    int c = 0;
+    for (int n = 0; n < 4; n++) {
+        int d = hexdigit(in[2 + n]);
+        if (d < 0) return -1;
+        c = c * 16 + d;
+    }
+    return c;
+}
+
+// `jucode` in a grammar: JSON's `€`, and `😀` for a character past U+FFFF (a
+// surrogate pair), as the String of it; a surrogate on its own becomes U+FFFD
+static State prim_jucode(Parser* p, int pos, bool ignored) {
+    const char* in = p->input + pos;
+    int c = hex4escape(in);
+    if (c < 0) return parser_fail(p, "jucode", pos);
+    int end = pos + 6;
+    if (c >= 0xD800 && c <= 0xDBFF) {
+        int low = hex4escape(in + 6);
+        if (low >= 0xDC00 && low <= 0xDFFF) {
+            c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00);
+            end += 6;
+        } else {
+            c = 0xFFFD;
+        }
+    } else if (c >= 0xDC00 && c <= 0xDFFF) {
+        c = 0xFFFD;
+    }
+#ifndef NO_VALUE
+    return state_ok(end, ignored? tlNull : tlStringFromCode(c));
+#else
+    return state_ok(end, tlNull);
+#endif
+}
+
 static State prim_wsnl(Parser* p, int pos, bool ignored) {
     while (1) {
         int c = p->input[pos];
@@ -427,16 +506,28 @@ static tlList* flatten(tlHandle list) {
     return res;
 }
 
-/// make a string from a list of characters (tlList of tlNumber's)
+/// make a string from a list of bytes (tlINT's) and Strings (a `\u{...}` escape)
 static tlString* String(tlHandle list) {
     tlList* l = tlListAs(list);
     int n = tlListSize(l);
-    char buf[n + 1];
+    int size = 0;
     for (int i = 0; i < n; i++) {
-        buf[i] = tl_int(tlListGet(l, i));
+        tlHandle v = tlListGet(l, i);
+        size += tlStringIs(v)? tlStringSize(tlStringAs(v)) : 1;
     }
-    buf[n] = 0;
-    return tlStringFromCopy(buf, n);
+    char* buf = malloc_atomic(size + 1);
+    int j = 0;
+    for (int i = 0; i < n; i++) {
+        tlHandle v = tlListGet(l, i);
+        if (tlStringIs(v)) {
+            memcpy(buf + j, tlStringData(tlStringAs(v)), tlStringSize(tlStringAs(v)));
+            j += tlStringSize(tlStringAs(v));
+        } else {
+            buf[j++] = tl_int(v);
+        }
+    }
+    buf[j] = 0;
+    return tlStringFromTake(buf, j);
 }
 
 /// make an Object from a list of key/value pairs: [{k=key,v=value}]

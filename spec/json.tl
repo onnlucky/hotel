@@ -53,3 +53,11 @@ test "strings with a dollar":
 test "control characters":
     s = String(11) + "a" + String(1) + String(0) + String(127) + "\t\n\"\\"
     assert json.toString(s) == "\"\\u000ba\\u0001\\u0000\\u007f\\t\\n\\\"\\\\\""
+
+test "unicode escapes":
+    assert json.parse("\"\\u00e9\\u20ac\"") == "é€"
+    assert json.parse("\"\\ud83d\\ude00\"") == "😀"              # a surrogate pair
+    assert json.parse("\"\\ud800x\"") == "\u{FFFD}x"            # a surrogate on its own
+    assert json.parse("\"a\\/b\\bc\\fd\"") == "a/b" + 8.toChar + "c" + 12.toChar + "d"
+    s = "h€😀\u{1}\"\\"
+    assert json.parse(json.toString(s)) == s

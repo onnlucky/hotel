@@ -22,6 +22,7 @@ static State r_open_2_1(Parser*, int, int, bool);
 static State r_open_2_2(Parser*, int, int, bool);
 static State r_open_2(Parser*, int, int, bool);
 static State r_open(Parser*, int, int, bool);
+static State r_jucode(Parser*, int, int, bool);
 static State r_start(Parser*, int, int, bool);
 static State r_attr_1(Parser*, int, int, bool);
 static State r_attr_2(Parser*, int, int, bool);
@@ -36,6 +37,7 @@ static State r_unknown_2_1_2(Parser*, int, int, bool);
 static State r_unknown_2_1(Parser*, int, int, bool);
 static State r_unknown_2(Parser*, int, int, bool);
 static State r_unknown(Parser*, int, int, bool);
+static State r_ucode(Parser*, int, int, bool);
 static State r_rlindent(Parser*, int, int, bool);
 static State r_escape_1(Parser*, int, int, bool);
 static State r_escape_2(Parser*, int, int, bool);
@@ -351,6 +353,14 @@ static State r_open(Parser* _p, const int _start, int _rec, bool ignored) { // a
  tlHandle _v = tlObjectFrom("name", name, "attrs", attrs, "type", type, null);
  return parser_pass(_p, "open", _start, state_ok(_pos, _v), 0);
 }
+static State r_jucode(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "jucode", _start);
+ int _pos = _start;
+ State _r = prim_jucode(_p, _pos, ignored);
+ if (_r.ok) return parser_pass(_p, "jucode", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: jucode");*/ return _r; }
+ return parser_fail(_p, "jucode", _start);
+}
 static State r_start(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "start", _start);
  int _pos = _start;
@@ -555,6 +565,14 @@ static State r_unknown(Parser* _p, const int _start, int _rec, bool ignored) { /
  _pos = _r.pos;
  tlHandle _v = tlNull; if (!ignored) { _v = tlNull; }
  return parser_pass(_p, "unknown", _start, state_ok(_pos, _v), 0);
+}
+static State r_ucode(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "ucode", _start);
+ int _pos = _start;
+ State _r = prim_ucode(_p, _pos, ignored);
+ if (_r.ok) return parser_pass(_p, "ucode", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: ucode");*/ return _r; }
+ return parser_fail(_p, "ucode", _start);
 }
 static State r_rlindent(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "rlindent", _start);

@@ -421,9 +421,15 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
 - MutableList: `add` (returns the list, and the index as second result), `addAll`, `remove(at)`,
   `toList`, `clear`, `cat`.
 - Strings: `size split(on, trim=true, keepempty=false) find replace upper lower trim startsWith endsWith reverse each map times`; `"x".eval` evaluates code.
-  `s[i]`, `each` and `map` give characters as Strings of one character (the same String each time for
-  ascii); `s.code(i)` (first without i) gives a code point, `n.toChar` and `[104, 105].toChar` the
-  reverse. `"…"` and `'…'` end on their line (a parse error otherwise); for more lines use `"""`/`'''`.
+  Text is utf8 and a character is a code point (`"e\u{301}".size == 2`, no normalization): `size`
+  counts characters, `byteSize` bytes (`bytes` is its old name). `s[i]`, `each` and `map` give
+  characters as Strings of one character (the same String each time for ascii); `s.code(i)` (first
+  without i) gives a code point, `n.toChar` and `[104, 0x20AC].toChar` the reverse, throwing for a
+  number that is no code point (a surrogate, past 0x10FFFF). `"\u{1F600}"` and `"€"` escape one.
+  Bytes become a String (`String(bin)`, `readString`) with each invalid utf8 part as U+FFFD; a Buffer
+  leaves a character cut short at its end for the next read. A String may hold a zero byte. `upper`
+  and `lower` map all of unicode (one character to one: `"ß".upper == "ß"`), `trim` takes unicode
+  spaces too. `"…"` and `'…'` end on their line (a parse error otherwise); for more use `"""`/`'''`.
 - Drawing: `g = Graphics.new(w, h)` has the drawing methods of gtl's Graphics (`color moveTo lineTo arc
   rectangle fill stroke fillText image ...`, each returns `g`) but records them instead of drawing,
   nothing reads back; the live editor draws it in an overlay, `g.writeHTML(file)` writes a page.

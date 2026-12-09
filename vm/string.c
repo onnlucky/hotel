@@ -5,6 +5,12 @@
 #include "platform.h"
 #include "string.h"
 
+#include <wctype.h>
+#include <locale.h>
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
+
 #include "value.h"
 #include "args.h"
 #include "bcode.h"
@@ -85,100 +91,86 @@ unsigned int murmurhash2a(const void * key, int len) {
     return h;
 }
 
-// TODO replacement char, invalid sequences, ...
-static int bytes_utf8(char c) {
-    if ((c & 0x80) == 0) return 1;    // 0xxx_xxxx
-    if ((c & 0xE0) == 0xC0) return 2; // 110x_xxxx
-    if ((c & 0xF0) == 0xE0) return 3; // 1110_xxxx
-    if ((c & 0xF8) == 0xF0) return 4; // 1111_0xxx
-    if ((c & 0xFC) == 0xF8) return 5; // 1111_10xx
-    return 1;
+// ** utf8 **
+
+// Text is utf8. Bytes that are no valid utf8 (a stray continuation byte, a sequence cut short, an
+// overlong form, a surrogate, a code point past U+10FFFF) count as one character for each maximal
+// invalid part, read as U+FFFD; decoding bytes into a String (Bin.toString, Buffer.readString)
+// writes U+FFFD in their place, so a String made from bytes is always valid utf8.
+
+// whether c is a code point a character can have: 0 to 0x10FFFF, without the surrogates
+bool tlCodePointIs(int64_t c) {
+    return c >= 0 && c <= 0x10FFFF && !(c >= 0xD800 && c <= 0xDFFF);
 }
 
-static int bytes_utf8_back(const char* buf) {
-    int size = 0;
-    while ((buf[-size] & 0xC0) == 0x80) size++;
-    return size + 1;
+// the byte length of the character at s, of avail bytes (at least 1), and its code point in *cp,
+// 0xFFFD for an invalid part; *cut is set when a valid start is cut short by the end of avail
+static int utf8_char(const char* s, int avail, int* cp, bool* cut) {
+    const unsigned char* u = (const unsigned char*)s;
+    unsigned char c = u[0];
+    if (cut) *cut = false;
+    if (c < 0x80) { if (cp) *cp = c; return 1; }
+    int need = 0, value = 0;
+    unsigned char lo = 0x80, hi = 0xBF;
+    if (c >= 0xC2 && c <= 0xDF) { need = 1; value = c & 0x1F; }
+    else if (c >= 0xE0 && c <= 0xEF) {
+        need = 2; value = c & 0x0F;
+        if (c == 0xE0) lo = 0xA0; // no overlong forms
+        if (c == 0xED) hi = 0x9F; // no surrogates
+    } else if (c >= 0xF0 && c <= 0xF4) {
+        need = 3; value = c & 0x07;
+        if (c == 0xF0) lo = 0x90; // no overlong forms
+        if (c == 0xF4) hi = 0x8F; // nothing past U+10FFFF
+    } else {
+        if (cp) *cp = 0xFFFD;
+        return 1;
+    }
+    int i = 1;
+    for (; i <= need; i++) {
+        if (i >= avail) { if (cut) *cut = true; break; }
+        unsigned char b = u[i];
+        if (i == 1? (b < lo || b > hi) : (b & 0xC0) != 0x80) break;
+        value = (value << 6) | (b & 0x3F);
+    }
+    if (i <= need) { if (cp) *cp = 0xFFFD; return i; }
+    if (cp) *cp = value;
+    return need + 1;
 }
 
-static int char_utf8(const char* buf) {
-    char c = buf[0];
-    if ((c & 0x80) == 0) return c;
-    if ((c & 0xE0) == 0xC0) return (c & 0x1F) << 6  | (buf[1] & 0x3F);
-    if ((c & 0xF0) == 0xE0) return (c & 0x0F) << 12 | (buf[1] & 0x3F) <<  6 | (buf[2] & 0x3F);
-    if ((c & 0xF8) == 0xF0) return (c & 0x07) << 18 | (buf[1] & 0x3F) << 12 | (buf[2] & 0x3F) <<  6 | (buf[3] & 0x3F);
-    if ((c & 0xFC) == 0xF8) return (c & 0x03) << 24 | (buf[1] & 0x3F) << 18 | (buf[2] & 0x3F) << 12 | (buf[3] & 0x3F) << 6 | (buf[4] & 0x3F);
-    return 0; // error
-}
-
-#define CONT(b) ((b & 0xC0) == 0x80)
-#define SKIP_OR_THROW() if (!skip) { return -i; }
-int process_utf8(const char* from, int len, char** into, int* intolen, int* intochars) {
-    bool skip = true;
-    trace("%d", len);
-
-    char* data = null;
+// decodes len bytes of utf8 into valid utf8, in a new *into (if *into is null) that intolen and
+// intochars describe: invalid parts become U+FFFD; unless final, a character cut short by the end
+// is left unread (more bytes may follow); returns the bytes read
+int process_utf8(const char* from, int len, bool final, char** into, int* intolen, int* intochars) {
+    // the first pass counts, the second writes
+    int size = 0, chars = 0, read = 0;
+    while (read < len) {
+        int cp; bool cut;
+        int n = utf8_char(from + read, len - read, &cp, &cut);
+        if (cut && !final) break;
+        size += (cp == 0xFFFD)? 3 : n; // an invalid part is written as U+FFFD, 3 bytes
+        read += n;
+        chars++;
+    }
     if (into) {
-        data = *into;
-        if (!data) *into = data = malloc_atomic(len + 1);
-    }
-
-    int j = 0;
-    int i = 0;
-    int chars = 0;
-    for (; i < len;) {
-        char c1 = from[i++];
-        if ((c1 & 0x80) == 0) { // 0xxx_xxxx
-            chars++;
-            if (data) { data[j++] = c1; }
-        } else if ((c1 & 0xE0) == 0xC0) { // 110x_xxxx
-            if (i + 1 > len) { i--; break; }
-            char c2 = from[i++];
-            if ((c2 & 0xC0) == 0x80) {
-                chars++;
-                if (data) { data[j++] = c1; data[j++] = c2; }
+        char* data = *into;
+        if (!data) *into = data = malloc_atomic(size + 1);
+        int j = 0;
+        for (int i = 0; i < read;) {
+            int cp;
+            int n = utf8_char(from + i, read - i, &cp, null);
+            if (cp == 0xFFFD) {
+                memcpy(data + j, "\xEF\xBF\xBD", 3); j += 3;
             } else {
-                SKIP_OR_THROW()
+                memcpy(data + j, from + i, n); j += n;
             }
-        } else if ((c1 & 0xF0) == 0xE0) { // 1110_xxxx
-            if (i + 2 > len) { i--; break; }
-            char c2 = from[i++]; char c3 = from[i++];
-            if (CONT(c2) && CONT(c3)) {
-                chars++;
-                if (data) { data[j++] = c1; data[j++] = c2; data[j++] = c3; }
-            } else {
-                SKIP_OR_THROW()
-            }
-        } else if ((c1 & 0xF8) == 0xF0) { // 1111_0xxx
-            if (i + 3 > len) { i--; break; }
-            char c2 = from[i++]; char c3 = from[i++]; char c4 = from[i++];
-            if (CONT(c2) && CONT(c3) && CONT(c4)) {
-                chars++;
-                if (data) { data[j++] = c1; data[j++] = c2; data[j++] = c3; data[j++] = c4; }
-            } else {
-                SKIP_OR_THROW()
-            }
-        } else if ((c1 & 0xFC) == 0xF8) { // 1111_10xx
-            if (i + 4 > len) { i--; break; }
-            char c2 = from[i++]; char c3 = from[i++]; char c4 = from[i++]; char c5 = from[i++];
-            if (CONT(c2) && CONT(c3) && CONT(c4) && CONT(c5)) {
-                chars++;
-                if (data) { data[j++] = c1; data[j++] = c2; data[j++] = c3; data[j++] = c4; data[j++] = c5; }
-            } else {
-                SKIP_OR_THROW()
-            }
-        } else {
-            SKIP_OR_THROW()
+            i += n;
         }
+        assert(j == size);
+        data[j] = 0;
     }
-    trace("i: %d, j: %d, len: %d, chars: %d", i, j, len, chars);
-    assert(i <= len);
-    if (data) data[j] = 0;
-
-    if (into) *into = data;
-    if (intolen) *intolen = j;
+    if (intolen) *intolen = size;
     if (intochars) *intochars = chars;
-    return i;
+    return read;
 }
 
 uint32_t tlStringHash(tlString* str) {
@@ -187,13 +179,17 @@ uint32_t tlStringHash(tlString* str) {
     str->hash = murmurhash2a(str->data, str->len);
     return str->hash;
 }
+// strings may hold a zero byte, so these compare all bytes (utf8 bytes sort as code points do)
 bool tlStringEquals(tlString* left, tlString* right) {
     if (left->len != right->len) return 0;
     if (left->hash && right->hash && left->hash != right->hash) return 0;
-    return strcmp(left->data, right->data) == 0;
+    return memcmp(left->data, right->data, left->len) == 0;
 }
 int tlStringCmp(tlString* left, tlString* right) {
-    return strcmp(left->data, right->data);
+    unsigned int len = left->len < right->len? left->len : right->len;
+    int r = memcmp(left->data, right->data, len);
+    if (r) return r;
+    return (int)left->len - (int)right->len;
 }
 
 tlString* tlStringIntern(tlString* str) {
@@ -233,11 +229,16 @@ int tlStringChars(tlString* str) {
     if (str->chars) return str->chars;
 
     int chars = 0;
-    int read = process_utf8(str->data, str->len, null, null, &chars);
-    assert(read == str->len);
-    UNUSED(read);
+    for (int byte = 0; byte < (int)str->len; chars++) {
+        byte += utf8_char(str->data + byte, str->len - byte, null, null);
+    }
     str->chars = chars;
     return str->chars;
+}
+
+// the byte length of the character at byte
+static inline int charBytes(tlString* str, int byte) {
+    return utf8_char(str->data + byte, str->len - byte, null, null);
 }
 
 // calculate byte position based on char position
@@ -249,9 +250,8 @@ int tlStringByteForChar(tlString* str, int at) {
     UNUSED(chars);
 
     int byte = 0;
-    while (at > 0) {
-        if (byte >= str->len) return byte; // extra check to never go out of bounds
-        byte += bytes_utf8(str->data[byte]);
+    while (at > 0 && byte < (int)str->len) {
+        byte += charBytes(str, byte);
         at--;
     }
     return byte;
@@ -262,37 +262,35 @@ int tlStringCharForByte(tlString* str, int byte) {
     int chars = tlStringChars(str);
     if (str->chars == str->len) return byte;
     UNUSED(chars);
-    assert(byte >= 0 && byte <= str->len);
+    assert(byte >= 0 && byte <= (int)str->len);
 
     int b = 0;
     int c = 0;
     while (b < byte) {
-        b += bytes_utf8(str->data[b]);
+        b += charBytes(str, b);
         c++;
     }
     assert(c >= 0 && c <= chars);
     return c;
 }
 
-// TODO can we cache this somehow, or provide iterators
+// the code point of the character at char position at (0 based), 0xFFFD for an invalid part
 int tlStringGet(tlString* str, int at) {
     int chars = tlStringChars(str);
     assert(at >= 0 && at < chars);
     UNUSED(chars);
 
-    int byte = 0;
-    while (at > 0) {
-        if (byte >= str->len) return 0; // extra check to never go out of bounds
-        byte += bytes_utf8(str->data[byte]);
-        at--;
-    }
-    if (byte + bytes_utf8(str->data[byte]) > str->len) return 0; // extra check
-    return char_utf8(str->data + byte);
+    int byte = tlStringByteForChar(str, at);
+    int cp = 0xFFFD;
+    utf8_char(str->data + byte, str->len - byte, &cp, null);
+    return cp;
 }
 
 // the one character Strings of ascii, made once (string_init), so `s[i]` makes nothing new for them
 static tlString* _ascii_strings[128];
+static tlString* _replacement_string;
 
+// the String of code point c (a valid one, see tlCodePointIs)
 tlString* tlStringFromCode(int c) {
     if (c >= 0 && c < 128 && _ascii_strings[c]) return _ascii_strings[c];
     char buf[8];
@@ -301,60 +299,64 @@ tlString* tlStringFromCode(int c) {
     return tlStringFromCopy(buf, len);
 }
 
-// the one character String at char position at (0 based)
+// the String of the code points in list; null if an element is no code point, *bad its index
+tlString* tlStringFromCodes(tlList* list, int* bad) {
+    int n = tlListSize(list);
+    char* data = malloc_atomic(n * 4 + 1);
+    int j = 0;
+    for (int i = 0; i < n; i++) {
+        tlHandle v = tlListGet(list, i);
+        if (!tlIntIs(v) || !tlCodePointIs(tlIntToInt(v))) { *bad = i; return null; }
+        int len;
+        write_utf8((int)tlIntToInt(v), data + j, &len);
+        j += len;
+    }
+    data[j] = 0;
+    return tlStringFromTake(data, j);
+}
+
+// the one character String at char position at (0 based); U+FFFD for an invalid part
 static tlString* tlStringCharAt(tlString* str, int at) {
     int chars = tlStringChars(str);
     assert(at >= 0 && at < chars);
-    if (chars == str->len) return tlStringFromCode((unsigned char)str->data[at]);
+    if (chars == (int)str->len) return tlStringFromCode((unsigned char)str->data[at]);
     int byte = tlStringByteForChar(str, at);
-    int len = bytes_utf8(str->data[byte]);
-    if (byte + len > str->len) len = str->len - byte;
-    if (len == 1) return tlStringFromCode((unsigned char)str->data[byte]);
+    int cp;
+    int len = utf8_char(str->data + byte, str->len - byte, &cp, null);
+    if (len == 1) return cp < 128? _ascii_strings[cp] : _replacement_string;
+    if (cp == 0xFFFD) return _replacement_string;
     return tlStringFromCopy(str->data + byte, len);
 }
 
+// the first char position from from up to and with upto (0 based) where code point c is, or -1
 int tlStringFindChar(tlString* str, int c, int from, int upto) {
     int chars = tlStringChars(str);
-    assert(upto <= chars);
     assert(from >= 0);
-    UNUSED(chars);
+    if (upto >= chars) upto = chars - 1;
 
-    int byte = 0;
-    int at = 0;
-    while (at < from) {
-        byte += bytes_utf8(str->data[byte]);
-        at++;
-    }
-    while (at <= upto) {
-        if (c == char_utf8(str->data + byte)) return at;
-        byte += bytes_utf8(str->data[byte]);
-        at++;
+    int byte = tlStringByteForChar(str, from);
+    for (int at = from; at <= upto; at++) {
+        int cp;
+        byte += utf8_char(str->data + byte, str->len - byte, &cp, null);
+        if (cp == c) return at;
     }
     return -1;
 }
 
+// the last char position before from, down to and with upto (0 based) where code point c is, or -1
 int tlStringFindCharBackward(tlString* str, int c, int from, int upto) {
     int chars = tlStringChars(str);
     assert(upto >= 0);
-    assert(from <= chars);
-    assert(upto <= from);
-    UNUSED(chars);
-    //print("%X %d %d (chars: %d, size: %d)", c, from, upto, chars, str->len);
+    if (from > chars) from = chars;
 
-    int byte = tlStringSize(str);
-    int at = chars + 1;
-    while (at > from && byte >= 0) {
-        //print("skip: %d %d (%X == %X)", byte, at, c, char_utf8(str->data + byte));
-        byte -= bytes_utf8_back(str->data + byte - 1);
-        at--;
+    int found = -1;
+    int byte = tlStringByteForChar(str, upto);
+    for (int at = upto; at < from; at++) {
+        int cp;
+        byte += utf8_char(str->data + byte, str->len - byte, &cp, null);
+        if (cp == c) found = at;
     }
-    while (at > upto && byte >= 0) {
-        at--;
-        //print("back: %d %d (%X == %X)", byte, at, c, char_utf8(str->data + byte));
-        if (c == char_utf8(str->data + byte)) return at;
-        byte -= bytes_utf8_back(str->data + byte - 1);
-    }
-    return -1;
+    return found;
 }
 
 // generated by parser for "foo: $foo" etc...
@@ -456,7 +458,8 @@ static tlHandle _string_size(tlTask* task, tlArgs* args) {
     tlString* str = tlStringAs(tlArgsTarget(args));
     return tlINT(tlStringChars(str));
 }
-//. bytes: return the amount of bytes in the #String, bytes >= size due to multibyte characters
+//. byteSize: the number of bytes of the #String in utf8, at least its size: `"€".byteSize == 3`
+//. (`bytes` is an older name for it)
 static tlHandle _string_bytes(tlTask* task, tlArgs* args) {
     tlString* str = tlStringAs(tlArgsTarget(args));
     return tlINT(tlStringSize(str));
@@ -498,7 +501,7 @@ static tlHandle _string_find_backward(tlTask* task, tlArgs* args) {
     from = tlStringByteForChar(str, from);
     upto = tlStringByteForChar(str, upto);
     for (int at = from - 1; at >= upto; at--) {
-        if (!strncmp(data + at, needle, len)) return tlINT(tlStringCharForByte(str, at) + 1);
+        if (at + len <= (int)str->len && !memcmp(data + at, needle, len)) return tlINT(tlStringCharForByte(str, at) + 1);
     }
     return tlNull;
 }
@@ -537,9 +540,11 @@ static tlHandle _string_find(tlTask* task, tlArgs* args) {
     tlString* find = tlStringCast(tlArgsGet(args, 0));
     if (!find) TL_THROW("expected a String or a Number (a code point)");
 
+    if (tlStringSize(find) == 0) return tlINT(from + 1); // the empty string is everywhere
     from = tlStringByteForChar(str, from);
     upto = tlStringByteForChar(str, upto);
-    const char* p = strnstr(tlStringData(str) + from, tlStringData(find), upto - from);
+    if (upto < from) return tlNull;
+    const char* p = memmem(tlStringData(str) + from, upto - from, tlStringData(find), tlStringSize(find));
     if (!p) return tlNull;
     int byte = p - tlStringData(str);
     return tlINT(1 + tlStringCharForByte(str, byte));
@@ -576,30 +581,54 @@ static tlHandle _string_code(tlTask* task, tlArgs* args) {
     return tlINT(tlStringGet(str, at));
 }
 
-//. lower: return a new #String with only lower case characters, only works properly for ascii str
-static tlHandle _string_lower(tlTask* task, tlArgs* args) {
-    tlString* str = tlStringAs(tlArgsTarget(args));
-    int size = tlStringSize(str);
+// upper and lower case of all of unicode (its simple case mapping, one character to one), from the
+// C library with a utf8 locale; only ascii when there is none
+static locale_t _utf8_locale;
 
-    tlString* res = tlStringFromCopy(tlStringData(str), size);
-    char* buf = (char*)res->data;
-    for (int i = 0; i < size; i++) {
-        buf[i] = tolower(buf[i]);
-    }
-    return res;
+static int lowerCode(int c) {
+    if (c < 128) return (c >= 'A' && c <= 'Z')? c + 32 : c;
+    return _utf8_locale? (int)towlower_l(c, _utf8_locale) : c;
+}
+static int upperCode(int c) {
+    if (c < 128) return (c >= 'a' && c <= 'z')? c - 32 : c;
+    return _utf8_locale? (int)towupper_l(c, _utf8_locale) : c;
 }
 
-//. upper: return a new #String with all upper case characters, only works properly for ascii str
-static tlHandle _string_upper(tlTask* task, tlArgs* args) {
-    tlString* str = tlStringAs(tlArgsTarget(args));
-    int size = tlStringSize(str);
-
-    tlString* res = tlStringFromCopy(tlStringData(str), size);
-    char* buf = (char*)res->data;
-    for (int i = 0; i < size; i++) {
-        buf[i] = toupper(buf[i]);
+// str with each character mapped by fn
+static tlString* mapCodes(tlString* str, int (*fn)(int)) {
+    int len = str->len;
+    // the first pass sizes, the second writes
+    int size = 0;
+    for (int byte = 0; byte < len;) {
+        int cp;
+        byte += utf8_char(str->data + byte, len - byte, &cp, null);
+        char buf[8]; int n;
+        write_utf8(fn(cp), buf, &n);
+        size += n;
     }
-    return res;
+    char* data = malloc_atomic(size + 1);
+    int j = 0;
+    for (int byte = 0; byte < len;) {
+        int cp;
+        byte += utf8_char(str->data + byte, len - byte, &cp, null);
+        int n;
+        write_utf8(fn(cp), data + j, &n);
+        j += n;
+    }
+    data[j] = 0;
+    return tlStringFromTake(data, j);
+}
+
+//. lower: the #String in lower case: `"ÉCOLE".lower == "école"`; one character becomes one
+//. character (unicode's simple case mapping)
+static tlHandle _string_lower(tlTask* task, tlArgs* args) {
+    return mapCodes(tlStringAs(tlArgsTarget(args)), lowerCode);
+}
+
+//. upper: the #String in upper case: `"straße".upper == "STRAßE"`; one character becomes one
+//. character (unicode's simple case mapping, so ß stays ß)
+static tlHandle _string_upper(tlTask* task, tlArgs* args) {
+    return mapCodes(tlStringAs(tlArgsTarget(args)), upperCode);
 }
 
 //. slice: return a subsection of the #String withing bounds of args[1], args[2]
@@ -671,43 +700,55 @@ static tlHandle _string_escape(tlTask* task, tlArgs* args) {
     return tlStringEscape(str, tl_bool(tlArgsGet(args, 0)));
 }
 
-static bool containsChar(tlString* chars, int c) {
-    for (int i = 0; i < chars->len; i++) {
-        if (chars->data[i] == c) return true;
+// whitespace as trim takes it: ascii spaces and control characters, and unicode's other spaces
+static bool isSpaceCode(int c) {
+    if (c <= 32 || c == 127) return true;
+    switch (c) {
+        case 0x85: case 0xA0: case 0x1680: case 0x2028: case 0x2029: case 0x202F: case 0x205F:
+        case 0x3000: case 0xFEFF:
+            return true;
+    }
+    return c >= 0x2000 && c <= 0x200A;
+}
+
+// whether code point c is one of the characters of chars
+static bool containsCode(tlString* chars, int c) {
+    for (int byte = 0; byte < (int)chars->len;) {
+        int cp;
+        byte += utf8_char(chars->data + byte, chars->len - byte, &cp, null);
+        if (cp == c) return true;
     }
     return false;
 }
-//. trim([chars]): return a #String that has all leading and trailing whitespace removed
-//. when given optional #chars remove those characters instead
+
+static bool trimmed(tlString* chars, int c) {
+    return chars? containsCode(chars, c) : isSpaceCode(c);
+}
+
+//. trim([chars]): the #String without whitespace at its start and end (spaces, tabs, new lines,
+//. other control characters and unicode spaces like U+00A0); with #chars without those characters
+//. > " hi\n".trim == "hi"
+//. > "--hi-".trim("-") == "hi"
 static tlHandle _string_trim(tlTask* task, tlArgs* args) {
     tlString* str = tlStringAs(tlArgsTarget(args));
     tlString* chars = tlStringCast(tlArgsGet(args, 0));
+    int len = str->len;
 
-    if (tlStringSize(str) == 0) return str;
-    const char* data = tlStringData(str);
-    int len = tlStringSize(str);
-    int left = 0;
-    int right = len - 1;
-
-    if (chars) {
-        while (left <= right && containsChar(chars, data[left])) left++;
-        while (right > left && containsChar(chars, data[right])) right--;
-    } else {
-        while (left <= right && data[left] <= 32) left++;
-        while (right > left && data[right] <= 32) right--;
+    // left: the first byte to keep; right: the byte after the last character to keep
+    int left = 0, right = 0;
+    bool kept = false;
+    for (int byte = 0; byte < len;) {
+        int cp;
+        int n = utf8_char(str->data + byte, len - byte, &cp, null);
+        if (!trimmed(chars, cp)) {
+            if (!kept) { left = byte; kept = true; }
+            right = byte + n;
+        }
+        byte += n;
     }
-    right++; // always a zero byte
-
-    trace("%d %d", left, right);
-    if (left == len) return _tl_emptyString;
+    if (!kept) return _tl_emptyString;
     if (left == 0 && right == len) return str;
-
-    int size = right - left;
-    assert(size > 0 && size < tlStringSize(str));
-    char* ndata = malloc(size + 1);
-    memcpy(ndata, data + left, size);
-    ndata[size] = 0;
-    return tlStringFromTake(ndata, size);
+    return tlStringSub(str, left, right - left);
 }
 
 static tlHandle _string_reverse(tlTask* task, tlArgs* args) {
@@ -719,7 +760,7 @@ static tlHandle _string_reverse(tlTask* task, tlArgs* args) {
     const char* from = tlStringData(str);
     int byte = 0;
     while (byte < size) {
-        int clen = bytes_utf8(from[byte]);
+        int clen = charBytes(str, byte);
         for (int i = 0; i < clen; i++) {
             data[size - byte - clen + i] = from[byte + i];
         }
@@ -731,22 +772,25 @@ static tlHandle _string_reverse(tlTask* task, tlArgs* args) {
 
 static int intmin(int left, int right) { return (left<right)?left:right; }
 
-//. startsWith: return true when this #String begins with the #String in args[1]
+//. startsWith(s, from): true when the #String begins with #s, or has it at position #from
+//. > "hello".startsWith("he")
+//. > "h€llo".startsWith("llo", 3)
 static tlHandle _string_startsWith(tlTask* task, tlArgs* args) {
     tlString* str = tlStringAs(tlArgsTarget(args));
     tlString* start = tlStringCast(tlArgsGet(args, 0));
     if (!start) TL_THROW("arg must be a String");
 
     tlHandle vfrom = tlArgsGet(args, 1);
-    int from = at_offset(vfrom, tlStringSize(str));
+    int from = at_offset(vfrom, tlStringChars(str));
     if (!vfrom || vfrom == tlNull) from = 0;
-    if (from == -1) return tlFalse;
+    if (from < 0) return tlFalse;
+    from = tlStringByteForChar(str, from);
 
     int strsize = tlStringSize(str);
     int startsize = tlStringSize(start);
     if (strsize - from < startsize) return tlFalse;
 
-    int r = strncmp(tlStringData(str) + from, tlStringData(start), startsize);
+    int r = memcmp(tlStringData(str) + from, tlStringData(start), startsize);
     return tlBOOL(r == 0);
 }
 
@@ -760,7 +804,7 @@ static tlHandle _string_endsWith(tlTask* task, tlArgs* args) {
     int startsize = tlStringSize(start);
     if (strsize < startsize) return tlFalse;
 
-    int r = strncmp(tlStringData(str) + strsize - startsize, tlStringData(start), startsize);
+    int r = memcmp(tlStringData(str) + strsize - startsize, tlStringData(start), startsize);
     return tlBOOL(r == 0);
 }
 
@@ -838,6 +882,7 @@ void string_init() {
         "intern", _string_intern,
         "isInterned", _string_isInterned,
         "size", _string_size,
+        "byteSize", _string_bytes,
         "bytes", _string_bytes,
         "hash", _string_hash,
         "startsWith", _string_startsWith,
@@ -875,5 +920,8 @@ void string_init() {
         char buf[1] = { (char)c };
         _ascii_strings[c] = tlStringFromCopy(buf, 1);
     }
+    _replacement_string = tlStringFromCopy("\xEF\xBF\xBD", 3);
+    _utf8_locale = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t)0);
+    if (!_utf8_locale) _utf8_locale = newlocale(LC_CTYPE_MASK, "en_US.UTF-8", (locale_t)0);
 }
 

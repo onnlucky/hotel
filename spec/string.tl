@@ -276,7 +276,7 @@ test "a $$name in a string ends at the next $$":
 test "a character of a string is a string of one character":
     assert "hello"[1] == "h" and isString("hello"[1])
     assert "hello"[1].size == 1
-    assert "h€llo"[2] == "€" and "h€llo"[2].bytes == 3
+    assert "h€llo"[2] == "€" and "h€llo"[2].byteSize == 3
     assert "hello".map(c -> c).join == "hello"
     assert _same("ab"[1], "ba"[2])                      # ascii ones are made once
     assert "b" > "a" and "a" < "€"

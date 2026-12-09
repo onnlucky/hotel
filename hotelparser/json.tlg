@@ -12,6 +12,10 @@ parser = parser {
         | "\\r"       -> tlINT('\r')
         | "\\t"       -> tlINT('\t')
         | "\\\\"      -> tlINT('\\')
+        | "\\/"       -> tlINT('/')
+        | "\\b"       -> tlINT('\b')
+        | "\\f"       -> tlINT('\f')
+        | jucode
         | !"\"" _
   string: "\"" ts=(!"\"" escape)* "\"" -> String(ts)
         | "'" ts=(!"'" escape)* "'"    -> String(ts)

@@ -27,7 +27,8 @@ mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
 
 // "text" embeds values with `$`, 'text' does not; both end on their line. `"""` and `'''` start a
 // text of several lines: the lines after it up to the line that starts with the closing `"""` or
-// `'''`, without the indentation of that line (mlindent and rlindent are in tlmeta.c)
+// `'''`, without the indentation of that line (mlindent and rlindent are in tlmeta.c). In all of
+// them `\u{1F600}` and `\u20AC` write a character by its code point (ucode in tlmeta.c)
   escape: "\\\""      -> tlINT('"')
         | "\\'"       -> tlINT('\'')
         | "\\n"       -> tlINT('\n')
@@ -37,6 +38,7 @@ mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
         | "\\$"       -> tlINT('$')
         | "$$"        -> tlINT('$')
         | "\\\\"      -> tlINT('\\')
+        | ucode
         | _
 // the escapes of a 'text': as a "text" has them, but a `$` is always just a `$`
  sescape: "\\\""      -> tlINT('"')
@@ -45,6 +47,7 @@ mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
         | "\\r"       -> tlINT('\r')
         | "\\t"       -> tlINT('\t')
         | "\\\\"      -> tlINT('\\')
+        | ucode
         | _
 // `$name` and `$(expr)` embed a value; any other `$` is just a `$`: "costs $5", and `$$` is one `$`;
 // a `$name` ends at the next `$`: "$a$b" is a then b (a name with a `$` in it: `$($total)`)

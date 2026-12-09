@@ -293,6 +293,7 @@ static State r_litem(Parser*, int, int, bool);
 static State r_start_2(Parser*, int, int, bool);
 static State r_start(Parser*, int, int, bool);
 static State r_nl(Parser*, int, int, bool);
+static State r_ucode(Parser*, int, int, bool);
 static State r_cargv(Parser*, int, int, bool);
 static State r_eov_2_1_1(Parser*, int, int, bool);
 static State r_eov_2_1(Parser*, int, int, bool);
@@ -508,6 +509,7 @@ static State r_mapitems(Parser*, int, int, bool);
 static State r_fnarg(Parser*, int, int, bool);
 static State r_field(Parser*, int, int, bool);
 static State r_sp(Parser*, int, int, bool);
+static State r_jucode(Parser*, int, int, bool);
 static State r_object_1(Parser*, int, int, bool);
 static State r_object_2(Parser*, int, int, bool);
 static State r_object(Parser*, int, int, bool);
@@ -5482,6 +5484,9 @@ static State r_sescape(Parser* _p, const int _start, int _rec, bool ignored) { /
  _r = r_sescape_6(_p, _pos, _start == _pos? _rec : 0, ignored);
  if (_r.ok) return parser_pass(_p, "sescape", _start, _r, 0);
  if (_p->error_line) { /*print("expect: sescape");*/ return _r; }
+ _r = r_ucode(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "sescape", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: sescape");*/ return _r; }
  _r = prim_any(_p, _pos, ignored);
  if (_r.ok) return parser_pass(_p, "sescape", _start, _r, 0);
  if (_p->error_line) { /*print("expect: sescape");*/ return _r; }
@@ -5947,6 +5952,14 @@ static State r_nl(Parser* _p, const int _start, int _rec, bool ignored) { // or
  if (_r.ok) return parser_pass(_p, "nl", _start, _r, 0);
  if (_p->error_line) { /*print("expect: nl");*/ return _r; }
  return parser_fail(_p, "nl", _start);
+}
+static State r_ucode(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "ucode", _start);
+ int _pos = _start;
+ State _r = prim_ucode(_p, _pos, ignored);
+ if (_r.ok) return parser_pass(_p, "ucode", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: ucode");*/ return _r; }
+ return parser_fail(_p, "ucode", _start);
 }
 static State r_cargv(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "cargv", _start);
@@ -9520,6 +9533,14 @@ static State r_sp(Parser* _p, const int _start, int _rec, bool ignored) { // or
  if (_p->error_line) { /*print("expect: sp");*/ return _r; }
  return parser_fail(_p, "sp", _start);
 }
+static State r_jucode(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "jucode", _start);
+ int _pos = _start;
+ State _r = prim_jucode(_p, _pos, ignored);
+ if (_r.ok) return parser_pass(_p, "jucode", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: jucode");*/ return _r; }
+ return parser_fail(_p, "jucode", _start);
+}
 static State r_object_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "object_1", _start);
  int _pos = _start;
@@ -9931,6 +9952,9 @@ static State r_escape(Parser* _p, const int _start, int _rec, bool ignored) { //
  if (_r.ok) return parser_pass(_p, "escape", _start, _r, 0);
  if (_p->error_line) { /*print("expect: escape");*/ return _r; }
  _r = r_escape_8(_p, _pos, _start == _pos? _rec : 0, ignored);
+ if (_r.ok) return parser_pass(_p, "escape", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: escape");*/ return _r; }
+ _r = r_ucode(_p, _pos, _start == _pos? _rec : 0, ignored);
  if (_r.ok) return parser_pass(_p, "escape", _start, _r, 0);
  if (_p->error_line) { /*print("expect: escape");*/ return _r; }
  _r = prim_any(_p, _pos, ignored);

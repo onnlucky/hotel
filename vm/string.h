@@ -25,7 +25,7 @@ int tlStringCharForByte(tlString* str, int byte);
 int tlStringByteForChar(tlString* str, int at);
 
 unsigned int murmurhash2a(const void * key, int len);
-int process_utf8(const char* from, int len, char** into, int* intolen, int* intochars);
+int process_utf8(const char* from, int len, bool final, char** into, int* intolen, int* intochars);
 void write_utf8(int c, char buf[], int* len);
 
 const char* stringtoString(tlHandle v, char* buf, int size);

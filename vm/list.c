@@ -303,25 +303,14 @@ static tlHandle _list_slice(tlTask* task, tlArgs* args) {
     return tlListSub(list, offset, len);
 }
 
-// TODO by lack of better name; akin to int.toChar ...
-//. toChar: return a string, formed from a list of numbers
-//. if the list contains numbers that are not valid characters, it throws an exception
+//. toChar: the #String of the code points in the list: `[104, 0x20AC].toChar == "h€"`; throws for an
+//. element that is no code point (see Number.toChar)
 static tlHandle _list_toChar(tlTask* task, tlArgs* args) {
     tlList* list = tlListAs(tlArgsTarget(args));
-
-    int size = tlListSize(list);
-    char* buf = malloc_atomic(size + 1);
-    assert(buf);
-    for (int i = 0; i < size; i++) {
-        int ch = tl_int_or(tlListGet(list, i), -1);
-        if (ch < 0) ch = 32;
-        if (ch > 255) ch = 32;
-        if (ch < 0) { free(buf); TL_THROW("not a list of characters"); }
-        if (ch > 255) { free(buf); TL_THROW("utf8 not yet supported"); }
-        buf[i] = ch;
-    }
-    buf[size] = 0;
-    return tlStringFromTake(buf, size);
+    int bad = -1;
+    tlString* str = tlStringFromCodes(list, &bad);
+    if (!str) TL_THROW("toChar: element %d is no code point: %s", bad + 1, tl_str(tlListGet(list, bad)));
+    return str;
 }
 
 static tlHandle _list_reverse(tlTask* task, tlArgs* args) {

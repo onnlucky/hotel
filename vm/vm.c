@@ -1216,7 +1216,8 @@ static tlHandle _print(tlTask* task, tlArgs* args) {
         v = tlArgsGet(args, i);
         if (!v) break;
         if (i > 0) printf("%s", sep);
-        printf("%s", tl_str(v));
+        if (tlStringIs(v)) fwrite(tlStringData(tlStringAs(v)), 1, tlStringSize(tlStringAs(v)), stdout);
+        else printf("%s", tl_str(v));
     }
     printf("%s", end);
     fflush(stdout);

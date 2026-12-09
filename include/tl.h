@@ -286,6 +286,10 @@ tlString* tlStringFromStatic(const char* s, int len);
 tlString* tlStringFromCopy(const char* s, int len);
 // the one character String of a code point; the same String each time for ascii
 tlString* tlStringFromCode(int c);
+// whether c is a code point a character can have: 0 to 0x10FFFF, but no surrogate (0xD800-0xDFFF)
+bool tlCodePointIs(int64_t c);
+// the String of a List of code points; null if one is not, *bad its index
+tlString* tlStringFromCodes(tlList* list, int* bad);
 tlString* tlStringFromTake(char* s, int len);
 
 tlString* tlStringCat(tlString* lhs, tlString* rhs);

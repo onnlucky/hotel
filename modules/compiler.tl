@@ -65,7 +65,7 @@ encodeFloat = f ->
 
 encodeDecimal = d ->
     s = d.toString
-    Bin(0b1110_0111, encodeInt(s.bytes), s)
+    Bin(0b1110_0111, encodeInt(s.byteSize), s)
 
 encodeNumber = num ->
     pos = num >= 0
@@ -88,8 +88,8 @@ encodeNumber = num ->
 
 encodeString = s ->
     assert isString s
-    if s.bytes < 32: return Bin(0b0000_0000 | s.bytes, s)
-    return Bin(0b1110_0000, encodeInt(s.bytes), s)
+    if s.byteSize < 32: return Bin(0b0000_0000 | s.byteSize, s)
+    return Bin(0b1110_0000, encodeInt(s.byteSize), s)
 
 encodeList = l ->
     if l.size < 32:

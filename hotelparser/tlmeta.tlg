@@ -176,6 +176,12 @@ if not rules["mlindent"]:
     rules["mlindent"] = { name="mlindent", term={ type="and", terms=[{ type="prim", target="mlindent" }]}, spec=null}
 if not rules["rlindent"]:
     rules["rlindent"] = { name="rlindent", term={ type="and", terms=[{ type="prim", target="rlindent" }]}, spec=null}
+# ucode: a `\u{1F600}` or `\u20AC` escape in a text (see tlmeta.c)
+if not rules["ucode"]:
+    rules["ucode"] = { name="ucode", term={ type="and", terms=[{ type="prim", target="ucode" }]}, spec=null}
+# jucode: a `\u20AC` escape in JSON, with surrogate pairs (see tlmeta.c)
+if not rules["jucode"]:
+    rules["jucode"] = { name="jucode", term={ type="and", terms=[{ type="prim", target="jucode" }]}, spec=null}
 if not rules["start"] and ast.rules.size > 0:
     rules["start"] = { name="start", term={ type="and", terms=[{ type="call", target=ast.rules.first.name }]}, spec=null}
 

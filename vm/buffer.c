@@ -267,16 +267,19 @@ static tlHandle _buffer_readString(tlTask* task, tlArgs* args) {
     trace("canread: %d", len);
 
     const char* from = readbuf(buf);
-    char* into = malloc_atomic(len + 1);
+    char* into = null;
 
+    // bytes that are no valid utf8 become U+FFFD; a character cut short at the end stays unread,
+    // the rest of it may come later
     int written = 0; int chars = 0;
-    int read = process_utf8(from, len, &into, &written, &chars);
+    int read = process_utf8(from, len, false, &into, &written, &chars);
     assert(read <= len);
-    assert(chars >= written / 5);
     trace("read: %d", read);
 
     didread(buf, read);
-    return tlStringFromTake(into, written);
+    tlString* str = tlStringFromTake(into, written);
+    str->chars = chars;
+    return str;
 }
 
 //. readByte: read a single byte from the buffer, returns a number between 0-255

@@ -170,18 +170,16 @@ static tlHandle _bin_toHex(tlTask* task, tlArgs* args) {
     return tlStringFromTake(buf, len);
 }
 
-//. toString: return a #String from the bytes, as if they are utf8 encoded text, will skip invalid sequences
+//. toString: the bytes read as utf8 text, a #String; bytes that are no valid utf8 become U+FFFD
 static tlHandle _bin_toString(tlTask* task, tlArgs* args) {
     tlBin* bin = tlBinAs(tlArgsTarget(args));
 
-    char* into = malloc_atomic(bin->len + 1);
+    char* into = null;
     int written = 0; int chars = 0;
-    int read = process_utf8(bin->data, bin->len, &into, &written, &chars);
-    assert(chars >= written / 5);
-    UNUSED(read);
-    // TODO undefined char? warn? throw? configurable?
-
-    return tlStringFromTake(into, written);
+    process_utf8(bin->data, bin->len, true, &into, &written, &chars);
+    tlString* str = tlStringFromTake(into, written);
+    str->chars = chars;
+    return str;
 }
 
 static const char* bintoString(tlHandle v, char* buf, int size) {

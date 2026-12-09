@@ -55,10 +55,11 @@ static tlHandle _int_hash(tlTask* task, tlArgs* args) {
     return tlINT(intHash(tlArgsTarget(args), null));
 }
 
-//. toChar: the one character String of this code point: `97.toChar == "a"`, see String.code
+//. toChar: the one character String of this code point: `97.toChar == "a"`, see String.code; throws
+//. for a number that is no code point (below 0, past 0x10FFFF, or a surrogate 0xD800 to 0xDFFF)
 static tlHandle _int_toChar(tlTask* task, tlArgs* args) {
     intptr_t c = tlIntToInt(tlArgsTarget(args));
-    if (c < 0 || c > 0x10FFFF) TL_THROW("not a code point: %d", (int)c);
+    if (!tlCodePointIs(c)) TL_THROW("toChar: %lld is no code point", (long long)c);
     return tlStringFromCode((int)c);
 }
 

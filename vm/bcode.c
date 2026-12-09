@@ -455,6 +455,8 @@ tlSym readString(tlBuffer* buf, int size, const char** error) {
     char *data = malloc_atomic(size + 1);
     tlBufferRead(buf, data, size);
     data[size] = 0;
+    // symbols are looked up as C strings: a text with a zero byte in it stays a plain String
+    if (memchr(data, 0, size)) return (tlSym)tlStringFromTake(data, size);
     return tlSymFromTake(data, size);
 }
 
