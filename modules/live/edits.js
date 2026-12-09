@@ -13,7 +13,7 @@ var hotelEdits = (() => {
 
   // ---- the brackets of hotel code ----
 
-  // the brackets of text (a line, or more): code, strings with their $( ) parts, 'c' chars, # and
+  // the brackets of text (a line, or more): code, strings with their $( ) parts, 'text' (no $), # and
   // (# #) comments. open: the brackets still open at the end, as {ch, at} ('"' for a string, "$(" for
   // a $( ) in one), unmatched: the closing brackets that close nothing, comment: where the last line
   // comment starts (-1 if none)
@@ -30,8 +30,15 @@ var hotelEdits = (() => {
         else if (ch === "$" && text[i + 1] === "(") { open.push({ ch: "$(", at: i }); i++ }
         continue
       }
-      if (ch === '"') open.push({ ch, at: i })
-      else if (ch === "'") { const m = /'(\\.|[^'\\\n])'/y; m.lastIndex = i; if (m.exec(text)) i = m.lastIndex - 1 }
+      const triple = text.startsWith('"""', i) ? '"""' : text.startsWith("'''", i) ? "'''" : null
+      if (triple) { // a text of several lines, up to a line starting with the same quotes
+        const end = new RegExp("\\n[ \\t]*" + triple, "g"); end.lastIndex = i + 3
+        const m = end.exec(text)
+        if (!m) { open.push({ ch: '"', at: i }); break }
+        i = m.index + m[0].length - 1
+      }
+      else if (ch === '"') open.push({ ch, at: i })
+      else if (ch === "'") { const m = /'(\\.|[^'\\\n])*'/y; m.lastIndex = i; if (m.exec(text)) i = m.lastIndex - 1 }
       else if (ch === "(" && text[i + 1] === "#") {
         const close = text.indexOf("#)", i + 2), eol = text.indexOf("\n", i)
         if (close >= 0 && (eol < 0 || close < eol)) { i = close + 1; continue }
@@ -65,12 +72,16 @@ var hotelEdits = (() => {
 
   // ---- formatting ----
 
-  // lines inside a ### comment ### are kept as they are
+  // lines inside a ### comment ### are kept as they are, so are the lines of a """ or ''' text
+  // (their indentation is part of the text) up to and with the line of its closing quotes
   function verbatimLines(lines) {
-    let inBlock = false
+    let inBlock = false, inText = null
     return lines.map(l => {
       const t = l.trim()
+      if (inText) { if (t.startsWith(inText)) inText = null; return true }
       if (inBlock) { if (t.includes("###")) inBlock = false; return true }
+      const opens = !t.startsWith("#") && /("""|''')$/.exec(codeOf(l))
+      if (opens) { inText = opens[1]; return false }
       if (t.startsWith("###")) { if (!t.slice(3).includes("###")) inBlock = true; return true }
       return false
     })
@@ -107,7 +118,7 @@ var hotelEdits = (() => {
         }
         rest(text.slice(i, j + 1)); i = j + 1; continue
       }
-      if (ch === "'") { const re = /'(\\.|[^'\\])'/y; re.lastIndex = i; const m = re.exec(text); if (m) { rest(m[0]); i = re.lastIndex; continue } }
+      if (ch === "'") { const re = /'(\\.|[^'\\\n])*'/y; re.lastIndex = i; const m = re.exec(text); if (m) { rest(m[0]); i = re.lastIndex; continue } }
       if (ch === "(" && text[i + 1] === "#") {
         const close = text.indexOf("#)", i + 2)
         const end = close < 0 ? text.length : close + 2

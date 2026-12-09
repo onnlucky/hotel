@@ -21,13 +21,13 @@ rule_pass = in, nr ->
 
 rule_any = in, nr ->
     trace2(in, "any")
-    c = in.text[in.pos]
+    c = in.text.code(in.pos)
     if not c: error(in, nr, "eof")
     return advance(in, 1), c
 
 rule_end = in, nr ->
     trace2(in, "end")
-    c = in.text[in.pos]
+    c = in.text.code(in.pos)
     if c: error(in, nr, "end")
     return in, null
 
@@ -41,7 +41,7 @@ pText = in, nr, text ->
 
 pChar = in, nr, text ->
     trace2(in, "pChar: $text")
-    c = in.text[in.pos]
+    c = in.text.code(in.pos)
     if not c: error(in, nr, "[$text]")
     if text.find(c.toChar): return advance(in, 1), c
     error(in, nr, "[$text]")
@@ -175,14 +175,14 @@ rule_alphanumeric = in, nr -> pChar(in, nr, ALPHANUMERIC)
 
 rule_ws = in, nr ->
     trace2(in, "rule_ws")
-    c = in.text[in.pos]
+    c = in.text.code(in.pos)
     if not c: return in, null
     if WS.find(c.toChar): goto(rule_ws(advance(in, 1)))
     return in, null
 
 rule_wsnl = in ->
     trace(in, "rule_ws")
-    c = in.text[in.pos]
+    c = in.text.code(in.pos)
     if not c: return in, null
     if WS.find(c.toChar): goto(rule_ws(advance(in, 1)))
     return in, null

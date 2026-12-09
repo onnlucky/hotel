@@ -45,7 +45,7 @@ test "sub":
     assert m.main == test[6:]
 
 test "utf8":
-    euro = Char(0x20AC).toString
+    euro = 0x20AC.toChar
     test = "a,b,c,d,"+ euro +",f,g"
     r = Regex(euro)
     assert r.match(test).main == euro

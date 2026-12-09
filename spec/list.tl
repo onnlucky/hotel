@@ -215,7 +215,7 @@ test "any, all, count, isEmpty and indexOf":
 
 test "toString":
     assert [].toString == "[]"
-    assert [1, "a", 'c', [2, 3], null, true].toString == "[1, \"a\", 'c', [2, 3], null, true]"
+    assert [1, "a", 'c', [2, 3], null, true].toString == "[1, \"a\", \"c\", [2, 3], null, true]"
     assert toString([1, 2]) == "[1, 2]"
     assert [[1, 2], [3]].join(" ") == "[1, 2] [3]"
     assert [[|1|].mutable, [a=1].mutable, {x=1}].toString == "[[|1|], [a=1], {x=1}]"

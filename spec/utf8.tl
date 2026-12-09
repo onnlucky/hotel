@@ -2,23 +2,24 @@ test "euro":
     s = String(Bin(0xE2, 0x82, 0xAC))
     assert s.bytes == 3
     assert s.size == 1
-    assert s[1] == 0x20AC
+    assert s[1] == "€" and s.code(1) == 0x20AC
 
 test "euro char":
-    l = Char(0x20AC)
+    l = 0x20AC.toChar
     s = String(l)
     assert s.bytes == 3
     assert s.size == 1
-    assert s[1] == 0x20AC
+    assert s == "€" and s.code == 0x20AC
 
 test "euro string":
     s = "€€ hello €€ world €€"
     assert s.size == 20
     assert s.bytes == 20 + 6 * 2
-    assert s[1] == 0x20AC
-    assert s[2] == 0x20AC
-    assert s[-1] == 0x20AC
-    assert s[-2] == 0x20AC
+    assert s[1] == "€" and s.code(1) == 0x20AC
+    assert s[2] == "€"
+    assert s[-1] == "€" and s.code(-1) == 0x20AC
+    assert s[-2] == "€"
+    assert s[4] == "h" and s.code(4) == 104
 
     assert s[4:8] == "hello"
     assert s[10:11] == "€€"
@@ -34,7 +35,7 @@ test "find":
     s = "€€ hello €€"
     assert s.size == 11
     assert s.bytes == 11 + 4 * 2
-    assert s[1] == 0x20AC
+    assert s[1] == "€"
     assert s.find('h')
     assert s.find(104) # 'h'
     assert s.find(104) == 4

@@ -226,7 +226,6 @@ static tlHandle _isFloat(tlTask* task, tlArgs* args) { return tlBOOL(tlFloatIs(t
 static tlHandle _isBignum(tlTask* task, tlArgs* args) { return tlBOOL(tlNumIs(tlArgsGet(args, 0))); }
 static tlHandle _isDecimal(tlTask* task, tlArgs* args) { return tlBOOL(tlDecimalIs(tlArgsGet(args, 0))); }
 static tlHandle _isNumber(tlTask* task, tlArgs* args) { return tlBOOL(tlNumberIs(tlArgsGet(args, 0))); }
-static tlHandle _isChar(tlTask* task, tlArgs* args) { return tlBOOL(tlCharIs(tlArgsGet(args, 0))); }
 static tlHandle _isString(tlTask* task, tlArgs* args) { return tlBOOL(tlStringIs(tlArgsGet(args, 0))); }
 static tlHandle _isList(tlTask* task, tlArgs* args) { return tlBOOL(tlListIs(tlArgsGet(args, 0))); }
 static tlHandle _isObject(tlTask* task, tlArgs* args) { return tlBOOL(tlObjectIs(tlArgsGet(args, 0))); }
@@ -253,7 +252,6 @@ static const tlNativeCbs __value_natives[] = {
     { "isBignum", _isBignum },
     { "isDecimal", _isDecimal },
     { "isNumber", _isNumber },
-    { "isChar", _isChar },
     { "isString", _isString },
     { "isList", _isList },
     { "isObject", _isObject },

@@ -229,17 +229,17 @@ static bool colorArg(tlTask* task, tlArgs* args, int at, double rgba[4], const c
     return true;
 }
 
-// a text argument: a String, a Char or a number (its code point), as gtl's fillText takes
+// a text argument: a String or a number (its code point), as gtl's fillText takes
 static tlString* textArg(tlTask* task, tlArgs* args, int at, const char* method) {
     tlHandle v = tlArgsGet(args, at);
     if (tlStringIs(v)) return tlStringAs(v);
-    if (tlCharIs(v) || tlNumberIs(v)) {
+    if (tlNumberIs(v)) {
         char buf[8];
         int len = 0;
         write_utf8(tl_int(v), buf, &len);
         return tlStringFromCopy(buf, len);
     }
-    TL_THROW_NORETURN("%s: expected a String or Char, not %s", method, v? tl_str(v) : "nothing");
+    TL_THROW_NORETURN("%s: expected a String, not %s", method, v? tl_str(v) : "nothing");
     return null;
 }
 
@@ -925,15 +925,14 @@ static tlHandle _Image_fromData(tlTask* task, tlArgs* args) {
     return img;
 }
 
-// the color for a character of a grid: colors keyed by a String of it, or by the Char
+// the color for a character of a grid: colors keyed by a String of it
 static bool gridColor(tlHandle colors, const char* s, int len, int cp, double rgba[4]) {
-    tlHandle keys[2] = { tlStringFromCopy(s, len), tlCHAR(cp) };
-    for (int i = 0; i < 2; i++) {
-        tlHandle v = null;
-        if (tlMapIs(colors)) v = tlMapGet(tlMapAs(colors), keys[i]);
-        else if (tlHashMapIs(colors)) v = tlHashMapGet(tlHashMapAs(colors), keys[i]);
-        if (v) return colorFrom(v, rgba);
-    }
+    UNUSED(cp);
+    tlHandle key = tlStringFromCopy(s, len);
+    tlHandle v = null;
+    if (tlMapIs(colors)) v = tlMapGet(tlMapAs(colors), key);
+    else if (tlHashMapIs(colors)) v = tlHashMapGet(tlHashMapAs(colors), key);
+    if (v) return colorFrom(v, rgba);
     return false;
 }
 

@@ -17,14 +17,28 @@ isCode = line ->
     t = line.trim
     t.size > 0 and not t.startsWith("#")
 
+# the quotes a line opens a text of several lines with: `"""` or `'''` at its end, or null
+TEXT_OPEN = Regex("(\"\"\"|''')[ \t]*\$")
+opensText = line ->
+    if line.trim.startsWith("#"): return null
+    m = TEXT_OPEN.match(line)
+    m and m[1]
+
 # returns a list of {from, line, text}: first line, last line with code (where the value is
-# shown) and the source text, line numbers are 1-based
+# shown) and the source text, line numbers are 1-based; the lines of a `"""` or `'''` text, up to
+# the line of its closing quotes, start nothing
 statementsOf = source ->
     lines = source.split("\n", trim=false, keepempty=true)
     res = Array.new
     var $from = 0
     var $last = 0
+    var $inText = null
     lines.each: l, n ->
+        if $inText:
+            if l.trim.startsWith($inText): $inText = null
+            if $from > 0: $last = n
+            continue
+        $inText = opensText(l)
         if startsStatement(l):
             if $from > 0: res.add({from=$from, line=$last, text=lines[$from:n - 1].join("\n")})
             $from = n
@@ -78,7 +92,9 @@ repairHint = text, at, msg ->
     while $after <= line.size and line[$after] != ' ' and line[$after] != ',' and line[$after] != ')' and line[$after] != ']' and line[$after] != '}': $after += 1
     tries = List.mutable()
     m = isString(msg) and CLOSING.match(msg)
-    want = (m and m[1]) or null
+    want = { m                                           }: m[1]
+           { isString(msg) and msg.find("a closing \"'\"") }: "'"
+           {                                             }: null
     if want:
         tries.add([$eline, $ecol, want])
         tries.add([$eline, lineEnd($eline), want])

@@ -338,14 +338,14 @@ static tlHandle _textPath(tlTask* task, tlArgs* args) {
     const char* utf8;
     if (tlStringIs(in)) {
         utf8 = tlStringData(tlStringAs(in));
-    } else if (tlNumberIs(in) || tlCharIs(in)) {
+    } else if (tlNumberIs(in)) {
         int len;
         char buf[8];
         write_utf8(tl_int(in), buf, &len);
         buf[len] = 0;
         utf8 = buf;
     } else {
-        TL_THROW("fillText requires a String or Char");
+        TL_THROW("fillText requires a String");
     }
     Graphics* g = GraphicsAs(tlArgsTarget(args));
     cairo_text_path(g->cairo, utf8);
@@ -401,14 +401,14 @@ static tlHandle _fillText(tlTask* task, tlArgs* args) {
     const char* utf8;
     if (tlStringIs(in)) {
         utf8 = tlStringData(tlStringAs(in));
-    } else if (tlNumberIs(in) || tlCharIs(in)) {
+    } else if (tlNumberIs(in)) {
         int len;
         char buf[8];
         write_utf8(tl_int(in), buf, &len);
         buf[len] = 0;
         utf8 = buf;
     } else {
-        TL_THROW("fillText requires a String or Char");
+        TL_THROW("fillText requires a String");
     }
     Graphics* g = GraphicsAs(tlArgsTarget(args));
     cairo_show_text(g->cairo, utf8);
@@ -421,14 +421,14 @@ static tlHandle _measureText(tlTask* task, tlArgs* args) {
     const char* utf8;
     if (tlStringIs(in)) {
         utf8 = tlStringData(tlStringAs(in));
-    } else if (tlNumberIs(in) || tlCharIs(in)) {
+    } else if (tlNumberIs(in)) {
         int len;
         char buf[8];
         write_utf8(tl_int(in), buf, &len);
         buf[len] = 0;
         utf8 = buf;
     } else {
-        TL_THROW("measureText requires a String or Char");
+        TL_THROW("measureText requires a String");
     }
     Graphics* g = GraphicsAs(tlArgsTarget(args));
     cairo_text_extents(g->cairo, utf8,  &extents);

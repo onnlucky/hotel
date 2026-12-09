@@ -292,15 +292,6 @@ int buffer_write_object(tlBuffer* buf, tlHandle v, const char** error) {
     if (tlNullIs(v)) {
         return 0;
     }
-    if (tlCharIs(v)) {
-        int c = tl_int(v);
-        char* data = tlBufferWriteData(buf, 4);
-        int len;
-        write_utf8(c, data, &len);
-        tlBufferDidWrite(buf, len);
-        assert(len >= 0 && len < 4);
-        return len;
-    }
     if (tlIntIs(v)) {
         return tlBufferWriteByte(buf, tlIntToInt(v));
     }
@@ -412,7 +403,7 @@ static tlHandle _buffer_find(tlTask* task, tlArgs* args) {
         return tlINT(1 + at - begin);
     }
 
-    if (tlNumberIs(arg0) || tlCharIs(arg0)) {
+    if (tlNumberIs(arg0)) {
         if (size == 0) return tlNull;
         int b = tl_int(arg0) & 0xFF;
         const char* data = readbuf(buf);

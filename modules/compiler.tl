@@ -469,7 +469,6 @@ compile = (text, ast ->
 
     lex = scope, term, name, pos ->
         { term == null              }: "null"
-        { isChar(term)              }: {type="call",target={type="global",name="Char", pos=term?pos},args=[term.toNumber], pos=term?pos}
         { not term?type             }: term
         { term.type == "string"     }: term
         { term.type == "stringlist" }:
@@ -1043,7 +1042,7 @@ compile = (text, ast ->
         globalsIndex = HashMap.new
         functions = HashMap.new
         data = v, code ->
-            if not code and not isFloat(v) and not isDecimal(v) and not isChar(v):
+            if not code and not isFloat(v) and not isDecimal(v):
                 ref = encodeLiteral v
                 if ref: return ref
             key = dataKey(v)

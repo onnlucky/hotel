@@ -25,7 +25,11 @@ mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
 
 // ---- TEXT ----
 
+// "text" embeds values with `$`, 'text' does not; both end on their line. `"""` and `'''` start a
+// text of several lines: the lines after it up to the line that starts with the closing `"""` or
+// `'''`, without the indentation of that line (mlindent and rlindent are in tlmeta.c)
   escape: "\\\""      -> tlINT('"')
+        | "\\'"       -> tlINT('\'')
         | "\\n"       -> tlINT('\n')
         | "\\r"       -> tlINT('\r')
         | "\\t"       -> tlINT('\t')
@@ -33,11 +37,19 @@ mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
         | "\\$"       -> tlINT('$')
         | "$$"        -> tlINT('$')
         | "\\\\"      -> tlINT('\\')
-        | !"\"" _
+        | _
+// the escapes of a 'text': as a "text" has them, but a `$` is always just a `$`
+ sescape: "\\\""      -> tlINT('"')
+        | "\\'"       -> tlINT('\'')
+        | "\\n"       -> tlINT('\n')
+        | "\\r"       -> tlINT('\r')
+        | "\\t"       -> tlINT('\t')
+        | "\\\\"      -> tlINT('\\')
+        | _
 // `$name` and `$(expr)` embed a value; any other `$` is just a `$`: "costs $5", and `$$` is one `$`;
 // a `$name` ends at the next `$`: "$a$b" is a then b (a name with a `$` in it: `$($total)`)
   dollar: "$" !"$" (first | "(")
-   stext: ts=(!dollar escape)+                   -> String(ts)
+   stext: ts=(!dollar !"\"" !nl escape)+         -> String(ts)
  sletter: !"$" letter
    sname: f=first fs=sletter* -> String(prepend(fs,f))
     sref: pos=pos !opname !reserved name=sname type=<ref>
@@ -45,16 +57,20 @@ mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
         | "$" !"$" e=sref                        -> e
    text2: "\"\""                                 -> tlStringEmpty()
         | "\"" t=stext "\""                      -> t
-   text*: data=text2 type=<string>
-        | pos=pos "\"" @"a closing '\"'" data=(embed|stext)* "\"" type=<stringlist>
-
-    chr*: "'\\r'"       -> tlCHAR('\r')
-        | "'\\n'"       -> tlCHAR('\n')
-        | "'\\t'"       -> tlCHAR('\t')
-        | "'\\\\'"      -> tlCHAR('\\')
-        | "'\\''"       -> tlCHAR('\'')
-// TODO until parser properly supports utf8?
-        | "'" ts=(!"'" _)+ "'"                   -> tlCHAR(tlStringGet(String(ts), 0))
+   sqkey: ts=(!"'" !nl sescape)+                -> String(ts)
+  sqtext: "''"                                   -> tlStringEmpty()
+        | "'" @"a closing \"'\" on this line" ts=(!"'" !nl sescape)+ "'" -> String(ts)
+  mlopen: sp* @"a new line after the opening quotes" nl
+ mlclose: sp* "\"\"\""
+  mlline: !mlclose mlindent ps=(embed|mltext)* nl -> ps
+  mltext: ts=(!dollar !nl escape)+               -> String(ts)
+ rlclose: sp* "'''"
+  rlline: !rlclose rlindent ts=(!nl sescape)* nl -> tlListFrom1(String(ts))
+   text*: pos=pos "\"\"\"" mlopen @"a closing '\"\"\"' on a line of its own" ls=mlline* mlclose -> process_mltext(ls, pos)
+        | pos=pos "'''" mlopen @"a closing \"'''\" on a line of its own" ls=rlline* rlclose -> process_mltext(ls, pos)
+        | data=text2 type=<string>
+        | data=sqtext type=<string>
+        | pos=pos "\"" @"a closing '\"' on this line (\"\"\" starts a text of several lines)" data=(embed|stext)* "\"" type=<stringlist>
 
 // ---- NUMBERS ----
 
@@ -84,6 +100,7 @@ mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
 mapitems: i=(n=mkey ."=" !"="..@"a value" v=mexpr) is=(eov.. mitem)* -> prepend(is, i)
     key*: name
         | "\"" name=stext "\"" -> name
+        | "'" name=sqkey "'" -> name
    mkey*: key
         | num
     dkey: pos=pos name=name type=<ref>
@@ -135,9 +152,8 @@ mfunction: pos=pos as=fargs .arrow.. body=bodynl                                
 
 // ---- EXPRESSIONS ----
 
-   sized: value=(v=num | v=chr | v=text) pos=pos name=ref -> process_tail(name, process_call(tlListFrom1(value), tlNull, pos))
+   sized: value=(v=num | v=text) pos=pos name=ref -> process_tail(name, process_call(tlListFrom1(value), tlNull, pos))
         | num
-        | chr
         | text
 
 reserved: "else" !letter

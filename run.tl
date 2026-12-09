@@ -1,4 +1,4 @@
-in = "
+in = """
 assert 2 << 0 == 2
 assert 2 << 1 == 4
 assert 2 >> 1 == 1
@@ -44,7 +44,7 @@ assert \"hello\" + 42 == \"hello42\"
 print \"done\"
 test: true
 if true: print \"hello\"
-"
+"""
 
 m = testcompiler.load(in, _env)
 m.run

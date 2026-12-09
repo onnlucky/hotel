@@ -401,8 +401,7 @@ _str = o ->
     if isString(o): return o
     if isBin(o): return o.toString
     if isBuffer(o): return o.readString
-    if isChar(o): return o.toString
-    if isNumber(o): return Char(o).toString
+    if isNumber(o): return o.toChar
     if isList(o) or isArray(o): return o.flatten(true).map(_str).join
     return "$o"
 
@@ -423,7 +422,7 @@ _key_text = (k, seen ->
 
 # a value as hotel code, inside the text of a collection; seen holds the collections around it
 _value_text = (v, seen ->
-    if isString(v) or isChar(v) or isFloat(v): return repr(v)
+    if isString(v) or isFloat(v): return repr(v)
     collection = isList(v) or isArray(v) or isSet(v) or isMutableSet(v) or isMap(v) or isHashMap(v)
     if collection or isObject(v):
         if seen.any(s -> _same(s, v)): return "<circular>"
@@ -466,12 +465,12 @@ _install_method(MutableSet, "toString", _collection_toString)
 _install_method(Map, "toString", _collection_toString)
 _install_method(HashMap, "toString", _collection_toString)
 
-# a value as "$v" and print write it: plain values (strings, numbers, chars, booleans, null) as the
+# a value as "$v" and print write it: plain values (strings, numbers, booleans, null) as the
 # VM writes them, anything else as toString gives it
 _text_of = v ->
-    { isString(v)                                                       }: v
-    { isNumber(v) or isChar(v) or isBool(v) or _same(v, null) or isUndefined(v) }: _String_cat(v)
-    {                                                                   }: toString(v)
+    { isString(v)                                                 }: v
+    { isNumber(v) or isBool(v) or _same(v, null) or isUndefined(v) }: _String_cat(v)
+    {                                                             }: toString(v)
 # "$a $b" when a part is not plain (see _String_text)
 _set_text_fallback(-> args.slice.map(_text_of).join(""))
 # print when a value or option is not plain: the values as one string, the options as text, a

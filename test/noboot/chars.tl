@@ -1,2 +1,2 @@
 out '\'', '\n'
-out 'a'.toNumber, "\n"
+out 'a'.code, "\n"

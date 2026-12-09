@@ -260,6 +260,48 @@ static State prim_linestart(Parser* p, int pos, bool ignored) {
     return state_ok(pos, tlNull);
 }
 
+// a text of several lines (`"""` or `'''`) loses the indentation of its closing delimiter: the
+// first line from pos that starts with it, after spaces and tabs; -1 if no line does
+static int ml_close_indent(Parser* p, int pos, const char* delim, int* begin) {
+    int at = pos;
+    while (p->input[at]) {
+        int line = at;
+        while (p->input[at] == ' ' || p->input[at] == '\t') at++;
+        if (strncmp(p->input + at, delim, 3) == 0) { *begin = line; return at - line; }
+        while (p->input[at] && p->input[at] != '\n' && p->input[at] != '\r') at++;
+        if (p->input[at] == '\r' && p->input[at + 1] == '\n') at += 2;
+        else if (p->input[at]) at++;
+    }
+    return -1;
+}
+
+// at the start of a line of a text of several lines: skips the indentation of the closing
+// delimiter, or all of a blank line's; an error for a line that is indented less
+static State ml_indent(Parser* p, int pos, const char* delim, const char* name) {
+    int begin = 0;
+    int indent = ml_close_indent(p, pos, delim, &begin);
+    if (indent < 0) return parser_fail(p, name, pos);
+    if (strncmp(p->input + pos, p->input + begin, indent) == 0) return state_ok(pos + indent, tlNull);
+    int at = pos;
+    while (p->input[at] == ' ' || p->input[at] == '\t') at++;
+    char c = p->input[at];
+    if (c == '\n' || c == '\r' || c == 0) return state_ok(at, tlNull);
+    const char* prev = parser_set_anchor(p, delim[0] == '\''
+            ? "a line indented at least as deep as the closing ''' below"
+            : "a line indented at least as deep as the closing \"\"\" below");
+    State s = parser_error(p, name, at, at);
+    parser_set_anchor(p, prev);
+    return s;
+}
+
+// `mlindent` and `rlindent` in a grammar: the indentation of a line of a `"""` or `'''` text
+static State prim_mlindent(Parser* p, int pos, bool ignored) {
+    return ml_indent(p, pos, "\"\"\"", "mlindent");
+}
+static State prim_rlindent(Parser* p, int pos, bool ignored) {
+    return ml_indent(p, pos, "'''", "rlindent");
+}
+
 static State prim_wsnl(Parser* p, int pos, bool ignored) {
     while (1) {
         int c = p->input[pos];
@@ -550,6 +592,43 @@ static tlHandle process_unless(tlHandle cond, tlHandle expr, tlHandle pos) {
     cond = tlObjectFrom("target", not_target, "args", tlListFrom1(tlObjectFrom("v", cond, null)), "type", g_s_call, "pos", pos, null);
     tlList* args = tlListFrom2(tlObjectFrom("v", cond, null), tlObjectFrom("v", expr, null));
     return tlObjectFrom("target", target, "args", args, "type", g_s_call, "pos", pos, null);
+}
+
+// the lines of a `"""` or `'''` text (each a list of Strings and `$name`/`$(...)`) as one node:
+// the lines joined by new lines, a "string" without any `$`, a "stringlist" with
+static tlHandle process_mltext(tlHandle lines, tlHandle pos) {
+    tlList* ls = tlListAs(lines);
+    int n = tlListSize(ls);
+    int max = 1;
+    for (int i = 0; i < n; i++) max += tlListSize(tlListAs(tlListGet(ls, i))) + 1;
+    tlHandle* out = malloc(sizeof(tlHandle) * max);
+    int count = 0;
+    tlString* cur = null;
+    for (int i = 0; i < n; i++) {
+        if (i > 0) cur = cur? tlStringCat(cur, tlSTR("\n")) : tlSTR("\n");
+        tlList* line = tlListAs(tlListGet(ls, i));
+        for (int j = 0; j < tlListSize(line); j++) {
+            tlHandle v = tlListGet(line, j);
+            if (tlStringIs(v)) {
+                cur = cur? tlStringCat(cur, tlStringAs(v)) : tlStringAs(v);
+            } else {
+                if (cur) out[count++] = cur;
+                cur = null;
+                out[count++] = v;
+            }
+        }
+    }
+    if (cur || count == 0) out[count++] = cur? cur : tlStringEmpty();
+    tlHandle res;
+    if (count == 1 && tlStringIs(out[0])) {
+        res = tlObjectFrom("data", out[0], "type", tlSTR("string"), null);
+    } else {
+        tlList* data = tlListNew(count);
+        for (int i = 0; i < count; i++) tlListSet_(data, i, out[i]);
+        res = tlObjectFrom("pos", pos, "data", data, "type", tlSTR("stringlist"), null);
+    }
+    free(out);
+    return res;
 }
 
 static tlHandle process_call(tlHandle args, tlHandle tail, tlHandle pos) {

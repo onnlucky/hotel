@@ -55,7 +55,7 @@ test "bin/string/buffer constructors with io lists":
     assert String(l) == Buffer.new(l).read
 
     l2 = '€'
-    assert l2 == Char(8364)
+    assert l2 == 8364.toChar
     assert l2 == "€"[1]
 
     assert Bin(l2) == String(l2)

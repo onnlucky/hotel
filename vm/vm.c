@@ -124,15 +124,11 @@ bool tlHandleEquals(tlHandle left, tlHandle right) {
     tlKind* kleft = tl_kind(left);
     tlKind* kright = tl_kind(right);
     if (kleft != kright) {
-        if ((tlNumberIs(left) || tlCharIs(left)) && (tlNumberIs(right) || tlCharIs(right))) {
+        if (tlNumberIs(left) && tlNumberIs(right)) {
             return tlNumberCompare(left, right) == tlEqual;
         }
         if (kleft == tlIntKind && kright == tlFloatKind) return tlFloatKind->equals(left, right);
         if (kleft == tlFloatKind && kright == tlIntKind) return tlFloatKind->equals(left, right);
-        if (kleft == tlCharKind && kright == tlFloatKind) return tlFloatKind->equals(left, right);
-        if (kleft == tlFloatKind && kright == tlCharKind) return tlFloatKind->equals(left, right);
-        if (kleft == tlCharKind && kright == tlIntKind) return tlFloatKind->equals(left, right);
-        if (kleft == tlIntKind && kright == tlCharKind) return tlFloatKind->equals(left, right);
         if (kleft == tlSymKind && kright == tlStringKind) return tlSymKind->equals(left, right);
         if (kleft == tlStringKind && kright == tlSymKind) return tlSymKind->equals(left, right);
         if (kleft == tlBinKind && kright == tlStringKind) return tlBinKind->equals(left, right);
@@ -159,20 +155,14 @@ tlHandle tlHandleCompare(tlHandle left, tlHandle right) {
     tlKind* kleft = tl_kind(left);
     tlKind* kright = tl_kind(right);
     if (kleft != kright) {
-        if ((tlNumberIs(left) || tlCharIs(left)) && (tlNumberIs(right) || tlCharIs(right))) {
+        if (tlNumberIs(left) && tlNumberIs(right)) {
             return tlNumberCompare(left, right);
         }
         if (kleft == tlIntKind && kright == tlFloatKind) return tlFloatKind->cmp(left, right);
         if (kleft == tlFloatKind && kright == tlIntKind) return tlFloatKind->cmp(left, right);
-        if (kleft == tlCharKind && kright == tlFloatKind) return tlFloatKind->cmp(left, right);
-        if (kleft == tlFloatKind && kright == tlCharKind) return tlFloatKind->cmp(left, right);
-        if (kleft == tlCharKind && kright == tlIntKind) return tlFloatKind->cmp(left, right);
-        if (kleft == tlIntKind && kright == tlCharKind) return tlFloatKind->cmp(left, right);
 
         if (kleft == tlIntKind && kright == tlNumKind) return tlNumKind->cmp(left, right);
         if (kleft == tlNumKind && kright == tlIntKind) return tlNumKind->cmp(left, right);
-        if (kleft == tlCharKind && kright == tlNumKind) return tlNumKind->cmp(left, right);
-        if (kleft == tlNumKind && kright == tlCharKind) return tlNumKind->cmp(left, right);
         if (kleft == tlFloatKind && kright == tlNumKind) return tlNumKind->cmp(left, right);
         if (kleft == tlNumKind && kright == tlFloatKind) return tlNumKind->cmp(left, right);
 

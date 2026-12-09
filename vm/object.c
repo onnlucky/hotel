@@ -1769,7 +1769,6 @@ static void pv_value(Preview* p, tlHandle v, int depth) {
     if (!v || v == tlUnknown || tlUndefinedIs(v)) { pv_str(p, "undefined"); return; }
     if (tlStringIs(v)) { pv_string(p, tlStringAs(v)); return; }
     if (tlSymIs_(v)) { pv_string(p, tlStringFromSym(tlSymAs_(v))); return; }
-    if (tlCharIs(v)) { pv_str(p, "'"); pv_str(p, tl_str(v)); pv_str(p, "'"); return; }
     if (tlListIs(v)) { pv_list(p, "[", "]", tlListAs(v), depth); return; }
     if (tlArrayIs(v)) { pv_list(p, "*[", "]", tlArrayToList(tlArrayAs(v)), depth); return; }
     if (tlSetIs(v)) {

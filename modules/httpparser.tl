@@ -11,7 +11,7 @@ input = text, pos, value -> {
         text= text
         pos= pos
         value= value
-        item= text[pos]
+        item= text.code(pos)
         end= -> this.pos > this.text.size
         set= val -> input(this.text, this.pos, val)
         do= block -> this.set(block(this.value))
@@ -72,7 +72,7 @@ pText = rule(in, text ->
 # URL PARSING
 parseType = in ->
     type = pManyOne(pNotChars(":/?# \n\r"))(in).do: v -> v.toChar
-    pChar(":".get)(type).set(type.value)
+    pChar(":".code)(type).set(type.value)
 
 parseHost = in ->
     in = pOptional(pText("//"))(in)
@@ -87,43 +87,43 @@ parseHost = in ->
     slash = in.text.find("/", in.pos)
     if bracket and (not slash or bracket < slash):
         in = pManyOne(pNotChars("]?/#;& \t\n\r"))(in).do(v -> v.toChar[2:])
-        return pOptional(pChar("]".get))(in).set(in.value)
+        return pOptional(pChar("]".code))(in).set(in.value)
     host = pManyOne(pNotChars(":/?#;& \t\n\r"))(in).do: v -> v.toChar
 
 parsePort = in ->
-    in = pChar(":".get)(in)
+    in = pChar(":".code)(in)
     port = pMany(pChars(numbers))(in).do: v -> v.toChar.eval
 
 parsePath = in ->
     path = pMany(pNotChars("?# \t\n\r"))(in).do: v -> v.toChar
     text = path.value
     if text.size == 0: return path.set("/")
-    if text.get != "/".get: return path.set("/$(text)")
+    if text[1] != "/": return path.set("/$(text)")
     return path
 
 parseRequestPath = in ->
     path = pMany(pNotChars("# \t\n\r"))(in).do: v -> v.toChar
     text = path.value
     if text.size == 0: return path.set("/")
-    if text.get != "/".get: return path.set("/$(text)")
+    if text[1] != "/": return path.set("/$(text)")
     return path
 
 parseQueryKeyVal = in ->
     key = pManyOne(pNotChars("=&# \t\n\r"))(in).do: v -> _urldecode(v.toChar)
-    eq = pOptional(pChar("=".get))(key)
+    eq = pOptional(pChar("=".code))(key)
     val = pMany(pNotChars("&# \t\n\r"))(eq).do: v -> _urldecode(v.toChar)
-    am = pOptional(pChar("&".get))(val)
+    am = pOptional(pChar("&".code))(val)
     am.set({k=key.value,v=val.value})
 
 parseQuery = in ->
-    in = pChar("?".get)(in)
+    in = pChar("?".code)(in)
     keyval = pMany(parseQueryKeyVal)(in)
     map = HashMap.new
     keyval.value.each: o -> map.set(o.k, o.v)
     keyval.set(map)
 
 parseFragment = in ->
-    in = pChar("#".get)(in)
+    in = pChar("#".code)(in)
     fragment = pMany(pNotChars(" \r\n\t"))(in).do: v -> v.toChar
 
 parseUrl = in ->
@@ -159,7 +159,7 @@ parseNewline = in ->
 parseHeader = in ->
     trace(in, "parseHeader")
     key = pManyOne(pNotChars(":\r\n"))(in).do: v -> v.toChar
-    colon = pChar(":".get)(key)
+    colon = pChar(":".code)(key)
     sp = pOptional(parseSpaces)(colon)
     value = pManyOne(pNotChars("\r\n"))(sp).do: v -> v.toChar
     nl = parseNewline(value)

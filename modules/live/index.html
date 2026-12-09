@@ -319,20 +319,30 @@ import { tags } from "@lezer/highlight"
 const keywords = new Set(["if", "unless", "else", "loop", "while", "return", "break", "continue",
   "goto", "throw", "catch", "var", "class", "extend", "super", "this", "and", "or", "xor", "not", "isa"])
 const atoms = new Set(["true", "false", "null", "undefined"])
+// state.inString: the quotes of the text the line is in: " and ' end on their line, """ and ''' at
+// the line that starts with them
 function token(stream, state) {
   if (state.inString) {
+    const q = state.inString
+    if (q.length === 3) {
+      if (stream.sol() && stream.match(new RegExp("^[ \\t]*" + q))) { state.inString = null; return "string" }
+      stream.skipToEnd()
+      return "string"
+    }
     while (!stream.eol()) {
       const ch = stream.next()
       if (ch === "\\") { stream.next(); continue }
-      if (ch === '"') { state.inString = false; break }
+      if (ch === q) { state.inString = null; break }
     }
+    if (stream.eol()) state.inString = null
     return "string"
   }
   if (stream.eatSpace()) return null
   if (stream.match("###")) { stream.skipToEnd(); return "comment" }
   if (stream.peek() === "#") { stream.skipToEnd(); return "comment" }
-  if (stream.peek() === '"') { stream.next(); state.inString = true; return token(stream, state) }
-  if (stream.match(/^'(\\.|[^'\\])'/)) return "string"
+  if (stream.match(/^("""|''')[ \t]*$/)) { state.inString = stream.current().trim(); return "string" }
+  const q = stream.peek()
+  if (q === '"' || q === "'") { stream.next(); state.inString = q; return token(stream, state) }
   if (stream.match(/^0x[0-9a-fA-F_]+|^0b[01_]+|^\d[\d_]*(\.\d[\d_]*)?(f(?![\w$]))?/)) return "number"
   if (stream.match(/^->|^[-+*\/%<>=!&|^~?:]+/)) return "operator"
   const word = stream.match(/^\$?[A-Za-z_][\w$]*/)
@@ -347,7 +357,7 @@ function token(stream, state) {
   return null
 }
 const hotel = StreamLanguage.define({
-  startState: () => ({ inString: false }),
+  startState: () => ({ inString: null }),
   token,
   languageData: { commentTokens: { line: "#" }, autocomplete: (...a) => hotelComplete(...a) },
 })
@@ -411,7 +421,7 @@ function commentedAt(doc, pos) {
       if (ch === "\\") i++
       else if (ch === '"') inString = false
     } else if (ch === '"') inString = true
-    else if (ch === "'") i += text[i + 1] === "\\" ? 3 : 2
+    else if (ch === "'") i = closingQuote(text, i)
     else if (ch === "#") {
       if (text[i - 1] !== "(") return true
       const close = text.indexOf("#)", i + 1)
@@ -2499,6 +2509,12 @@ function localsAt(state, pos) {
   return res
 }
 
+// where the 'text' that starts at text[i] ends: its closing quote, or text.length if it has none
+function closingQuote(text, i) {
+  for (i++; i < text.length && text[i] !== "'"; i++) if (text[i] === "\\") i++
+  return i
+}
+
 // what the text before the cursor (on its line) ends in: in a comment, or in a string (and where
 // that string starts)
 function lexical(text) {
@@ -2508,7 +2524,11 @@ function lexical(text) {
       const start = i
       for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === "\\") i++
       if (i >= text.length) return { string: start }
-    } else if (ch === "'") i += text[i + 1] === "\\" ? 3 : 2
+    } else if (ch === "'") {
+      const start = i
+      i = closingQuote(text, i)
+      if (i >= text.length) return { string: start }
+    }
     else if (ch === "#") {
       if (text[i - 1] !== "(") return { comment: true }
       const close = text.indexOf("#)", i + 1)
@@ -2649,16 +2669,21 @@ const NAME_KEYWORDS = new Set(["if", "unless", "else", "loop", "while", "return"
 function nameTokens(text) {
   const toks = [], n = text.length
   const NAME = /[$@A-Za-z_][$@A-Za-z_0-9]*/y, NUM = /0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*(\.\d[\d_]*)?/y
-  const CHAR = /'(\\.|[^'\\\n])+'/y, OP = /\/\.|==|=|[-+*\/%<>!&|^~]+=?/y
+  const CHAR = /'(\\.|[^'\\\n])*'/y, OP = /\/\.|==|=|[-+*\/%<>!&|^~]+=?/y
   let i = 0, line = 0
   const modes = [] // "string", or a number: the open parens of a $( ) in a string
   const at = (re, p) => { re.lastIndex = p; return re.exec(text) }
   while (i < n) {
     const ch = text[i]
-    if (modes.length && modes[modes.length - 1] === "string") {
+    const inText = modes.length ? modes[modes.length - 1] : null
+    if (inText === "string" || inText === '"""') {
       if (ch === "\\") { i += 2; continue }
-      if (ch === "\n") line++
-      if (ch === '"') { modes.pop(); i++; continue }
+      if (ch === "\n") {
+        line++
+        const close = inText === '"""' && /^[ \t]*"""/.exec(text.slice(i + 1, i + 200))
+        if (close) { modes.pop(); i += 1 + close[0].length; continue }
+      }
+      if (ch === '"' && inText === "string") { modes.pop(); i++; continue }
       if (ch === "$" && text[i + 1] === "$") { i += 2; continue }
       if (ch === "$" && text[i + 1] === "(") {
         toks.push({ t: "open", v: "(", from: i + 1, to: i + 2, line })
@@ -2688,6 +2713,14 @@ function nameTokens(text) {
       continue
     }
     if (ch === "#") { while (i < n && text[i] !== "\n") i++; continue }
+    if (text.startsWith('"""', i)) { toks.push({ t: "str", v: '"""', from: i, to: i + 3, line }); modes.push('"""'); i += 3; continue }
+    if (text.startsWith("'''", i)) { // a text of several lines without $, up to a line starting with '''
+      const q = "'''", end = new RegExp("\\n[ \\t]*" + q, "g"); end.lastIndex = i + 3
+      const m = end.exec(text), stop = m ? m.index + m[0].length : n
+      toks.push({ t: "str", v: text.slice(i, stop), from: i, to: stop, line })
+      for (let j = i; j < stop; j++) if (text[j] === "\n") line++
+      i = stop; continue
+    }
     if (ch === '"') { toks.push({ t: "str", v: '"', from: i, to: i + 1, line }); modes.push("string"); i++; continue }
     const top = modes.length ? modes[modes.length - 1] : null
     if (ch === "(" || ch === "[" || ch === "{") {

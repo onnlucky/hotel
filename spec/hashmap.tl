@@ -63,8 +63,8 @@ test "default block that throws stores nothing":
 
 test "numbers that are equal are the same key":
     h = HashMap.new
-    h[1] = "int"; h['c'] = "char"; h[2**70] = "big"; h[0] = "zero"
-    assert h[1.0] == "int" and h[99] == "char" and h[99.0] == "char"
+    h[1] = "int"; h['c'] = "text"; h[2**70] = "big"; h[0] = "zero"
+    assert h[1.0] == "int" and h["c"] == "text" and isUndefined(h[99])
     assert h[2**70] == "big" and h[2**69 * 2] == "big"
     assert h[-0.0] == "zero" and h[0.0] == "zero"
     assert isUndefined(h[0.5])
@@ -74,7 +74,7 @@ test "find, reduce, min, max, sort and toList on a MutableMap":
     "abracadabra".each: ch -> c[ch] += 1
     k, v = c.max
     assert k == 'a' and v == 5
-    assert c.min == 'c'
+    assert [|'c', 'd'|].has(c.min)
     assert c.find(5) == 'a'
     total = c.reduce(0): acc, k, v -> acc + v
     assert total == 11

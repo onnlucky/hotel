@@ -211,7 +211,7 @@ atomText = v, limit ->
     {}: return withoutAddress(r)
 
 # values that may have a toString of their own: objects and values of classes of the script (not
-# built in values like Char and Bool, they have a toString too)
+# built in values like Bool, they have a toString too)
 userObjectFn = vmNative("_is_user_object")
 mayHaveToString = x ->
     if isObject(x): return true
@@ -1947,7 +1947,7 @@ lookup = scope, name ->
 
 # the value of a literal in the parse tree, or undefined
 literal = node ->
-    { isNumber(node) or isChar(node) }: node
+    { isNumber(node)      }: node
     { node == "true"      }: true
     { node == "false"     }: false
     { node == "null"      }: null

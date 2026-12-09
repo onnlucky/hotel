@@ -328,7 +328,6 @@ compile = (text, ast ->
 
     lex = scope, term, name, pos ->
         { term == null              }: "null"
-        { isChar(term)              }: {type="call",target={type="global",name="Char", pos=term?pos},args=[term.toNumber], pos=term?pos}
         { not term?type             }: term
         { term.type == "string"     }: term
         { term.type == "stringlist" }:

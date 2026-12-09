@@ -10,6 +10,7 @@ static State r_list_2_2_1(Parser*, int, int, bool);
 static State r_list_2(Parser*, int, int, bool);
 static State r_list_3(Parser*, int, int, bool);
 static State r_list(Parser*, int, int, bool);
+static State r_mlindent(Parser*, int, int, bool);
 static State r_binn_2_1(Parser*, int, int, bool);
 static State r_binn_2_2_1_1(Parser*, int, int, bool);
 static State r_binn_2_2_1(Parser*, int, int, bool);
@@ -38,6 +39,7 @@ static State r_end(Parser*, int, int, bool);
 static State r_ws_2_1(Parser*, int, int, bool);
 static State r_ws_2(Parser*, int, int, bool);
 static State r_ws(Parser*, int, int, bool);
+static State r_rlindent(Parser*, int, int, bool);
 static State r_num_1(Parser*, int, int, bool);
 static State r_num_2(Parser*, int, int, bool);
 static State r_num_3_1(Parser*, int, int, bool);
@@ -179,6 +181,14 @@ static State r_list(Parser* _p, const int _start, int _rec, bool ignored) { // a
  tlHandle _v = tlNull; if (!ignored) { _v = ls; }
  _p->anchor = _anchor;
  return parser_pass(_p, "list", _start, state_ok(_pos, _v), 0);
+}
+static State r_mlindent(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "mlindent", _start);
+ int _pos = _start;
+ State _r = prim_mlindent(_p, _pos, ignored);
+ if (_r.ok) return parser_pass(_p, "mlindent", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: mlindent");*/ return _r; }
+ return parser_fail(_p, "mlindent", _start);
 }
 static State r_binn_2_1(Parser* _p, const int _start, int _rec, bool ignored) { // plus
  parser_enter(_p, "binn_2_1", _start);
@@ -578,6 +588,14 @@ static State r_ws(Parser* _p, const int _start, int _rec, bool ignored) { // and
  if (_r.ok) return parser_pass(_p, "ws", _start, _r, 0);
  if (_p->error_line) { /*print("expect: ws");*/ return _r; }
  return parser_fail(_p, "ws", _start);
+}
+static State r_rlindent(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "rlindent", _start);
+ int _pos = _start;
+ State _r = prim_rlindent(_p, _pos, ignored);
+ if (_r.ok) return parser_pass(_p, "rlindent", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: rlindent");*/ return _r; }
+ return parser_fail(_p, "rlindent", _start);
 }
 static State r_num_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "num_1", _start);

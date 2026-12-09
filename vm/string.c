@@ -290,6 +290,29 @@ int tlStringGet(tlString* str, int at) {
     return char_utf8(str->data + byte);
 }
 
+// the one character Strings of ascii, made once (string_init), so `s[i]` makes nothing new for them
+static tlString* _ascii_strings[128];
+
+tlString* tlStringFromCode(int c) {
+    if (c >= 0 && c < 128 && _ascii_strings[c]) return _ascii_strings[c];
+    char buf[8];
+    int len = 0;
+    write_utf8(c, buf, &len);
+    return tlStringFromCopy(buf, len);
+}
+
+// the one character String at char position at (0 based)
+static tlString* tlStringCharAt(tlString* str, int at) {
+    int chars = tlStringChars(str);
+    assert(at >= 0 && at < chars);
+    if (chars == str->len) return tlStringFromCode((unsigned char)str->data[at]);
+    int byte = tlStringByteForChar(str, at);
+    int len = bytes_utf8(str->data[byte]);
+    if (byte + len > str->len) len = str->len - byte;
+    if (len == 1) return tlStringFromCode((unsigned char)str->data[byte]);
+    return tlStringFromCopy(str->data + byte, len);
+}
+
 int tlStringFindChar(tlString* str, int c, int from, int upto) {
     int chars = tlStringChars(str);
     assert(upto <= chars);
@@ -382,7 +405,7 @@ tlHandle _String_cat(tlTask* task, tlArgs* args) {
 
 // whether "$v" and print write v as the C text of its kind, without asking hotel for its toString
 bool tlTextIsPlain(tlHandle v) {
-    return !v || tlStringIs(v) || tlNumberIs(v) || tlCharIs(v) || tlSymIs_(v) || tlBoolIs(v)
+    return !v || tlStringIs(v) || tlNumberIs(v) || tlSymIs_(v) || tlBoolIs(v)
         || tlNullIs(v) || tlUndefinedIs(v);
 }
 
@@ -459,7 +482,7 @@ static tlHandle _string_find_backward(tlTask* task, tlArgs* args) {
     int upto = at_offset_min(aupto, tlStringChars(str));
     if (upto < 0) TL_THROW("upto must be Number, not: %s", tl_str(aupto));
 
-    if (tlNumberIs(tlArgsGet(args, 0)) || tlCharIs(tlArgsGet(args, 0))) {
+    if (tlNumberIs(tlArgsGet(args, 0))) {
         int c = (int)tl_double(tlArgsGet(args, 0));
         int at = tlStringFindCharBackward(str, c, from, upto);
         if (at < 0) return tlNull;
@@ -467,7 +490,7 @@ static tlHandle _string_find_backward(tlTask* task, tlArgs* args) {
     }
 
     tlString* find = tlStringCast(tlArgsGet(args, 0));
-    if (!find) TL_THROW("expected a String, Char or Number");
+    if (!find) TL_THROW("expected a String or a Number (a code point)");
 
     const char* data = tlStringData(str);
     const char* needle = tlStringData(find);
@@ -485,7 +508,7 @@ static tlHandle _string_find_backward(tlTask* task, tlArgs* args) {
 //. [upto] stop searching when reaching this position
 //. [backward] if backward is true, search from the end of the #String
 //. when #s is a #String find will return the first occurance of that string
-//. when #s is a #Number or #Char it will return the first occurance of that letter
+//. when #s is a #Number it finds that code point: `"hello".find(111) == 5`
 //. > "hello world".find('o') == 5
 //. > "hello world".find("o", backward=true) == 8
 static tlHandle _string_find(tlTask* task, tlArgs* args) {
@@ -504,7 +527,7 @@ static tlHandle _string_find(tlTask* task, tlArgs* args) {
     int upto = at_offset_max(aupto, tlStringChars(str));
     if (upto < 0) TL_THROW("upto must be Number, not: %s", tl_str(aupto));
 
-    if (tlNumberIs(tlArgsGet(args, 0)) || tlCharIs(tlArgsGet(args, 0))) {
+    if (tlNumberIs(tlArgsGet(args, 0))) {
         int c = (int)tl_double(tlArgsGet(args, 0));
         int at = tlStringFindChar(str, c, from, upto);
         if (at < 0) return tlNull;
@@ -512,7 +535,7 @@ static tlHandle _string_find(tlTask* task, tlArgs* args) {
     }
 
     tlString* find = tlStringCast(tlArgsGet(args, 0));
-    if (!find) TL_THROW("expected a String, Char or Number");
+    if (!find) TL_THROW("expected a String or a Number (a code point)");
 
     from = tlStringByteForChar(str, from);
     upto = tlStringByteForChar(str, upto);
@@ -531,14 +554,26 @@ static tlHandle _string_cat(tlTask* task, tlArgs* args) {
     return tlStringCat(str, add);
 }
 
-//. get: return character at args[1] characters are just #"Int"s
+//. get(at): the character at position at (1 based, from the end when negative) as a String of one
+//. character; undefined past the end: `"hello"[1] == "h"`, `"hello"[-1] == "o"`
 static tlHandle _string_get(tlTask* task, tlArgs* args) {
     TL_TARGET(tlString, str);
     tlHandle vat = tlArgsGet(args, 0);
     int at = at_offset(vat, tlStringChars(str));
     if (!vat || vat == tlNull) at = 0;
-    if (at < 0) return tlUndef();
-    return tlCHAR(tlStringGet(str, at));
+    if (at < 0 || at >= tlStringChars(str)) return tlUndef();
+    return tlStringCharAt(str, at);
+}
+
+//. code(at): the code point (a Number) of the character at position at, the first without at;
+//. undefined past the end: `"a".code == 97`, `"hi".code(2) == 105`; `97.toChar` is the reverse
+static tlHandle _string_code(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlString, str);
+    tlHandle vat = tlArgsGet(args, 0);
+    int at = at_offset(vat, tlStringChars(str));
+    if (!vat || vat == tlNull) at = 0;
+    if (at < 0 || at >= tlStringChars(str)) return tlUndef();
+    return tlINT(tlStringGet(str, at));
 }
 
 //. lower: return a new #String with only lower case characters, only works properly for ascii str
@@ -810,6 +845,7 @@ void string_init() {
         "find", _string_find,
         "get", _string_get,
         "call", _string_get,
+        "code", _string_code,
         "lower", _string_lower,
         "upper", _string_upper,
         "slice", _string_slice,
@@ -835,5 +871,9 @@ void string_init() {
     tl_register_global("String", cls);
 
     _tl_emptyString = tlSTR("");
+    for (int c = 0; c < 128; c++) {
+        char buf[1] = { (char)c };
+        _ascii_strings[c] = tlStringFromCopy(buf, 1);
+    }
 }
 

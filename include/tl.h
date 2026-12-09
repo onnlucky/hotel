@@ -165,7 +165,6 @@ TL_REF_TYPE(tlUndefined);
 TL_REF_TYPE(tlFloat);
 TL_REF_TYPE(tlNum);
 TL_REF_TYPE(tlDecimal);
-TL_REF_TYPE(tlChar);
 TL_REF_TYPE(tlKeySet);
 TL_REF_TYPE(tlSet);
 TL_REF_TYPE(tlList);
@@ -214,7 +213,6 @@ tlHandle tlBOOL(int c);
 tlHandle tlINT(intptr_t i);
 tlHandle tlFLOAT(double d);
 tlHandle tlNUM(intptr_t n);
-tlHandle tlCHAR(int c);
 tlHandle tlPARSENUM(const char* s, int radix);
 tlHandle tlDecimalParse(const char* s, int len); // "12.50", "1e-3"; null if not a number
 int tlFloatCode(double d, char* buf, int size); // a Float as hotel code: "1.5f", "Float(\"1e+20\")"
@@ -286,6 +284,8 @@ tlString* tlStringEmpty();
 
 tlString* tlStringFromStatic(const char* s, int len);
 tlString* tlStringFromCopy(const char* s, int len);
+// the one character String of a code point; the same String each time for ascii
+tlString* tlStringFromCode(int c);
 tlString* tlStringFromTake(char* s, int len);
 
 tlString* tlStringCat(tlString* lhs, tlString* rhs);

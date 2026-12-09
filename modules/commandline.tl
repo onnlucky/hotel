@@ -245,30 +245,32 @@ completeLine = ->
 
 # ---- commands ----
 
-helpText = "hotel repl: type an expression and press enter, its value is printed.
+helpText = """
+hotel repl: type an expression and press enter, its value is printed.
 
   /help            this help
-  /modules         list modules; they load on first use, e.g. io.File(\"x\").readString
+  /modules         list modules; they load on first use, e.g. io.File("x").readString
   /doc <name>      documentation, e.g. /doc String.split  /doc io.run  /doc map
   /vars            names defined in this session
   /quit            leave (or ctrl-d)
-  tab              complete: pri<tab>  io.F<tab>  \"abc\".sp<tab>  10.ti<tab>
+  tab              complete: pri<tab>  io.F<tab>  "abc".sp<tab>  10.ti<tab>
   up/down          history (shared, in ~/.tlhistory)
 
 syntax basics:
   x = 42                     immutable binding;  var n = 0; n += 1 for mutable
-  \"sum: \$x \$(x + 1)\"         string interpolation;  'c' is a Char
+  "sum: \$x \$(x + 1)"         string interpolation;  'no \$x here' has none
   [1, 2, 3]  [a=1, b=2]      List and Map, 1-based: xs[1], xs[-1], xs[2:3] (inclusive)
   {x=1, y=2}                 Object;  HashMap.new, Array.new, Set() are mutable
   f = a, b -> a + b          function;  f(1, 2) or f 1, 2;  obj.method needs no ()
   xs.map(x -> x * 2)         pass a function, or a block:  xs.each: x -> print x
-  if x > 1: print \"big\"      one-line if;  also: print \"big\" if x > 1
-  r = { x == 1 }: \"one\"      guards, the multi-way if (prefer over else-if chains)
-      {        }: \"other\"
+  if x > 1: print "big"      one-line if;  also: print "big" if x > 1
+  r = { x == 1 }: "one"      guards, the multi-way if (prefer over else-if chains)
+      {        }: "other"
   loop: / while c: / 10.times: / 1.to(5): i -> ...    with break and continue
-  try(expr, fallback)        catch: e -> ...   throw \"msg\"   assert x > 0
+  try(expr, fallback)        catch: e -> ...   throw "msg"   assert x > 0
   class P(x): double = -> x * 2              a class;  P(21).double;  var n = 0 a var field, local t = 1 no field
-  print xs, p                print and \"$xs\" write what toString gives: [1, 2] Point(x=1, y=2)"
+  print xs, p                print and "\$xs" write what toString gives: [1, 2] Point(x=1, y=2)
+"""
 
 modulesText = ->
     loadDocs()
@@ -277,7 +279,7 @@ modulesText = ->
     out.add("modules (use them by name, they load on first use):")
     mods.each: m -> out.add("  " + pad(m, 12) + firstLine(findDoc([m])))
     out.add("")
-    out.add("built in: String List Map Object HashMap Array Set Buffer Bin Regex Task Number Char")
+    out.add("built in: String List Map Object HashMap Array Set Buffer Bin Regex Task Number")
     out.add("explore with tab or /doc, e.g.  io.<tab>  or  /doc io")
     out.toList.join("\n")
 

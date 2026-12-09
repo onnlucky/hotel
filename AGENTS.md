@@ -148,7 +148,14 @@ the layout free (`v = (catch: e -> return 0` then `risky())` lined up under `cat
                                           # a name ends at a `$`, write $($total)); any other `$` is
                                           # just a `$` ("costs $5"), `$$` is one `$`; `$true`, `$null`
                                           # are a compile error: write `$(x)` for anything but a name
-'a'                                       # Char  ("abc"[1] == 'a')
+'no $interpolation'                       # String without `$`: the same escapes, a `$` is a `$`
+"abc"[1] == "a"  "a".code == 97  97.toChar   # no Char: a character is a String of one; code point
+# """ starts a String of several lines (with `$`; ''' without): the lines up to the closing quotes,
+# less the indentation of those; a line indented less is an error, nothing follows an opening """
+t = """
+    line one $name
+      line two
+    """                                   # "line one …\n  line two": no new line at either end
 true false null undefined
 [1, 2, 3]                                 # List (immutable)
 [a=1, b=2]                                # Map (immutable, keeps the order added, keys by value)
@@ -383,7 +390,7 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
 - Output: `print a, b` (space separated, `sep=`, `begin=`, `end=`). `print`, `"$x"` and `join`
   write a value as `toString(x)` gives it: hotel code for collections (`[1, "a"]`, `[a=1]`, `[|1|]`),
   `{x=1, y=2}` for a value object (fields by name), `Point(x=1, y=2)` for an object of a class, or
-  what a `toString` method of its own returns. Strings, numbers, chars, booleans and null are written
+  what a `toString` method of its own returns. Strings, numbers, booleans and null are written
   natively (`vm/string.c` `_String_text`, `vm/vm.c` `_print`), anything else via hotel's `toString`.
   `repr(x)` gives the VM's own text (`<Point@0x..>`).
   A Float is plain on its own (`print 1.5f` writes `1.5`) and code where values are written as code:
@@ -414,6 +421,9 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
 - MutableList: `add` (returns the list, and the index as second result), `addAll`, `remove(at)`,
   `toList`, `clear`, `cat`.
 - Strings: `size split(on, trim=true, keepempty=false) find replace upper lower trim startsWith endsWith reverse each map times`; `"x".eval` evaluates code.
+  `s[i]`, `each` and `map` give characters as Strings of one character (the same String each time for
+  ascii); `s.code(i)` (first without i) gives a code point, `n.toChar` and `[104, 105].toChar` the
+  reverse. `"…"` and `'…'` end on their line (a parse error otherwise); for more lines use `"""`/`'''`.
 - Drawing: `g = Graphics.new(w, h)` has the drawing methods of gtl's Graphics (`color moveTo lineTo arc
   rectangle fill stroke fillText image ...`, each returns `g`) but records them instead of drawing,
   nothing reads back; the live editor draws it in an overlay, `g.writeHTML(file)` writes a page.

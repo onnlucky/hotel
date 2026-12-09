@@ -272,3 +272,68 @@ test "a $$name in a string ends at the next $$":
     $total = 3
     assert "$($total)" == "3"
     assert "costs $5 and $$what" == "costs " + "$$" + "5 and " + "$$" + "what"
+
+test "a character of a string is a string of one character":
+    assert "hello"[1] == "h" and isString("hello"[1])
+    assert "hello"[1].size == 1
+    assert "h€llo"[2] == "€" and "h€llo"[2].bytes == 3
+    assert "hello".map(c -> c).join == "hello"
+    assert _same("ab"[1], "ba"[2])                      # ascii ones are made once
+    assert "b" > "a" and "a" < "€"
+
+test "code gives the code point of a character, toChar the character of a code point":
+    assert "a".code == 97 and "hi".code(2) == 105 and "hi".code(-1) == 105
+    assert "€".code == 0x20AC
+    assert isUndefined("hi".code(3)) and isUndefined("".code)
+    assert 97.toChar == "a" and 0x20AC.toChar == "€"
+    assert "z".code - "a".code == 25
+    assert [104, 105].toChar == "hi"
+
+test "a 'text' has no $$ in it":
+    x = 1
+    assert 'a $x b' == "a " + "$$" + "x b"
+    assert 'a $(x) b'.size == 8
+    assert 'it\'s' == "it's" and 'say "hi"' == "say \"hi\""
+    assert 'tab\there\n'.size == 9 and '\\' == "\\"
+    assert '' == "" and 'a' == "a"
+    assert [a=1, 'b c'=2]["b c"] == 2
+
+test "a \"\"\" text has several lines, without the indentation of its closing quotes":
+    x = 5
+    t = """
+        one "$x"
+          two
+        three $(x + 1)
+        """
+    assert t == "one \"5\"\n  two\nthree 6"
+    assert """
+        a
+        """ == "a"
+    empty = """
+        """
+    assert empty == ""
+    assert """
+        a
+
+        b
+        """.split("\n", keepempty=true) == ["a", "", "b"]
+
+test "a ''' text has several lines and no $$ in it":
+    x = 5
+    t = '''
+        one "$x"
+          two
+        '''
+    assert t == "one \"" + "$$" + "x\"\n  two"
+
+test "texts end on their line, a line of a \"\"\" text is not indented less than its closing quotes":
+    errorOf = code ->
+        catch: e -> return "$e"
+        code.eval
+        null
+    assert errorOf("x = \"a\nb\"").find("a closing '\"' on this line")
+    assert errorOf("x = 'a\nb'").find("a closing \"'\" on this line")
+    assert errorOf("x = \"\"\"\n    a\n  b\n    \"\"\"").find("indented at least as deep as the closing \"\"\"")
+    assert errorOf("x = \"\"\"\n    a\n").find("a closing '\"\"\"'")
+    assert errorOf("x = \"\"\" a\n\"\"\"").find("a new line after the opening quotes")
+    assert errorOf("x = '''\n    a\n").find("a closing \"'''\"")

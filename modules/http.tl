@@ -27,10 +27,11 @@ SizedStream = stream, size ->
 
 readchunklen = stream, len ->
     b = stream.readByte
-    { b == '\r'             }: assert stream.read(1) == "\n"; return len
-    { b >= '0' and b <= '9' }: return readchunklen(stream, len * 16 + b - '0')
-    { b >= 'A' and b <= 'F' }: return readchunklen(stream, len * 16 + b - 'A' + 10)
-    { b >= 'a' and b <= 'f' }: return readchunklen(stream, len * 16 + b - 'a' + 10)
+    if not isNumber(b): return null
+    c = b.toChar.lower
+    if c == "\r": assert stream.read(1) == "\n"; return len
+    digit = "0123456789abcdef".find(c)
+    if digit: return readchunklen(stream, len * 16 + digit - 1)
 
 readchunk = stream, into ->
     len = readchunklen(stream, 0)

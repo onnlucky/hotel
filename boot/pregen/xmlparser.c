@@ -36,6 +36,7 @@ static State r_unknown_2_1_2(Parser*, int, int, bool);
 static State r_unknown_2_1(Parser*, int, int, bool);
 static State r_unknown_2(Parser*, int, int, bool);
 static State r_unknown(Parser*, int, int, bool);
+static State r_rlindent(Parser*, int, int, bool);
 static State r_escape_1(Parser*, int, int, bool);
 static State r_escape_2(Parser*, int, int, bool);
 static State r_escape_3(Parser*, int, int, bool);
@@ -100,6 +101,7 @@ static State r_string_2_1_1(Parser*, int, int, bool);
 static State r_string_2_1(Parser*, int, int, bool);
 static State r_string_2(Parser*, int, int, bool);
 static State r_string(Parser*, int, int, bool);
+static State r_mlindent(Parser*, int, int, bool);
 
 static State r_name_2_1_1(Parser* _p, const int _start, int _rec, bool ignored) { // not
  parser_enter(_p, "name_2_1_1", _start);
@@ -553,6 +555,14 @@ static State r_unknown(Parser* _p, const int _start, int _rec, bool ignored) { /
  _pos = _r.pos;
  tlHandle _v = tlNull; if (!ignored) { _v = tlNull; }
  return parser_pass(_p, "unknown", _start, state_ok(_pos, _v), 0);
+}
+static State r_rlindent(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "rlindent", _start);
+ int _pos = _start;
+ State _r = prim_rlindent(_p, _pos, ignored);
+ if (_r.ok) return parser_pass(_p, "rlindent", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: rlindent");*/ return _r; }
+ return parser_fail(_p, "rlindent", _start);
 }
 static State r_escape_1(Parser* _p, const int _start, int _rec, bool ignored) { // and
  parser_enter(_p, "escape_1", _start);
@@ -1449,6 +1459,14 @@ static State r_string(Parser* _p, const int _start, int _rec, bool ignored) { //
  if (_r.ok) return parser_pass(_p, "string", _start, _r, 0);
  if (_p->error_line) { /*print("expect: string");*/ return _r; }
  return parser_fail(_p, "string", _start);
+}
+static State r_mlindent(Parser* _p, const int _start, int _rec, bool ignored) { // and
+ parser_enter(_p, "mlindent", _start);
+ int _pos = _start;
+ State _r = prim_mlindent(_p, _pos, ignored);
+ if (_r.ok) return parser_pass(_p, "mlindent", _start, _r, 0);
+ if (_p->error_line) { /*print("expect: mlindent");*/ return _r; }
+ return parser_fail(_p, "mlindent", _start);
 }
 
 #ifndef NO_VALUE

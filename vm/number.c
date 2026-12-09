@@ -55,14 +55,11 @@ static tlHandle _int_hash(tlTask* task, tlArgs* args) {
     return tlINT(intHash(tlArgsTarget(args), null));
 }
 
+//. toChar: the one character String of this code point: `97.toChar == "a"`, see String.code
 static tlHandle _int_toChar(tlTask* task, tlArgs* args) {
     intptr_t c = tlIntToInt(tlArgsTarget(args));
-    if (c < 0) c = 32;
-    if (c > 255) c = 32;
-    if (c < 0) TL_THROW("negative numbers cannot be a char");
-    if (c > 255) TL_THROW("utf8 not yet supported");
-    const char buf[] = { c, 0 };
-    return tlStringFromCopy(buf, 1);
+    if (c < 0 || c > 0x10FFFF) TL_THROW("not a code point: %d", (int)c);
+    return tlStringFromCode((int)c);
 }
 
 static tlHandle _int_toString(tlTask* task, tlArgs* args) {
@@ -122,23 +119,14 @@ static tlHandle _int_abs(tlTask* task, tlArgs* args) {
     return tlArgsTarget(args);
 }
 
-// ** char **
-
-struct tlChar {
-    tlHead* head;
-    int value;
-};
-
-tlHandle tlCHAR(int value) {
-    tlChar* c = tlAlloc(tlCharKind, sizeof(tlChar));
-    c->value = value;
-    return c;
-}
+// ** utf8 **
 
 // error char: 0xFFFD
 // max char: 0x10FFFF
 void write_utf8(int c, char buf[], int* len) {
-    if (c < 0x80) { // 7 bits
+    if (c < 0) {
+        write_utf8(0xFFFD, buf, len);
+    } else if (c < 0x80) { // 7 bits
         buf[0] = c;
         *len = 1;
     } else if (c < 0x800) { // 11 bits
@@ -150,7 +138,7 @@ void write_utf8(int c, char buf[], int* len) {
         buf[1] = 0x80 | ((c >> 6) & 0x3F);
         buf[2] = 0x80 | (c & 0x3F);
         *len = 3;
-    } else if (c < 0x200000) { // 21 bits
+    } else if (c < 0x110000) { // 21 bits
         buf[0] = 0xF0 | (c >> 18);
         buf[1] = 0x80 | ((c >> 12) & 0x3F);
         buf[2] = 0x80 | ((c >> 6) & 0x3F);
@@ -160,57 +148,6 @@ void write_utf8(int c, char buf[], int* len) {
         // encode the error char
         write_utf8(0xFFFD, buf, len);
     }
-}
-
-static const char* chartoString(tlHandle v, char* buf, int size) {
-    int len = 0;
-    write_utf8(tl_int(v), buf, &len);
-    buf[len] = 0;
-    return buf;
-}
-static uint32_t charHash(tlHandle h, tlHandle* unhashable) {
-    return hashInt(tlCharAs(h)->value);
-}
-static bool charEquals(tlHandle left, tlHandle right) {
-    return tl_double(left) == tl_double(right);
-}
-static tlHandle charCmp(tlHandle left, tlHandle right) {
-    double l = tl_double(left);
-    double r = tl_double(right);
-    if (l > r) return tlLarger;
-    if (l < r) return tlSmaller;
-    if (l == r) return tlEqual;
-    return tlUndef();
-}
-
-static tlKind _tlCharKind = {
-    .name = "Char",
-    .index = -6,
-    .toString = chartoString,
-    .hash = charHash,
-    .equals = charEquals,
-    .cmp = charCmp,
-};
-tlKind* tlCharKind;
-
-static tlHandle _Char(tlTask* task, tlArgs* args) {
-    // TODO take from bin/buffer/string other chars and numbers
-    // TODO verify it is unicode code point
-    return tlCHAR(tl_int(tlArgsGet(args, 0)));
-}
-static tlHandle _char_hash(tlTask* task, tlArgs* args) {
-    return tlINT(charHash(tlArgsTarget(args), null));
-}
-static tlHandle _char_toString(tlTask* task, tlArgs* args) {
-    int c = tl_int(tlArgsTarget(args));
-    char buf[8];
-    int len = 0;
-    write_utf8(c, buf, &len);
-    buf[len] = 0;
-    return tlStringFromCopy(buf, len);
-}
-static tlHandle _char_toNumber(tlTask* task, tlArgs* args) {
-    return tlINT(tl_int(tlArgsTarget(args)));
 }
 
 // ** float **
@@ -726,17 +663,15 @@ static bool smallParts(tlHandle h, int64_t* c, int* s) {
         if (!tlIntIs(d->coef)) return false;
         *c = tlIntToInt(d->coef); *s = d->scale; return true;
     }
-    if (tlCharIs(h)) { *c = tlCharAs(h)->value; *s = 0; return true; }
     if (tlNullIs(h)) { *c = 0; *s = 0; return true; }
     return false;
 }
 
-// an exact number (Int, Num, Decimal, Char, null) as parts: c (mp_init'ed by caller) and its scale
+// an exact number (Int, Num, Decimal, null) as parts: c (mp_init'ed by caller) and its scale
 static int exactParts(tlHandle h, mp_int* c) {
     if (tlIntIs(h)) { mp_set_signed(c, tlIntToInt(h)); return 0; }
     if (tlNumIs(h)) { mp_copy(&tlNumAs(h)->value, c); return 0; }
     if (tlDecimalIs(h)) { tlDecimal* d = tlDecimalAs(h); exactParts(d->coef, c); return d->scale; }
-    if (tlCharIs(h)) { mp_set_signed(c, tlCharAs(h)->value); return 0; }
     mp_zero(c);
     return 0;
 }
@@ -1347,7 +1282,7 @@ static tlHandle _decimal_hash(tlTask* task, tlArgs* args) {
 static tlHandle _Float(tlTask* task, tlArgs* args) {
     tlHandle v = tlArgsGet(args, 0);
     if (tlFloatIs(v)) return v;
-    if (tlNumberIs(v) || tlCharIs(v)) return tlFLOAT(tl_double(v));
+    if (tlNumberIs(v)) return tlFLOAT(tl_double(v));
     if (tlStringIs(v)) {
         const char* s = tlStringData(tlStringAs(v));
         char* end = null;
@@ -1374,8 +1309,6 @@ static tlHandle _Decimal(tlTask* task, tlArgs* args) {
         if (!res) TL_THROW("Decimal() cannot hold: %s", tl_str(v));
     } else if (tlNumberIs(v)) {
         res = v;
-    } else if (tlCharIs(v)) {
-        res = tlINT(tlCharAs(v)->value);
     } else if (tlStringIs(v)) {
         tlString* str = tlStringAs(v);
         res = tlDecimalParse(tlStringData(str), tlStringSize(str));
@@ -1484,7 +1417,6 @@ int64_t tlNumberToInt64(tlHandle h) {
     if (tlIntIs(h)) return tlIntToInt(h);
     if (tlFloatIs(h)) return (int64_t)tlFloatAs(h)->value;
     if (tlNumIs(h)) return tlNumToInt(tlNumAs(h));
-    if (tlCharIs(h)) return tlCharAs(h)->value;
     if (tlDecimalIs(h)) return tlNumberToInt64(decimalTrunc(tlDecimalAs(h)));
     return INT64_MIN;
 }
@@ -1494,7 +1426,6 @@ int tl_int(tlHandle h) {
     if (tlIntIs(h)) i = tlIntToInt(h);
     else if (tlFloatIs(h)) i = (int64_t)tlFloatAs(h)->value;
     else if (tlNumIs(h)) i = tlNumToInt(tlNumAs(h));
-    else if (tlCharIs(h)) i = tlCharAs(h)->value;
     else if (tlDecimalIs(h)) i = tlNumberToInt64(h);
     else { assert(false); return INT_MIN; }
 
@@ -1509,7 +1440,6 @@ int tl_int_or(tlHandle h, int d) {
     if (tlIntIs(h)) i = tlIntToInt(h);
     else if (tlFloatIs(h)) i = (int64_t)tlFloatAs(h)->value;
     else if (tlNumIs(h)) i = tlNumToInt(tlNumAs(h));
-    else if (tlCharIs(h)) i = tlCharAs(h)->value;
     else if (tlDecimalIs(h)) i = tlNumberToInt64(h);
     else return d;
 
@@ -1524,7 +1454,6 @@ double tl_double(tlHandle h) {
     if (tlFloatIs(h)) return tlFloatAs(h)->value;
     if (tlIntIs(h)) return tlIntToDouble(h);
     if (tlNumIs(h)) return tlNumToDouble(tlNumAs(h));
-    if (tlCharIs(h)) return tlCharAs(h)->value;
     if (tlDecimalIs(h)) return decimalToDouble(tlDecimalAs(h));
     assert(false);
     return NAN;
@@ -1534,7 +1463,6 @@ double tl_double_or(tlHandle h, double d) {
     if (tlFloatIs(h)) return tlFloatAs(h)->value;
     if (tlIntIs(h)) return tlIntToDouble(h);
     if (tlNumIs(h)) return tlNumToDouble(tlNumAs(h));
-    if (tlCharIs(h)) return tlCharAs(h)->value;
     if (tlDecimalIs(h)) return decimalToDouble(tlDecimalAs(h));
     return d;
 }
@@ -1889,24 +1817,9 @@ void number_init() {
     tlObjectSet_(dconstructor, s__methods, _tlDecimalKind.klass);
     tl_register_global("Decimal", dconstructor);
 
-    _tlCharKind.klass = tlClassObjectFrom(
-        "hash", _char_hash,
-        "toString", _char_toString,
-        "toNumber", _char_toNumber,
-        "toChar", _char_toString,
-        null
-    );
-    tlObject* cconstructor = tlClassObjectFrom(
-        "call", _Char,
-        "_methods", null,
-        null
-    );
-    tlObjectSet_(cconstructor, s__methods, _tlCharKind.klass);
-    tl_register_global("Char", cconstructor);
 
     INIT_KIND(tlFloatKind);
     INIT_KIND(tlNumKind);
     INIT_KIND(tlDecimalKind);
-    INIT_KIND(tlCharKind);
 }
 
