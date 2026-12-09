@@ -1127,7 +1127,7 @@ tlHandle tlInvoke(tlTask* task, tlArgs* call) {
             return tlInvoke(task, tlArgsFrom(call, fn, s_call, newtarget));
         }
     }
-    TL_THROW("'%s' not callable", tl_str(fn));
+    TL_THROW("%s is not a function, it cannot be called", tl_preview(fn));
 }
 
 tlHandle tlForce(tlTask* task, tlHandle v) {
@@ -1359,6 +1359,30 @@ tlHandle eval_lazy(tlTask* task, tlBLazy* lazy) {
 
     tlTaskPushFrame(task, (tlFrame*)frame);
     return beval(task, frame, null);
+}
+
+// "; did you mean 'x'?" for a name that is not known: the closest of the names in scope (the locals
+// of the frame and the scopes around it), the known names the module links to, and the globals
+static const char* suggestName(tlTask* task, tlCodeFrame* frame, tlBModule* mod, tlHandle name) {
+    tlSuggest suggest;
+    const char* text = tlSymIs_(name)? tlSymData(tlSymAs_(name)) : tlStringIs(name)? tlStringData(name) : null;
+    tlSuggestInit(&suggest, text);
+    for (tlEnv* env = frame->locals; env; env = env->parent? env->parent : env->link) {
+        for (int i = 0; i < tlListSize(env->names); i++) tlSuggestAdd(&suggest, tlListGet(env->names, i));
+        // the arguments: argspec is [[name, default, lazy], ...]
+        tlBClosure* fn = env->args? tlBClosureCast(tlArgsFn(env->args)) : null;
+        tlList* spec = fn? fn->code->argspec : null;
+        for (int i = 0; spec && i < tlListSize(spec); i++) {
+            tlList* arg = tlListCast(tlListGet(spec, i));
+            if (arg && tlListSize(arg) > 0) tlSuggestAdd(&suggest, tlListGet(arg, 0));
+        }
+    }
+    for (int i = 0; i < tlListSize(mod->links); i++) {
+        if (tlListGet(mod->linked, i) != tlUnknown) tlSuggestAdd(&suggest, tlListGet(mod->links, i));
+    }
+    tlObject* globals = tlVmGlobals(tlVmCurrent(task));
+    for (int i = 0; globals && i < tlObjectSize(globals); i++) tlSuggestAdd(&suggest, tlObjectKeyIter(globals, i));
+    return tlSuggestText(&suggest);
 }
 
 tlHandle beval(tlTask* task, tlCodeFrame* frame, tlHandle resuming) {
@@ -1594,7 +1618,7 @@ again:;
             v = tlListGet(mod->linked, at);
             trace("linked %s (%s)", tl_str(v), tl_str(tlListGet(mod->links, at)));
             if (v == tlUnknown) {
-                TL_THROW_NORETURN("'%s' is not known", tl_str(tlListGet(mod->links, at)));
+                TL_THROW_NORETURN("'%s' is not known%s", tl_str(tlListGet(mod->links, at)), suggestName(task, frame, mod, tlListGet(mod->links, at)));
                 // TODO remove this duplication
                 if (calltop >= 0) frame->calls[calltop].at = arg; // mark as current
                 trace("pause attach: %s pc: %d", tl_str(frame), frame->pc);
@@ -1813,9 +1837,12 @@ resume:;
         if (!method && !safe) {
             if (mname == s__set) {
                 // `o.x = v` or `o.x += v` on something without a `_set`, like a {x=1} value object
-                TL_THROW_NORETURN("cannot set a field of '%s': it is not mutable (use Object.set(o, {x=v}), or a class with 'var x')", tl_str(target));
+                TL_THROW_NORETURN("cannot set a field of %s: it is not mutable (use Object.set(o, {x=v}), or a class with 'var x')", tl_preview(target));
             } else {
-                TL_THROW_NORETURN("'%s' is not a property of '%s'", tl_str(mname), tl_str(target));
+                tlSuggest suggest;
+                tlSuggestInit(&suggest, tlSymData(mname));
+                tlSuggestAddKeys(&suggest, tl_names_of(target));
+                TL_THROW_NORETURN("%s has no '%s'%s", tl_preview(target), tl_str(mname), tlSuggestText(&suggest));
             }
             // TODO remove this duplication
             if (calltop >= 0) frame->calls[calltop].at = arg; // mark as current

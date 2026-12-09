@@ -260,6 +260,14 @@ uint32_t tlHandleHash(tlHandle v, tlHandle* unhashable);
 bool tlHandleHashable(tlHandle v);
 // the name of the type of v: a user class name, or the name of its kind
 const char* tl_type_name(tlHandle v);
+const char* tl_preview(tlHandle v);
+// did you mean: tlSuggestInit, then tlSuggestAdd each candidate name, tlSuggestText gives the hint
+typedef struct tlSuggest { const char* name; const char* best; int distance; } tlSuggest;
+void tlSuggestInit(tlSuggest* s, const char* name);
+void tlSuggestAdd(tlSuggest* s, tlHandle candidate);
+void tlSuggestAddKeys(tlSuggest* s, tlHashMap* map);
+const char* tlSuggestText(tlSuggest* s);
+tlHashMap* tl_names_of(tlHandle v);
 bool tlHandleEquals(tlHandle left, tlHandle right);
 tlHandle tlHandleCompare(tlHandle left, tlHandle right);
 

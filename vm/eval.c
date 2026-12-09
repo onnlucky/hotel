@@ -113,7 +113,7 @@ static tlHandle evalArgs(tlTask* task, tlArgs* args) {
     trace("%p %s -- %s", args, tl_str(args), tl_str(fn));
     tlKind* kind = tl_kind(fn);
     if (kind->run) return kind->run(task, fn, args);
-    TL_THROW("'%s' not callable", tl_str(fn));
+    TL_THROW("%s is not a function, it cannot be called", tl_preview(fn));
     return null;
 }
 

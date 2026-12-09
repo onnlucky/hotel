@@ -1248,13 +1248,87 @@ _install_method(String, "eval", _eval)
 test "eval":
     "x = 42\nreturn x".eval == 42
 
-# run a repl, or every argument as a file
-runmain = as ->
+# an error a script did not catch, as `tl script.tl` shows it: its message, then each function of the
+# script it passed through (not hotel's own) with its line of code, innermost first:
+#     error: [1, 2, 3] has no 'sizee'; did you mean 'size'?
+#       script.tl:2: print xs.sizee
+_uncaughtText = e, stack ->
+    msg = { isString(e)                         }: e
+          { isObject(e) and isDefined(e?msg)    }: toString(e.msg)
+          {                                     }: toString(e)
+    ls = Array.new
+    ls.add("error: ", msg)
+    if not stack: return ls.join
+    sources = HashMap.new
+    lineOf = file, line ->
+        if not sources.has(file):
+            sources[file] = try(_stringFromFile(file).split("\n", trim=false, keepempty=true), [])
+        (sources[file][line] or "").trim
+    frames = Array.new
+    var $x = 1
+    loop:
+        file, fn, line = stack.get($x)
+        if not file: break
+        $x += 1
+        # a deep stack keeps its first and last frames
+        if file == "...":
+            frames.add(["...", 1, ""])
+            continue
+        if file == "" or file.startsWith("<") or not line or line < 1: continue
+        at = { fn and fn != "" and not fn.startsWith("<") and not fn.startsWith("_") }: "$file:$line in $fn"
+             {                                            }: "$file:$line"
+        # a recursion shows each line once, with how many times it repeats
+        if frames.size > 0 and frames[-1][1] == at: frames[-1][2] += 1
+        else: frames.add([at, 1, lineOf(file, line)])
+    shown = { frames.size <= 12 }: frames.toList
+            {                   }: frames.toList[:8] + [["... $(frames.size - 11) more", 1, ""]] + frames.toList[-3:]
+    shown.each: f ->
+        times = { f[2] > 1 }: " (x$(f[2]))"
+                {          }: ""
+        code = { f[3] != "" }: ": $(f[3])"
+               {            }: ""
+        ls.add("\n  ", f[1], times, code)
+    ls.join
+
+# a parse or compile error in a script, as `tl script.tl` shows it: where it is, with its line of code
+# (a parse error marks the place, and a missing `:`, `->`, `,` or bracket that fixes it), or null
+_loadErrorText = file, text, e ->
+    msg = { isString(e)                     }: e
+          { isObject(e) and isString(e?msg) }: e.msg
+          {                                 }: return null
+    lines = text.split("\n", trim=false, keepempty=true)
+    hints = resolve("parsehint")
+    at = hints.parseErrorAt(msg)
+    if not at:
+        m = Regex("on line ([0-9]+)").match(msg)
+        if not m: return null
+        n = Number(m[1])
+        return "error: $msg\n  $file:$n: $((lines[n] or "").trim)"
+    # the statement that does not parse, as the live editor shows it
+    found = hints.explain(text)
+    place = found or at[2]
+    label = { found }: found.label
+            {       }: at[1]
+    line = (lines[place.line] or "").replace("\t", " ")
+    prefix = "  $file:$(place.line): "
+    "error: $(label)\n$(prefix)$(line)\n" + " ".times(prefix.size + place.col - 1) + "^"
+
+# run a repl, or every argument as a file; `tl --debug script.tl` shows an uncaught error with all
+# frames, hotel's own too
+runmain = all ->
+    debug = all.size > 0 and all[1] == "--debug"
+    as = { debug }: all[2:]
+         {       }: all
+    # the script being loaded (parsed and compiled): its errors show where in it they are
+    var $loading = null
     # a value thrown that is not an Error (`throw "boom"`) still shows where it was thrown
     catch: e ->
         stack = Task.current.errorStack
-        { isObject(e) and isDefined(e?stack) or not stack }: print "uncaught error:", toString(e)
-        {}: print "uncaught error:", toString(e) + "\n" + _stackText(stack)
+        loadError = $loading and not debug and try(_loadErrorText($loading[1], $loading[2], e), null)
+        { loadError }: print loadError
+        { debug and (isObject(e) and isDefined(e?stack) or not stack) }: print "uncaught error:", toString(e)
+        { debug }: print "uncaught error:", toString(e) + "\n" + _stackText(stack)
+        {}: print _uncaughtText(e, (isObject(e) and e?stack) or stack)
         _set_exitcode(1)
 
     if as.size == 0: return resolve("commandline")()
@@ -1267,8 +1341,13 @@ runmain = as ->
         return compiler.load(_stringFromFile(editor), name=editor, _env, (name -> resolve(name, dirname(editor)))).run(as[2:])
 
     file = as[1]
+    if not io.Path(file).exists: throw "cannot find $file"
     path = dirname(io.readlink(file, file))
-    return compiler.load(_stringFromFile(file), name=file, _env, (name -> resolve(name, path))).run(as[2:])
+    text = _stringFromFile(file)
+    $loading = [file, text]
+    m = compiler.load(text, name=file, _env, (name -> resolve(name, path)))
+    $loading = null
+    return m.run(as[2:])
 
 main = !runmain(args)
 

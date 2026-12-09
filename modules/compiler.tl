@@ -364,6 +364,10 @@ compile = (text, ast ->
         {type="call",target={type="global",pos=pos,name="_setfield"},args=[target,{type="data",data=name},value],pos=pos}
 
     # a member as a call on its object: `x` is `this.x`, `f(1)` is `this.f(1)`
+    # the target of `x[k] = v` and `x[k] op= v` as `_settable(x)`: an error when x cannot change
+    settable = target, pos ->
+        {type="call",target={type="global",name="_settable",pos=pos},args=[target],pos=pos}
+
     memberCall = ref, args, names, block, pos ->
         {type="method",target=ref.target,method=ref.name,args=args,names=names,block=block,pos=pos,member=ref.member}
 
@@ -776,6 +780,9 @@ compile = (text, ast ->
             target = lex(scope, term.target)
             names = (term?args or []).map: stm -> stm?n
             args = (term?args or []).map: stm -> lex(scope, stm.v)
+            # `x[k] = v`: x.set(k, v) only when x can change, a List.set would give a new list
+            if term?index:
+                return {type="method",method="set",target=settable(target, term.pos),{args,names},block=null,pos=term.pos}
             block = { term?block }: lex(scope, term.block)
                     {            }: null
             {type=term.type,method=term.method,{target,args,names,block},pos=term?pos}
@@ -818,8 +825,8 @@ compile = (text, ast ->
         { term.type == "setindexop" }:
             # x[k] op= v -> _setindexop(x, k, <op function>, v), evaluates x and k once,
             # and a missing slot (undefined) counts as null, like an unset var
-            target = lex(scope, term.target)
             key = lex(scope, term.key.v)
+            target = settable(lex(scope, term.target), term.pos)
             fn = {type="global",name=opname(term.op),pos=term.pos}
             value = lex(scope, term.rhs.v)
             {type="call",target={type="global",name="_setindexop",pos=term.pos},args=[target,key,fn,value],pos=term.pos}
@@ -829,14 +836,16 @@ compile = (text, ast ->
                 # `count += 1` on a var field is `this.count = this.count + 1`
                 if not ref.var:
                     line, char = lineFromPos(term.pos)
-                    throw "'$(term.to)' on line $line is not a var field"
+                    throw "cannot change '$(term.to)' on line $line: it is a field that does not change; declare it 'var $(term.to)' to make it one that can"
                 rhs = lex(scope, term.value)
                 value = {type="op",op=term.op,lhs=memberCall(ref, [], [], null, term.pos),{rhs},pos=term.pos}
                 return {type="method",target=ref.target,method="_set",args=[{type="string",data=term.to},value],pos=term.pos}
-            if ref.type == "global" or ref?stype != "var":
-                # hehe, a first type error ... hmm
+            if ref.type == "global":
                 line, char = lineFromPos(term.pos)
-                throw "'$(term.to)' on line $line is not a mutable"
+                throw "cannot change '$(term.to)' on line $line: it is not defined; define it first with 'var $(term.to) = ...'"
+            if ref?stype != "var":
+                line, char = lineFromPos(term.pos)
+                throw "cannot change '$(term.to)' on line $line: it is not a var; define it with 'var $(term.to) = ...' to change it later"
             rhs = lex(scope, term.value)
             value = {type="op",op=term.op,lhs=ref,{rhs}}
             {type="vset",target=ref,{value}}

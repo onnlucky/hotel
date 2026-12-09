@@ -19,6 +19,7 @@
 #include "eval.h"
 #include "task.h"
 #include "frame.h"
+#include "native.h"
 
 tlKind* tlClassKind;
 
@@ -666,7 +667,7 @@ static tlHandle objectRun(tlTask* task, tlHandle fn, tlArgs* args) {
         if (!tlCallableIs(field)) return field;
         return tlEvalArgsTarget(task, args, fn, field);
     }
-    TL_THROW("'%s' not callable", tl_str(fn));
+    TL_THROW("%s is not a function, it cannot be called", tl_preview(fn));
 }
 
 static uint32_t objectHash(tlHandle v, tlHandle* unhashable) {
@@ -1188,10 +1189,16 @@ static tlHandle _class_members(tlTask* task, tlArgs* args) {
     return res;
 }
 
+tlHashMap* tl_names_of(tlHandle v);
+
 // _names_of(value): return a #HashMap of name -> kind ("field", "method", "static")
 // listing what can follow `value.`, without calling anything; used for repl completion
 static tlHandle _names_of(tlTask* task, tlArgs* args) {
-    tlHandle v = tlArgsGet(args, 0);
+    return tl_names_of(tlArgsGet(args, 0));
+}
+
+// what can follow `v.`: a #HashMap name -> "field", "method" or "static"
+tlHashMap* tl_names_of(tlHandle v) {
     tlHashMap* res = tlHashMapNew();
     if (!v) return res;
 
@@ -1344,6 +1351,22 @@ static tlHandle _mutable_version(tlTask* task, tlArgs* args) {
 }
 
 // _same(a, b): whether a and b are the very same value, not just equal
+// _settable(target): target, or an error when `target[key] = v` cannot change it (a List, Map or
+// value object); the compiler wraps the target of `x[k] = v` and `x[k] op= v` in it
+static tlHandle _settable(tlTask* task, tlArgs* args) {
+    tlHandle v = tlArgsGet(args, 0);
+    const char* kind = tlListIs(v)? "List" : tlMapIs(v)? "Map" : tlSetIs(v)? "Set" : tlStringIs(v)? "String" : null;
+    if (kind) {
+        const char* how = tlListIs(v)? "; make it with .mutable or List.mutable()"
+                        : tlMapIs(v)? "; make it with .mutable or Map.mutable()" : "";
+        TL_THROW("cannot set an element of %s: a %s cannot change%s", tl_preview(v), kind, how);
+    }
+    if (tlObjectIs(v)) {
+        TL_THROW("cannot set a key of %s: it cannot change; use Object.set(o, {x=v}), or a Map.mutable", tl_preview(v));
+    }
+    return v;
+}
+
 static tlHandle _same(tlTask* task, tlArgs* args) {
     return tlBOOL(tlArgsGet(args, 0) == tlArgsGet(args, 1));
 }
@@ -1660,6 +1683,7 @@ void object_init() {
     tl_register_global("_trace_seq", tlNativeNew(_trace_seq, tlSYM("_trace_seq")));
     tl_register_global("_mutable_version", tlNativeNew(_mutable_version, tlSYM("_mutable_version")));
     tl_register_global("_same", tlNativeNew(_same, tlSYM("_same")));
+    tl_register_global("_settable", tlNativeNew(_settable, tlSYM("_settable")));
     tl_register_global("_is_user_object", tlNativeNew(_is_user_object, tlSYM("_is_user_object")));
     tl_register_global("_trace_trap", tlNativeNew(_trace_trap, tlSYM("_trace_trap")));
     tl_register_global("_trace_trapped", tlNativeNew(_trace_trapped, tlSYM("_trace_trapped")));
@@ -1668,3 +1692,239 @@ void object_init() {
     tl_register_global("_trace_all", tlNativeNewLazy(_trace_all, tlSYM("_trace_all"), 0x4)); // value
 }
 
+
+// ---- previews: a value written short, as hotel code, for error messages ----
+
+#define PREVIEW_MAX 40
+typedef struct Preview { char buf[PREVIEW_MAX * 4 + 16]; int len; bool full; } Preview;
+
+tlString* tlBCodeName(tlBCode* code); // in bcode.c
+
+static void pv_write(Preview* p, const char* s, int n) {
+    for (int i = 0; i < n; i++) {
+        if (p->len >= PREVIEW_MAX) { p->full = true; return; }
+        p->buf[p->len++] = s[i];
+    }
+}
+static void pv_str(Preview* p, const char* s) { pv_write(p, s, (int)strlen(s)); }
+
+static void pv_value(Preview* p, tlHandle v, int depth);
+static const char* name_text(tlHandle name);
+
+static void pv_string(Preview* p, tlString* str) {
+    const char* s = tlStringData(str);
+    int n = tlStringSize(str);
+    pv_str(p, "\"");
+    for (int i = 0; i < n && !p->full; i++) {
+        char c = s[i];
+        if (c == '\n') pv_str(p, "\\n");
+        else if (c == '\t') pv_str(p, "\\t");
+        else if (c == '"') pv_str(p, "\\\"");
+        else if (c == '\\') pv_str(p, "\\\\");
+        else pv_write(p, &c, 1);
+    }
+    pv_str(p, "\"");
+}
+
+static void pv_list(Preview* p, const char* open, const char* close, tlList* list, int depth) {
+    pv_str(p, open);
+    for (int i = 0; i < tlListSize(list) && !p->full; i++) {
+        if (i) pv_str(p, ", ");
+        pv_value(p, tlListGet(list, i), depth + 1);
+    }
+    pv_str(p, close);
+}
+
+static void pv_key(Preview* p, tlHandle k, int depth) {
+    if (tlSymIs_(k)) k = tlStringFromSym(tlSymAs_(k));
+    if (tlStringIs(k)) {
+        // a name as it is, anything else quoted
+        const char* s = tlStringData(k);
+        bool name = tlStringSize(k) > 0 && !(s[0] >= '0' && s[0] <= '9');
+        for (int i = 0; name && i < tlStringSize(k); i++) {
+            char c = s[i];
+            name = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$';
+        }
+        if (name) pv_str(p, s); else pv_string(p, tlStringAs(k));
+        return;
+    }
+    pv_value(p, k, depth + 1);
+}
+
+static void pv_map(Preview* p, tlMap* map, int depth) {
+    if (tlMapSize(map) == 0) { pv_str(p, "[=]"); return; }
+    pv_str(p, "[");
+    for (int i = 0; i < tlMapSize(map) && !p->full; i++) {
+        if (i) pv_str(p, ", ");
+        pv_key(p, tlMapKeyIter(map, i), depth);
+        pv_str(p, "=");
+        pv_value(p, tlMapValueIter(map, i), depth + 1);
+    }
+    pv_str(p, "]");
+}
+
+static void pv_value(Preview* p, tlHandle v, int depth) {
+    if (p->full) return;
+    if (depth > 3) { pv_str(p, "..."); return; }
+    if (!v || v == tlUnknown || tlUndefinedIs(v)) { pv_str(p, "undefined"); return; }
+    if (tlStringIs(v)) { pv_string(p, tlStringAs(v)); return; }
+    if (tlSymIs_(v)) { pv_string(p, tlStringFromSym(tlSymAs_(v))); return; }
+    if (tlCharIs(v)) { pv_str(p, "'"); pv_str(p, tl_str(v)); pv_str(p, "'"); return; }
+    if (tlListIs(v)) { pv_list(p, "[", "]", tlListAs(v), depth); return; }
+    if (tlArrayIs(v)) { pv_list(p, "*[", "]", tlArrayToList(tlArrayAs(v)), depth); return; }
+    if (tlSetIs(v)) {
+        tlSet* set = tlSetAs(v);
+        if (tlSetSize(set) == 0) { pv_str(p, "[||]"); return; }
+        pv_str(p, "[|");
+        for (int i = 0; i < tlSetSize(set) && !p->full; i++) {
+            if (i) pv_str(p, ", ");
+            pv_value(p, tlSetGet(set, i), depth + 1);
+        }
+        pv_str(p, "|]");
+        return;
+    }
+    if (tlMutableSetIs(v)) {
+        tlList* list = tlMutableSetToList(tlMutableSetAs(v));
+        if (tlListSize(list) == 0) { pv_str(p, "*[||]"); return; }
+        pv_list(p, "*[|", "|]", list, depth);
+        return;
+    }
+    if (tlMapIs(v)) { pv_map(p, tlMapAs(v), depth); return; }
+    if (tlHashMapIs(v)) { pv_str(p, "*"); pv_map(p, tlHashMapToMap(tlHashMapAs(v)), depth); return; }
+    if (tlUserObjectIs(v)) {
+        tlUserObject* oop = tlUserObjectAs(v);
+        tlUserClass* cls = oop->cls;
+        if (cls->mutable) pv_str(p, "*");
+        pv_str(p, tlSymData(cls->name));
+        pv_str(p, "(");
+        bool first = true;
+        for (int i = 0; i < tlListSize(cls->order) && !p->full; i++) {
+            tlHandle name = tlListGet(cls->order, i);
+            if (keysetHas(cls->hidden, name)) continue;
+            if (!first) pv_str(p, ", ");
+            first = false;
+            pv_key(p, name, depth);
+            pv_str(p, "=");
+            pv_value(p, oop->fields[tlKeySetIndexof(cls->fields, name)], depth + 1);
+        }
+        pv_str(p, ")");
+        return;
+    }
+    if (tlUserClassIs(v)) { pv_str(p, "class "); pv_str(p, tlSymData(tlUserClassAs(v)->name)); return; }
+    if (tlObjectIs(v)) {
+        // fields sorted by name, as toString writes them
+        tlObject* o = tlObjectAs(v);
+        int n = tlObjectSize(o);
+        int* order = malloc_atomic(sizeof(int) * (n + 1));
+        int count = 0;
+        for (int i = 0; i < n; i++) {
+            tlHandle k = tlObjectKeyIter(o, i);
+            if (k == s_class || !name_text(k)) continue;
+            int at = count++;
+            while (at > 0 && strcmp(name_text(tlObjectKeyIter(o, order[at - 1])), name_text(k)) > 0) {
+                order[at] = order[at - 1];
+                at--;
+            }
+            order[at] = i;
+        }
+        pv_str(p, "{");
+        for (int i = 0; i < count && !p->full; i++) {
+            if (i) pv_str(p, ", ");
+            pv_key(p, tlObjectKeyIter(o, order[i]), depth);
+            pv_str(p, "=");
+            pv_value(p, tlObjectValueIter(o, order[i]), depth + 1);
+        }
+        pv_str(p, "}");
+        return;
+    }
+    if (tlBClosureIs(v)) {
+        const char* name = tlStringData(tlBCodeName(tlBClosureAs(v)->code));
+        if (name && name[0]) { pv_str(p, "function "); pv_str(p, name); }
+        else pv_str(p, "a function");
+        return;
+    }
+    if (tlNativeIs(v)) { pv_str(p, "function "); pv_str(p, tlSymData(tlNativeName(tlNativeAs(v)))); return; }
+    tlKind* kind = tl_kind(v);
+    if (kind && kind->name && (tlNumberIs(v) || tlBoolIs(v) || v == tlNull)) { pv_str(p, tl_str(v)); return; }
+    pv_str(p, "<");
+    pv_str(p, kind && kind->name? kind->name : "value");
+    pv_str(p, ">");
+}
+
+// tl_preview(v): v written short, as hotel code: "text", [1, 2], {x=1}, Point(x=1, y=2); cut off
+// with ... after about 40 characters (for error messages, see tlpreview in the live editor)
+const char* tl_preview(tlHandle v) {
+    Preview* p = malloc_atomic(sizeof(Preview));
+    p->len = 0;
+    p->full = false;
+    pv_value(p, v, 0);
+    if (p->full) { memcpy(p->buf + p->len, "...", 3); p->len += 3; }
+    p->buf[p->len] = 0;
+    return p->buf;
+}
+
+// ---- did you mean: the name closest to a name that is not known ----
+
+// edit distance, counting a swap of two neighbours and a change of case as one
+static int name_distance(const char* a, int n, const char* b, int m) {
+    if (n > 60 || m > 60) return 99;
+    int d[62][62];
+    for (int i = 0; i <= n; i++) d[i][0] = i;
+    for (int j = 0; j <= m; j++) d[0][j] = j;
+    for (int i = 1; i <= n; i++) {
+        for (int j = 1; j <= m; j++) {
+            int cost = a[i - 1] == b[j - 1]? 0 : 1;
+            int best = d[i - 1][j - 1] + cost;
+            if (d[i - 1][j] + 1 < best) best = d[i - 1][j] + 1;
+            if (d[i][j - 1] + 1 < best) best = d[i][j - 1] + 1;
+            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] && d[i - 2][j - 2] + 1 < best) {
+                best = d[i - 2][j - 2] + 1;
+            }
+            d[i][j] = best;
+        }
+    }
+    return d[n][m];
+}
+
+static const char* name_text(tlHandle name) {
+    if (tlSymIs_(name)) return tlSymData(tlSymAs_(name));
+    if (tlStringIs(name)) return tlStringData(tlStringAs(name));
+    return null;
+}
+
+void tlSuggestInit(tlSuggest* s, const char* name) {
+    s->name = name;
+    s->best = null;
+    s->distance = 99;
+}
+
+// consider candidate: close enough is a change of case, 1 edit for names of 3 or 4 characters, 2
+// for longer ones
+void tlSuggestAdd(tlSuggest* s, tlHandle candidate) {
+    const char* c = name_text(candidate);
+    if (!c || !c[0] || !s->name) return;
+    if (c[0] == '_' && s->name[0] != '_') return;
+    if (strcmp(c, s->name) == 0) return;
+    int n = (int)strlen(s->name), m = (int)strlen(c);
+    if (strcasecmp(c, s->name) == 0) { s->best = c; s->distance = 0; return; }
+    // one letter off a name of one or two letters is mostly another name: `z` is no typo of `y`
+    int max = n <= 2? 0 : n <= 4? 1 : 2;
+    if (abs(n - m) > max) return;
+    int d = name_distance(s->name, n, c, m);
+    if (d <= max && d < s->distance) { s->best = c; s->distance = d; }
+}
+
+void tlSuggestAddKeys(tlSuggest* s, tlHashMap* map) {
+    if (!map) return;
+    tlMap* m = tlHashMapToMap(map);
+    for (int i = 0; i < tlMapSize(m); i++) tlSuggestAdd(s, tlMapKeyIter(m, i));
+}
+
+// "; did you mean 'size'?" or ""
+const char* tlSuggestText(tlSuggest* s) {
+    if (!s->best) return "";
+    int size = (int)strlen(s->best) + 24;
+    char* buf = malloc_atomic(size);
+    snprintf(buf, size, "; did you mean '%s'?", s->best);
+    return buf;
+}

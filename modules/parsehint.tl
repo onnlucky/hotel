@@ -1,0 +1,156 @@
+# module: hints for parse errors: where a parse error is, and what small fix makes the code parse
+# (a missing `->`, `:`, `,` or closing bracket); used by the live editor and by `tl script.tl`
+
+# ---- splitting a script into top-level statements ----
+
+# a statement starts at a line that is not indented, not empty, not a comment, and does not
+# close or continue the statement above it
+startsStatement = line ->
+    if line.size == 0: return false
+    c = line[1]
+    if c == ' ' or c == '\t' or c == '#': return false
+    if c == ')' or c == ']' or c == '}': return false
+    if line.startsWith("else"): return false
+    return true
+
+isCode = line ->
+    t = line.trim
+    t.size > 0 and not t.startsWith("#")
+
+# returns a list of {from, line, text}: first line, last line with code (where the value is
+# shown) and the source text, line numbers are 1-based
+statementsOf = source ->
+    lines = source.split("\n", trim=false, keepempty=true)
+    res = Array.new
+    var $from = 0
+    var $last = 0
+    lines.each: l, n ->
+        if startsStatement(l):
+            if $from > 0: res.add({from=$from, line=$last, text=lines[$from:n - 1].join("\n")})
+            $from = n
+        if $from > 0 and isCode(l): $last = n
+    if $from > 0: res.add({from=$from, line=$last, text=lines[$from:].join("\n")})
+    res.toList
+
+# a parse error says where in the statement it is, `parse error: what at: line:col`: [message
+# without the place, {line, col}] (line in the statement, col from 1), or null
+PARSE_ERROR = Regex("^(parse error: .*) at: ([0-9]+):([0-9]+)\$")
+parseErrorAt = msg ->
+    m = isString(msg) and PARSE_ERROR.match(msg)
+    if not m: return null
+    [m[1], {line=Number(m[2]), col=Number(m[3])}]
+
+# A parse error is often a missing `->`, `:`, `,` or closing bracket close to where the parser got
+# stuck (a missing `->` after `f = a, b` stops it at the first comma). Each is tried there, and the
+# first that makes the statement parse is the hint: {line, col, insert, label}, insert (with the
+# space it needs, ` ->`) goes before
+# column col of line (both from 1, in the statement; col past the end of the line is at its end)
+CLOSING = Regex("a closing '(.)'")
+parses = text ->
+    catch: e -> return false
+    compiler.parse(text)
+    true
+repairHint = text, at, msg ->
+    lines = text.split("\n", trim=false, keepempty=true)
+    if at.line < 1 or at.line > lines.size: return null
+    # the end of a line, before spaces after it
+    lineEnd = n ->
+        l = lines[n]
+        var $c = l.size
+        while $c > 0 and (l[$c] == ' ' or l[$c] == '\t'): $c -= 1
+        $c + 1
+    var $last = lines.size
+    while $last > 1 and lines[$last].trim.size == 0: $last -= 1
+    # an error with nothing before it on its line (an unclosed bracket, found where the next line
+    # starts) is at the end of the line before it that is not blank
+    var $eline = at.line
+    var $ecol = at.col
+    if lines[$eline][:$ecol - 1].trim.size == 0 and $eline > 1:
+        $eline -= 1
+        while $eline > 1 and lines[$eline].trim.size == 0: $eline -= 1
+        $ecol = lineEnd($eline)
+    line = lines[$eline]
+    # the error position, back over the spaces before it: right after the token before it
+    var $back = min($ecol, line.size + 1)
+    while $back > 1 and (line[$back - 1] == ' ' or line[$back - 1] == '\t'): $back -= 1
+    # after the token at the error position
+    var $after = $ecol
+    while $after <= line.size and line[$after] != ' ' and line[$after] != ',' and line[$after] != ')' and line[$after] != ']' and line[$after] != '}': $after += 1
+    tries = List.mutable()
+    m = isString(msg) and CLOSING.match(msg)
+    want = (m and m[1]) or null
+    if want:
+        tries.add([$eline, $ecol, want])
+        tries.add([$eline, lineEnd($eline), want])
+        tries.add([$last, lineEnd($last), want])
+    # a `->` only for a line with an indented body below it (`1 + ->` parses too)
+    indent = l ->
+        var $i = 0
+        while $i < l.size and (l[$i + 1] == ' ' or l[$i + 1] == '\t'): $i += 1
+        $i
+    var $next = $eline + 1
+    while $next <= lines.size and lines[$next].trim.size == 0: $next += 1
+    if $next <= lines.size and indent(lines[$next]) > indent(line): tries.add([$eline, lineEnd($eline), " ->"])
+    tries.add([$eline, $back, ":"])
+    tries.add([$eline, lineEnd($eline), ":"])
+    tries.add([$eline, $after, ","])
+    [")", "]", "}", "\""].each: c -> if c != want: tries.add([$last, lineEnd($last), c])
+    tries.each: t ->
+        n = t[1]
+        c = t[2]
+        ins = t[3]
+        l = lines[n]
+        changed = lines.mutable
+        changed[n] = l[:c - 1] + ins + l[c:]
+        fixed = changed.join("\n")
+        if parses(fixed): return {line=n, col=c, insert=ins, label="missing `$(ins.trim)`?"}
+    null
+
+# A line that stops halfway (`z = 1 +`, or `seed +` in a body) gets its error where the value it
+# wants would start (at `1`, or at the start of the function the body is in): if adding a value at
+# the end of a line, from the error's line on, makes the statement parse, the error is at the end of
+# that line instead: {line, col} in the statement, or null
+unfinishedAt = text, at ->
+    lines = text.split("\n", trim=false, keepempty=true)
+    at.line.to(lines.size): n ->
+        l = lines[n]
+        var $c = l.size
+        while $c > 0 and (l[$c] == ' ' or l[$c] == '\t'): $c -= 1
+        if $c == 0: continue
+        [" x", "x"].each: v ->
+            changed = lines.mutable
+            changed[n] = l[:$c] + v
+            if parses(changed.join("\n")): return {line=n, col=$c + 1}
+    null
+
+# the message of the error parsing text gives, or null when it parses
+parseError = text ->
+    catch: e ->
+        if isString(e): return e
+        if isObject(e) and isString(e?msg): return e.msg
+        return toString(e)
+    compiler.parse(text)
+    null
+
+# the first top-level statement of text that does not parse, as the live editor shows it:
+# {line, col, label} in text (from 1), label the fix that makes it parse (missing `)`?) or what the
+# parser expected; null when every statement parses on its own
+explain = text ->
+    statementsOf(text).each: s ->
+        msg = parseError(s.text)
+        if not msg: continue
+        at = parseErrorAt(msg)
+        if not at: return null
+        said = at[1]["parse error: ".size + 1:]
+        what = { said.startsWith("a ") or said.startsWith("an ") }: "expected $said"
+               { said == "end of expression"                    }: "expected the end of the expression"
+               {                                                }: said
+        hint = try(repairHint(s.text, at[2], msg), null)
+        place = { hint }: {line=hint.line, col=hint.col}
+                {      }: try(unfinishedAt(s.text, at[2]), null) or at[2]
+        label = { hint }: hint.label
+                {      }: what
+        return {line=s.from - 1 + place.line, col=place.col, label=label}
+    null
+
+{{ startsStatement, isCode, statementsOf, parseErrorAt, repairHint, unfinishedAt, parseError, explain }}

@@ -581,8 +581,9 @@ static tlHandle process_get(tlHandle key, tlHandle tail, tlHandle pos) {
 }
 
 static tlHandle process_set(tlHandle key, tlHandle value, tlHandle pos) {
+    // index=true: `x[k] = v`, not `x.set(k, v)`, see the compiler
     return tlObjectFrom("target", tlNull, "args", tlListFrom2(key, value), "method", g_s_set,
-            "type", g_s_method, "pos", pos, null);
+            "type", g_s_method, "pos", pos, "index", tlTrue, null);
 }
 
 static tlHandle process_setop(tlHandle key, tlHandle value, tlHandle pos, tlHandle op) {

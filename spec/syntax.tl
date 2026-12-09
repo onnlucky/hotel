@@ -430,3 +430,26 @@ test "a call without parentheses inside one takes its argument up to a compariso
     # a single line continues with a deeper operator line
     assert solve ex
         == 2
+
+test "return takes guards or an if with a block, as an assignment does":
+    sign = x ->
+        return { x > 0 }: "pos"
+               { x < 0 }: "neg"
+               {       }: "zero"
+    assert sign(3) == "pos" and sign(-1) == "neg" and sign(0) == "zero"
+    size = x ->
+        return if x > 9: "big"
+        else: "small"
+    assert size(10) == "big" and size(1) == "small"
+    # in a block it returns from the function around it
+    first = xs ->
+        xs.each: x ->
+            return if x > 2: "big $x"
+            else: continue
+        "none"
+    assert first([1, 5]) == "big 5" and first([1]) == "none"
+    # without a block it is still a postfix if
+    went = done ->
+        return if done
+        "went on"
+    assert went(true) == null and went(false) == "went on"

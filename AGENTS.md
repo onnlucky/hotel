@@ -24,7 +24,11 @@ make BUILD=debug         # -O0 for stepping in a debugger; the default is -O2, B
 - `tl` with no arguments starts the interactive REPL (`modules/commandline.tl`).
 - `tl --editor [file.tl] [port]` starts the live browser editor (`modules/live/`) and prints
   its url; without a file it edits a scratch file (`~/.tlscratch.tl`).
-- `tl file.tl a b` runs a script; `args` holds `["a","b"]`. If the script's last
+- `tl file.tl a b` runs a script; `args` holds `["a","b"]`. An uncaught error prints its message and
+  the script's frames with their line of code (`_uncaughtText` in `modules/init.tl`), a parse error
+  the line with a caret and the fix the live editor would offer (`parsehint.explain`, in
+  `modules/parsehint.tl`, which also has the editor's statement splitter); `tl --debug file.tl`
+  prints the full stack, hotel's own frames too. If the script's last
   expression has a value, it is printed (that is how AoC answers get shown).
 - Module loading prefers `name.tlb` (compiled) if it is not older than `name.tl`, else
   compiles `name.tl`, else `dlopen`s `name.mod`. After editing a module either rebuild
@@ -138,7 +142,8 @@ the layout free (`v = (catch: e -> return 0` then `risky())` lined up under `cat
 ### Values
 ```hotel
 42  1_000_000  0xff  0b101  3.14  -1      # Number (ints are bignums when needed)
-"text $name $(expr + 1)"                  # String; interpolation with $name / $(expr); any other `$` is
+"text $name $(expr + 1)"                  # String; interpolation with $name / $(expr) ("$a$b": a then b,
+                                          # a name ends at a `$`, write $($total)); any other `$` is
                                           # just a `$` ("costs $5"), `$$` is one `$`; `$true`, `$null`
                                           # are a compile error: write `$(x)` for anything but a name
 'a'                                       # Char  ("abc"[1] == 'a')
@@ -169,6 +174,9 @@ Buffer.new  Regex("[0-9]+")               # misc
   sortInPlace unionInPlace intersectInPlace differenceInPlace`, MutableMap `filterInPlace`; they
   return the receiver. Methods only mutables have (`add addAll prepend set del remove insert splice
   pop clear`) change it in place.
+- `xs[k] = v` and `xs[k] += v` need a mutable (MutableList, MutableMap, an object with a `set`): on
+  a List, Map or value object they throw ("cannot set an element of [1, 2]: a List cannot change");
+  `xs.set(k, v)` on a List gives a new list. The compiler wraps the target in `_settable(x)`.
 - **Indexing is 1-based.** `list[1]` is the first, `list[-1]` the last.
 - **Slices are inclusive**: `"hello"[2:4] == "ell"`, `xs[2:]`, `xs[:-2]` (drop last).
 - Out-of-range index returns `undefined` (not an error).
@@ -181,8 +189,8 @@ Buffer.new  Regex("[0-9]+")               # misc
 - `%` and `//` are floored, as in Python, for ints, bignums and floats alike: the remainder has
   the sign of the divisor, `-1 % 5 == 4`, `-7 // 2 == -4`, and `a == (a // b) * b + a % b`.
 - Integer `/ 0`, `// 0`, `% 0` throw (`//` and `%` also by `0.0`).
-- `"a" + "b"` concatenates, but `"x" + 1` and `"ab" * 3` throw: use interpolation
-  `"x$n"` or `"ab".times(3)`.
+- `"a" + "b"` concatenates; a String and anything else gives the other as `toString` writes it
+  (`"n is " + 3 == "n is 3"`, like `"n is $n"`); `"ab" * 3` throws: use `"ab".times(3)`.
 - `and` binds tighter than `or`, as in most languages: `a or b and c` is `a or (b and c)`
   (`true or false and false` is `true`); `xor` sits between them, gives `true` or `false`
   and, unlike `and` and `or`, always evaluates both sides.
@@ -225,6 +233,8 @@ solve(lines.map: l ->             # (after an operator, the call right before th
     {     }: 2                    # line or after the last line
 )
 ```
+`return` takes guards or an `if` with a block like an assignment does (`return { x > 0 }: "pos"`
+with `{ }: "neg"` lined up below); `return if done` without a block is a postfix if.
 `return` inside a block returns from the *enclosing function* (non-local return), or from the
 enclosing `( )` scope: `v = (if x: return 1; 2)` is 1 or 2, while `if x: return 1` in a
 function body returns.
@@ -234,7 +244,8 @@ function body returns.
 ### Control flow
 ```hotel
 if x > 3: print "big"
-else if x > 1: print "medium"     # `else if` chains, also as a value: `v = if c: 1 else: 2`
+else if x > 1: print "medium"     # `else if` chains, also as a value: `v = if c: 1` then `else: 2`
+                                  # on the next line (`if c: 1 else: 2` on one line does not parse)
 else: print "small"
 print "big" if x > 3              # postfix if / unless
 loop:                             # infinite loop, exit with break or return
@@ -398,6 +409,11 @@ counts = Map.mutable(default=0)
 lines.each: l -> counts[l] += 1
 counts.map(k, v -> [v, k]).sort[-3:].map(e -> e[1]).sum   # printed as the answer
 ```
+
+Error messages write values with `tl_preview(v)` (`vm/object.c`): short hotel code, `[1, 2]`,
+`"text"`, `Point(x=1, y=2)`, cut at about 40 characters, never an address; a name or member that is
+not there gets a close one from `tlSuggestInit`/`tlSuggestAdd`/`tlSuggestText` ("did you mean").
+Operators that do not apply say `'*' is not an operator for: "ab" and 3`.
 
 ## Conventions for changes
 - C natives: `static tlHandle _name(tlTask* task, tlArgs* args)`, register via

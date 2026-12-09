@@ -254,3 +254,21 @@ test "true, false, null and undefined after $ are an error":
     assert errorOf("x = 1\n\"\$null\"").find("'\$null' in a string on line 2")
     assert errorOf("\"\$false \$undefined\"").find("'\$false'")
     assert errorOf("\"\$(null) \$(true)\"") == null
+
+test "+ with a string writes the other side as toString does":
+    n = 3
+    assert "n is " + n == "n is 3"
+    assert 1 + " apple" == "1 apple"
+    assert "list: " + [1, "a"] == "list: [1, \"a\"]"
+    class P(x, y)
+    assert "p = " + P(1, 2) == "p = P(x=1, y=2)"
+    assert "a" + "b" == "ab"
+
+test "a $$name in a string ends at the next $$":
+    what = "a"
+    label = "b"
+    assert "$what$label" == "ab"
+    assert "$what-$label" == "a-b"
+    $total = 3
+    assert "$($total)" == "3"
+    assert "costs $5 and $$what" == "costs " + "$$" + "5 and " + "$$" + "what"

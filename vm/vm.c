@@ -293,7 +293,7 @@ static tlHandle _bnot(tlTask* task, tlArgs* args) {
         uint32_t res = ~vs;
         return tlNUM((intptr_t)res);
     }
-    TL_THROW("'~' not implemented for: ~%s", tl_str(v));
+    TL_THROW("'~' is not an operator for: %s", tl_preview(v));
 }
 // both a Set or MutableSet, for the set operators | & -
 static bool bothSets(tlHandle l, tlHandle r) {
@@ -308,7 +308,7 @@ static tlHandle _band(tlTask* task, tlArgs* args) {
         return tlNUM((intptr_t)res);
     }
     if (bothSets(l, r)) return tlSetOperation(task, '&', l, r);
-    TL_THROW("'&' not implemented for: %s & %s", tl_str(l), tl_str(r));
+    TL_THROW("'&' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 static tlHandle _bor(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
@@ -319,7 +319,7 @@ static tlHandle _bor(tlTask* task, tlArgs* args) {
         return tlNUM((intptr_t)res);
     }
     if (bothSets(l, r)) return tlSetOperation(task, '|', l, r);
-    TL_THROW("'|' not implemented for: %s | %s", tl_str(l), tl_str(r));
+    TL_THROW("'|' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 static tlHandle _bxor(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
@@ -329,7 +329,7 @@ static tlHandle _bxor(tlTask* task, tlArgs* args) {
         uint32_t res = lhs ^ rhs;
         return tlNUM((intptr_t)res);
     }
-    TL_THROW("'^' not implemented for: %s ^ %s", tl_str(l), tl_str(r));
+    TL_THROW("'^' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 // TODO shifting should work on arbitrary size number include tlNUM
 static tlHandle _blshift(tlTask* task, tlArgs* args) {
@@ -341,7 +341,7 @@ static tlHandle _blshift(tlTask* task, tlArgs* args) {
         uint64_t res = rhs >= 0? lhs << rhs : lhs >> -rhs;
         return tlNUM((intptr_t)res);
     }
-    TL_THROW("'<<' not implemented for: %s << %s", tl_str(l), tl_str(r));
+    TL_THROW("'<<' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 static tlHandle _brshift(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
@@ -352,7 +352,7 @@ static tlHandle _brshift(tlTask* task, tlArgs* args) {
         uint64_t res = rhs >= 0? lhs >> rhs : lhs << -rhs;
         return tlNUM((intptr_t)res);
     }
-    TL_THROW("'>>' not implemented for: %s >> %s", tl_str(l), tl_str(r));
+    TL_THROW("'>>' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 static tlHandle _brrshift(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
@@ -363,7 +363,7 @@ static tlHandle _brrshift(tlTask* task, tlArgs* args) {
         uint32_t res = rhs >= 0? lhs >> rhs : lhs << -rhs;
         return tlNUM((uint32_t)res);
     }
-    TL_THROW("'>>>' not implemented for: %s >>> %s", tl_str(l), tl_str(r));
+    TL_THROW("'>>>' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 
 // int/float/bigint
@@ -373,8 +373,10 @@ static tlHandle _neg(tlTask* task, tlArgs* args) {
     if (tlIntIs(v)) return tlNUM(-tlIntToInt(v)); // -TL_MIN_INT does not fit an Int
     if (tlFloatIs(v)) return tlFLOAT(-tl_double(v));
     if (tlNumberIs(v)) return tlNumNeg(tlNumTo(v));
-    TL_THROW("'-' not implemented for: -%s", tl_str(v));
+    TL_THROW("'-' is not an operator for: %s", tl_preview(v));
 }
+tlHandle _String_text(tlTask* task, tlArgs* args); // in string.c
+
 static tlHandle _add(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
     if (tlNullIs(l)) {
@@ -397,8 +399,9 @@ static tlHandle _add(tlTask* task, tlArgs* args) {
     if (tlNumberIs(l) && tlBinIs(r)) return tlBinFrom2(l, r);
     if (tlBinIs(l) && tlNumberIs(r)) return tlBinFrom2(l, r);
 
-    // TODO when adding string and something else, convert else to string ...
     if (tlStringIs(l) && tlStringIs(r)) return tlStringCat(tlStringAs(l), tlStringAs(r));
+    // a string and something else: the other as toString gives it, like "$l$r"
+    if (tlStringIs(l) || tlStringIs(r)) return _String_text(task, args);
     {
         tlList* ll = tlListCast(l);
         if (!ll && tlArgsIs(l)) ll = tlArgsList(tlArgsAs(l));
@@ -406,7 +409,7 @@ static tlHandle _add(tlTask* task, tlArgs* args) {
         if (!rl && tlArgsIs(r)) rl = tlArgsList(tlArgsAs(r));
         if (ll && rl) return tlListCat(ll, rl);
     }
-    TL_THROW("'+' not implemented for: %s + %s", tl_str(l), tl_str(r));
+    TL_THROW("'+' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 static tlHandle _sub(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
@@ -421,7 +424,7 @@ static tlHandle _sub(tlTask* task, tlArgs* args) {
     if ((tlFloatIs(l) && tlNumberIs(r)) || (tlNumberIs(l) && tlFloatIs(r))) return tlFLOAT(tl_double(l) - tl_double(r));
     if (tlNumberIs(l) && tlNumberIs(r)) return tlNumSub(tlNumTo(l), tlNumTo(r));
     if (bothSets(l, r)) return tlSetOperation(task, '-', l, r);
-    TL_THROW("'-' not implemented for: %s - %s", tl_str(l), tl_str(r));
+    TL_THROW("'-' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 static tlHandle _mul(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
@@ -440,7 +443,7 @@ static tlHandle _mul(tlTask* task, tlArgs* args) {
     }
     if ((tlFloatIs(l) && tlNumberIs(r)) || (tlNumberIs(l) && tlFloatIs(r))) return tlFLOAT(tl_double(l) * tl_double(r));
     if (tlNumberIs(l) && tlNumberIs(r)) return tlNumMul(tlNumTo(l), tlNumTo(r));
-    TL_THROW("'*' not implemented for: %s * %s", tl_str(l), tl_str(r));
+    TL_THROW("'*' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 static tlHandle _div(tlTask* task, tlArgs* args) {
     // TODO normal div should return a big decimal
@@ -448,13 +451,13 @@ static tlHandle _div(tlTask* task, tlArgs* args) {
     if (tlNullIs(l)) l = tlZero;
     if (tlNullIs(r)) r = tlZero;
     if (tlNumberIs(l) && tlNumberIs(r)) return tlFLOAT(tl_double(l) / tl_double(r));
-    TL_THROW("'/' not implemented for: %s / %s", tl_str(l), tl_str(r));
+    TL_THROW("'/' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 static tlHandle _idiv(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
     if (tlNullIs(l)) l = tlZero;
     if (tlNullIs(r)) r = tlZero;
-    if (!tlNumberIs(l) || !tlNumberIs(r)) TL_THROW("'//' not implemented for: %s // %s", tl_str(l), tl_str(r));
+    if (!tlNumberIs(l) || !tlNumberIs(r)) TL_THROW("'//' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
     if (tl_double(r) == 0) TL_THROW("divide by zero");
     return tlNumberFloorDiv(l, r); // floored, see there
 }
@@ -463,13 +466,13 @@ static tlHandle _fdiv(tlTask* task, tlArgs* args) {
     if (tlNullIs(l)) l = tlZero;
     if (tlNullIs(r)) r = tlZero;
     if (tlNumberIs(l) && tlNumberIs(r)) return tlFLOAT(tl_double(l) / tl_double(r));
-    TL_THROW("'/' not implemented for: %s / %s", tl_str(l), tl_str(r));
+    TL_THROW("'/.' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 static tlHandle _mod(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
     if (tlNullIs(l)) l = tlZero;
     if (tlNullIs(r)) r = tlZero;
-    if (!tlNumberIs(l) || !tlNumberIs(r)) TL_THROW("'%%' not implemented for: %s %% %s", tl_str(l), tl_str(r));
+    if (!tlNumberIs(l) || !tlNumberIs(r)) TL_THROW("'%%' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
     if (tl_double(r) == 0) TL_THROW("modulo by zero");
     return tlNumberMod(l, r); // floored, see there
 }
@@ -484,7 +487,7 @@ static tlHandle _pow(tlTask* task, tlArgs* args) {
         if (p < 1000) return tlNumPow(tlNumTo(l), p);
         TL_THROW("'**' out of range: %s ** %d", tl_str(l), p);
     }
-    TL_THROW("'**' not implemented for: %s ** %s", tl_str(l), tl_str(r));
+    TL_THROW("'**' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 static tlHandle _sqrt(tlTask* task, tlArgs* args) {
     tlHandle a = tlArgsGet(args, 0);
@@ -493,7 +496,7 @@ static tlHandle _sqrt(tlTask* task, tlArgs* args) {
         double res = sqrt(tl_double(a));
         return tlFLOAT(res);
     }
-    TL_THROW("'sqrt' not implemented for: %s", tl_str(a));
+    TL_THROW("sqrt needs a number, not: %s", tl_preview(a));
 }
 
 // a whole number for gcd and lcm: an integer, or a float without a fraction; else null

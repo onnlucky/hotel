@@ -34,15 +34,19 @@ mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
         | "$$"        -> tlINT('$')
         | "\\\\"      -> tlINT('\\')
         | !"\"" _
-// `$name` and `$(expr)` embed a value; any other `$` is just a `$`: "costs $5", and `$$` is one `$`
+// `$name` and `$(expr)` embed a value; any other `$` is just a `$`: "costs $5", and `$$` is one `$`;
+// a `$name` ends at the next `$`: "$a$b" is a then b (a name with a `$` in it: `$($total)`)
   dollar: "$" !"$" (first | "(")
    stext: ts=(!dollar escape)+                   -> String(ts)
+ sletter: !"$" letter
+   sname: f=first fs=sletter* -> String(prepend(fs,f))
+    sref: pos=pos !opname !reserved name=sname type=<ref>
    embed: "$(".. pos=pos body=body ..")" type=<scope>
-        | "$" !"$" e=ref                         -> e
+        | "$" !"$" e=sref                        -> e
    text2: "\"\""                                 -> tlStringEmpty()
         | "\"" t=stext "\""                      -> t
    text*: data=text2 type=<string>
-        | "\"" @"a closing '\"'" data=(embed|stext)* "\"" type=<stringlist>
+        | pos=pos "\"" @"a closing '\"'" data=(embed|stext)* "\"" type=<stringlist>
 
     chr*: "'\\r'"       -> tlCHAR('\r')
         | "'\\n'"       -> tlCHAR('\n')
@@ -280,12 +284,22 @@ localvar*: "local" sp. "var" sp. !opname !reserved pos=pos name=name type=<local
    field: pos=pos target=ref .".". name=name type=<field>
 
 selfref*: pos=pos !opname !reserved name=("return"|"goto"|"break"|"continue") !letter type=<ref>
+// `return` also takes guards or an if with a block, as an assignment does (not `goto`, which needs
+// a call to go to):
+// `return { x > 0 }: "pos"` then `{ }: "neg"` lined up below it, or `return if c: a` then `else: b`
+// (before a postfix if: `return if done` returns when done, it has no block)
+ retref*: pos=pos name="return" !letter type=<ref>
+  retarg: v=guards
+        | v=retif
+        | v=vparen &eostm
+   retif: pos=pos "if". c=expr . b=block &eostm els=elifexpr               -> process_if(c, b, els, pos)
   assign: localvar
         | newvar
         | field
         | pos=pos name=intro type=<local>
         | pos=pos "\"" name=stext "\"" type=<local>
-   mexpr: guards
+   mexpr: pos=pos value=retref " ". a=retarg &eostm                          -> process_tail(value, process_call(tlListFrom1(a), tlNull, pos))
+        | guards
         | ifexpr
         | e=mfunction &eoexpr                                                -> e
         | mexpr2
