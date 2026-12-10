@@ -812,7 +812,11 @@ compile = (text, ast ->
             rhs = lex(scope, term.rhs)
             {type="op", op=term.op, {lhs, rhs}, pos=term.pos}
         { term.type == "ref" or term.type == "varref" }:
-            ref = scope.ref(term.name, pos=term?pos)
+            # a peek ref reads a name without closing the function or class it names: its body is
+            # still compiled at the first real read, seeing the names defined until then (the
+            # live editor's traces use it, see hiddenTrace in modules/live/server.tl)
+            ref = { term?peek }: scope.ref(term.name, pos=term?pos, peek=true)
+                  {           }: scope.ref(term.name, pos=term?pos)
             if ref.type == "member": return memberCall(ref, [], [], null, term?pos)
             return ref
         { term.type == "setfieldop" }:

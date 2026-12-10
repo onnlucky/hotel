@@ -135,3 +135,35 @@ test "_trace_value records undefined as -point":
     assert isUndefined(_trace_value(run, 5, [1][5])) # out of range: undefined
     assert run[1][-5] == true
     assert _trace_value(null, 5, 1) == 1
+
+# a function defined in a body is compiled at the first read of its name, so it sees the names
+# defined until then: functions that call each other need no "let rec"
+test "functions in a body may call those defined after them":
+    f = n ->
+        even = x -> x == 0 or odd(x - 1)
+        odd = x -> x != 0 and even(x - 1)
+        [even(n), odd(n)]
+    assert f(4) == [true, false] and f(3) == [false, true]
+
+# the live editor keeps the value of such a function right after it is defined, with a peek ref:
+# that read leaves the function open, so it still sees the functions defined after it
+test "a peek ref reads a function without closing it":
+    source = "f = n ->\n    even = x -> x == 0 or odd(x - 1)\n    keep(even)\n    odd = x -> x != 0 and even(x - 1)\n    even(n)\nf"
+    peek = x ->
+        { isList(x) }: return x.map(peek).toList
+        { isObject(x) }:
+            if x?type == "call" and x.target?type == "ref" and x.target.name == "keep":
+                return Object.set(x, {args=x.args.map(a -> {v=Object.set(a.v, {peek=true})}).toList})
+            var $o = x
+            Object.each(x): k, v -> if isList(v) or isObject(v): $o = Object.set($o, k, peek(v))
+            return $o
+        {}: return x
+    kept = Array.new
+    env = {keep=(v -> kept.add(v))}
+    compile = tree -> compiler.load(compiler.compile(source, tree, buffer=true), env, _env).frame.run
+    f = compile(peek(compiler.parse(source)))
+    assert f(4) == true and f(3) == false
+    assert isFunction(kept[1])
+    # a plain read closes even at once: odd is not known to it
+    g = compile(compiler.parse(source))
+    assert try(g(4), "not known") == "not known"

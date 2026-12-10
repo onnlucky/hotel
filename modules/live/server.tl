@@ -556,7 +556,10 @@ instrument = text, ast, prev ->
     hiddenTrace = name, pos, param ->
         id = newTraceId()
         points[id] = {line=lineOf(pos), col=pos - starts[lineOf(pos)], end=lineOf(pos), name=name, hidden=true, param=param or false}
-        {type="call", target=ref("__trace", pos), args=[{v=ref(".t", pos)}, {v=id}, {v=ref(name, pos)}], pos=pos}
+        # a peek ref: reading a function here must not close it (compile its body now), it would not
+        # see the functions defined after it (`a = -> b()` then `b = -> ...`, see the compiler's ref)
+        peek = {type="ref", name=name, pos=pos, peek=true}
+        {type="call", target=ref("__trace", pos), args=[{v=ref(".t", pos)}, {v=id}, {v=peek}], pos=pos}
 
     # the name an assignment defines: `x = ..` and `var x = ..`, not `o.x = ..` or `x += ..`
     assignedName = stm ->
