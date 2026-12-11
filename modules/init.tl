@@ -9,7 +9,8 @@ catch: e -> print "init exception: $(e.toString)"
 # versions they replaced are in test/controlflow-hotel.tl, which shows they still work
 
 # the compiler turns `x[k] op= v` into `_setindexop(x, k, <op>, v)`: x and k are evaluated once,
-# a missing slot (undefined) counts as null like an unset var, so `counts[k] += 1` just works
+# a missing slot (undefined) counts as null like an unset var; null and a number throws, so a
+# counter needs a default: `counts = Map.mutable(default=0)` then `counts[k] += 1`
 _setindexop = target, key, op, value ->
     old = target.get(key)
     new = op(bool(isUndefined(old), null, old), value)
@@ -1279,14 +1280,14 @@ _uncaughtText = e, stack ->
         $x += 1
         # a deep stack keeps its first and last frames
         if file == "...":
-            frames.add(["...", 1, ""])
+            frames.add(List.mutable("...", 1, ""))
             continue
         if file == "" or file.startsWith("<") or not line or line < 1: continue
         at = { fn and fn != "" and not fn.startsWith("<") and not fn.startsWith("_") }: "$file:$line in $fn"
              {                                            }: "$file:$line"
         # a recursion shows each line once, with how many times it repeats
         if frames.size > 0 and frames[-1][1] == at: frames[-1][2] += 1
-        else: frames.add([at, 1, lineOf(file, line)])
+        else: frames.add(List.mutable(at, 1, lineOf(file, line)))
     shown = { frames.size <= 12 }: frames.toList
             {                   }: frames.toList[:8] + [["... $(frames.size - 11) more", 1, ""]] + frames.toList[-3:]
     shown.each: f ->

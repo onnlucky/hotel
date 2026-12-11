@@ -80,7 +80,7 @@ test "if else if chains take only the first true branch":
     assert seen.toList.join(",") == "2,3"
 
 test "op-assign on vars":
-    var x
+    var x = 0
     x += 1
     assert x == 1
     x **= 3; x <<= 2; x >>= 1
@@ -160,11 +160,13 @@ test "guards without a branch taken give null":
     assert lazy(({ x == 1 }: "one")) == null
 
 test "op-assign on an index":
-    m = HashMap.new
+    m = Map.mutable(default=0)
     m["a"] += 1
     m["a"] += 1
     m["b"] -= 3
+    m["s"] = ""
     m["s"] += "x"
+    m["l"] = []
     m["l"] += [1]
     m["l"] += [2]
     assert m["a"] == 2 and m["b"] == -3 and m["s"] == "x"
@@ -179,7 +181,7 @@ test "op-assign on an index":
 
 test "op-assign evaluates its target and key once":
     var calls = 0
-    m = HashMap.new
+    m = Map.mutable(default=0)
     h = -> (calls += 1; m)
     k = -> (calls += 10; "k")
     h()[k()] += 5
@@ -463,7 +465,7 @@ test "assert(x) followed by more is a call in an expression, like f(x)":
     assert try("assert(1 == 2)".eval, "threw") == "threw"
     # with more after it, it parses as any call does: assert(x).abs == 2.5 is (assert(x)).abs == 2.5
     assert try("assert(-2.5).abs == 2.5".eval, "threw") == "threw"   # null has no 'abs'
-    assert try("y = assert(1) + 1".eval, "threw") == 1
+    assert try("y = assert(1) == null".eval, "threw") == true   # assert gives null
     assert try("y = assert(false) + 1".eval, "threw") == "threw"
     # a missing ')' is still reported
     assert try("assert(1 == 1".eval, "threw") == "threw"

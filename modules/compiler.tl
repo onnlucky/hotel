@@ -187,6 +187,15 @@ writeCode = mod, c, scope ->
     if head.size + buf.size < 32: return Bytes(0b1010_0000 | (head.size + buf.size), head, buf)
     return Bytes(0b1110_0101, encodeInt(head.size + buf.size), head, buf)
 
+# `c += 1 if done` is `(c += 1) if done`: the parser puts a postfix if (or unless) on the value,
+# `c += (1 if done)`, which adds null when not done, and null takes no operator; if the value of an
+# op-assign is such an if, this gives the op-assign with the value inside the if, else null
+conditionalOpAssign = term, value, with ->
+    if not (value?type == "call" and value.target?type == "ref" and value.target.name == "if"): return null
+    if value?block or value.args.size != 2 or value.args[2]?n: return null
+    inner = Object.set(term, with(value.args[2].v))
+    {type="call",target=value.target,args=[value.args[1], {v=inner}],pos=value.pos}
+
 opname = op ->
     { op == "or"  }: op
     { op == "and" }: op
@@ -820,6 +829,8 @@ compile = (text, ast ->
             if ref.type == "member": return memberCall(ref, [], [], null, term?pos)
             return ref
         { term.type == "setfieldop" }:
+            postif = conditionalOpAssign(term, term.rhs.v, v -> {rhs={v=v}})
+            if postif: return lex(scope, postif)
             # o.f op= v -> o._set("f", o.f op v), but evaluate o only once: unless it is a
             # plain name, it goes into a hidden local of an inline block: (.opassign = o; .opassign._set(...))
             pos = term.pos
@@ -833,6 +844,8 @@ compile = (text, ast ->
                 init = {type="assign",to={type="local",name=".opassign",{pos}},value=term.target}
                 lex(scope, {type="scope",body=[init, fieldop(tmp)],{pos}})
         { term.type == "setindexop" }:
+            postif = conditionalOpAssign(term, term.rhs.v, v -> {rhs={v=v}})
+            if postif: return lex(scope, postif)
             # x[k] op= v -> _setindexop(x, k, <op function>, v), evaluates x and k once,
             # and a missing slot (undefined) counts as null, like an unset var
             key = lex(scope, term.key.v)
@@ -841,6 +854,8 @@ compile = (text, ast ->
             value = lex(scope, term.rhs.v)
             {type="call",target={type="global",name="_setindexop",pos=term.pos},args=[target,key,fn,value],pos=term.pos}
         { term.type == "assignop" }:
+            postif = conditionalOpAssign(term, term.value, v -> {value=v})
+            if postif: return lex(scope, postif)
             ref = scope.ref(term.to)
             if ref.type == "member":
                 # `count += 1` on a var field is `this.count = this.count + 1`

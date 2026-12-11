@@ -65,24 +65,11 @@ test "upto":
     assert res[-1] == "buzz" # 50
     assert res.size < 20
 
-test "null is almost 0":
-    assert isNull(null)
-    assert isNull(null + null)
-    assert isNull(null - null)
-    assert 1 + null == 1
-    assert null + 1 == 1
-    assert 1 - null == 1
-    assert null - 1 == -1
-
-    assert isNull(null * null)
-    assert not isNull(null * 1)
-    assert null * 1 == 0
-    assert null * 1.1 == 0
-    assert 1.1 * null == 0
-    assert null / 2 == 0 and 0.5 + null == 0.5
-
-    assert sin(null) == sin(0)
-    assert cos(null) == cos(0)
+test "math functions take numbers only (null and undefined: spec/null.tl)":
+    assert try(sin("a"), "threw") == "threw"
+    assert try(cos(null), "threw") == "threw"
+    assert try(atan2(1, "a"), "threw") == "threw"
+    assert sin(0) == 0
 
 test "large literals compile to the right value":
     # each literal is compared with the same digits parsed at runtime

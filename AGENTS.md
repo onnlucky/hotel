@@ -123,6 +123,8 @@ var n = 0                    # mutable variable (closures can mutate it)
 n += 1                       # op-assign: += -= *= /= //= %= **= <<= >>= etc.
 m[k] += 1                    # also on an index (MutableMap, MutableList) and a mutable field `o.n += 1`;
                              # target and key are evaluated once, a missing slot counts as null
+                             # (so a counter needs a default: `Map.mutable(default=0)`)
+c += 1 if done               # a postfix if/unless makes the whole op-assign conditional (compiler)
 f(n += 1)                    # op-assign is an expression: passes the new value (also `[n += 1]`)
 var $total = 0               # `$` is just a legal name char; convention for mutables
 a, b = f()                   # multiple return values: `return 1, 2`
@@ -192,7 +194,13 @@ Buffer.new  Regex("[0-9]+")               # misc; a Buffer is a stream: write at
 - **Indexing is 1-based.** `list[1]` is the first, `list[-1]` the last.
 - **Slices are inclusive**: `"hello"[2:4] == "ell"`, `xs[2:]`, `xs[:-2]` (drop last).
 - Out-of-range index returns `undefined` (not an error).
-- `null` and `undefined` are falsy; `null` behaves like `0`, `""`, `[]` in arithmetic.
+- `undefined` is "no value possible here": an index past the end, a key a Map or MutableMap does
+  not have, `get` without a default. `null` is "no value now": `var x`, a slot a MutableList grew
+  past, a missing argument, a guard with no branch taken. Both are falsy; `==`, `<` and the like,
+  `and`/`or`/`not` take them, but no other operator except `+` with a String (`null + 1`, `2 * undefined`, `-null`, `null + [1]`,
+  `null + null` and `sqrt(null)` throw); a String joins them as `"$x"` writes them
+  (`"a" + null == "anull"`). `o.unknown` and an unknown name throw; `o?unknown` gives null. Undefined
+  may go away later. Spec: `spec/null.tl`.
 
 ### Operators
 `+ - * / // /. % ** << >> >>> & | ^ ~` · `== != < <= > >=` · `and or xor not` · `isa`
@@ -213,7 +221,7 @@ Buffer.new  Regex("[0-9]+")               # misc; a Buffer is a stream: write at
   the sign of the divisor, `-1 % 5 == 4`, `-7 // 2 == -4`, and `a == (a // b) * b + a % b`.
 - `/ 0`, `// 0`, `% 0` throw (also by `0.0`); a Float division by `0` gives infinity.
 - `"a" + "b"` concatenates; a String and anything else gives the other as `toString` writes it
-  (`"n is " + 3 == "n is 3"`, like `"n is $n"`); `"ab" * 3` throws: use `"ab".times(3)`.
+  (`"n is " + 3 == "n is 3"`, like `"n is $n"`; null and undefined too); `"ab" * 3` throws: use `"ab".times(3)`.
 - `and` binds tighter than `or`, as in most languages: `a or b and c` is `a or (b and c)`
   (`true or false and false` is `true`); `xor` sits between them, gives `true` or `false`
   and, unlike `and` and `or`, always evaluates both sides.

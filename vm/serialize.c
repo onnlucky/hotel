@@ -289,7 +289,11 @@ static bool pprint(tlBuffer* buf, tlHandle h, bool askey, bool print, int depth)
     if (h == tlNull) { tlBufferWrite(buf, "null", 4); return false; }
     if (h == tlFalse) { tlBufferWrite(buf, "false", 5); return false; }
     if (h == tlTrue) { tlBufferWrite(buf, "true", 4); return false; }
-    if (tlUndefinedIs(h)) { tlBufferWrite(buf, "null", 4); return false; }
+    // repr shows it; to_repr writes null, which from_repr reads back
+    if (tlUndefinedIs(h)) {
+        if (print) tlBufferWrite(buf, "undefined", 9); else tlBufferWrite(buf, "null", 4);
+        return false;
+    }
 
     int n;
     char b[128];

@@ -72,7 +72,7 @@ test "slice, +, reverse":
     assert Bytes("hello")[2:-2] == Bytes("hello"[2:-2])
     assert Bytes("hello")[2:] == Bytes("ello") and Bytes("hello")[:1] == Bytes("h")
     assert Bytes(1) + Bytes(2, 3) == Bytes(1, 2, 3)
-    assert Bytes(1) + Bytes() == Bytes(1) and null + Bytes(1) == Bytes(1)
+    assert Bytes(1) + Bytes() == Bytes(1) and try(null + Bytes(1), "threw") == "threw"
     assert errorOf(Bytes(1) + 2).find("is not an operator")
     assert Bytes(1, 2, 3).reverse == Bytes(3, 2, 1)
 
