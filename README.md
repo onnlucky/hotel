@@ -1,51 +1,48 @@
-Hotel - A Programming language
-------------------------------
+# Hotel - A Programming language
 
 author: Onne Gorter
 
 Hotel is a dynamic programming language, it borrows from functional languages
-and has concurrency built in. Language wise, it is inspired a lot by
-javascript, ruby and a little bit of erlang and also ocaml.
+and has concurrency built in. Language-wise, it is inspired a lot by
+JavaScript, Ruby and a little bit of Erlang and OCaml.
 
-High Level
-----------
+## Alpha
 
-Hotel's main goal is to enable high level programming. Hotel is itself a high
-level language, but it also enables creating "more higher" levels. It can claim
-to do this because it solves a very important problem holding other languages
-back: global effects. Hotel simply does not have them.
+Hotel is usable, I've used it for 15 years, but it is at best alpha quality.
 
-Why is this important? Any kind of global effect cannot be isolated. You can
-use them inside of functions or objects, but that does not hide them (they are
-global after all). It might be convenient, but it is not an abstraction, and
-therefore it does not create a higher level. You still have to document the
-effect, and handle that function or object as special. Effectively you must
-create usage patterns around the global effects.
+## Goals
 
-What are these global effects? Usually, doing io (files/network/syscalls),
-defining classes, loading modules, threads (if they share), blocking, resources,
-singletons and (mutable) globals.
+I had two goals in mind developing hotel:
+- a language that would be easy to teach.
+- code that reads like the problem it solves.
 
-Hotel does not permit any of these. More specifically, it allows all of them,
-but in such a way they do not have global effects. Hotel only affords two
-global effects:
-1. computation takes time and memory;
-2. blocking a computation waiting for the outside world (io).
-The first is assumed to be available in abundance, and thus not a problem in
-the common case. The second is a tradeoff, not allowing blocking is also a
-global effect. But blocking makes io the same as a computationally heavy
-algorithm, you document that fact, and allow the programmer to choose its
-impact by making it easy to do the io (or heavy computation) in the background.
+Every tradeoff is made in favor of humans, not the machine. For example, hotel
+doesn't have an import statement. No noise on top of every file, nothing to
+explain when teaching. And numbers are in decimals, so 0.1 + 0.2 is 0.3. The
+first element is list[1].
 
-Note, usually (pure) functional programming is put forward as a solution to the
-above problem. But it cannot be, because it does not allow you to hide the side
-effects, thus the side effects become global effects. Pointed out clearly;
-definitely is a good thing. But it disallows creating abstractions around side
-effects, the best you can get is create conveniences.
+And in hotel, anything can be isolated, because nothing has global effects. The
+only true global is that running code takes memory and cpu. And that code might
+be waiting on files or network requests. Both are dealt with in the same way:
+it's easy to move things to the background in a separate task.
+
+## Editor
+
+Hotel comes with an editor that is constantly running your code in the
+background, as you type, showing you the values that run through your program.
+If you hit an error, you click it and edit the problem area. The editor keeps
+rerunning that code with the parameters and environment that caused the
+problem, which makes it very easy to fix.
+
+![The hotel editor showing values next to the code and an error with its stack](screenshot.png)
+
+This is editing a solution for: https://adventofcode.com/2026/day/9 . The
+error in this code is that the `baseTime` function receives a `#` in the 5th
+run, but doesn't return a value for it.
 
 
-Mini Tutorial
-------------
+## Mini Tutorial
+
 ```
 a = "hello"
 b = "world"
@@ -68,32 +65,22 @@ mutability:
 "hello world".split.map(word -> word.size).sum
 ```
 
-The choice is yours. But hotels default choices are immutable. Like in this
-example, `String.split` returns a `List` which is an immutable. Much like
-`Strings` in most languages.
+The choice is yours. But hotel's default choices are immutable. Like in this
+example, `String.split` returns a `List` which is an immutable. Like strings
+themselves, which are immutable in most languages.
 
 As a last example:
 
 ```
-page = html.parse(http.get("http://en.wikipedia.org/wiki/Hotel"))
+page = html.parse(http.get("https://en.wikipedia.org/wiki/Hotel"))
 print(page.find("p").text)
 ```
 
-Which will print the first page of the wikipedia article on hotels. (Not this
+Which will print the first paragraph of the Wikipedia article on hotels. (Not this
 language, haha).
 
 
-Status
-------
-
-Hotel is in early stages. It is still missing real classes (can be simulated),
-and many other features and things you'd expect.
-
-Also hotel has no illusion of being fast.
-
-
-Hotel - The Name
-----------------
+## Hotel - The Name
 
 It is called hotel for a reason. You came here to solve your problem. Hotel,
 the programming language, does the chores and housekeeping for you. So you can
@@ -109,10 +96,9 @@ noun
    developers.
 
 
-Building
---------
+## Building
 
-(Please ignore the CMakeFiles.txt, it is a project description for IDEs.)
+(Please ignore the CMakeLists.txt, it is a project description for IDEs.)
 
 requires libgc (aka boehmgc or bdw-gc)
 optionally libopenssl, portaudio, cairo + libjpeg
@@ -124,20 +110,24 @@ sudo make PREFIX=/usr install
 ```
 
 That will install a `tl` command, the main interpreter. Also a `gtl` command,
-that last one is for opening windows in a desktop environemnt.
+that last one is for opening windows in a desktop environment.
 
 To disable building certain parts, you can use: `NO_PORTAUDIO=1`, `NO_CAIRO=1`,
 `NO_OPENSSL=1`, `NO_GRAPHICS=1`.
 
-a headless install:
+A headless install:
 
 ```
 make NO_PORTAUDIO=1 NO_GRAPHICS=1
 sudo make NO_PORTAUDIO=1 NO_GRAPHICS=1 PREFIX=/usr install
 ```
 
-OSX
----
+Run the editor:
+```
+./tl --editor
+```
+
+## macOS
 
 ```
 xcode-select --install
@@ -146,12 +136,11 @@ make BUILD=release install
 ```
 
 
-License
--------
+## License
 
 The MIT License (MIT)
 
-Copyright (c) 2015 Onne Gorter
+Copyright (c) 2026 Onne Gorter
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
 this software and associated documentation files (the "Software"), to deal in
