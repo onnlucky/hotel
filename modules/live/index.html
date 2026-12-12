@@ -961,7 +961,7 @@ function ranIn(b, ups) {
 function runWidgetsFor(state, res) {
   const doc = state.doc, ranges = []
   const bodies = new Map((res.traced?.bodies ?? []).map(x => [x.id, x]))
-  const describe = x => `the ${x.fn ? "function" : "block"} on line ${x.line}`
+  const describe = x => `the ${x.cls ? "class" : x.fn ? "function" : "block"} on line ${x.line}`
   eachShown(doc, res.traced, (b, tally, run, path, inFocus, ups) => {
     if (b.inline) return
     // not run in the run that shows: the runs around it it did run in, to pick from; focused, those

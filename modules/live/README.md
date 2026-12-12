@@ -61,6 +61,10 @@ statement shows its value too, after its line, from one *run* of that body:
   there. Its numbers then count its runs during that one outer run.
 - A function defined in one statement and called in the statements below it counts the runs of
   all those statements, in order.
+- A class body is its constructor, traced like a function: `class Rule(local line, var hits(=0)):`
+  has the numbers of its runs and its parameters (`line = "a: b", hits = 0`), the fields and
+  locals it sets show their values, and focusing a run builds a new object each time it runs again.
+  Its methods are functions of their own.
 - Not traced: the value of a statement with a block (a loop, `if`; the statements in the block
   are) and a guard statement (its branches are).
 - A multiple assignment shows all the values it got (`name, ins = parse(line)` shows

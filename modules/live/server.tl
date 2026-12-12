@@ -597,9 +597,36 @@ instrument = text, ast, prev ->
             if k != skip and (isList(v) or isObject(v)): $res = Object.set($res, k, walk(v))
         $res
 
+    # whether a class body returns (outside the functions and classes in it): the compiler then runs
+    # it in a ( ) scope of its own, which the inner classes do not see (see the compiler's class)
+    hasReturn = node ->
+        { isList(node)                                     }: node.any(n -> hasReturn(n))
+        { not isObject(node)                               }: false
+        { node?type == "function" or node?type == "class" }: false
+        { node?type == "ref" and node?name == "return"     }: true
+        {                                                  }: Object.values(node).any(n -> hasReturn(n))
+    isCallTo = stm, name -> stm?type == "call" and isObject(stm?target) and stm.target?type == "ref" and stm.target?name == name
+    # what a statement of a class body is, as the compiler splits it: "outer" a method or a static,
+    # which do not run in the constructor and see the scope around the class; "inner" an inner
+    # class; "extend"; "own" a function or class the constructor keeps (`var f = ->`, `local f =
+    # ->`), not kept in a hidden point (reading a member that holds a function calls it); else null,
+    # a statement of the constructor, traced as any other
+    classPart = stm ->
+        if not isObject(stm): return null
+        v = stm?value
+        fn = isObject(v) and (v?type == "function" or v?type == "block" or v?type == "class")
+        { stm?type == "assign" and stm.to?type == "local" and v?type == "function" }: "outer"
+        { stm?type == "assign" and stm.to?type == "local" and v?type == "class"    }: "inner"
+        { isCallTo(stm, "static") or isCallTo(stm, "class")                         }: "outer"
+        { isCallTo(stm, "extend")                                                   }: "extend"
+        { stm?type == "assign" and fn                                               }: "own"
+        {                                                                           }: null
+
     # a body that starts with `.t = __enter(parent, id)`, and traces its statements; statements in
-    # a guard often have no position (a plain string), they get the position of the guard
-    traceBody = body, pos, guard, function, params ->
+    # a guard often have no position (a plain string), they get the position of the guard. In a
+    # class (cls) the body is the constructor: `.t` is a local of it (not a field), and its methods
+    # and statics are rewritten as bodies of the body around the class, the scope they see
+    traceBody = body, pos, guard, function, params, cls ->
         if not isList(body) or body.size == 0 or not isNumber(pos): return walk(body)
         id = newTraceId()
         firstLine = (
@@ -610,10 +637,12 @@ instrument = text, ast, prev ->
         # a guard with its body below it shows on the line of the guard, as a block does
         head = guard and guardHead(pos)
         bodies[id] = { head }: {line=head[1], col=head[2], pos=pos, function=false, inline=false, parent=$parent, names=Array.new}
-                     {      }: {line=lineOf(pos), col=pos - starts[lineOf(pos)], pos=pos, function=function or false, inline=firstLine == lineOf(pos), parent=$parent, names=Array.new}
+                     {      }: {line=lineOf(pos), col=pos - starts[lineOf(pos)], pos=pos, function=function or false, cls=cls or false, inline=firstLine == lineOf(pos), parent=$parent, names=Array.new}
         parent = { $parent > 0 }: ref(".t", pos)
                  {             }: ref("__state", pos)
-        enter = {type="assign", to={type="local", name=".t", pos=pos},
+        local = { cls }: "localdecl"
+                {     }: "local"
+        enter = {type="assign", to={type=local, name=".t", pos=pos},
                  value={type="call", target=ref("__enter", pos), args=[{v=parent}, {v=id}], pos=pos}}
         outer = $parent
         $parent = id
@@ -624,17 +653,33 @@ instrument = text, ast, prev ->
             addName(p.name, p.pos)
             kept.add(hiddenTrace(p.name, p.pos, true))
         ERROR_SITES[id] = Array.new
+        # an inner class sees the constructor's `.t`, unless the constructor runs in a scope of its own
+        innerParent = { cls and hasReturn(body) }: outer
+                      {                         }: id
         traced = body.map(stm, n ->
-            # the value a body ends in is what it returns, maybe several values (a call of a
-            # function that does `return 1, 2`): traced with __traceAll, which keeps them all.
-            # Without it (a tl without the native) the call that ends a function is not traced,
-            # through __trace only its first value would be left
-            last = n == body.size and traceKind(stm) == "whole"
-            plain = last and not TRACE_ALL and function and isObject(stm) and (stm?type == "call" or stm?type == "method" or stm?type == "safemethod")
-            out = { plain }: (w = walk(stm); $stmPoint = null; [w])
-                  {       }: traceStatement(stm, walk(stm), guard and pos, last and TRACE_ALL)
-            addSite(stm, guard and pos)
-            markReturn(stm, out)
+            part = cls and classPart(stm)
+            { part }:
+                # a part of a class that is no statement of the constructor: only what is inside it
+                # is rewritten, with the parent of the scope it is compiled in
+                $parent = { part == "outer" }: outer
+                          { part == "inner" }: innerParent
+                          {                 }: id
+                w = walk(stm)
+                $parent = id
+                $stmPoint = null
+                if part == "extend": addSite(stm, null)
+                [w]
+            {}:
+                # the value a body ends in is what it returns, maybe several values (a call of a
+                # function that does `return 1, 2`): traced with __traceAll, which keeps them all.
+                # Without it (a tl without the native) the call that ends a function is not traced,
+                # through __trace only its first value would be left. A constructor returns its object
+                last = not cls and n == body.size and traceKind(stm) == "whole"
+                plain = last and not TRACE_ALL and function and isObject(stm) and (stm?type == "call" or stm?type == "method" or stm?type == "safemethod")
+                out = { plain }: (w = walk(stm); $stmPoint = null; [w])
+                      {       }: traceStatement(stm, walk(stm), guard and pos, last and TRACE_ALL)
+                addSite(stm, guard and pos)
+                markReturn(stm, out)
         ).flatten
         $parent = outer
         [enter] + kept.toList + traced
@@ -722,9 +767,10 @@ instrument = text, ast, prev ->
             $home = home
             return res
         { ty == "class" }:
+            # the body of a class is its constructor, traced as a function (see traceBody)
             home = $home
             $home = false
-            res = walkFields(t, null)
+            res = Object.set(walkFields(t, "body"), "body", traceBody(t?body, t?pos, false, true, t?as, true))
             $home = home
             return res
         { ty == "guards" }:
@@ -788,6 +834,8 @@ traceValue = run, point, v ->
 TRACE_NATIVE = isDefined(_env.get("_trace_enter", undefined))
 # _trace_all keeps all values of the value a body ends in (`f()` returning `1, 2`), see instrument
 TRACE_ALL = isDefined(_env.get("_trace_all", undefined))
+# the args of a constructor run with a new object, to focus on a constructor (see focusRerun)
+CONSTRUCTOR_ARGS = _env.get("_constructor_args", null)
 # the run (see traceEnter) the value of the top-level statement running is kept in, at point 1
 TRACE_TOP = Array.new([HashMap.new])
 traceSeqFn = { TRACE_NATIVE }: _env["_trace_seq"]
@@ -1575,8 +1623,11 @@ focusRerun = statements, line, col ->
     TRACE_STATE[2] = runs
     t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time)
     $current = t
+    # a constructor runs again on a new object (the one it built is sealed, see _constructor_args)
+    callArgs = { compiled.bodies[$id]?cls and CONSTRUCTOR_ARGS }: CONSTRUCTOR_ARGS(f.args)
+               {                                              }: f.args
     t.run(->
-        v = _env["_call_with_args"](fn, f.args)
+        v = _env["_call_with_args"](fn, callArgs)
         [v, preview(v)]
     )
     out = focusValue(t)
@@ -1736,7 +1787,7 @@ traced = statements, entries, focus ->
             {       }: 0
     addBody = id, b, at, line, parent ->
         names = (b?names or []).map(x -> {name=x.name, line=x.line - b.line + line + at, col=x.col})
-        bodies.add({id=id, line=line + at, col=b.col, inline=b.inline, fn=b?function or false, parent=parent, names=names.toList})
+        bodies.add({id=id, line=line + at, col=b.col, inline=b.inline, fn=b?function or false, cls=b?cls or false, parent=parent, names=names.toList})
     addPoint = id, p, at, shift ->
         points[id] = {line=p.line + shift + at, col=p.col, end=p.end + shift + at, name=p?name, hidden=p?hidden or false, param=p?param or false, passive=p?passive or false, print=p?print or false, ret=p?ret or null, retOf=p?retOf or null, index=p?index or null, assert=p?assert or false, multi=p?multi or null}
     entries.each: res, n ->

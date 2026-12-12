@@ -93,6 +93,27 @@ test "a function's code compiled again runs in the scope of the old one":
     argsOf = -> args
     assert _call_with_args(h, argsOf(3, 4)) == 26 # the k of g: 3 * 10 - 4
 
+test "a constructor runs again on a new object":
+    class P(x, var n(=0)):
+        y = x + 1
+        throw "stop" if x == 2
+    t = Task.new
+    t.run: P(2)
+    assert try(t.value, "stopped") == "stopped"
+    f = t.errorStack.frame(1) # the constructor, its args the class and this
+    ctor = Object.get(f, "fn")
+    t2 = Task.new
+    t2.run: _call_with_args(ctor, f.args)
+    again = (catch: e -> return "$e"
+             t2.value)
+    assert again.find("P.x is already set")
+    fresh = _constructor_args(f.args)
+    assert not _same(fresh.this, f.args.this) and fresh[1] == f.args[1] and fresh[2] == 2
+    assert try(_call_with_args(ctor, fresh), "stopped") == "stopped" # it got to the throw
+    argsOf = -> args
+    plain = argsOf(1, 2)
+    assert _same(_constructor_args(plain), plain) # not a constructor's
+
 # compile source with its local `t` named `.t`, as the live editor names the run of a body
 tracedCode = source, env ->
     rename = x ->

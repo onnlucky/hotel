@@ -91,7 +91,10 @@ Focus in the live editor: `_trace_trap(path)` makes a task throw when a run star
 catch handlers, `_trace_trapped()` gives the run); `trace.frame(n)` also gives the frame's `fn` and
 `args`; `_module_code_at(module, offset)` finds the code of a function by where it starts
 (`compiler.load(...).module`), `_closure_with_code(fn, code)` runs it in the scope of fn, and
-`_call_with_args(fn, args)` calls it with an `args` as a function got it.
+`_call_with_args(fn, args)` calls it with an `args` as a function got it; `_constructor_args(args)` gives
+the args of a constructor run with a new object as `this` (the one it built is sealed), so a focused
+constructor runs again. A class body is traced as its constructor: its `.t` is a `local`, its methods
+and statics are bodies of the body around the class (the scope they are compiled in).
 Undo journals (`vm/journal.c`): `j = _journal_new()`, `Task.new(journal=j)` (inherited by tasks it
 starts), `_journal_undo(j)`; they record `var` slots, MutableLists, MutableSets and MutableMaps the first
 time a task changes them, so the live editor can put values back before re-running a statement.

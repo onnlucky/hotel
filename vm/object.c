@@ -850,9 +850,8 @@ static void userobjectTrySeal(tlUserObject* oop) {
     userobjectSeal(oop);
 }
 
-// create a new object, by invoking the constructor
-static tlHandle _userclass_call(tlTask* task, tlArgs* args) {
-    TL_TARGET(tlUserClass, cls);
+// a new object of cls, its fields not set yet, for its constructor to build
+static tlUserObject* userobjectNew(tlUserClass* cls) {
     assert(cls->fields);
     int fields = tlKeySetSize(cls->fields);
     tlKind* kind = cls->mutable? tlMutableUserObjectKind : tlUserObjectKind;
@@ -860,9 +859,29 @@ static tlHandle _userclass_call(tlTask* task, tlArgs* args) {
     target->cls = cls;
     target->building = tlListEmpty();
     userobjectTrySeal(target);
+    return target;
+}
+
+// create a new object, by invoking the constructor
+static tlHandle _userclass_call(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlUserClass, cls);
+    tlUserObject* target = userobjectNew(cls);
 
     // constructors are invoke using args(class, ..., this=target)
     return tlInvoke(task, tlArgsFromPrepend1(args, cls->constructor, cls->name, target, cls));
+}
+
+//. _constructor_args(args): the args a constructor got (its `args`: the class first, this the
+//. object it builds), with a new object of that class as this, for the live editor to run the
+//. constructor again (the object it built is sealed); other args as they are
+static tlHandle _constructor_args(tlTask* task, tlArgs* args) {
+    tlArgs* from = tlArgsCast(tlArgsGet(args, 0));
+    if (!from) TL_THROW("expect args as args[1]");
+    tlUserClass* cls = tlUserClassCast(tlArgsGet(from, 0));
+    if (!cls || !(from->spec & 2) || !tlUserObjectCast(from->data[0])) return from;
+    tlArgs* call = tlClone(from);
+    call->data[0] = userobjectNew(cls);
+    return call;
 }
 
 // called when a class extends a base class, in the constructor; a base class whose constructor
@@ -1690,6 +1709,7 @@ void object_init() {
     tl_register_global("_same", tlNativeNew(_same, tlSYM("_same")));
     tl_register_global("_settable", tlNativeNew(_settable, tlSYM("_settable")));
     tl_register_global("_is_user_object", tlNativeNew(_is_user_object, tlSYM("_is_user_object")));
+    tl_register_global("_constructor_args", tlNativeNew(_constructor_args, tlSYM("_constructor_args")));
     tl_register_global("_trace_trap", tlNativeNew(_trace_trap, tlSYM("_trace_trap")));
     tl_register_global("_trace_trapped", tlNativeNew(_trace_trapped, tlSYM("_trace_trapped")));
     tl_trace_trapped = tlSYM("trapped at a run (see _trace_trap)");
