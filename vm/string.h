@@ -21,6 +21,7 @@ int tlStringCmp(tlString* left, tlString* right);
 
 tlString* tlStringEscape(tlString* str, bool cstr);
 
+int tlStringChars(tlString* str);
 int tlStringCharForByte(tlString* str, int byte);
 int tlStringByteForChar(tlString* str, int at);
 

@@ -99,7 +99,10 @@ completion lists), depth first:
   to see the rest, one level at a time.
 - A collection inside itself shows as `<circular>`.
 - Functions show their name and parameters, `add(a, b(=2), &c)`, or `(x -> …)` without a name;
-  natives `print(…)`; classes `class Point`; other values their kind, `<Regex>`.
+  natives `print(…)`; classes `class Point`; other values their kind, `<Buffer 3 bytes>`.
+- A regex shows how many subexpressions it has and its pattern, `<Regex(2) "([a-z]+) (.+)">`, a
+  match how many matched and what they matched, `<Match(2) ["x", "hello...>`; cut to as many
+  characters as fit but at least 10 (their `toString(width)`).
 - An object, or a value of a class, with a `toString` of its own shows what that gives (its first
   line: an `Error` shows `Error: boom`). It runs read-only (a read-only journal, see below): it may
   change only values it makes itself, not print, not do io, and gets 20,000 calls; when it fails

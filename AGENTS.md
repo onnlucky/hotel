@@ -455,6 +455,9 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   Coordinates start at 0. Colors: `r, g, b, a` from 0 to 1, `[r, g, b]`, `"#f80"`, `"tomato"`.
   gtl (`graphics/`) replaces both globals with its cairo versions, which lack `set`/`fromGrid`.
 - `Regex` is **POSIX ERE** — no `\d`/`\w`; use `[0-9]`, `[a-z]`. `Regex("([0-9]+)").match(s)[1]`, `.find(s)`.
+  A regex prints as `<Regex(2) "([a-z]+) (.+)">` (`r.size` groups, `r.pattern`), a match as
+  `<Match(2) ["x", "hello"]>` (the main match when there are no groups); `toString(width)` on either
+  cuts the pattern or what matched to fit, never below 10 characters (the live editor uses it).
 
 ### Typical AoC script
 ```hotel

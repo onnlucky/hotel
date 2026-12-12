@@ -49,6 +49,7 @@ static tlHandle _Regex_new(tlTask* task, tlArgs* args) {
         regerror(r, &regex->compiled, buf, sizeof(buf));
         TL_THROW("Regex: %s", buf);
     }
+    regex->pattern = str;
     return regex;
 }
 
@@ -113,6 +114,29 @@ static tlHandle _regex_match(tlTask* task, tlArgs* args) {
     return match;
 }
 
+//. pattern: the #String the regex was made from
+static tlHandle _regex_pattern(tlTask* task, tlArgs* args) {
+    return tlRegexAs(tlArgsTarget(args))->pattern;
+}
+
+//. size: how many subexpressions (groups) the regex has, the size of its matches
+static tlHandle _regex_size(tlTask* task, tlArgs* args) {
+    return tlINT(tlRegexAs(tlArgsTarget(args))->compiled.re_nsub);
+}
+
+static tlString* matchPart(tlMatch* match, int at);
+static void writeQuoted(tlBuffer* buf, tlString* str);
+static int widthArg(tlArgs* args);
+static tlString* cutText(const char* kind, int n, tlString* text, int width);
+static tlString* quoted(tlString* str);
+
+//. toString(width): the regex as `<Regex(2) "([a-z]+) (.+)">`: how many subexpressions it has and
+//. its pattern; with #width the pattern is cut to fit in #width characters, but never to less than 10
+static tlHandle _regex_toString(tlTask* task, tlArgs* args) {
+    tlRegex* regex = tlRegexAs(tlArgsTarget(args));
+    return cutText("Regex", (int)regex->compiled.re_nsub, quoted(regex->pattern), widthArg(args));
+}
+
 //. object Match: a #Regex result
 
 //. main: the main result of the match, the part of the input string that actually matched the #Regex
@@ -159,6 +183,69 @@ static tlHandle _match_group(tlTask* task, tlArgs* args) {
     return tlResultFrom(tlINT(tlStringCharForByte(match->string, match->groups[at].rm_so) + 1), tlINT(tlStringCharForByte(match->string, match->groups[at].rm_eo)), null);
 }
 
+// a part of the input a match covers, as a String
+static tlString* matchPart(tlMatch* match, int at) {
+    regmatch_t g = match->groups[at];
+    if (g.rm_so < 0 || g.rm_eo <= g.rm_so) return tlStringEmpty();
+    return tlStringFromCopy(tlStringData(match->string) + g.rm_so, g.rm_eo - g.rm_so);
+}
+
+static void writeQuoted(tlBuffer* buf, tlString* str) {
+    tlString* esc = tlStringEscape(str, false);
+    tlBufferWriteByte(buf, '"');
+    tlBufferWrite(buf, tlStringData(esc), tlStringSize(esc));
+    tlBufferWriteByte(buf, '"');
+}
+
+// the width argument of a toString(width), or -1 when there is none
+static int widthArg(tlArgs* args) {
+    tlHandle awidth = tlArgsGetNamed(args, tlSYM("width"));
+    if (!awidth) awidth = tlArgsGet(args, 0);
+    return tl_int_or(awidth, -1);
+}
+
+// <Kind(n) text>, with text cut to fit in width characters (when width >= 0), but never to less than
+// 10 characters; a cut text ends in "...>"
+static tlString* cutText(const char* kind, int n, tlString* text, int width) {
+    char prefix[64];
+    int prefixSize = snprintf(prefix, sizeof(prefix), "<%s(%d) ", kind, n);
+    int chars = tlStringChars(text);
+    const char* end = ">";
+    if (width >= 0 && prefixSize + chars + 1 > width) {
+        int room = width - prefixSize - 4; // room for the text, after it comes "...>"
+        if (room < 10) room = 10;
+        if (chars > room) {
+            text = tlStringSub(text, 0, tlStringByteForChar(text, room));
+            end = "...>";
+        }
+    }
+    return tlStringCat(tlStringCat(tlStringFromCopy(prefix, prefixSize), text), tlStringFromStatic(end, strlen(end)));
+}
+
+static tlString* quoted(tlString* str) {
+    tlBuffer* buf = tlBufferNew();
+    writeQuoted(buf, str);
+    return tlStringFromCopy(tlBufferData(buf), tlBufferSize(buf));
+}
+
+//. toString(width): the match as `<Match(2) ["x", "hello"]>`: how many subexpressions matched and
+//. what they matched (the main match when there are none); with #width, what they matched is cut
+//. to fit the text in #width characters, but never to less than 10: `<Match(2) ["x", "hello...>`
+static tlHandle _match_toString(tlTask* task, tlArgs* args) {
+    tlMatch* match = tlMatchAs(tlArgsTarget(args));
+    if (match->size == 0) return cutText("Match", 0, quoted(matchPart(match, 0)), widthArg(args));
+
+    tlBuffer* buf = tlBufferNew();
+    tlBufferWriteByte(buf, '[');
+    for (int i = 1; i <= match->size; i++) {
+        if (i > 1) tlBufferWrite(buf, ", ", 2);
+        writeQuoted(buf, matchPart(match, i));
+    }
+    tlBufferWriteByte(buf, ']');
+    tlString* parts = tlStringFromCopy(tlBufferData(buf), tlBufferSize(buf));
+    return cutText("Match", match->size, parts, widthArg(args));
+}
+
 tlHandle _isRegex(tlTask* task, tlArgs* args) { return tlBOOL(tlRegexIs(tlArgsGet(args, 0))); }
 
 void regex_init_vm(tlVm* vm) {
@@ -166,6 +253,9 @@ void regex_init_vm(tlVm* vm) {
         _tlRegexKind.klass = tlClassObjectFrom(
             "find", _regex_find,
             "match", _regex_match,
+            "pattern", _regex_pattern,
+            "size", _regex_size,
+            "toString", _regex_toString,
             null
         );
         INIT_KIND(tlRegexKind);
@@ -182,6 +272,7 @@ void regex_init_vm(tlVm* vm) {
             "size", _match_size,
             "get", _match_get,
             "group", _match_group,
+            "toString", _match_toString,
             null
         );
         INIT_KIND(tlMatchKind);

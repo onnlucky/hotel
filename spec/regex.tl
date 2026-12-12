@@ -91,3 +91,22 @@ test "find from":
     assert b == 7 and e == 9
     b, e = Regex("[a-z]+").find("  foo bar  ", from=-100)
     assert b == 3 and e == 5
+
+test "match toString shows what matched, cut to a width but never to less than 10":
+    m = Regex("([a-z]+) (.+)").match("x hello world")
+    assert toString(m) == "<Match(2) [\"x\", \"hello world\"]>"
+    assert "$m" == "<Match(2) [\"x\", \"hello world\"]>"
+    assert toString([m]) == "[<Match(2) [\"x\", \"hello world\"]>]"
+    assert m.toString(26) == "<Match(2) [\"x\", \"hello...>"
+    assert m.toString(0) == "<Match(2) [\"x\", \"hel...>"
+    assert m.toString(100) == toString(m)
+    assert m.toString(width=26) == "<Match(2) [\"x\", \"hello...>"
+    assert toString(Regex("[0-9]+").match("ab 12 \"\$\"")) == "<Match(0) \"12\">"
+    assert Regex("(.*)").match("€€€€€€€€€€€€€€€€€€€€").toString(0) == "<Match(1) [\"€€€€€€€€...>"
+
+test "regex toString shows its subexpressions and pattern":
+    r = Regex("([a-z]+) (.+)")
+    assert r.size == 2 and r.pattern == "([a-z]+) (.+)"
+    assert toString(r) == "<Regex(2) \"([a-z]+) (.+)\">"
+    assert r.toString(0) == "<Regex(2) \"([a-z]+) ...>"
+    assert toString(Regex("[0-9]+")) == "<Regex(0) \"[0-9]+\">"

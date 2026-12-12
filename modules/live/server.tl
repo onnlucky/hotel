@@ -245,6 +245,16 @@ preview = v, max, changed ->
             custom = customText(x)
             if custom: return put(custom, true)
         open, close, keyed = shapeOf(x)
+        # a regex or a match cut to the room left (their toString(width)), on its own never to less
+        # than 10 characters of its pattern or of what it matched, even past limit
+        if _type_name(x) == "Match" or _type_name(x) == "Regex":
+            s = x.toString(limit - $size)
+            if out.isEmpty: out.add(s); $size += s.size; return true
+            if not s.endsWith("...>"): return put(s, false)
+            # inside a collection a cut one ends the preview, with one "..."
+            put(s[:-5], true)
+            $cut = true
+            return false
         if not open: return put(atomText(x, limit), isString(x))
         if path.any(p -> same(p, x)): return put("<circular>", false)
         if not put(open, false): return
