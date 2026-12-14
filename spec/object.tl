@@ -47,42 +47,6 @@ test "Object.del ignores falsy values":
     no_abcz = Object.del(orig, "a", "b", null, "c", [][1], false, "z") # [][1] returns undefined
     assert no_abcz == {d=40,e=50}
 
-# the live editor traces functions and blocks with these, see modules/live/server.tl
-test "_trace_enter keeps the first three and the last three runs":
-    state = Array.new([null, null])
-    assert _trace_enter(state, 1) == null # not tracing
-    runs = HashMap.new
-    state[2] = runs
-    8.times: i ->
-        run = _trace_enter(state, 7)
-        assert _trace_value(run, 3, i * 10) == i * 10
-        inner = _trace_enter(run, 8)
-        _trace_value(inner, 4, i)
-    r = runs[7]
-    assert r[1] == 8
-    assert r[2][1][3] == 10 and r[3][1][3] == 20 and r[4][1][3] == 30
-    assert r[5][1][3] == 60 and r[6][1][3] == 70 and r[7][1][3] == 80
-    assert r[7][2][8][1] == 1 and r[7][2][8][7][1][4] == 8
-    # runs are numbered as they start, over all bodies: outer, inner, outer, inner, ...
-    assert r[7][7] == _trace_seq() - 1 and r[7][2][8][7][7] == _trace_seq()
-    assert r[6][7] == r[7][7] - 2
-
-test "_trace_trap stops a task where a run starts, past its catch handlers":
-    state = Array.new([null, HashMap.new])
-    f = -> _trace_enter(state, 7)
-    _trace_trap([[7, 3]])
-    t = Task.new
-    t.run(->
-        catch: e -> "caught"
-        5.times: f()
-        "not trapped"
-    )
-    assert try(t.value, "trapped") == "trapped" # the task waiting for it can catch it
-    run = _trace_trapped()
-    assert run[3] == 3 and state[2][7][1] == 3
-    assert _trace_trapped() == null
-    _trace_trap(null)
-
 test "a function's code compiled again runs in the scope of the old one":
     m = compiler.load("k = 10\ng = x, y ->\n    x * k + y\ng", _env)
     g = m.frame.run
@@ -113,49 +77,6 @@ test "a constructor runs again on a new object":
     argsOf = -> args
     plain = argsOf(1, 2)
     assert _same(_constructor_args(plain), plain) # not a constructor's
-
-# compile source with its local `t` named `.t`, as the live editor names the run of a body
-tracedCode = source, env ->
-    rename = x ->
-        { isList(x) }: return x.map(rename).toList
-        { isObject(x) }:
-            if x?type == "local" and x?name == "t": return Object.set(x, {name=".t"})
-            var $o = x
-            Object.each(x): k, v -> if isList(v) or isObject(v): $o = Object.set($o, k, rename(v))
-            return $o
-        {}: return x
-    buf = compiler.compile(source, rename(compiler.parse(source)), buffer=true)
-    compiler.load(buf, env, _env).frame.run
-
-test "an error that unwinds a traced run is recorded in it where it was at":
-    state = Array.new([null, HashMap.new])
-    env = {enter=_trace_enter, state=state}
-    f = tracedCode("f = n ->\n    t = enter(state, 7)\n    if n > 3: throw \"big: \$n\"\n    n\nf", env)
-    g = tracedCode("g = n ->\n    t = enter(state, 8)\n    f(n) + 1\ng", Object.set(env, {f=f}))
-    assert [1, 5, 2, 3, 4].map(n -> try(g(n), 0)) == [2, 0, 3, 4, 0]
-    fruns = state[2][7]
-    grun = state[2][8][2] # (its first run, n = 1)
-    # the runs that threw are kept besides the first and last three
-    assert fruns[1] == 5 and fruns[8].keys == [|2, 5|]
-    # [error, origin] by the offset of the call each was at: thrown in f, passed on by g
-    e = fruns[8][2][9]
-    assert e.size == 1 and e.values.first == ["big: 5", true]
-    assert state[2][8][8][2][9].values.first == ["big: 5", false]
-    # a run that did not throw has none
-    assert fruns[2][9] == null and grun[9] == null
-
-test "break and continue are not recorded as errors":
-    state = Array.new([null, HashMap.new])
-    f = tracedCode("f = ->\n    [1, 2, 3].each: x ->\n        t = enter(state, 9)\n        if x == 1: continue\n        break\n    1\nf", {enter=_trace_enter, state=state})
-    assert f() == 1
-    runs = state[2][9]
-    assert runs[1] == 2 and runs[2][9] == null and runs[3][9] == null
-
-test "_trace_value records undefined as -point":
-    run = Array.new([HashMap.new, null])
-    assert isUndefined(_trace_value(run, 5, [1][5])) # out of range: undefined
-    assert run[1][-5] == true
-    assert _trace_value(null, 5, 1) == 1
 
 # a function defined in a body is compiled at the first read of its name, so it sees the names
 # defined until then: functions that call each other need no "let rec"

@@ -26,6 +26,7 @@ struct tlTask {
     tlFrame* stack;     // current frame (== top of stack or current continuation)
 
     tlDebugger* debugger; // current debugger
+    struct tlTrace* trace; // if set, the runs of traced bodies are recorded here (trace.c)
     tlQueue* yields;      // for Task.add and Task.get
 
     // TODO remove these in favor a some flags

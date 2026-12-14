@@ -112,7 +112,7 @@ static tlHandle _stackTrace_get(tlTask* task, tlArgs* args) {
     return tlResultFrom(file, function, line, null);
 }
 //. frame(n): frame n (1 is where it was thrown) as an object {file, function, line, offset,
-//. locals, lazy, fn, args}: fn the function it runs and args what it was called with (its `args`),
+//. locals, lazy, fn, args, run}: fn the function it runs and args what it was called with (its `args`),
 //. offset is the position in the source of the call it was at (or null), lazy true
 //. when the frame evaluates a lazy argument of a call in the frame below it, locals a
 //. #HashMap of the locals of its function or block, as they were when it was thrown (when the
@@ -130,7 +130,9 @@ static tlHandle _stackTrace_frame(tlTask* task, tlArgs* args) {
     tlHandle lazy = tlFalse;
     tlHandle fn = tlNull;
     tlHandle call = tlNull;
+    tlHandle run = tlNull;
     if (frame && tlCodeFrameIs(frame)) {
+        run = tlOR_NULL(tlCodeFrameEnv(frame)->run);
         lazy = tlBOOL(tlCodeFrameIsLazy(frame));
         fn = tlOR_NULL(tlCodeFrameFn(frame));
         call = tlOR_NULL(tlCodeFrameEnv(frame)->args);
@@ -140,7 +142,7 @@ static tlHandle _stackTrace_frame(tlTask* task, tlArgs* args) {
         locals = tlCodeFrameLocals(frame);
     }
     return tlObjectFrom("file", file, "function", function, "line", line, "offset", offset,
-            "locals", locals, "lazy", lazy, "fn", fn, "args", call, null);
+            "locals", locals, "lazy", lazy, "fn", fn, "args", call, "run", run, null);
 }
 static tlHandle _stackTrace_task(tlTask* task, tlArgs* args) {
     tlStackTrace* trace = tlStackTraceAs(tlArgsTarget(args));

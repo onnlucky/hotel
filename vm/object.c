@@ -1304,57 +1304,9 @@ static tlHandle _isMutableObject(tlTask* task, tlArgs* args) {
     return tlBOOL(tlUserObjectIs(v) && tlUserObjectAs(v)->cls->mutable);
 }
 
-// every run gets the next number of this counter when it starts (see _trace_seq)
-static intptr_t traceSeq = 0;
-
-// a trap on a run (see _trace_trap): the path to it, a #List of [body, n] from the top, and the run
-// it caught; tl_trace_trapped is what the task throws when it is caught, which the catch handlers
-// of that task (tl_trace_trapped_task) let pass (see handleBFrameThrow)
-static tlList* traceTrap = null;
-static tlArray* traceTrapped = null;
-tlHandle tl_trace_trapped = null;
-tlTask* tl_trace_trapped_task = null;
-
-//. _trace_trap(path): stop at a run as it starts: when _trace_enter starts the run at path, a
-//. #List of [body, n] from a run at the top (n counted in the runs being traced now) to the run
-//. itself, the task throws, unwinding past all its catch handlers (a task waiting for it can catch
-//. it, `task.value`). Its errorStack then has the frame of
-//. that call, and the state is what it was when the call started; _trace_trapped() gives the run.
-//. _trace_trap(null) takes the trap away. The live editor replays a statement up to a run with it.
-static tlHandle _trace_trap(tlTask* task, tlArgs* args) {
-    traceTrap = tlListCast(tlArgsGet(args, 0));
-    traceTrapped = null;
-    return tlNull;
-}
-
-//. _trace_trapped(): the run the trap of _trace_trap caught, or null; once
-static tlHandle _trace_trapped(tlTask* task, tlArgs* args) {
-    tlArray* run = traceTrapped;
-    traceTrapped = null;
-    return tlOR_NULL(run);
-}
-
-// if run is the one at the path of the trap: its body and n, and those of the runs it is in
-static bool trapMatches(tlList* path, tlArray* run) {
-    for (int i = tlListSize(path) - 1; i >= 0; i--) {
-        tlList* step = tlListCast(tlListGet(path, i));
-        if (!step || tlListSize(step) < 2 || !run || tlArraySize(run) < 6) return false;
-        if (tlArrayGet(run, 4) != tlListGet(step, 0)) return false;
-        if (tlArrayGet(run, 2) != tlListGet(step, 1)) return false;
-        run = tlArrayCast(tlArrayGet(run, 3));
-    }
-    return run == null;
-}
-
-//. _trace_seq(): the number the last traced run got when it started (see _trace_enter); a run
-//. with a higher number started after now
-static tlHandle _trace_seq(tlTask* task, tlArgs* args) {
-    return tlINT(traceSeq);
-}
-
 // how many times a MutableList, MutableMap, MutableSet or Image changed so far, how many operations a
 // Graphics has (it only grows, so this tells how it was then), -1 for other values
-static intptr_t mutableVersion(tlHandle v) {
+intptr_t tlMutableVersion(tlHandle v) {
     if (tlArrayIs(v)) return tlArrayVersion(tlArrayAs(v));
     if (tlHashMapIs(v)) return tlHashMapVersion(tlHashMapAs(v));
     if (tlMutableSetIs(v)) return tlMutableSetVersion(tlMutableSetAs(v));
@@ -1368,7 +1320,7 @@ static intptr_t mutableVersion(tlHandle v) {
 // MutableSet, Image or Graphics) changes, null for other values; for a Graphics the number of its
 // operations, see Graphics.toJSON; the live editor tells if a traced value changed since
 static tlHandle _mutable_version(tlTask* task, tlArgs* args) {
-    intptr_t version = mutableVersion(tlArgsGet(args, 0));
+    intptr_t version = tlMutableVersion(tlArgsGet(args, 0));
     return version < 0? tlNull : tlINT(version);
 }
 
@@ -1393,238 +1345,6 @@ static tlHandle _settable(tlTask* task, tlArgs* args) {
 
 static tlHandle _same(tlTask* task, tlArgs* args) {
     return tlBOOL(tlArgsGet(args, 0) == tlArgsGet(args, 1));
-}
-
-static void traceKeep(tlArray* run);
-
-// how many runs of the body a body is in are kept because the body ran in them (see traceRanIn)
-#define RAN_IN_RUNS 3
-
-// body starts its first run in run parent: keep parent (and the runs it is in, see traceKeep) when
-// it is one of the first RAN_IN_RUNS runs body ran in, counted in the runs of the outermost run
-// parent is in (slot 8: a #HashMap body -> how many runs it ran in), so per statement
-static void traceRanIn(tlArray* parent, tlHandle body) {
-    tlArray* top = parent;
-    while (true) {
-        tlArray* up = tlArrayCast(tlArrayGet(top, 3));
-        if (!up || tlArraySize(up) < 6) break;
-        top = up;
-    }
-    tlArray* runs = tlArrayCast(tlArrayGet(top, 5));
-    if (!runs || tlArraySize(runs) < 8) return;
-    while (tlArraySize(runs) < 9) tlArrayAdd(runs, tlNull);
-    tlHashMap* ranIn = tlHashMapCast(tlArrayGet(runs, 8));
-    if (!ranIn) {
-        ranIn = tlHashMapNew();
-        tlArraySet(runs, 8, ranIn);
-    }
-    tlHandle had = tlHashMapGet(ranIn, body);
-    int n = had? tl_int(had) : 0;
-    if (n >= RAN_IN_RUNS) return;
-    tlHashMapSet(ranIn, body, tlINT(n + 1));
-    traceKeep(parent);
-}
-
-// _trace_enter(parent, body): the live editor calls this when the body of a traced function or
-// block starts. Returns the run that starts: an #Array [values, children, n, parent, body, runs,
-// seq, versions, errors], seq the number of this run among all runs, in the order they started (see
-// _trace_seq), versions null or a #HashMap point -> #_mutable_version of a mutable value recorded,
-// errors null or a #HashMap offset -> [error, origin] of the errors that unwound the run (see
-// tlTraceUnwind),
-// values a #HashMap of point -> value (see _trace_value), children a #HashMap of body -> runs of
-// the bodies inside it (or null), n its number in runs, parent the run it is in (null at the top),
-// runs where it is counted. parent is the run of the enclosing body, or the state: an #Array
-// [null, children] with children null when nothing is traced. runs is an #Array [count, first,
-// second, third, third last, second last, last, kept], kept null or a #HashMap n -> run of other
-// runs the live editor keeps (those that printed, threw, or that a body inside them ran in, see
-// traceRanIn), and the runs of an outermost body can have a 9th element (see traceRanIn). Natives, as they run for every call of every
-// traced body.
-static tlHandle _trace_enter(tlTask* task, tlArgs* args) {
-    tlArray* parent = tlArrayCast(tlArgsGet(args, 0));
-    tlHandle body = tlArgsGet(args, 1);
-    if (!parent || !body || tlArraySize(parent) < 2) return tlNull;
-    tlHashMap* children = tlHashMapCast(tlArrayGet(parent, 1));
-    if (!children) {
-        if (!tlHashMapIs(tlArrayGet(parent, 0))) return tlNull; // the state, not tracing
-        children = tlHashMapNew();
-        tlArraySet(parent, 1, children);
-    }
-
-    tlArray* runs = tlArrayCast(tlHashMapGet(children, body));
-    if (!runs) {
-        runs = tlArrayNew();
-        tlArrayAdd(runs, tlINT(0));
-        for (int i = 0; i < 7; i++) tlArrayAdd(runs, tlNull);
-        tlHashMapSet(children, body, runs);
-    }
-    int count = tl_int(tlArrayGet(runs, 0)) + 1;
-    tlArraySet(runs, 0, tlINT(count));
-    // its first run in the run it is in: the run it is in is kept when it is one of the first
-    // RAN_IN_RUNS runs the body ran in, so the live editor can show where a body that seldom runs ran
-    if (count == 1 && tlHashMapIs(tlArrayGet(parent, 0))) traceRanIn(parent, body);
-
-    // a new run every time: one that drops out of the last two can still be running (recursion)
-    tlArray* run = tlArrayNew();
-    tlArrayAdd(run, tlHashMapNew());
-    tlArrayAdd(run, tlNull);
-    tlArrayAdd(run, tlINT(count));
-    tlArrayAdd(run, tlHashMapIs(tlArrayGet(parent, 0))? parent : tlNull);
-    tlArrayAdd(run, body);
-    tlArrayAdd(run, runs);
-    tlArrayAdd(run, tlINT(++traceSeq));
-    tlArrayAdd(run, tlNull);
-    tlArrayAdd(run, tlNull);
-    if (count <= 3) tlArraySet(runs, count, run);
-    tlArraySet(runs, 4, tlArrayGet(runs, 5));
-    tlArraySet(runs, 5, tlArrayGet(runs, 6));
-    tlArraySet(runs, 6, run);
-    if (traceTrap && trapMatches(traceTrap, run)) {
-        traceTrap = null;
-        traceTrapped = run;
-        tl_trace_trapped_task = task;
-        return tlTaskError(task, tl_trace_trapped);
-    }
-    return run;
-}
-
-// how many runs of a body (and of each run of the body it is in) are kept besides the first three
-// and the last three, because they printed or threw (the live editor's PRINT_RUNS)
-#define KEEP_RUNS 200
-
-// keep run, and the runs it is in, in the kept runs of their bodies (see _trace_enter), so the
-// live editor can show them: as its keepRuns does for a run that printed
-static void traceKeep(tlArray* run) {
-    while (run && tlArraySize(run) >= 6) {
-        tlArray* runs = tlArrayCast(tlArrayGet(run, 5));
-        tlHandle n = tlArrayGet(run, 2);
-        if (!runs || tlArraySize(runs) < 8) return;
-        tlHashMap* kept = tlHashMapCast(tlArrayGet(runs, 7));
-        if (!kept) {
-            kept = tlHashMapNew();
-            tlArraySet(runs, 7, kept);
-        }
-        if (!tlHashMapGet(kept, n)) {
-            if (tlHashMapSize(kept) >= KEEP_RUNS) return;
-            tlHashMapSet(kept, n, run);
-        }
-        run = tlArrayCast(tlArrayGet(run, 3));
-    }
-}
-
-static tlSym s_dot_t = null;
-
-// an error unwinds a code frame (bcode.c): when the frame is of a traced function or block (its
-// local `.t` is a run, see _trace_enter), the run records the error, at the offset of the call the
-// frame was at, in its errors: [error, origin], origin true for the first traced run the error
-// unwinds (where it was thrown, as far as the script goes), false for the runs it passes on through
-// (a call that threw, as the run it called did). The run is kept (see traceKeep). A lazy frame (a
-// lazy argument, `try(f(x))`) records in the run of the body it is in. Not break, continue, or a
-// trap of _trace_trap; the first error at an offset stays
-void tlTraceUnwind(tlTask* task, tlFrame* frame, tlHandle error) {
-    if (!s_dot_t || error == s_break || error == s_continue || error == tl_trace_trapped) return;
-    tlArray* run = tlArrayCast(tlCodeFrameLocal(frame, s_dot_t));
-    if (!run || tlArraySize(run) < 9) return;
-    int offset = tlCodeFrameOffsetAt(frame, tlCodeFramePc(frame));
-    if (offset < 0) return;
-    tlHashMap* errors = tlHashMapCast(tlArrayGet(run, 8));
-    if (!errors) {
-        errors = tlHashMapNew();
-        tlArraySet(run, 8, errors);
-    }
-    bool origin = !task->errorTraced;
-    task->errorTraced = true;
-    if (tlHashMapGet(errors, tlINT(offset))) return;
-    tlHashMapSet(errors, tlINT(offset), tlListFrom2(error, tlBOOL(origin)));
-    traceKeep(run);
-}
-
-// keep version for point in the versions of run (see _trace_enter)
-static void traceVersion(tlArray* run, tlHandle point, tlHandle version) {
-    if (tlArraySize(run) < 8) return;
-    tlHashMap* versions = tlHashMapCast(tlArrayGet(run, 7));
-    if (!versions) {
-        versions = tlHashMapNew();
-        tlArraySet(run, 7, versions);
-    }
-    tlHashMapSet(versions, point, version);
-}
-
-// record value v for point in run (from _trace_enter): an undefined value as -point -> true, a
-// #HashMap does not keep undefined; several values (a #Result) as a #List of them, with -point ->
-// how many there are. The version of a mutable value goes in the versions of run, for several
-// values a #List of them (null for the values that are not mutable)
-static void traceRecord(tlArray* run, tlHandle point, tlHandle v) {
-    tlHashMap* values = run && tlArraySize(run) > 0? tlHashMapCast(tlArrayGet(run, 0)) : null;
-    if (!values || !point || !tlIntIs(point)) return;
-    if (v && tlResultIs(v) && tlResultSize(v) != 1) {
-        int size = tlResultSize(v);
-        tlList* list = tlListNew(size);
-        tlList* versions = null;
-        for (int i = 0; i < size; i++) {
-            tlHandle e = tlOR_UNDEF(tlResultGet(v, i));
-            tlListSet_(list, i, e);
-            intptr_t version = mutableVersion(e);
-            if (version < 0) continue;
-            if (!versions) {
-                versions = tlListNew(size);
-                for (int j = 0; j < size; j++) tlListSet_(versions, j, tlNull);
-            }
-            tlListSet_(versions, i, tlINT(version));
-        }
-        tlHashMapSet(values, point, list);
-        tlHashMapSet(values, tlINT(-tl_int(point)), tlINT(size));
-        if (versions) traceVersion(run, point, versions);
-        return;
-    }
-    v = tlFirst(v);
-    if (!v || tlUndefinedIs(v)) {
-        tlHashMapSet(values, tlINT(-tl_int(point)), tlTrue);
-    } else {
-        tlHashMapSet(values, point, v);
-        intptr_t version = mutableVersion(v);
-        if (version >= 0) traceVersion(run, point, tlINT(version));
-    }
-}
-
-// _trace_value(run, point, value): record value for point in run (see traceRecord), and return it
-static tlHandle _trace_value(tlTask* task, tlArgs* args) {
-    tlHandle v = tlArgsGet(args, 2);
-    traceRecord(tlArrayCast(tlArgsGet(args, 0)), tlArgsGet(args, 1), v);
-    return tlOR_UNDEF(v);
-}
-
-// _trace_all(run, point, value): as _trace_value, but value is lazy: it records and returns all
-// values it has (`f()` returning `1, 2`), for the value a body ends in, which it returns. When
-// evaluating value does not finish right away (it waits, or the stack unwinds), a frame records it
-// once it does
-typedef struct TraceAllFrame {
-    tlFrame frame;
-    tlArray* run;
-    tlHandle point;
-} TraceAllFrame;
-
-static tlHandle resumeTraceAll(tlTask* task, tlFrame* _frame, tlHandle value, tlHandle error) {
-    if (!value) return null;
-    TraceAllFrame* frame = (TraceAllFrame*)_frame;
-    traceRecord(frame->run, frame->point, value);
-    tlTaskPopFrame(task, _frame);
-    return value;
-}
-
-static tlHandle _trace_all(tlTask* task, tlArgs* args) {
-    tlArray* run = tlArrayCast(tlArgsGet(args, 0));
-    tlHandle point = tlArgsGet(args, 1);
-    tlHandle lazy = tlArgsGet(args, 2);
-    if (!run) return tlCallBlock(task, lazy);
-    TraceAllFrame* frame = tlFrameAlloc(resumeTraceAll, sizeof(TraceAllFrame));
-    frame->run = run;
-    frame->point = point;
-    tlTaskPushFrame(task, (tlFrame*)frame);
-    tlHandle res = tlCallBlock(task, lazy);
-    if (!res) return null;
-    tlTaskPopFrame(task, (tlFrame*)frame);
-    traceRecord(run, point, res);
-    return res;
 }
 
 void class_init_first() {
@@ -1702,19 +1422,11 @@ void object_init() {
     tl_register_global("_names_of", tlNativeNew(_names_of, tlSYM("_names_of")));
     tl_register_global("_type_name", tlNativeNew(_type_name, tlSYM("_type_name")));
     tl_register_global("_fields_of", tlNativeNew(_fields_of, tlSYM("_fields_of")));
-    tl_register_global("_trace_enter", tlNativeNew(_trace_enter, tlSYM("_trace_enter")));
-    tl_register_global("_trace_value", tlNativeNew(_trace_value, tlSYM("_trace_value")));
-    tl_register_global("_trace_seq", tlNativeNew(_trace_seq, tlSYM("_trace_seq")));
     tl_register_global("_mutable_version", tlNativeNew(_mutable_version, tlSYM("_mutable_version")));
     tl_register_global("_same", tlNativeNew(_same, tlSYM("_same")));
     tl_register_global("_settable", tlNativeNew(_settable, tlSYM("_settable")));
     tl_register_global("_is_user_object", tlNativeNew(_is_user_object, tlSYM("_is_user_object")));
     tl_register_global("_constructor_args", tlNativeNew(_constructor_args, tlSYM("_constructor_args")));
-    tl_register_global("_trace_trap", tlNativeNew(_trace_trap, tlSYM("_trace_trap")));
-    tl_register_global("_trace_trapped", tlNativeNew(_trace_trapped, tlSYM("_trace_trapped")));
-    tl_trace_trapped = tlSYM("trapped at a run (see _trace_trap)");
-    s_dot_t = tlSYM(".t");
-    tl_register_global("_trace_all", tlNativeNewLazy(_trace_all, tlSYM("_trace_all"), 0x4)); // value
 }
 
 

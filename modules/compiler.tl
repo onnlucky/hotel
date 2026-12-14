@@ -153,6 +153,7 @@ writeCode = mod, c, scope ->
         { op == "rstore" }: buf.write(0b1100_0000 + 18); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(encodeInt(c.code[($pc += 1)]))
         { op == "invoke" }: buf.write(0b1100_0000 + 19); calls.add(c.code[($pc += 1)])
         { op == "cerr"   }: buf.write(0b1100_0000 + 20)
+        { op == "stmt"   }: buf.write(0b1100_0000 + 27)
 
         { op == "vget"    }: buf.write(0b1100_0000 + 21); buf.write(encodeInt(c.code[($pc += 1)]))
         { op == "vstore"  }: buf.write(0b1100_0000 + 22); buf.write(encodeInt(c.code[($pc += 1)]))
@@ -452,6 +453,12 @@ compile = (text, ast ->
         [{type="assign",to={type="local",name=".$(arg.name)",pos=pos,at=hidden,id=hid},value=given}
          {type="assign",to={type="local",name=arg.name,pos=pos,at=local,id=id},value=value}]
 
+    # [first, last] of the statements in a body of size terms that came from the source, after the
+    # skip the compiler put first (default arguments); null for a body the compiler made itself
+    sourceStatements = term, skip, size ->
+        { term?synthetic }: null
+        {                }: [skip + 1, size]
+
     lextop = scope, term, linkframe ->
         scope = Scope(scope, term.type != "function", term.type == "scope")
         if isFrame(linkframe):
@@ -464,19 +471,25 @@ compile = (text, ast ->
                 if isUserClass(value): ids[id] = Object.set(ids[id], "members", _class_members(value).toMap)
         { term.type == "function" }:
             args = (term?as or []).map(arg, n -> scope.addarg(plainArg(arg).name, arg.pos); argspec(arg))
-            body = argdefaults(scope, term?as or []) + term.body.map(stm -> lex(scope, stm))
+            defaults = argdefaults(scope, term?as or [])
+            body = defaults + term.body.map(stm -> lex(scope, stm))
             scope.close
-            {type="function",{scope,args,body},locals=scope.locals.toList,pos=term.pos}
+            stmts = sourceStatements(term, defaults.size, body.size)
+            {type="function",{scope,args,body,stmts},locals=scope.locals.toList,pos=term.pos}
         { term.type == "block" }:
             args = (term?as or []).map(arg, n -> scope.addarg(plainArg(arg).name, arg.pos); argspec(arg))
-            body = argdefaults(scope, term?as or []) + term.body.map(stm -> lex(scope, stm))
+            defaults = argdefaults(scope, term?as or [])
+            body = defaults + term.body.map(stm -> lex(scope, stm))
             scope.close
-            {type="block",{scope,args,body},locals=scope.locals.toList,pos=term.pos}
+            stmts = sourceStatements(term, defaults.size, body.size)
+            {type="block",{scope,args,body,stmts},locals=scope.locals.toList,pos=term.pos}
         { term.type == "scope" }:
             args = (term?as or []).map(arg, n -> scope.addarg(plainArg(arg).name, arg.pos); argspec(arg))
-            body = argdefaults(scope, term?as or []) + term.body.map(stm -> lex(scope, stm))
+            defaults = argdefaults(scope, term?as or [])
+            body = defaults + term.body.map(stm -> lex(scope, stm))
             scope.close
-            {type="scope",{scope,args,body},locals=scope.locals.toList,pos=term.pos}
+            stmts = sourceStatements(term, defaults.size, body.size)
+            {type="scope",{scope,args,body,stmts},locals=scope.locals.toList,pos=term.pos}
 
     lex = scope, term, name, pos ->
         { term == null              }: "null"
@@ -638,12 +651,17 @@ compile = (text, ast ->
                 lex(scope, {type="ref",pos=term.pos,name="class"})
             ],pos=term.pos}
             wrapped = { returns }: bscope.close
-                                   fn = {type="scope",scope=bscope,args=[],body=body,locals=bscope.locals.toList,pos=term.pos}
+                                   fn = {type="scope",scope=bscope,args=[],body=body,locals=bscope.locals.toList,pos=term.pos,stmts=[1, body.size]}
                                    _, n = functions.add({name="",open=false,function=fn})
                                    [{type="call",target={type="function",function=n}}]
                       {         }: body
             body = inner.toList + argfieldinit + wrapped + [seal]
-            constructor = {type="function",{scope,args,body},locals=scope.locals.toList,pos=term.pos}
+            # the statements of the constructor, unless they run in a scope of their own (returns);
+            # and the seal, so the value of the last one is what it left, not the object
+            before = inner.size + argfieldinit.size
+            stmts = { returns }: null
+                    {         }: [before + 1, before + wrapped.size + 1]
+            constructor = {type="function",{scope,args,body,stmts},locals=scope.locals.toList,pos=term.pos}
             _, fn = functions.add({name="_constructor",open=false,function=constructor})
             constructor = {type="function",function=fn}
 
@@ -842,7 +860,7 @@ compile = (text, ast ->
             {                            }:
                 tmp = {type="ref",name=".opassign",{pos}}
                 init = {type="assign",to={type="local",name=".opassign",{pos}},value=term.target}
-                lex(scope, {type="scope",body=[init, fieldop(tmp)],{pos}})
+                lex(scope, {type="scope",body=[init, fieldop(tmp)],{pos},synthetic=true})
         { term.type == "setindexop" }:
             postif = conditionalOpAssign(term, term.rhs.v, v -> {rhs={v=v}})
             if postif: return lex(scope, postif)
@@ -1008,8 +1026,14 @@ compile = (text, ast ->
             print repr(term)
             throw "unknown term $(term?type), $(repr term)"
 
+    # an OP_STMT before each statement that came from the source (fn.stmts: [first, last] in fn.body),
+    # so the VM knows where statements start (tracing, breakpoints); not before what the compiler adds
     emittop = fn, name ->
-        code = fn.body.map(term -> emit(term)).flatten
+        stmts = fn?stmts
+        code = fn.body.map(term, n ->
+            if stmts and n >= stmts[1] and n <= stmts[2]: return ["stmt"] + emit(term)
+            emit(term)
+        ).flatten
         {{code},name=(fn?name or name or ""),locals=fn.locals,args=fn.args,pos=fn.pos,scope=fn?scope}
 
     parseemit = text, ast, linkframe ->

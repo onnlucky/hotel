@@ -4,6 +4,7 @@
 
 #include "platform.h"
 #include "bcode.h"
+#include "trace.h"
 
 #include "value.h"
 #include "task.h"
@@ -57,6 +58,7 @@ const char* op_name(uint8_t op) {
         case OP_EVGET: return "EVGET";
         case OP_EVSTORE: return "EVSTORE";
         case OP_EVRSTORE: return "EVRSTORE";
+        case OP_STMT: return "STMT";
         case OP_MCALL: return "MCALL";
         case OP_FCALL: return "FCALL";
         case OP_BCALL: return "BCALL";
@@ -753,6 +755,7 @@ static void disasm(tlBCode* bcode) {
             case OP_ARGS: case OP_THIS:
             case OP_INVOKE:
             case OP_CERR:
+            case OP_STMT:
                 print(" %3d 0x%X %s", opc, op, op_name(op));
                 break;
             case OP_INT:
@@ -855,6 +858,20 @@ void bpprint(tlHandle v) {
 }
 
 // for a given pc, find out how many CALLs or GLOBALs we have seen
+bool tlBCodeIsModuleBody(tlBCode* code) {
+    return code->mod && code->mod->body == code;
+}
+
+int tlBCodeStmtAt(tlBCode* code, int pc) {
+    int lo = 0, hi = code->nstmts;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (code->stmts[mid] <= pc) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
 int tlBCodePosOpsForPc(tlBCode* code, int pc) {
     int pos = 0;
     for (int p = 0; p < pc && p < code->size; p++) {
@@ -884,8 +901,22 @@ tlHandle tlBCodeVerify(tlBCode* bcode, const char** error) {
     // print the code
     //disasm(bcode);
 
+    // where the statements start (see tlBCodeStmtAt)
+    int nstmts = 0;
+    int stmtsAlloc = 0;
+    int* stmts = null;
+
     while (true) {
         uint8_t op = *code; code++;
+        if (op == OP_STMT) {
+            if (nstmts == stmtsAlloc) {
+                stmtsAlloc = stmtsAlloc? stmtsAlloc * 2 : 16;
+                int* more = malloc_atomic(sizeof(int) * stmtsAlloc);
+                if (nstmts) memcpy(more, stmts, sizeof(int) * nstmts);
+                stmts = more;
+            }
+            stmts[nstmts++] = (int)(code - bcode->code - 1);
+        }
         switch (op) {
             case OP_END: goto exit;
             case OP_TRUE: break;
@@ -894,6 +925,7 @@ tlHandle tlBCodeVerify(tlBCode* bcode, const char** error) {
             case OP_UNDEF: break;
             case OP_ARGS: break;
             case OP_THIS: break;
+            case OP_STMT: break;
             case OP_INT: dreadsize(&code); break;
             case OP_SYSTEM: dreadsize(&code); break;
             case OP_MODULE: dreadref(&code, data); break;
@@ -1002,6 +1034,8 @@ exit:;
      trace("verified; locals: %d, calldepth: %d, %s", locals, maxdepth, tl_str(bcode));
      bcode->locals = locals;
      bcode->calldepth = maxdepth;
+     bcode->nstmts = nstmts;
+     bcode->stmts = stmts;
      return tlNull;
 }
 
@@ -1474,8 +1508,24 @@ again:;
     if (pc < 0 || pc > bcode->size) fatal("bad pc: %d", pc);
     frame->pc = pc;
     op = ops[pc++];
+    // a statement of the source starts; v is the value of the one before it (untouched). Handled
+    // here, not in the switch, so it skips the work done before every op (debugger, lazy, pc check)
+    if (__builtin_expect(op == OP_STMT, 0)) {
+        if (task->trace && bcode->trace) {
+            if (!tlTraceStmt(task, frame, bcode, v)) return null; // a trap
+            // a breakpoint, or stepping: the task waits, and continues here (see the debugger above)
+            if (tlBreakArmed && tlBreakAt(task, frame, bcode, pc, v)) {
+                frame->pc = pc;
+                frame->stepping = 2;
+                return null;
+            }
+        }
+        frame->pc = pc;
+        op = ops[pc++];
+    }
     if (!op) {
         assert(v);
+        if (task->trace && bcode->trace && !frame->lazy && !tlTraceEnd(task, frame, bcode, v)) return null;
         tlTaskPopFrame(task, (tlFrame*)frame);
         return v; // OP_END
     }
@@ -1609,6 +1659,8 @@ again:;
         case OP_CERR:
             // the end of guards, only reached when no branch was taken: their value is null
             v = tlNull;
+            break;
+        case OP_STMT: // handled where ops are read, above
             break;
         case OP_SYSTEM: {
             // TODO make useful or remove ...
@@ -2421,6 +2473,7 @@ static tlHandle __return(tlTask* task, tlArgs* args) {
 
     // TODO we should return our scoped function, not the first frame
     tlCodeFrame* scopeframe = tlCodeFrameAs(tlTaskCurrentFrame(task));
+    tlCodeFrame* returning = scopeframe;
     assert(scopeframe->locals);
     tlEnv* target = tlEnvGetParentAt(scopeframe->locals, deep);
 
@@ -2444,6 +2497,7 @@ static tlHandle __return(tlTask* task, tlArgs* args) {
         frame = frame->caller;
     }
     assert(scopeframe);
+    if (task->trace) tlTraceReturn(task, returning, scopeframe, res);
     return tlTaskUnwindFrame(task, ((tlFrame*)scopeframe)->caller, res);
 }
 
@@ -2628,6 +2682,25 @@ static tlHandle _module_code_at(tlTask* task, tlArgs* args) {
     return tlNull;
 }
 
+//. _module_codes(module): the code of all functions and blocks of a module (compiler.load(...).module),
+//. as [[code, offset, statements, main]]: offset where it starts in the source, statements how many
+//. it has (OP_STMTs), main true for the code of the module itself
+static tlHandle _module_codes(tlTask* task, tlArgs* args) {
+    tlBModule* mod = tlBModuleCast(tlArgsGet(args, 0));
+    if (!mod) TL_THROW("expect a module as args[1]");
+    tlArray* res = tlArrayNew();
+    bool hadBody = false;
+    for (int i = 0, l = tlListSize(mod->data); i <= l; i++) {
+        tlHandle v = i < l? tlListGet(mod->data, i) : (hadBody? null : mod->body);
+        if (!v || !tlBCodeIs(v)) continue;
+        tlBCode* code = tlBCodeAs(v);
+        if (code == mod->body) hadBody = true;
+        tlHandle offset = code->debuginfo? tlOR_NULL(code->debuginfo->offset) : tlNull;
+        tlArrayAdd(res, tlListFrom(code, offset, tlINT(code->nstmts), tlBOOL(code == mod->body), null));
+    }
+    return tlArrayToList(res);
+}
+
 //. _closure_with_code(fn, code): a function that runs code (see _module_code_at) in the scope fn
 //. runs in: the names around it are those of fn; code must be compiled in a scope laid out the
 //. same (the live editor recompiles the statement a function is in, changed only inside it)
@@ -2653,6 +2726,7 @@ static tlHandle _call_with_args(tlTask* task, tlArgs* args) {
 
 static const tlNativeCbs __bcode_natives[] = {
     { "_module_code_at", _module_code_at },
+    { "_module_codes", _module_codes },
     { "_closure_with_code", _closure_with_code },
     { "_call_with_args", _call_with_args },
     { "_Module_new", _Module_new },

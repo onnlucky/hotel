@@ -16,6 +16,7 @@
 #include "platform.h"
 #include "task.h"
 #include "journal.h"
+#include "trace.h"
 
 #include "value.h"
 #include "worker.h"
@@ -549,6 +550,7 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
     ntask->rounding = task->rounding;
     ntask->journal = task->journal;
     ntask->tape = task->tape;
+    ntask->trace = task->trace;
     tlTaskEval(ntask, v);
     tlTaskStart(ntask);
     return ntask;
@@ -567,6 +569,8 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
 //. null records nothing
 //. [tape] a tape from #_tape_new that records outside effects (io, time), to replay them when the
 //. task does them again (see #io.effect); default is that of the current task, null records nothing
+//. [trace] a trace from #_trace_new that records what the functions and blocks the live editor
+//. registered did (see vm/trace.c); default is that of the current task, null records nothing
 //. > t = Task.new(100_000, depth=1000)
 //. > t.run: loop: 1 + 1
 //. > t.value  #. throws "Out of quota"
@@ -595,6 +599,13 @@ static tlHandle _Task_new_none(tlTask* task, tlArgs* args) {
         if (tlNullIs(tape)) ntask->tape = null;
         else if (tlTapeIs(tape)) ntask->tape = tlTapeAs(tape);
         else TL_THROW("tape must be a Tape or null");
+    }
+    ntask->trace = task->trace;
+    tlHandle trace = tlArgsGetNamed(args, tlSYM("trace"));
+    if (trace && !tlUndefinedIs(trace)) {
+        if (tlNullIs(trace)) ntask->trace = null;
+        else if (tlTraceIs(trace)) ntask->trace = tlTraceAs(trace);
+        else TL_THROW("trace must be a Trace or null");
     }
     return ntask;
 }

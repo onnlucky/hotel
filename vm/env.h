@@ -13,6 +13,7 @@ struct tlEnv {
     tlObject* imports;
     tlList* names;
     intptr_t epoch; // see journal.h
+    tlHandle run;   // the run the live editor traces this call in (trace.c), or null
     tlHandle data[];
 };
 

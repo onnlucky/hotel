@@ -361,6 +361,39 @@ value (`→ too big: 10`):
 - `Out of quota` stops where the endless loop was; a thrown value that is not an Error
   (`throw "too long"`) has its stack as well.
 
+### Running to a line, and stepping
+
+The narrow gutter left of the code shows a ▸ on the line under the mouse: clicking it runs the
+script again from the top, and pauses in front of the first statement on that line that is about to
+run. Everything that ran so far shows as it always does, traced, and as when stopped at an error the
+frames of the stack are numbered in the gutter and in the bar (blue now, not red), each frame
+showing the run it is in; an arrow and a yellow tint mark where it is paused, a dot the line asked
+for.
+
+- A line in a function or block pauses in front of its statement each time a call gets there,
+  the first time first (a function defined above runs in the statements below it: those run until
+  one calls it). The line where a function or block starts pauses in front of its first statement.
+  A blank line, a comment or the line of a statement that goes on pauses in front of the next
+  statement. A line that never runs runs the script to its end.
+- The bar steps from there: **over** to the next statement of this run (or where it returns to),
+  **into** the first statement of the next call that starts (or the next statement), **out** until
+  this run returns, to the statement after the call, **continue** on until the asked line comes up
+  again, or to the end. F10, F11, Shift-F11 and F8 do the same. A call of something that is not
+  traced (a native like `print`, the std lib) is stepped over, also by into, but a function of the
+  script it calls (a block given to `map`) is stepped into.
+- **◎ focus** focuses on the function of the picked frame (see below): that call runs to its end and
+  runs again as it is edited.
+- Editing a function on the stack focuses on its call, the innermost one the edit is in (its first
+  line and the lines indented below it): the script is replayed up to where that call started, so
+  what it changed so far is put back, and the call runs again as now written, with the arguments it
+  got, on every edit, as when focused. The runs of the other frames on the stack keep showing, and
+  the code does not move.
+- Any other edit, Escape or the bar's × stop stepping: the script runs as always again.
+- The line asked for stays a breakpoint, its dot in the gutter, also when the script ran to its end
+  or stepping stopped; it moves with its line as the text is edited. **Re-run** then runs to it
+  again, from scratch (reading files and drawing random numbers fresh). Clicking the dot, or Escape
+  when not stepping, removes it; clicking ▸ on another line moves it there.
+
 ### Focusing on a run
 
 Any function or block that ran can be focused on, one run of it: its ◎ (after its first line,
@@ -368,7 +401,8 @@ before the run numbers) focuses on the run that shows, and when stopped at an er
 **◎ focus** button focuses on the call of the nearest function on the stack (picking a frame first
 picks which one). A yellow bar in the gutter, next to the code, marks the lines of the focused
 function or block (its first line and the lines indented below it, as they are edited). Hovering
-the ◎ or a run number opens no value overlay.
+the ◎ or a run number opens no value overlay. Focused from a stop (paused, or at an error), the
+runs of the frames on its stack keep showing too.
 
 - The script is replayed up to where that run starts: the statement it ran in runs again, with the
   code it ran with and the io of the tape, and stops right as the run starts. Everything is then as
@@ -456,33 +490,35 @@ the pixels of the images it draws in base64 (an Image drawn shares its pixels un
 so it shows as it was drawn). The page draws a value whose preview is `<Graphics WxH>` or `<Image
 WxH>` with `hotelGraphics.draw`. A journal keeps the number of operations of a Graphics (undo drops
 the newer ones) and the pixels of an Image.
-Printing: `instrument` rewrites `print a, b` to `__print(.t, site, a, b)`, the site a point of
-its own (unless the script names something `print`); `__print` adds `{seq, site, text}` to the log of
-the statement running (`PRINTING`) and traces the entry at its site; the log also counts the calls
-of each site, which `traced` sends as `prints` for the sites that ran. A run (from `_trace_enter`) is
-`[values, children, n, parent, body, runs, seq]`, seq numbering all runs in the order they started
+Printing: `print` in the script is `scriptPrint` (unless the script names something `print`); a
+print call has a print site, a point of its own (see `analyze`), which `_code_trace` gives the VM with
+the statement it is in, and `scriptPrint` asks `_trace_here()` for the run and site of its caller. It
+adds `{seq, site, text}` to the log of the statement running (`PRINTING`) and traces the entry at its
+site; the log also counts the calls of each site, which `traced` sends as `prints` for the sites that
+ran. A run (see `vm/trace.c`) is
+`[values, children, n, parent, body, runs, seq, versions, errors, stmt]`, seq numbering all runs in the order they started
 (`_trace_seq()` is the last one); a print walks up from its run to record the path of
 `[body, n]` to it (`keepRuns`), and keeps those runs in `runs[8]` (n -> run), which `summarize` sends
-as well. When a body starts its first run inside a run of the body it is in, `_trace_enter` keeps
+as well. When a body starts its first run inside a run of the body it is in, the VM keeps
 that run too (`traceRanIn`), for the first three runs the body ran in, counted per statement in the
 9th element of the runs of the outermost run; the page's `ranIn` finds them for `not run`. `/value`
 gives the value of a variable for hovering it, `/eval` the value of a member
-expression (`evalHover`). `print` used as a value is
-`valuePrint`, logged without a site. `/prints` sends the logs of the statements, in order.
+expression (`evalHover`). `print` used as a value is logged without a site, unless the statement
+calling it has a print call too. `/prints` sends the logs of the statements, in order.
 Errors inside bodies: when an error unwinds a frame of the bytecode (`resumeBFrame`, `vm/bcode.c`),
-`tlTraceUnwind` (`vm/object.c`) looks for a run in its local `.t`, and records the error in the run's
-9th element, a HashMap of the offset of the call the frame was at -> `[error, origin]`; origin is
-true for the first traced frame since it was thrown (`task->errorTraced`, reset by `tlTaskError`
-unless the handler that caught it throws it again). It keeps the run like `keepRuns` does. A lazy
-frame (`try(f(x))`, the value a body ends in, see `_trace_all`) records in the run of the body it is
-in. `instrument` keeps where each statement of a body starts (`ERROR_SITES`, with a point of its own
-for a statement that has none, only for errors); `summarize` puts an error at the point of the
-statement its offset is in, unless that statement has a value, and marks the run `threw`.
+`tlTraceUnwind` (`vm/trace.c`) takes the run of the frame's env, finds the statement it was at from
+its pc (`tlBCodeStmtAt`), and records the error in the run's 9th element, a HashMap of the error
+point of that statement -> `[error, origin]`; origin is true for the first traced frame since it was
+thrown (`task->errorTraced`, reset by `tlTaskError` unless the handler that caught it throws it
+again). It keeps the run like `keepRuns` does. A lazy frame (`try(f(x))`) records in the run of the
+body it is in. `analyze` gives each statement an error point (a point of its own for a statement
+that has no value, `ERROR_ONLY`); `summarize` puts an error at that point, unless that statement
+has a value, and marks the run `threw`.
 Errors: each statement is compiled as a module of its own, `<live:N>`, so a frame tells which
 statement it is in. `Task.errorStack` of the statement's task is the stack of where it threw (for any
 value thrown); `StackTrace.frame(n)` gives each frame's file, line, offset (where the call it was at
-starts) and locals. `errorFrames` keeps the frames in the script, takes the run of a traced body
-from its local `.t` and keeps it (and the runs around it) with `keepRuns`; `stackFor` sends them as
+starts), locals and run. `errorFrames` keeps the frames in the script, takes the run of a traced body
+and keeps it (and the runs around it) with `keepRuns`; `stackFor` sends them as
 `stack` of a failed result: lines, columns, the path of runs (as a print's), the locals, and the
 span of runs of each frame (`seq` of its run, `until` the seq of the run it called), which the page
 uses to pick the runs of the bodies not on the stack. `/run`
@@ -490,19 +526,32 @@ with mode `error` undoes the statements below the one on `line` and pauses the j
 statements (`_journal_pause`, `vm/journal.c`: a task of a paused journal is parked where it would
 next run); any other run resumes them first.
 Focus (`/run` mode `focus`, see `focusEnter`): the run's path `[[body, n]]` finds the statement it
-ran in; that statement is undone and runs again with `_trace_trap(path)` (`vm/object.c`), which
-makes the task throw when `_trace_enter` starts that run, past the script's catch handlers. The
+ran in; that statement is undone and runs again with `_trace_trap(path)` (`vm/trace.c`), which
+makes the task throw when that run starts, past the script's catch handlers. The
 frame of the call is the first in its `errorStack`; `frame(n)` gives its function and args. Mode
 `focusEdit` (`focusRerun`) puts the lines of the body as written now into the statement as it was,
 compiles that (the compiler records where each function starts, `_module_code_at` finds the new
 code), makes a function of the new code in the scope of the old one (`_closure_with_code`), calls it
 with the old args (`_call_with_args`) under a journal of its own, summarizes the runs, and undoes
 it; `traced` puts that run in place of the focused one.
-For tracing, `server.tl` compiles each statement from its parse tree (`compiler.parse`) after
-rewriting every body to start with `.t = __enter(parent, body)` and to pass its statements
-through `__trace(.t, point, value)`; those are the natives `_trace_enter` and `_trace_value` in
-`vm/object.c` (with hotel versions in `server.tl` for a `tl` without them). The statement a body
-or a top-level statement ends in goes through `__traceAll(.t, point, value)` instead, the native
-`_trace_all`: its value is a lazy argument, so it sees all values of a call (a `Result`), keeps
-them as a list (with `-point -> count`) and returns them all. Without it the call that ends a
-function is not traced. A `return a, b` traces each value at a point of its own.
+For tracing, `server.tl` compiles each statement as written: the compiler puts an `OP_STMT` before
+each statement of the source, and the statement runs in a task with a trace (`_trace_new`,
+`Task.new(trace=t)`, see `vm/trace.c`). `analyze` walks the parse tree for the bodies, their
+statements and points; `registerCodes` finds the code of each body (`_module_codes`: where it starts
+and how many statements it has) and gives it the points with `_code_trace`. The VM records the value
+each statement left when the next one starts (or the body ends): its first value, all of them (a
+multiple assignment and the last statement of a body: a list, with `-point -> count`), or for a
+`return` what it returned. The value a statement ends in comes from `_values_of(frame.run)`, all
+values of it. A top-level `return` (also `return x if c`) ends the script: `_trace_returned`.
+Breakpoints (`/run` mode `break`, see `breakStart`) use the same statements: `breakTargets` finds the
+statements on the asked line (of a body, or a top-level statement), and the script runs again from
+the top by a runner task (`breakRunner`), each statement under a trace made to break
+(`_trace_new(true)`). Before a statement runs, `_code_break(code, stmts)` marks the statements to
+stop in front of in its code; `_break_set(0)` arms them. A task of that trace that comes to a marked
+`OP_STMT` parks (`tlBreakAt`, `vm/trace.c`); `_break_wait()` waits for that, `_break_stopped()` gives
+`[task, run, body, statement, depth]` and `_break_stack()` its stack. Mode `step` (`breakStep`) sets
+how it goes on, `_break_set(1)` into: any next statement, `_break_set(2, depth)` over: the next one at
+that depth or less, `_break_set(3, depth)` out: less (the depth counts the traced frames), then
+`_break_resume()`; the breakpoints stay armed. `/run` mode `break` with `fresh` (Re-run with a
+breakpoint) restarts first, as mode `restart` does. The statement before a constructor seals its object is
+quiet (`_code_trace`'s last argument): stepping never stops there. Only one task is stopped at a time.

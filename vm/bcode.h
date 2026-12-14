@@ -17,6 +17,7 @@ enum {
     OP_CERR,                                                  // end of ccall (conditional) sequence (20)
     OP_VGET, OP_VSTORE, OP_VRSTORE,                           // 21-23, get and set mutables in local env
     OP_EVGET, OP_EVSTORE, OP_EVRSTORE,                        // 24-26, get and set mutables in parent env
+    OP_STMT,                                                  // 27, a statement of the source starts here (tracing, breakpoints)
     // upto 31 instructions possible
 
     // 0b1110_0000
@@ -59,6 +60,10 @@ struct tlBCode {
     int calldepth;
     int size;
     const uint8_t* code;
+
+    int nstmts; // how many OP_STMTs (statements of the source) it has
+    int* stmts; // where they are, in order (see tlBCodeStmtAt)
+    struct tlTraceInfo* trace; // what the live editor traces of it (trace.c), or null
 };
 
 struct tlBClosure {
@@ -99,6 +104,10 @@ tlHashMap* tlCodeFrameLocals(tlFrame* frame);
 tlHandle tlCodeFrameLocal(tlFrame* frame, tlSym name);
 
 int tlBCodePosOpsForPc(tlBCode* code, int pc);
+// the statement (from 1) the code is in at pc: how many OP_STMTs there are up to it; 0 before the first
+int tlBCodeStmtAt(tlBCode* code, int pc);
+// whether code is the main code of its module
+bool tlBCodeIsModuleBody(tlBCode* code);
 tlHandle tlBCallGetExtra(tlArgs* call, int at, tlBCode* code);
 
 void tlCodeFrameDump(tlFrame* frame);
@@ -110,10 +119,8 @@ tlBLazyData* tlBLazyDataNew(tlHandle data);
 
 void bcode_init();
 
-// what a task throws when the trap of _trace_trap catches a run (object.c); catch handlers let it pass
+// what a task throws when the trap of _trace_trap catches a run (trace.c); catch handlers let it pass
 extern tlHandle tl_trace_trapped;
 extern tlTask* tl_trace_trapped_task;
-// an error unwinds a code frame: a traced run records where (object.c, see _trace_enter)
-void tlTraceUnwind(tlTask* task, tlFrame* frame, tlHandle error);
 
 #endif

@@ -79,21 +79,34 @@ REPL introspection natives (in `vm/object.c`): `_names_of(value)` returns a Muta
 name → `"field"|"method"|"static"` without calling anything; `_type_name(value)`
 returns `"String"`, `"List"`, a user class name, etc.; `_fields_of(obj)` returns a user
 object's fields as `[[name, value], …]` in the order declared (not inner classes, an unset one
-as undefined), without calling getters. `_trace_enter` and
-`_trace_value` record the runs of functions and blocks for the live editor's tracing (a run's
-7th element numbers it among all runs as they start, `_trace_seq()` gives the last);
-`_trace_all(run, point, value)` takes `value` lazily, so it records and passes on all values of a
-call that returns several (multiple values only survive as a tail result, not as an argument).
-An error that unwinds a frame whose local `.t` is a run is recorded in that run (its 9th element:
-offset -> `[error, origin]`, see `tlTraceUnwind`), so the live editor shows errors where they were
-thrown, caught ones too.
+as undefined), without calling getters.
+Tracing (`vm/trace.c`, for the live editor): the compiler puts an `OP_STMT` before each statement that
+came from the source (not before what it adds itself; a constructor has one more before its seal).
+A task with a trace (`t = _trace_new()`, `Task.new(trace=t)`, inherited by the tasks it starts)
+records the runs of the code registered with `_code_trace(code, body, values, modes, errors, sites,
+params)` (per statement the point its value is recorded at; `_module_codes(module)` lists the code of
+a module): a run starts at its first statement, then each `OP_STMT` records the value the statement
+before it left. `_trace_runs(t)` gives them, `_trace_stop(t)` ends recording, `_trace_returned(t)`
+tells a `return` from a module's main code. A run's 7th element numbers it among all runs as they
+start (`_trace_seq()` gives the last). An error that unwinds a frame in a run is recorded in that run
+(its 9th element: error point -> `[error, origin]`, see `tlTraceUnwind`), so the live editor shows
+errors where they were thrown, caught ones too. The run of a call is on its env (`env->run`) and in
+`trace.frame(n).run`; `_trace_here()` gives the run and print site of the code calling the function
+that calls it, `_values_of(x)` all values of a lazy `x` (`[1, 2]` for `return 1, 2`). Spec:
+`spec/trace.tl`; design: `docs/op-stmt-tracing.md`.
+Breakpoints (one stopped task at a time): `_code_break(code, stmts)` marks statements (from 1) of a
+traced code, `_break_set(0)` arms them, `_break_set(1)` / `_break_set(2, depth)` / `_break_set(3,
+depth)` step into / over / out, `_break_set()` disarms. Only tasks of a `_trace_new(true)` stop, in
+front of the statement (`tlBreakAt`): `_break_wait()` waits for it, `_break_stopped()` gives `[task,
+run, body, statement, depth]`, `_break_stack()` its stack, `_break_resume()` goes on. The live editor's
+▸ gutter runs to a line with them (`breakStart` in `modules/live/server.tl`).
 Focus in the live editor: `_trace_trap(path)` makes a task throw when a run starts (past its own
 catch handlers, `_trace_trapped()` gives the run); `trace.frame(n)` also gives the frame's `fn` and
 `args`; `_module_code_at(module, offset)` finds the code of a function by where it starts
 (`compiler.load(...).module`), `_closure_with_code(fn, code)` runs it in the scope of fn, and
 `_call_with_args(fn, args)` calls it with an `args` as a function got it; `_constructor_args(args)` gives
 the args of a constructor run with a new object as `this` (the one it built is sealed), so a focused
-constructor runs again. A class body is traced as its constructor: its `.t` is a `local`, its methods
+constructor runs again. A class body is traced as its constructor, its methods
 and statics are bodies of the body around the class (the scope they are compiled in).
 Undo journals (`vm/journal.c`): `j = _journal_new()`, `Task.new(journal=j)` (inherited by tasks it
 starts), `_journal_undo(j)`; they record `var` slots, MutableLists, MutableSets and MutableMaps the first

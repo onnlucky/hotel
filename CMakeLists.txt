@@ -69,6 +69,7 @@ set(LIBTL_FILES
     vm/mutable.c
     vm/number.c
     vm/object.c
+    vm/trace.c
     vm/queue.c
     vm/regex.c
     vm/serialize.c

@@ -154,12 +154,9 @@ customText = v ->
     if not READ_ONLY: return null
     if not try(_names_of(v).has("toString"), false): return null
     # not traced: its runs are not of the statement
-    traced = TRACE_STATE[2]
-    TRACE_STATE[2] = null
-    t = Task.new(TOSTRING_QUOTA, depth=200, journal=_env["_journal_new"](readonly=true))
+    t = Task.new(TOSTRING_QUOTA, depth=200, journal=_env["_journal_new"](readonly=true), trace=null)
     t.run(-> v.toString)
     s = try(t.value, null)
-    TRACE_STATE[2] = traced
     if not isString(s): return null
     at = s.find("\n")
     if at: return s[:at - 1]
@@ -174,7 +171,7 @@ paramText = p ->
     {                             }: name
 
 fnText = v ->
-    if same(v, valuePrint): return "print(…)"
+    if same(v, scriptPrint): return "print(…)"
     if _type_name(v) == "Native":
         r = repr(v)
         at = r.find(": ")
@@ -395,31 +392,25 @@ copy = req ->
     {text=t.value}
 
 # ---- tracing: the values inside functions and blocks ----
-# A statement is compiled from its parse tree after rewriting the body of every function, block,
-# guard and ( ) scope in it: the body starts with `.t = __enter(parent, body)`, and its statements
-# become `__trace(.t, point, statement)` (assignments trace their value, `return x` traces x).
-# __enter counts the runs of a body and keeps the first three and the last three runs: the
-# values of its points and the runs of the bodies inside it, so a block inside a function shows
-# what it did in that call of the function. parent is the .t of the enclosing body, or __state.
-# Bodies and points are numbered across all statements; each statement keeps where its own are.
+# The compiler puts an OP_STMT before each statement, and a task with a trace (vm/trace.c) records
+# the runs of the bodies registered with _code_trace: per statement the point its value shows at.
+# analyze walks the parse tree of a statement for its bodies (functions, blocks, guards, ( ) scopes,
+# classes), their statements and the points those show at; compileStatement registers the code of
+# each body. A run keeps the values of its points and the runs of the bodies inside it; the first
+# three and the last three runs of a body are kept, so a block inside a function shows what it did
+# in that call of the function. Bodies and points are numbered across all statements; each
+# statement keeps where its own are.
 
 var $traceId = 0
 newTraceId = -> $traceId += 1
 
-# body -> [[first position, point, errorOnly]] of its statements, in order: where an error shows
-# that unwound a run of the body at an offset (see errorPoint and tlTraceUnwind in vm/object.c)
-ERROR_SITES = HashMap.new
+# the points that only show an error: of a statement that has no value of its own (see addSite)
+ERROR_ONLY = HashMap.new
 
-# [point, errorOnly] of the statement of body at offset, or null
-errorPoint = body, offset ->
-    sites = ERROR_SITES.get(body, null)
-    if not sites: return null
-    var $found = null
-    sites.each: site ->
-        if site[1] > offset: break
-        $found = site
-    if not $found: return null
-    [$found[2], $found[3]]
+# what the VM records of the value of a statement (see _code_trace)
+TRACE_FIRST = 1
+TRACE_VALUES = 2 # all values (`a, b = f()`, a body that ends in `f()` returning `1, 2`)
+TRACE_RETURN = 3 # what a return in it returns
 
 # the first position in a parse tree, looking inside everything
 firstPos = t ->
@@ -472,8 +463,8 @@ traceKind = stm ->
         if v == null: return null
         if isObject(v) and (v?type == "function" or v?type == "block" or v?type == "class"): return null
         return "value"
-    # all values of a multiple assignment are kept (see _trace_all), a tl without it does not trace it
-    { t == "multiassign" }: return (TRACE_ALL and "multi") or null
+    # all values of a multiple assignment are kept (TRACE_VALUES)
+    { t == "multiassign" }: return "multi"
     { t == "guards" or t == "function" or t == "block" or t == "class" }: return null
     { t == "ref" and NOT_TRACED.has(stm.name) }: return null
     { t == "call" and stm.target?type == "ref" and NOT_TRACED.has(stm.target.name) }:
@@ -499,20 +490,23 @@ passiveValue = t ->
 # whether a statement is an assignment of a passive value (see passiveValue)
 passiveAssign = stm -> isObject(stm) and stm?type == "assign" and stm?value != null and passiveValue(stm.value)
 
-# rewrite the parse tree of the statement text: returns the new tree, the bodies (id -> {line, col,
-# inline, parent, names}) and points (id -> {line, col, end, name, hidden, param, passive, print}) it added, and the
-# print site of the statement itself (when it ends in a print call, or null); lines are
-# 1-based in text, cols 0-based, a point shows its value at the end of line `end`, parent is the
-# enclosing body or 0. names are the names a body defines ([{name, line, col}], its parameters
-# and assignments), for completion; a point that assigns a name has that name. Hidden points are
-# not shown, they only keep the value of a name: a parameter, or a function or class assigned
-# inside a body (its definition is not traced, so its value would be missing otherwise); those of
-# parameters are marked param. A passive point is an assignment of a passive value (passiveAssign).
-# Print calls become `__print(.t, site, ...)` (see printing), the site a print point, unless
-# print is a name of the script (prev is the frame of the statements above)
-instrument = text, ast, prev ->
-    rewritePrint = not frameHas(prev, "print") and not definesPrint(ast)
-    var $statementSite = null
+# analyze the parse tree of the statement text: returns the bodies (id -> {line, col, pos, inline,
+# parent, names, stmts, params}) and points (id -> {line, col, end, name, hidden, param, passive,
+# print, ret, multi, assert}) it has, the print site of the statement itself (when it ends in a
+# print call, or null), the print sites of its top-level statements, and whether it shows all
+# values of its last statement (`f()` returning `1, 2`). Lines are 1-based in text, cols 0-based, a
+# point shows its value at the end of line `end`, pos is where the code of a body starts, parent
+# is the enclosing body or 0. names are the names a body defines ([{name, line, col}], its
+# parameters and assignments), for completion; a point that assigns a name has that name. stmts
+# are the statements of a body as the compiler emits an OP_STMT for each: [value point, mode,
+# error point, print site] (see _code_trace, 0 for none), params [[name, point]] its parameters
+# (not `this.x` fields). Hidden points are not shown, they only keep the value of a name: a
+# parameter, or a function or class assigned inside a body (its definition shows no value); those
+# of parameters are marked param. A passive point is an assignment of a passive value
+# (passiveAssign). A print site is a point of a print call, the first in a statement (not when
+# print is a name of the script: prev is the frame of the statements above)
+analyze = text, ast, prev ->
+    trackPrint = not frameHas(prev, "print") and not definesPrint(ast)
     starts = Array.new([0]) # offset where each line starts
     text.each: c, n -> if c == '\n': starts.add(n)
     lineOf = pos ->
@@ -521,7 +515,7 @@ instrument = text, ast, prev ->
         $line
     bodies = HashMap.new
     points = HashMap.new
-    var $parent = 0 # the body being rewritten
+    var $parent = 0 # the body being analyzed
     textLines = text.split("\n", trim=false, keepempty=true)
     # the line and column of the guard whose body starts at pos, when the body is on lines of its
     # own (`{ c }:`, the body below it), else null: the position of a guard is where its body starts
@@ -555,21 +549,16 @@ instrument = text, ast, prev ->
         visit(stm)
         return $lo, $hi
 
-    ref = name, pos -> {type="ref", name=name, pos=pos}
-
-    # a name the body being rewritten defines at pos
+    # a name the body being analyzed defines at pos
     addName = name, pos ->
         if $parent == 0 or not isString(name) or not isNumber(pos): return
         bodies[$parent].names.add({name=name, line=lineOf(pos), col=pos - starts[lineOf(pos)]})
 
-    # `__trace(.t, id, name)`, keeping the value of a name in a hidden point
-    hiddenTrace = name, pos, param ->
+    # a hidden point, keeping the value of a name
+    hiddenPoint = name, pos, param ->
         id = newTraceId()
         points[id] = {line=lineOf(pos), col=pos - starts[lineOf(pos)], end=lineOf(pos), name=name, hidden=true, param=param or false}
-        # a peek ref: reading a function here must not close it (compile its body now), it would not
-        # see the functions defined after it (`a = -> b()` then `b = -> ...`, see the compiler's ref)
-        peek = {type="ref", name=name, pos=pos, peek=true}
-        {type="call", target=ref("__trace", pos), args=[{v=ref(".t", pos)}, {v=id}, {v=peek}], pos=pos}
+        id
 
     # the name an assignment defines: `x = ..` and `var x = ..`, not `o.x = ..` or `x += ..`
     assignedName = stm ->
@@ -579,23 +568,7 @@ instrument = text, ast, prev ->
         null
 
     var walk = null
-
-    # whether a return here returns from the statement, so from the script: not inside a function
-    # or a ( ) scope, also inside a block or guard (a non-local return); such a return calls
-    # __returned first (see RETURNED)
-    var $home = true
-    isReturn = t -> isObject(t) and ((t?type == "ref" and t?name == "return") or (t?type == "call" and isObject(t?target) and t.target?type == "ref" and t.target?name == "return"))
-    markReturn = stm, out ->
-        if not $home or not isReturn(stm): return out
-        pos = firstPos(stm) or 0
-        [{type="call", target=ref("__returned", pos), args=[], pos=pos}] + out
-
-    # rewrite every field of t, but skip one
-    walkFields = t, skip ->
-        var $res = t
-        Object.each(t): k, v ->
-            if k != skip and (isList(v) or isObject(v)): $res = Object.set($res, k, walk(v))
-        $res
+    var $site = null # the first print site of the statement being walked, not inside its bodies
 
     # whether a class body returns (outside the functions and classes in it): the compiler then runs
     # it in a ( ) scope of its own, which the inner classes do not see (see the compiler's class)
@@ -610,7 +583,8 @@ instrument = text, ast, prev ->
     # which do not run in the constructor and see the scope around the class; "inner" an inner
     # class; "extend"; "own" a function or class the constructor keeps (`var f = ->`, `local f =
     # ->`), not kept in a hidden point (reading a member that holds a function calls it); else null,
-    # a statement of the constructor, traced as any other
+    # a statement of the constructor, traced as any other. Only "outer" and "inner" are no
+    # statements of the constructor (they get no OP_STMT)
     classPart = stm ->
         if not isObject(stm): return null
         v = stm?value
@@ -622,10 +596,58 @@ instrument = text, ast, prev ->
         { stm?type == "assign" and fn                                               }: "own"
         {                                                                           }: null
 
-    # a body that starts with `.t = __enter(parent, id)`, and traces its statements; statements in
-    # a guard often have no position (a plain string), they get the position of the guard. In a
-    # class (cls) the body is the constructor: `.t` is a local of it (not a field), and its methods
-    # and statics are rewritten as bodies of the body around the class, the scope they see
+    # where an error that unwinds a run of the body shows: the statement it was in, at the point of
+    # its value; a statement that has no value (a loop, a call with a block, a multiple assignment)
+    # gets a point of its own, for errors only
+    var $stmPoint = null # the point traceStatement made for the statement, if any
+    addSite = stm, fallback ->
+        at = firstPos(stm) or fallback
+        if not isNumber(at): return 0
+        if $stmPoint: return $stmPoint
+        lo, hi = span(stm)
+        from = lo or at
+        point = newTraceId()
+        points[point] = {line=lineOf(from), col=from - starts[lineOf(from)], end=lineOf(hi or from), name=null, hidden=false, errorOnly=true}
+        ERROR_ONLY[point] = true
+        point
+
+    # the point of the value of a statement and what is recorded there: [point, mode], [0, 0] for none
+    traceStatement = stm, fallback, all ->
+        $stmPoint = null
+        kind = traceKind(stm)
+        to = assignedName(stm)
+        if to: addName(to.name, to?pos)
+        if isObject(stm) and stm?type == "multiassign":
+            (stm?multi or []).each: t -> if isObject(t) and (t?type == "local" or t?type == "newvar"): addName(t.name, t?pos)
+        if not kind:
+            # a function or class defined in the body: its value kept in a hidden point
+            if to and isNumber(to?pos) and stm?value != null: return [hiddenPoint(to.name, to.pos), TRACE_FIRST]
+            return [0, 0]
+        var lo, var hi = span(stm)
+        if lo == null:
+            if not fallback: return [0, 0]
+            lo = fallback; hi = fallback
+        id = newTraceId()
+        name = { to and kind == "value" }: to.name
+               {                       }: null
+        line = lineOf(lo); col = lo - starts[lineOf(lo)]; end = lineOf(hi)
+        points[id] = {line=line, col=col, end=end, name=name, hidden=false, passive=kind == "value" and passiveAssign(stm), assert=isAssertCall(stm)}
+        $stmPoint = id
+        # every value returned shows (see placeReturn)
+        if kind == "return":
+            points[id] = Object.set(points[id], {ret=stm.args.size})
+            return [id, TRACE_RETURN]
+        # `a, b = f()`: all values f gives, which pass on to the names (the names in multi, see place)
+        if kind == "multi":
+            points[id] = Object.set(points[id], {multi=(stm?multi or []).map(t -> (isObject(t) and (t?type == "local" or t?type == "newvar") and t.name) or null).toList})
+            return [id, TRACE_VALUES]
+        if all: return [id, TRACE_VALUES]
+        [id, TRACE_FIRST]
+
+    # the body of a function, block, guard, ( ) scope or class: its statements (see analyze); those
+    # in a guard often have no position (a plain string), they get the position of the guard. In a
+    # class (cls) the body is the constructor, its methods and statics are bodies of the body around
+    # the class, the scope they see
     traceBody = body, pos, guard, function, params, cls ->
         if not isList(body) or body.size == 0 or not isNumber(pos): return walk(body)
         id = newTraceId()
@@ -636,218 +658,140 @@ instrument = text, ast, prev ->
         )
         # a guard with its body below it shows on the line of the guard, as a block does
         head = guard and guardHead(pos)
-        bodies[id] = { head }: {line=head[1], col=head[2], pos=pos, function=false, inline=false, parent=$parent, names=Array.new}
-                     {      }: {line=lineOf(pos), col=pos - starts[lineOf(pos)], pos=pos, function=function or false, cls=cls or false, inline=firstLine == lineOf(pos), parent=$parent, names=Array.new}
-        parent = { $parent > 0 }: ref(".t", pos)
-                 {             }: ref("__state", pos)
-        local = { cls }: "localdecl"
-                {     }: "local"
-        enter = {type="assign", to={type=local, name=".t", pos=pos},
-                 value={type="call", target=ref("__enter", pos), args=[{v=parent}, {v=id}], pos=pos}}
+        bodies[id] = { head }: {line=head[1], col=head[2], pos=pos, function=false, inline=false, parent=$parent, names=Array.new, stmts=Array.new, params=Array.new}
+                     {      }: {line=lineOf(pos), col=pos - starts[lineOf(pos)], pos=pos, function=function or false, cls=cls or false, inline=firstLine == lineOf(pos), parent=$parent, names=Array.new, stmts=Array.new, params=Array.new}
         outer = $parent
         $parent = id
         # the parameters (not `this.x` fields), kept in hidden points
-        kept = Array.new
         (params or []).each: p ->
             if not isObject(p) or p?type == "field" or not isString(p?name) or not isNumber(p?pos): continue
             addName(p.name, p.pos)
-            kept.add(hiddenTrace(p.name, p.pos, true))
-        ERROR_SITES[id] = Array.new
-        # an inner class sees the constructor's `.t`, unless the constructor runs in a scope of its own
+            bodies[id].params.add([p.name, hiddenPoint(p.name, p.pos, true)])
+        # an inner class sees the constructor's run, unless the constructor runs in a scope of its own
         innerParent = { cls and hasReturn(body) }: outer
                       {                         }: id
-        traced = body.map(stm, n ->
+        site = $site
+        body.each: stm, n ->
+            $site = null
             part = cls and classPart(stm)
             { part }:
                 # a part of a class that is no statement of the constructor: only what is inside it
-                # is rewritten, with the parent of the scope it is compiled in
+                # is analyzed, with the parent of the scope it is compiled in
                 $parent = { part == "outer" }: outer
                           { part == "inner" }: innerParent
                           {                 }: id
-                w = walk(stm)
+                walk(stm)
                 $parent = id
+                if part == "outer" or part == "inner": continue
                 $stmPoint = null
-                if part == "extend": addSite(stm, null)
-                [w]
+                err = { part == "extend" }: addSite(stm, null)
+                      {                  }: 0
+                at = stmStart(stm, null)
+                bodies[id].stmts.add([0, 0, err, $site or 0, at[1], at[2]])
             {}:
                 # the value a body ends in is what it returns, maybe several values (a call of a
-                # function that does `return 1, 2`): traced with __traceAll, which keeps them all.
-                # Without it (a tl without the native) the call that ends a function is not traced,
-                # through __trace only its first value would be left. A constructor returns its object
+                # function that does `return 1, 2`): all are kept. A constructor returns its object
                 last = not cls and n == body.size and traceKind(stm) == "whole"
-                plain = last and not TRACE_ALL and function and isObject(stm) and (stm?type == "call" or stm?type == "method" or stm?type == "safemethod")
-                out = { plain }: (w = walk(stm); $stmPoint = null; [w])
-                      {       }: traceStatement(stm, walk(stm), guard and pos, last and TRACE_ALL)
-                addSite(stm, guard and pos)
-                markReturn(stm, out)
-        ).flatten
+                walk(stm)
+                value = traceStatement(stm, guard and pos, last)
+                err = addSite(stm, guard and pos)
+                at = stmStart(stm, guard and pos)
+                bodies[id].stmts.add([value[1], value[2], err, $site or 0, at[1], at[2]])
+        # a constructor that does not run in a scope of its own has one more: where it seals the object
+        if cls and not hasReturn(body): bodies[id].stmts.add([0, 0, 0, 0, null, null])
+        $site = site
         $parent = outer
-        [enter] + kept.toList + traced
+        null
 
-    # where an error that unwinds a run of the body being rewritten shows (see errorPoint): the
-    # statement it was in, at the point of its value; a statement that has no value (a loop, a call
-    # with a block, a multiple assignment) gets a point of its own, for errors only
-    var $stmPoint = null # the point traceStatement made for the statement, if any
-    addSite = stm, fallback ->
-        at = firstPos(stm) or fallback
-        if not isNumber(at): return
-        var $point = $stmPoint
-        if not $point:
-            lo, hi = span(stm)
-            from = lo or at
-            $point = newTraceId()
-            points[$point] = {line=lineOf(from), col=from - starts[lineOf(from)], end=lineOf(hi or from), name=null, hidden=false, errorOnly=true}
-        ERROR_SITES[$parent].add([at, $point, not $stmPoint])
+    # where a statement starts: [line, pos], [null, null] when it has no position
+    stmStart = stm, fallback ->
+        lo, _ = span(stm)
+        at = lo or firstPos(stm) or fallback
+        { isNumber(at) }: [lineOf(at), at]
+        {              }: [null, null]
 
-    # the statement as a list of statements, usually just the one
-    traceStatement = stm, walked, fallback, all ->
-        $stmPoint = null # walked has rewritten the bodies inside it, with points of their own
-        kind = traceKind(stm)
-        to = assignedName(stm)
-        if to: addName(to.name, to?pos)
-        if isObject(stm) and stm?type == "multiassign":
-            (stm?multi or []).each: t -> if isObject(t) and (t?type == "local" or t?type == "newvar"): addName(t.name, t?pos)
-        if not kind:
-            # a function or class defined in the body: its value kept in a hidden point after it
-            if to and isNumber(to?pos) and stm?value != null: return [walked, hiddenTrace(to.name, to.pos)]
-            return [walked]
-        var lo, var hi = span(stm)
-        if lo == null:
-            if not fallback: return [walked]
-            lo = fallback; hi = fallback
-        id = newTraceId()
-        name = { to and kind == "value" }: to.name
-               {                       }: null
-        line = lineOf(lo); col = lo - starts[lineOf(lo)]; end = lineOf(hi)
-        points[id] = {line=line, col=col, end=end, name=name, hidden=false, passive=kind == "value" and passiveAssign(stm), assert=isAssertCall(stm)}
-        $stmPoint = id
-        wrap = v, at -> {type="call", target=ref("__trace", lo), args=[{v=ref(".t", lo)}, {v=at}, {v=v}], pos=lo}
-        if kind == "return":
-            # every value returned is traced: the first at the point of the return, the others at
-            # hidden points of their own (retOf the return, index the place of the value), which
-            # `traced` puts together
-            n = walked.args.size
-            points[id] = Object.set(points[id], {ret=n})
-            return [Object.set(walked, "args", walked.args.map(a, i ->
-                at = { i == 1 }: id
-                     {        }: (
-                         extra = newTraceId()
-                         points[extra] = {line=line, col=col, end=end, name=null, hidden=true, retOf=id, index=i}
-                         extra
-                     )
-                {v=wrap(a.v, at)}
-            ))]
-        { kind == "value"  }: [Object.set(walked, "value", wrap(walked.value, id))]
-        # `a, b = f()`: all values f gives, which pass on to the names (the names in multi, see place)
-        { kind == "multi"  }:
-            points[id] = Object.set(points[id], {multi=(stm?multi or []).map(t -> (isObject(t) and (t?type == "local" or t?type == "newvar") and t.name) or null).toList})
-            [Object.set(walked, "value", {type="call", target=ref("__traceAll", lo), args=[{v=ref(".t", lo)}, {v=id}, {v=walked.value}], pos=lo})]
-        { all              }: [{type="call", target=ref("__traceAll", lo), args=[{v=ref(".t", lo)}, {v=id}, {v=walked}], pos=lo}]
-        {                  }: [wrap(walked, id)]
-
-    # `print a, b` as `__print(.t, site, a, b)`: it logs what it prints, and traces it at its site
-    printCall = t, walked ->
+    # a print site: the point that shows what a print call printed (see printing)
+    printSite = t ->
         pos = t.target?pos
-        if not isNumber(pos): return walked
+        if not isNumber(pos): return null
         lo, hi = span(t)
         id = newTraceId()
         points[id] = {line=lineOf(pos), col=pos - starts[lineOf(pos)], end=lineOf(hi or pos), name=null, hidden=false, print=true}
-        run = { $parent > 0 }: ref(".t", pos)
-              {             }: "null"
-        Object.set(walked, {target=ref("__print", pos), args=[{v=run}, {v=id}] + (walked?args or [])})
+        id
+
+    # walk every field of t, but skip one
+    walkFields = t, skip ->
+        Object.each(t): k, v ->
+            if k != skip and (isList(v) or isObject(v)): walk(v)
 
     walk = t ->
-        if isList(t): return t.map(x -> walk(x))
-        if not isObject(t): return t
+        if isList(t):
+            t.each: x -> walk(x)
+            return
+        if not isObject(t): return
         ty = t?type
-        { ty == "function" or ty == "block" or ty == "scope" }:
-            home = $home
-            if ty != "block": $home = false
-            res = Object.set(walkFields(t, "body"), "body", traceBody(t.body, t?pos, false, ty == "function", t?as))
-            $home = home
-            return res
-        { ty == "class" }:
-            # the body of a class is its constructor, traced as a function (see traceBody)
-            home = $home
-            $home = false
-            res = Object.set(walkFields(t, "body"), "body", traceBody(t?body, t?pos, false, true, t?as, true))
-            $home = home
-            return res
-        { ty == "guards" }:
-            guards = t.guards.map(g -> Object.set(walkFields(g, "body"), "body", traceBody(g.body, g?pos, true, false, null)))
-            return Object.set(t, "guards", guards)
-        { rewritePrint and isPrintCall(t) }: return printCall(t, walkFields(t, null))
-        {}: return walkFields(t, null)
+        if ty == "function" or ty == "block" or ty == "scope":
+            walkFields(t, "body")
+            return traceBody(t.body, t?pos, false, ty == "function", t?as)
+        # the body of a class is its constructor, traced as a function (see traceBody)
+        if ty == "class":
+            walkFields(t, "body")
+            return traceBody(t?body, t?pos, false, true, t?as, true)
+        if ty == "guards":
+            t.guards.each: g ->
+                walkFields(g, "body")
+                traceBody(g.body, g?pos, true, false, null)
+            return
+        if trackPrint and isPrintCall(t):
+            site = printSite(t)
+            if site and not $site: $site = site
+        walkFields(t, null)
 
-    # the statement itself is traced as a top-level statement, only what is inside it is rewritten;
-    # but a statement that ends in a value keeps all its values in TRACE_TOP (see evalStatement)
-    tree = Object.set(ast, "body", ast.body.map(stm, n ->
-        walked = walk(stm)
-        kind = traceKind(stm)
-        if n < ast.body.size or not TRACE_ALL or (kind != "whole" and kind != "multi") or (rewritePrint and isPrintCall(stm)): return markReturn(stm, [walked])
-        # `a, b = f()` shows all values f gave
-        if kind == "multi": return [Object.set(walked, "value", {type="call", target=ref("__traceAll", 0), args=[{v=ref("__top", 0)}, {v=1}, {v=walked.value}], pos=0})]
-        [{type="call", target=ref("__traceAll", 0), args=[{v=ref("__top", 0)}, {v=1}, {v=walked}], pos=0}]
-    ).flatten)
-    # a statement that ends in a print shows what that printed
-    last = tree.body.get(-1, null)
-    if rewritePrint and isPrintCall(ast.body.get(-1, null)) and isObject(last):
-        site = last.args.get(2, null)?v
-        if isNumber(site): $statementSite = site
-    return tree, bodies, points, $statementSite
+    # the statements of the statement itself: only their print sites; its value is what it returns
+    top = Array.new
+    tops = Array.new # where the statements of the statement itself start: [line, pos]
+    ast.body.each: stm ->
+        $site = null
+        walk(stm)
+        top.add($site or 0)
+        tops.add(stmStart(stm, null))
+    lastStm = ast.body.get(-1, null)
+    statementSite = { trackPrint and isPrintCall(lastStm) and top.size > 0 and top[-1] != 0 }: top[-1]
+    kind = traceKind(lastStm)
+    all = (kind == "whole" or kind == "multi") and not (trackPrint and isPrintCall(lastStm))
+    return bodies, points, statementSite, top.toList, all, tops.toList
 
-# TRACE_STATE is [null, runs]: runs a HashMap body -> runs of the statement running now, null
-# when not tracing; it is the parent of the bodies that are not inside another one
-TRACE_STATE = Array.new([null, null])
-
-# hotel versions of the natives _trace_enter, _trace_value and _trace_seq (in vm/object.c, see
-# there), for a tl without them; the natives are much cheaper, these run for every call of every
-# traced body
-var $traceSeq = 0
-traceEnter = parent, body ->
-    if not parent: return null
-    var children = parent[2]
-    if not children:
-        if not parent[1]: return null # the state, not tracing
-        children = HashMap.new
-        parent[2] = children
-    var runs = children[body]
-    if not runs: runs = Array.new([0, null, null, null, null, null, null, null]); children[body] = runs
-    count = runs[1] + 1
-    runs[1] = count
-    up = { isHashMap(parent[1]) }: parent
-         {                      }: null
-    $traceSeq += 1
-    run = Array.new([HashMap.new, null, count, up, body, runs, $traceSeq])
-    if count <= 3: runs[count + 1] = run
-    runs[5] = runs[6]
-    runs[6] = runs[7]
-    runs[7] = run
-    run
-
-traceValue = run, point, v ->
-    if run:
-        { isDefined(v) }: run[1][point] = v
-        {              }: run[1][-point] = true # a HashMap does not keep undefined
-    v
-
-TRACE_NATIVE = isDefined(_env.get("_trace_enter", undefined))
-# _trace_all keeps all values of the value a body ends in (`f()` returning `1, 2`), see instrument
-TRACE_ALL = isDefined(_env.get("_trace_all", undefined))
 # the args of a constructor run with a new object, to focus on a constructor (see focusRerun)
 CONSTRUCTOR_ARGS = _env.get("_constructor_args", null)
-# the run (see traceEnter) the value of the top-level statement running is kept in, at point 1
-TRACE_TOP = Array.new([HashMap.new])
-traceSeqFn = { TRACE_NATIVE }: _env["_trace_seq"]
-             {              }: (-> $traceSeq)
-traceValueFn = { TRACE_NATIVE }: _env["_trace_value"]
-               {              }: traceValue
+traceSeqFn = _env["_trace_seq"]
+traceValueFn = _env["_trace_value"]
+
+# trace the code of each body of a compiled statement (see _code_trace), found by where it starts
+# and how many statements it has (a class that returns has its statements in a scope of their own,
+# where its constructor starts); the code of the statement itself only for its print sites
+# Returns the code of each body: a HashMap id -> code, 0 -> the code of the statement itself
+registerCodes = module, bodies, top ->
+    found = HashMap.new
+    codes = _module_codes(module)
+    codes.each: c ->
+        if c[4] and top and c[3] == top.size:
+            _code_trace(c[1], null, null, null, null, top, null)
+            found[0] = c[1]
+    bodies.each: id, b ->
+        var $code = null
+        codes.each: c -> if not c[4] and c[2] == b.pos and c[3] == b.stmts.size: $code = c[1]
+        if not $code: continue
+        s = b.stmts.toList
+        # the statement analyze adds for the one before a constructor seals its object has no line
+        quiet = List.mutable()
+        s.each: x, i -> if x[5] == null: quiet.add(i)
+        if _code_trace($code, id, s.map(x -> x[1]).toList, s.map(x -> x[2]).toList, s.map(x -> x[3]).toList, s.map(x -> x[4]).toList, b.params.toList, quiet.toList):
+            found[id] = $code
+    found
 
 # undo journals: each statement records the var slots, Arrays and HashMaps it changes (see
 # runStatement); a tl without them restarts the script instead (see runUpTo)
 JOURNALS = isDefined(_env.get("_journal_new", undefined))
-# set while a statement runs, but not part of it: undoing a statement does not put it back
-if JOURNALS: _env["_journal_exempt"](TRACE_STATE)
 newJournal = -> { JOURNALS }: _env["_journal_new"]()
 undo = res ->
     if JOURNALS and res?journal: _env["_journal_undo"](res.journal)
@@ -974,24 +918,16 @@ printPreview = text ->
     {                      }: line[:PREVIEW - 3] + "..."
 
 
-# print in the script: `__print(run, site, values..., sep=, begin=, end=)`, run null at the top level
-scriptPrint = run, site -> printed(run, site, args.slice(3), args)
+# print in the script: the run the code calling it is in and the print site of the statement it is
+# at, as the VM traces it (_trace_here; null at the top level, and for print passed as a value
+# when that statement has no print call of its own)
+scriptPrint = ->
+    here = _trace_here()
+    run = here and here[1]
+    site = here and here[2]
+    printed(run, site, args.slice, args)
 
-# print passed as a value, not called by name
-valuePrint = -> printed(null, null, args.slice, args)
-
-# a return that returns from the script (see markReturn in instrument) calls __returned just before:
-# the statement it is in ends the run, as the script ends there (see stopsRun)
-RETURNED = Array.new([false])
-scriptReturned = -> RETURNED[1] = true; null
-
-TRACE_ENV = { TRACE_ALL    }: {__state=TRACE_STATE, __enter=_env["_trace_enter"], __trace=traceValueFn,
-                               __traceAll=_env["_trace_all"], __top=TRACE_TOP, __print=scriptPrint, print=valuePrint,
-                               __returned=scriptReturned}
-            { TRACE_NATIVE }: {__state=TRACE_STATE, __enter=_env["_trace_enter"], __trace=traceValueFn,
-                               __print=scriptPrint, print=valuePrint, __returned=scriptReturned}
-            {}: {__state=TRACE_STATE, __enter=traceEnter, __trace=traceValueFn, __print=scriptPrint, print=valuePrint,
-                 __returned=scriptReturned}
+TRACE_ENV = {print=scriptPrint}
 
 # globals of the script are those of String.eval: the boot environment (_env), else a module,
 # which evaluating its name loads; looked up once
@@ -1005,27 +941,29 @@ resolveModule = name ->
     if isDefined(v): moduleCache[name] = v
     v
 
-# if rewriting fails, run the statement without tracing
-tryInstrument = text, ast, prev ->
+# if analyzing fails, run the statement without tracing
+tryAnalyze = text, ast, prev ->
     catch: e ->
         print "live: cannot trace this statement: $(messageOf(e))"
-        return ast, HashMap.new, HashMap.new, null
-    instrument(text, ast, prev)
+        return HashMap.new, HashMap.new, null, null, false, []
+    analyze(text, ast, prev)
 
 # compile a statement with tracing, on top of frame prev: returns frame, bodies, points, the
-# print site of the statement itself (see instrument), whether it is a passive assignment, the
-# name of its module and the module: each compiled statement is a module of its own, `<live:N>`,
-# so the frames of an error tell which statement they are in (see errorFrames)
+# print site of the statement itself (see analyze), whether it is a passive assignment, the name of
+# its module, the module and whether it shows all values of its last statement: each compiled
+# statement is a module of its own, `<live:N>`, so the frames of an error tell which statement they
+# are in (see errorFrames)
 var $moduleId = 0
 compileStatement = text, prev ->
     ast = compiler.parse(text)
-    tree, bodies, points, site = tryInstrument(text, ast, prev)
-    buf = compiler.compile(text, tree, buffer=true, link=prev)
+    bodies, points, site, top, all, tops = tryAnalyze(text, ast, prev)
+    buf = compiler.compile(text, ast, buffer=true, link=prev)
     $moduleId += 1
     module = "<live:$($moduleId)>"
     loaded = compiler.load(buf, name=module, link=prev, TRACE_ENV, _env, resolveModule)
+    codes = registerCodes(loaded.module, bodies, top)
     frame = loaded.frame(link=prev)
-    return frame, bodies, points, site, ast.body.size == 1 and passiveAssign(ast.body[1]), module, loaded.module
+    return frame, bodies, points, site, ast.body.size == 1 and passiveAssign(ast.body[1]), module, loaded.module, all, codes, tops
 
 # whether mutable value v changed since it had version (see _mutable_version)
 changedSince = v, version -> isNumber(version) and isMutable(v) and version != mutableVersion(v)
@@ -1054,7 +992,7 @@ summarize = all ->
             if not run: continue
             shown = Array.new
             run[1].each: key, x ->
-                # several values are kept as a list, with -point -> how many (see _trace_all)
+                # several values are kept as a list, with -point -> how many (see vm/trace.c)
                 if key < 0 and isNumber(x): continue
                 v = { key < 0 }: undefined
                     {         }: x
@@ -1065,16 +1003,11 @@ summarize = all ->
                     previews = x.map(e, n -> preview(e, null, changedSince(e, recorded and recorded[n])))
                     shown.add({point=key, value=previews.join(", "), values=previews, id=keep(x), open=true})
                 {}: shown.add({point=key.abs, value=preview(v, null, changedSince(v, recorded)), id=keep(v, recorded), open=isContainer(v)})
-            # the errors that unwound the run, at the statements that threw them (or passed them on)
-            # (a statement can have several: the frame of its body and a lazy one, `try(f())`, or
-            # the last statement of a body, see _trace_all; it was thrown there if either says so)
+            # the errors that unwound the run, at the statements that threw them (or passed them on),
+            # [error, origin, only]: only for a statement without a value of its own (see addSite)
             errors = HashMap.new
-            (run.get(9, null) or HashMap.new).each: offset, entry ->
-                site = errorPoint(run[5], offset)
-                if not site: continue
-                point = site[1]; only = site[2]
-                had = errors.get(point, null)
-                errors[point] = [entry[1], entry[2] or (had and had[2]) or false, only]
+            (run.get(9, null) or HashMap.new).each: point, entry ->
+                errors[point] = [entry[1], entry[2], ERROR_ONLY.has(point)]
             # the run threw when an error stopped one of its statements (one that has a value caught
             # it: `try(f(), 0)`); a statement without a value of its own (a loop, `if`) shows it only
             # where it was thrown, else the block inside it shows it
@@ -1105,7 +1038,7 @@ isLimit = msg -> msg == "Out of quota" or msg == "Out of time" or msg == "Out of
 # ---- the frames of an error ----
 # A statement that fails keeps the stack of where it threw (Task.errorStack of its task, for any
 # value thrown): each frame with its locals as they were then, and the call it was at. The frames
-# of traced functions and blocks have their run in local `.t`, the run that was going on when it
+# of traced functions and blocks have their run (frame.run), the run that was going on when it
 # threw; keepRuns keeps those runs (and the runs around them), so the page can show them.
 # Returns [{file, function, line, offset, locals, run, path, until}] from where it threw down to the
 # statement itself, or [{gap}] for frames left out of a deep stack; frames that are not in a
@@ -1133,7 +1066,7 @@ errorFrames = stack ->
         if $lazy: $lazy = false; continue
         $lazy = f.lazy
         locals = f.locals
-        run = locals and locals.get(".t", null)
+        run = f?run
         run2 = { isArray(run) and run.size >= 6 }: run
                {                                }: null
         before = frames.get(-1, null)
@@ -1171,12 +1104,16 @@ stackFor = statements, n ->
     res = cache.get(n, null)
     frames = res and res?crash
     if not frames: return null
+    framesOf(statements, n, frames, cache.toList)
+
+# the frames of statement n for the page, entries the results of the statements up to n
+framesOf = statements, n, frames, entries ->
     counts = HashMap.new(default=0)
-    cache.each: r, i ->
+    entries.each: r, i ->
         if i >= n: break
         r.traces.each: tr -> counts[tr.body] += tr.count
     modules = HashMap.new
-    cache.each: r, i -> if r?module: modules[r.module] = i
+    entries.each: r, i -> if r?module: modules[r.module] = i
     out = Array.new
     frames.each: f ->
         if f?gap: out.add({gap=f.gap}); continue
@@ -1328,9 +1265,9 @@ explainAssert = text, prev ->
 # run one statement on top of the frame of the statement before it; shape gets the bodies and
 # points of its code, runs what its run recorded (see traceEnter), journal what it changed;
 # prepare, if given, is called with the bodies of its code before it runs (see focusEnter)
-evalStatement = statement, prev, runs, shape, journal, prepare ->
+evalStatement = statement, prev, trace, shape, journal, prepare ->
     catch: e ->
-        TRACE_STATE[2] = null
+        _trace_stop(trace)
         msg = messageOf(e)
         if isAssert(statement.text) and msg.startsWith("Assertion Failed"):
             explained = try(explainAssert(statement.text, prev), "✗ " + msg)
@@ -1350,46 +1287,47 @@ evalStatement = statement, prev, runs, shape, journal, prepare ->
         task = shape.get("task", null)
         crash = task and try(errorFrames(task.errorStack), null)
         return {source=statement.text, frame=prev, status=status, value=msg, id=null, crash=crash, task=task}
-    frame, bodies, points, site, passive, module = compileStatement(statement.text, prev)
-    if prepare: prepare(bodies)
+    frame, bodies, points, site, passive, module, _, all, codes, tops = compileStatement(statement.text, prev)
+    shape["tops"] = tops
+    if prepare: prepare(bodies, points, codes, tops)
     shape["bodies"] = bodies
     shape["points"] = points
     shape["module"] = module
     if site: shape["site"] = site
     if passive: shape["passive"] = true
-    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time)
+    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time, trace=trace)
     shape["task"] = t
     $current = t
-    TRACE_STATE[2] = runs
-    top = HashMap.new
-    TRACE_TOP[1] = top
-    RETURNED[1] = false
     t.run(->
-        v = frame.run
-        [v, preview(v)]
+        vs = _values_of(frame.run)
+        v = vs.get(1, null)
+        [v, preview(v), vs]
     )
     res = t.value
-    TRACE_STATE[2] = null
-    TRACE_TOP[1] = HashMap.new
-    returned = RETURNED[1]
-    RETURNED[1] = false
+    _trace_stop(trace)
+    # a return from the script: the statement it is in ends the run, as the script ends there (see stopsRun)
+    returned = _trace_returned(trace)
     if isAssert(statement.text): return {source=statement.text, frame=frame, status="pass", value="✓", id=null}
     # a statement that ends in several values (a call of a function that returns `1, 2`) shows them all
-    if isNumber(top.get(-1, null)) and isList(top.get(1, null)):
-        all = top[1]
-        previews = all.map(e -> preview(e))
-        return {source=statement.text, frame=frame, status="ok", value=previews.join(", "), values=previews, id=keep(all), open=true, returned=returned}
+    if all and res[3].size > 1:
+        vs = res[3]
+        previews = vs.map(e -> preview(e))
+        return {source=statement.text, frame=frame, status="ok", value=previews.join(", "), values=previews, id=keep(vs), open=true, returned=returned}
     {source=statement.text, frame=frame, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1]), returned=returned}
 
 runStatement = statement, prev, rerun, prepare ->
-    runs = HashMap.new
+    # the statements the runner of a break runs stop at its breakpoints, no others
+    trace = _trace_new(LIVE[1] != null)
     shape = HashMap.new
+    LIVE[2] = trace
+    LIVE[3] = shape
     log = newPrintLog()
     journal = newJournal()
     PRINTING[1] = log
-    res = evalStatement(statement, prev, runs, shape, journal, prepare)
+    res = evalStatement(statement, prev, trace, shape, journal, prepare)
     PRINTING[1] = null
-    TRACE_STATE[2] = null
+    _trace_stop(trace)
+    runs = _trace_runs(trace)
     # the values of the runs, also when the statement failed halfway; not journaled, keep writes
     # to handles, which undoing must not put back (previews never call code of the script)
     t = Task.new(QUOTA, depth=DEPTH)
@@ -1433,7 +1371,7 @@ outOfQuota = res -> res.status == "limit" and (res.value == "Out of quota" or re
 # one that ran out of less than there is now runs again
 hadLess = res -> outOfQuota(res) and (res.quota < $quota or res.time < $time)
 
-# the statements below one that ran out of quota or returned from the script (see RETURNED) do not run
+# the statements below one that ran out of quota or returned from the script (see _trace_returned) do not run
 stopsRun = res -> outOfQuota(res) or (res?returned or false)
 
 runUpTo = statements, target, version ->
@@ -1618,10 +1556,9 @@ focusRerun = statements, line, col ->
     if not $id or not code: return focusFailed("cannot find the focused function in what is written")
     fn = _env["_closure_with_code"](f.fn[1], code)
     journal = newJournal()
-    runs = HashMap.new
+    trace = _trace_new()
     PRINTING[1] = newPrintLog()
-    TRACE_STATE[2] = runs
-    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time)
+    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time, trace=trace)
     $current = t
     # a constructor runs again on a new object (the one it built is sealed, see _constructor_args)
     callArgs = { compiled.bodies[$id]?cls and CONSTRUCTOR_ARGS }: CONSTRUCTOR_ARGS(f.args)
@@ -1632,7 +1569,8 @@ focusRerun = statements, line, col ->
     )
     out = focusValue(t)
     PRINTING[1] = null
-    TRACE_STATE[2] = null
+    _trace_stop(trace)
+    runs = _trace_runs(trace)
     # the runs, before undoing what the call changed (the run it is in gets it as a child)
     container = { f.parent }: f.parent[2]
                 {          }: runs
@@ -1671,19 +1609,215 @@ focusResponse = statements, error ->
              error=error or null, statement=statements[f.S].from}
     {results=results, total=statements.size, traced=traced(statements, entries, f), names=topNames(), focus=focus}
 
-# req: {source, line, mode}; mode "edit" runs up to the statement on line, "all" runs
+# ---- breakpoints: running up to a line, then stepping ----
+# Mode "break" runs the script up to req.line: the statements above the statement the line is in as
+# always, then from that statement on in a task of their own (the runner), with a breakpoint in
+# front of the statements on that line (see _code_break in vm/trace.c): the task that gets there
+# first stops in front of it, and the page gets what ran so far, traced as always, with the stack
+# where it stopped (as for an error, see errorFrames). A line where a function or block starts (its
+# statements below it) stops in front of its first statement, when a call of it starts; a line in a
+# function defined above stops in a call of it from a statement below. A line without statements
+# stops at the first line below it that has some, in the same statement.
+# Mode "step" (req.how: "in", "over", "out", "continue") lets it run on to the next stop: in, the next
+# statement anywhere (a call that starts); over, the next statement of this run or of one it returns
+# to (also the next top-level statement); out, the next after this run returned; continue, the
+# breakpoint again. Any other run ends it: the stopped task is aborted, what its statement did
+# undone, and the run goes on as always (focus from a frame then replays to that run, see focusEnter).
+LIVE = Array.new([null, null, null]) # the statement running: [n (when the runner runs it), trace, shape]
+# $brk: {line, S, at}: the line asked for, the statement it is in, the line of it with the breakpoint
+# (from 1 in the statement)
+var $brk = null
+var $runner = null
+var $stepping = false
+
+# the statements to stop in front of for line (from 1 in the statement): HashMap body id -> [numbers
+# of its statements], 0 for the statements of the statement itself (tops, see analyze)
+breakTargets = bodies, tops, line ->
+    res = HashMap.new
+    add = id, n -> (res[id] = res.get(id, []) + [n])
+    # a function or block whose statements start below this line: its first statement
+    bodies.each: id, b ->
+        if b.line == line and not b.inline and b.stmts.size > 0 and b.stmts[1][5]: add(id, 1)
+    if res.size > 0: return res
+    bodies.each: id, b -> b.stmts.each: st, n -> if st[5] == line: add(id, n)
+    tops.each: st, n -> if st[1] == line: add(0, n)
+    res
+
+# the line (from 1 in the statement) at or below line that has statements to stop in front of
+breakLine = bodies, tops, line ->
+    var $best = null
+    consider = l -> if l and l >= line and (not $best or l < $best): $best = l
+    bodies.each: id, b ->
+        if not b.inline: consider(b.line)
+        b.stmts.each: st -> consider(st[5])
+    tops.each: st -> consider(st[1])
+    $best
+
+breakStart = statements, line, version ->
+    var $S = statementAt(statements, line)
+    var $target = line
+    # a line below a statement (blank, a comment): the statement below it
+    if $S < statements.size and line > statements[$S].line:
+        $S += 1
+        $target = statements[$S].from
+    if line < 1 or statements.size == 0: $S = 0
+    S = $S
+    if S < 1: $busy = false; return allResults(statements)
+    done = runUpTo(statements, S - 1, version)
+    if not done: $busy = false; return {stale=true}
+    while cache.size >= S: undo(cache.pop)
+    if cache.size < S - 1:
+        # a statement above stopped the run (out of quota, returned): not there
+        $busy = false
+        return allResults(statements)
+    $brk = {line=line, target=$target, S=S, at=null}
+    resumeAll()
+    _break_set(0)
+    $runner = Task.new
+    $runner.run(-> breakRunner(statements, version))
+    _break_wait()
+    breakResponse(statements)
+
+# puts the breakpoints in statement S as compiled (see breakTargets); they are taken out again
+# when the break ends (the statement stays in the cache)
+BREAK_CODES = List.mutable()
+breakArm = bodies, points, codes, tops ->
+    rel = $brk.target - statements0().from + 1
+    at = breakLine(bodies, tops, rel)
+    $brk = Object.set($brk, {at=at})
+    if not at: return
+    breakTargets(bodies, tops, at).each: id, ns ->
+        code = codes.get(id, null)
+        if not code: continue
+        _code_break(code, ns)
+        BREAK_CODES.add(code)
+breakDisarm = ->
+    BREAK_CODES.each: code -> _code_break(code, null)
+    BREAK_CODES.clear
+
+# the statements of the break: set by breakRunner
+BREAK_STATEMENTS = Array.new([null])
+statements0 = -> BREAK_STATEMENTS[1][$brk.S]
+
+# runs the statements from S on, as runUpTo does
+breakRunner = statements, version ->
+    S = $brk.S
+    BREAK_STATEMENTS[1] = statements
+    catch: e -> breakDone(); throw e
+    while cache.size < statements.size and not (cache.size > 0 and stopsRun(cache[-1])):
+        if version != $version: break
+        n = cache.size + 1
+        prev = { cache.size > 0 }: cache[-1].frame
+               {                }: true
+        prepare = { n == S }: breakArm
+                  {        }: null
+        LIVE[1] = n
+        res = runStatement(statements[n], prev, n <= $ranTo, prepare)
+        LIVE[1] = null
+        if version != $version:
+            undo(res)
+            break
+        cache.add(res)
+        $ranTo = max($ranTo, cache.size)
+    breakDone()
+
+breakDone = ->
+    LIVE[1] = null
+    _break_set()
+    breakDisarm()
+    $runner = null
+    $busy = false
+    _break_signal()
+
+# end a break: the stopped task aborted, the runner undoes its statement and ends
+breakCancel = ->
+    r = $runner
+    if not r: return
+    _break_set()
+    at = _break_stopped()
+    if at and not _same(at[1], r): at[1].abort
+    if LIVE[2]: _trace_stop(LIVE[2])
+    _break_resume()
+    try(r.value, null)
+    breakDisarm()
+    $brk = null
+
+breakStep = req, statements ->
+    at = _break_stopped()
+    if $stepping or not $runner or not at: return {stale=true}
+    $stepping = true
+    how = req?how
+    { how == "in"   }: _break_set(1)
+    { how == "over" }: _break_set(2, at[5])
+    { how == "out"  }: _break_set(3, at[5])
+    {               }: _break_set(0)
+    _break_resume()
+    _break_wait()
+    $stepping = false
+    breakResponse(statements)
+
+# what the page gets when stopped (or done): allResults, and brk {line, col, kind, statement, from,
+# depth, asked}: where it stopped (in front of the statement on line, col), the statement that has
+# the stack (from, its first line); asked the line asked for. Done: brk null
+breakResponse = statements ->
+    at = _break_stopped()
+    n = LIVE[1]
+    if not at or not n:
+        $brk = null
+        return Object.set(allResults(statements), {brk=null})
+    trace = LIVE[2]
+    shape = LIVE[3]
+    t = Task.new(QUOTA, depth=DEPTH)
+    t.run(-> summarize(_trace_runs(trace)))
+    traces = try(t.value, [])
+    partial = {source=statements[n].text, frame=null, status="paused", value="paused", id=null, bodies=shape.get("bodies", HashMap.new),
+               points=shape.get("points", HashMap.new), traces=traces, module=shape.get("module", null)}
+    entries = cache.toList + [partial]
+    # where it stopped: the statement of a body (in the statement that defines it) or of statement n
+    var $where = null
+    { at[3] }:
+        entries.each: res, i ->
+            b = (res?bodies or HashMap.new).get(at[3], null)
+            if b:
+                st = b.stmts[at[4]]
+                if st[5]: $where = [i, st[5], st[6]]
+                break
+    {}:
+        st = shape.get("tops", []).get(at[4], null)
+        if st and st[1]: $where = [n, st[1], st[2]]
+    var $line = statements[n].from
+    var $col = 0
+    if $where:
+        $line = statements[$where[1]].from + $where[2] - 1
+        _, c = lineCol(statements[$where[1]].text, $where[3])
+        $col = c
+    line = $line
+    col = $col
+    # the stack: it keeps the runs on it (see keepRuns); the frame that stopped has no call yet, its
+    # place is the statement
+    frames = try(errorFrames(_break_stack()), null) or []
+    frames2 = { $where and frames.size > 0 and not frames[1]?gap }: [Object.set(frames[1], {offset=$where[3]})] + frames[2:]
+              {                                                  }: frames
+    stack = framesOf(statements, n, frames2, entries)
+    res = allResults(statements, Object.set(partial, {stack=stack, value="paused before line $line"}))
+    Object.set(res, {brk={line=line, col=col, kind="statement", statement=n, from=statements[n].from, depth=at[5], asked=$brk.line, atEnd=false}})
+
+# req: {source, line, mode}; mode "break" runs to the line and pauses there (from scratch with
+# req.fresh, see breakStart), "step" steps on from there (req.how), "edit" runs up to the statement on line, "all" runs
 # everything, "restart" runs everything from scratch, "moreQuota" doubles the quota and time and
 # runs everything (see outOfQuota), "error" stops at the statement on line (see pauseAll), "focus"
 # focuses on a run (req.path, req.body, req.line, req.col: see focusEnter) and
 # "focusEdit" calls it again as now written (req.line, req.col: where it starts now; focusRerun)
 run = req ->
     statements = statementsOf(req.source or "")
+    if req?mode == "step": return breakStep(req, statements)
     target = { req?mode == "edit" or req?mode == "error" }: statementAt(statements, req.line)
              {                                         }: statements.size
 
     $version += 1
     version = $version
     if $current: $current.abort
+    breakCancel()
     while $busy: Task.yield
     if version != $version: return {stale=true}
 
@@ -1695,10 +1829,13 @@ run = req ->
         return focusResponse(statements, null)
     resumeAll()
     leaveFocus()
-    if req?mode == "restart": restart()
+    # a break with fresh runs from scratch too (Re-run with a breakpoint)
+    if req?mode == "restart" or (req?mode == "break" and req?fresh): restart()
     if req?mode == "moreQuota":
         $quota *= 2
         $time *= 2
+    if req?mode == "break":
+        return breakStart(statements, req.line, version)
     if req?mode == "focus":
         if runUpTo(statements, statements.size, version):
             why = focusEnter(req, statements)
@@ -1721,10 +1858,13 @@ run = req ->
     allResults(statements)
 
 # what the page gets after a run: the results of the statements that ran, and their runs
-allResults = statements ->
+allResults = statements, extra ->
+    entries = { extra }: cache.toList + [extra]
+              {       }: cache.toList
     results = Array.new
-    cache.each: res, n ->
-        stack = { res.status == "error" or res.status == "limit" }: try(stackFor(statements, n), null)
+    entries.each: res, n ->
+        stack = { res.status == "paused"                         }: res.stack
+                { res.status == "error" or res.status == "limit" }: try(stackFor(statements, n), null)
                 {                                                }: null
         # where a parse error is, in the document: {line, col}, col from 1
         at = res?errorAt
@@ -1740,7 +1880,7 @@ allResults = statements ->
     # the script returned in the last statement that ran: where
     returned = { cache.size > 0 and (cache[-1]?returned or false) }: {from=statements[cache.size].from, line=statements[cache.size].line}
                {                                                 }: null
-    {results=results.toList, total=statements.size, traced=traced(statements, cache.toList, null), names=topNames(), quotaStop=quotaStop, returned=returned}
+    {results=results.toList, total=statements.size, traced=traced(statements, entries, null), names=topNames(), quotaStop=quotaStop, returned=returned}
 
 # the print sites that ran, so each can open the print log, also when the run that shows did not
 # print there: [{site, line, col, end, count, first, last}], first and last the seq of its first
@@ -1789,7 +1929,7 @@ traced = statements, entries, focus ->
         names = (b?names or []).map(x -> {name=x.name, line=x.line - b.line + line + at, col=x.col})
         bodies.add({id=id, line=line + at, col=b.col, inline=b.inline, fn=b?function or false, cls=b?cls or false, parent=parent, names=names.toList})
     addPoint = id, p, at, shift ->
-        points[id] = {line=p.line + shift + at, col=p.col, end=p.end + shift + at, name=p?name, hidden=p?hidden or false, param=p?param or false, passive=p?passive or false, print=p?print or false, ret=p?ret or null, retOf=p?retOf or null, index=p?index or null, assert=p?assert or false, multi=p?multi or null}
+        points[id] = {line=p.line + shift + at, col=p.col, end=p.end + shift + at, name=p?name, hidden=p?hidden or false, param=p?param or false, passive=p?passive or false, print=p?print or false, ret=p?ret or null, assert=p?assert or false, multi=p?multi or null}
     entries.each: res, n ->
         at = statements[n].from - 1
         here = rerun and n == focus.S0
@@ -1812,16 +1952,9 @@ traced = statements, entries, focus ->
             r.points.each: id, p -> if inNew(p, true): addPoint(id, p, at, 0)
     # a return shows all values it returned, previews in values; its value (to hover) is the list
     # of them when there are several
-    placeReturn = p, v, more ->
-        all = Array.new([v])
-        var $i = 1
-        while $i < p.ret:
-            $i += 1
-            all.add((more and more.get($i, null)) or null)
-        previews = all.map(x -> (x and x.value) or "undefined").toList
-        if p.ret == 1: return {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=null, hidden=false, ret=true, values=previews}
-        list = all.map(x -> x and handles.get(x.id, null)).toList
-        {line=p.line, col=p.col, end=p.end, value=previews.join(", "), id=keep(list), open=true, name=null, hidden=false, ret=true, values=previews}
+    placeReturn = p, v ->
+        previews = v?values or [v.value]
+        {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=null, hidden=false, ret=true, values=previews}
     # the values of the names a multiple assignment assigned (`name, ins = parse(line)`), hidden: to
     # hover them, and to complete on them
     namesOf = run ->
@@ -1837,20 +1970,15 @@ traced = statements, entries, focus ->
                 out.add({line=p.line, col=p.col, end=p.end, value=preview(x), id=keep(x), open=isContainer(x), name=name, hidden=true})
         out.toList
     place = run ->
-        # the later values of each return, by the point of the return and their index
-        more = HashMap.new: HashMap.new
-        run.values.each: v ->
-            p = points.get(v.point, null)
-            if p and p.retOf: more[p.retOf][p.index] = v
         {n=run.n, seq=run?seq or null, rerun=run?rerun or false, threw=run?threw or false, values=run.values.map(v ->
                         p = points[v.point]
-                        if not p or p.retOf: continue
+                        if not p: continue
                         # an error thrown there (origin), or passed on by a call that threw
                         if v?error: return {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=false, name=null, hidden=false, error=true, origin=v.origin}
                         # a print site shows what it printed in this run (its value is the entry)
                         e = { p.print }: handles.get(v.id, null)
                             {         }: null
-                        { p.ret }: placeReturn(p, v, more.get(v.point, null))
+                        { p.ret }: placeReturn(p, v)
                         { e and isObject(e) and isString(e?text) }:
                             {line=p.line, col=p.col, end=p.end, value=printPreview(e.text), id=keep(e.text), open=false, name=null, hidden=false, print={site=e.site, seq=e.seq}}
                         { p.assert }: {line=p.line, col=p.col, end=p.end, value="✓", id=null, open=false, name=null, hidden=false, assert=true}
