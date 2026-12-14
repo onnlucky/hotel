@@ -1,0 +1,18 @@
+// The natives: functions of the VM itself, as globals and as the methods of its kinds of values.
+
+pub mod core;
+pub mod kinds;
+
+use crate::heap::Gc;
+use crate::value::{Sym, Value};
+use crate::vm::{Opaque, Vm};
+
+pub fn install(vm: &mut Vm) {
+    core::install(vm);
+    kinds::install(vm);
+}
+
+/// the members of opaque values that are not methods of their kind
+pub fn opaque_resolve(_vm: &Vm, _o: &Gc<dyn Opaque>, _v: &Value, _name: &Sym) -> Option<Value> {
+    None
+}
