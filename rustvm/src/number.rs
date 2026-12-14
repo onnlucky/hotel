@@ -41,7 +41,7 @@ impl Rounding {
     }
 }
 
-/// how results are rounded: belongs to the task in C, to the VM here (no tasks yet)
+/// how results are rounded: belongs to the task (swapped in and out with it, see task.rs)
 #[derive(Clone, Copy)]
 pub struct NumCtx {
     pub precision: i64,

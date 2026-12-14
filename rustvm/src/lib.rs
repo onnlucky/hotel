@@ -10,6 +10,7 @@ pub mod number;
 pub mod ops;
 pub mod preview;
 pub mod print;
+pub mod task;
 pub mod undefined;
 pub mod value;
 pub mod vm;

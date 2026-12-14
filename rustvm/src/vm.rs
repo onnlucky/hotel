@@ -124,6 +124,9 @@ pub enum Flow {
     Push(Box<dyn NativeFrame>),
     /// remove frames down to (not including) frame `to`, then deliver to the frame below it
     Unwind(usize, Then),
+    /// the current task waits (see Vm::wait_for): it stops here, and is resumed with what
+    /// another task delivers (Vm::ready) as the result of this call
+    Wait,
 }
 
 pub enum Then {
@@ -310,10 +313,20 @@ pub struct Vm {
     pub error_class: Gc<Object>,
     pub undefined_error_class: Gc<Object>,
     pub argument_error_class: Gc<Object>,
+    pub deadlock_error_class: Gc<Object>,
     pub class_class: Option<Gc<Class>>,
     pub goto_native: Option<Gc<Native>>,
     pub exit_code: Option<i32>,
     pub out: Vec<u8>,
+    /// the task running now, the tasks ready to run, the last task id
+    pub task: Gc<crate::task::Task>,
+    pub run_q: std::collections::VecDeque<Gc<crate::task::Task>>,
+    pub next_task_id: u64,
+    /// the current task waits: the run loop stops
+    pub suspend: bool,
+    /// how many runs of hotel code natives started inside each other (Vm::call): a task cannot wait
+    /// inside one, it would have to leave the native
+    nested: usize,
     pub syms: Syms,
     args_pool: Vec<Gc<Args>>,   // Args of finished native calls, to use again
     vec_pool: Vec<Vec<Value>>,  // the argument lists of those
@@ -369,6 +382,7 @@ impl Vm {
             Object::from_pairs(vec![(s("call"), Value::Null), (s("class"), Value::Object(error_class.clone()))]);
         let argument_error_class =
             Object::from_pairs(vec![(s("call"), Value::Null), (s("class"), Value::Object(error_class.clone()))]);
+        let deadlock_error_class = Object::from_pairs(vec![(s("class"), Value::Null)]);
         let mut vm = Vm {
             stack: vec![],
             globals: HashMap::new(),
@@ -379,9 +393,15 @@ impl Vm {
             max_depth: 1_000_000,
             error_value: None,
             error_stack: None,
+            task: Gc::new(crate::task::Task::new(0, 1_000_000, NumCtx::default())),
+            run_q: Default::default(),
+            next_task_id: 0,
+            suspend: false,
+            nested: 0,
             error_class,
             undefined_error_class,
             argument_error_class,
+            deadlock_error_class,
             class_class: None,
             goto_native: None,
             exit_code: None,
@@ -397,6 +417,7 @@ impl Vm {
             ("Error", vm.error_class.clone()),
             ("UndefinedError", vm.undefined_error_class.clone()),
             ("ArgumentError", vm.argument_error_class.clone()),
+            ("DeadlockError", vm.deadlock_error_class.clone()),
         ] {
             vm.global(name, Value::Object(class));
         }
@@ -489,6 +510,15 @@ impl Vm {
     }
     pub fn fail(&self, msg: impl Into<String>) -> Flow {
         Flow::Throw(self.error(msg))
+    }
+    /// a DeadlockError: tasks that wait for each other
+    pub fn deadlock_error(&self, tasks: Value) -> Value {
+        let s = &self.syms;
+        Value::Object(Object::from_pairs(vec![
+            (s.msg.clone(), Value::string("deadlock".to_string())),
+            (crate::value::Str::sym("stacks"), tasks),
+            (s.class.clone(), Value::Object(self.deadlock_error_class.clone())),
+        ]))
     }
     pub fn argument_error(&self, msg: impl Into<String>) -> Flow {
         Flow::Throw(self.error_object(&self.argument_error_class, Value::string(msg.into())))
@@ -642,6 +672,9 @@ impl Vm {
                         Err(e) => self.code_error(&mut f, e),
                     };
                     d = self.after(Frame::Code(f), step, unwinding);
+                    if self.suspend {
+                        return d;
+                    }
                 }
                 Frame::Native(mut f) => {
                     let unwinding = d.is_err();
@@ -650,6 +683,9 @@ impl Vm {
                         Err(e) => f.error(self, e),
                     };
                     d = self.after(Frame::Native(f), step, unwinding);
+                    if self.suspend {
+                        return d;
+                    }
                 }
             }
         }
@@ -696,19 +732,25 @@ impl Vm {
     /// a result now (this nests on the host stack)
     pub fn call(&mut self, call: Gc<Args>) -> Delivery {
         let base = self.stack.len();
+        self.nested += 1;
         let d = self.invoke(call);
-        self.run_until(base, d)
+        let d = self.run_until(base, d);
+        self.nested -= 1;
+        d
     }
 
     pub fn call_fn(&mut self, f: Value, args: Vec<Value>) -> Delivery {
         self.call(gc(Args::new(f, args)))
     }
 
+    /// run a module as the main task, until that is done
     pub fn run_module(&mut self, module: &Gc<Module>, args: Gc<Args>) -> Delivery {
         let closure = gc(Closure { code: module.body.clone(), env: None });
         let mut a = (*args).clone();
         a.fn_ = Value::Closure(closure);
-        self.call(gc(a))
+        let main = self.new_task();
+        self.start_task(&main, crate::task::Start::Call(gc(a)));
+        self.run_tasks(&main)
     }
 
     /// link the globals of a module (tlBModuleLink)
@@ -993,6 +1035,19 @@ impl Vm {
                 Flow::Push(f) => {
                     done(self, call);
                     self.stack.push(Frame::Native(f));
+                    return Ok(Value::Null);
+                }
+                Flow::Wait => {
+                    done(self, call);
+                    if self.nested > 0 {
+                        // undo the wait: nothing can resume it here
+                        let task = self.task.clone();
+                        task.state.set(crate::task::TaskState::Run);
+                        task.inner.borrow_mut().wait_for = None;
+                        self.run_q.retain(|t| !Gc::ptr_eq(t, &task));
+                        return self.throw(self.error("a task cannot wait inside a native call"));
+                    }
+                    self.suspend = true;
                     return Ok(Value::Null);
                 }
                 Flow::Unwind(to, then) => {
