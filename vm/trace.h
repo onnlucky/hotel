@@ -37,6 +37,7 @@ typedef struct tlTraceInfo {
     int* paramArg;     // where it is in the argspec
     int8_t* breaks;    // per statement whether a task stops in front of it (see _code_break), or null
     int8_t* quiet;     // per statement whether stepping never stops in front of it (not in the source)
+    bool ends;         // stepping stops at the end of a run of it, before it returns (a function)
 } tlTraceInfo;
 
 // the hooks of the interpreter (bcode.c): a statement starts (false: the task threw, a trap of
@@ -48,9 +49,13 @@ void tlTraceReturn(tlTask* task, tlCodeFrame* from, tlCodeFrame* to, tlHandle re
 void tlTraceUnwind(tlTask* task, tlFrame* frame, tlHandle error);
 
 // breakpoints and stepping (see _break_set): when armed, a traced task checks at each statement
-// whether it stops in front of it; true: it stopped, the task waits (the frame continues at pc)
+// whether it stops in front of it; true: it stopped, the task waits (the frame continues at pc).
+// It also checks at the end of a body (v what it returns; the frame ends again when it continues)
+// and when a return worked out what it returns (see tlBreakAtReturn)
 extern bool tlBreakArmed;
 bool tlBreakAt(tlTask* task, tlCodeFrame* frame, tlBCode* code, int pc, tlHandle v);
+bool tlBreakAtEnd(tlTask* task, tlCodeFrame* frame, tlBCode* code, tlHandle v);
+bool tlBreakAtReturn(tlTask* task, tlCodeFrame* from, tlCodeFrame* to, tlHandle res);
 
 // how many times a MutableList, MutableMap, ... changed so far, -1 for other values (object.c)
 intptr_t tlMutableVersion(tlHandle v);

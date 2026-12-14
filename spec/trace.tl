@@ -174,7 +174,7 @@ withBreaks = source, bodies, breaks ->
         if c[4]: continue
         b = bodies.get(c[2], null)
         if not b: continue
-        _code_trace(c[1], b[1], b[2], b[3], b[4], null, b.get(5, null), b.get(6, null))
+        _code_trace(c[1], b[1], b[2], b[3], b[4], null, b.get(5, null), b.get(6, null), b.get(7, false))
         stmts = breaks.get(c[2], null)
         if stmts: _code_break(c[1], stmts)
     m.frame.run
@@ -277,6 +277,84 @@ test "a disarmed breakpoint, a task without a trace or of a trace not made to br
     t3.run(-> f(3))
     assert t3.value == 3
     _break_set()
+
+test "stepping over the last statement of a function stops at its end, with what it returns":
+    # ends: stepping stops at the end of f (the 8th of its registration)
+    f = withBreaks("f = n ->\n    a = n + 1\n    a * 2\nf", [4=[7, [11, 12], [1, 1], [11, 12], null, null, true]], [4=[2]])
+    _break_set(0)
+    t = Task.new(trace=_trace_new(true))
+    t.run(-> f(1))
+    _break_wait()
+    at = _break_stopped()
+    assert at[4] == 2 and at[6] == null
+    _break_set(2, at[5])
+    _break_resume()
+    _break_wait()
+    at = _break_stopped()
+    # after the last statement: one more than it has, its value recorded, what it returns
+    assert at[4] == 3 and at[6] == "end" and at[7] == [4] and at[2][1][12] == 4
+    _break_set(2, at[5])
+    _break_resume()
+    assert t.value == 4 and _break_stopped() == null
+    _break_set()
+
+test "stepping does not stop at the end of a body that does not end so (a block)":
+    f = withBreaks("f = n ->\n    a = n + 1\n    a * 2\nf", [4=[7, [11, 12], [1, 1], [11, 12]]], [4=[2]])
+    _break_set(0)
+    t = Task.new(trace=_trace_new(true))
+    t.run(-> f(1))
+    _break_wait()
+    _break_set(2, _break_stopped()[5])
+    _break_resume()
+    assert t.value == 4 and _break_stopped() == null
+    _break_set()
+
+test "a breakpoint at the end of a body stops there, every run":
+    f = withBreaks("f = n ->\n    a = n + 1\n    a * 2\nf", [4=[7, [11, 12], [1, 1], [11, 12]]], [4=[3]])
+    _break_set(0)
+    t = Task.new(trace=_trace_new(true))
+    t.run(-> [1, 2].map(f))
+    seen = List.mutable()
+    2.times:
+        _break_wait()
+        at = _break_stopped()
+        assert at[4] == 3 and at[6] == "end"
+        seen.add(at[7][1])
+        _break_resume()
+    assert t.value == [4, 6] and seen.toList == [4, 6]
+    _break_set()
+
+test "stepping over a return stops when it worked out what it returns, then it returns":
+    g = withBreaks("g = n ->\n    return n * 3, 1\n    0\ng", [4=[7, [11, 12], [3, 1], [11, 12], null, null, true]], [4=[1]])
+    _break_set(0)
+    t = Task.new(trace=_trace_new(true))
+    t.run(-> g(2))
+    _break_wait()
+    at = _break_stopped()
+    assert at[4] == 1 and at[6] == null
+    _break_set(2, at[5])
+    _break_resume()
+    _break_wait()
+    at = _break_stopped()
+    assert at[4] == 1 and at[6] == "return" and at[7] == [6, 1] and at[5] == 1
+    _break_set(2, at[5])
+    _break_resume()
+    assert t.value == 6 and _break_stopped() == null
+    _break_set()
+
+test "a task stopped at a return goes on when disarmed, and does not stop again":
+    g = withBreaks("g = n ->\n    return n * 3\n    0\ng", [4=[7, [11, 12], [3, 1], [11, 12], null, null, true]], [4=[1]])
+    _break_set(0)
+    t = Task.new(trace=_trace_new(true))
+    t.run(-> [g(2), g(3)])
+    _break_wait()
+    _break_set(1)
+    _break_resume()
+    _break_wait()
+    assert _break_stopped()[6] == "return"
+    _break_set()
+    _break_resume()
+    assert t.value == [6, 9] and _break_stopped() == null
 
 codeOf = m -> _module_codes(m.module).filter(c -> c[2] == 4)[1][1]
 

@@ -71,9 +71,15 @@ statement shows its value too, after its line, from one *run* of that body:
   `→ "FQR", {t="rel", ...}`), and hovering each name shows its value.
 - The value a function or block ends in is what it returns, so all of its values show: a body
   ending in `divmod(a, b)` shows `→ 3, 2`, as does a top-level statement `divmod(17, 5)`, fitted
-  like the values of a `return` (below).
+  like the values of a `return` (below). What a function returns, the value of its last statement
+  and what a `return` returns, shows with its own sign, in green: `↵ 3, 2` (a block of an `if`, a
+  loop or `each:` keeps `→`, its value is not what a function returns). A function whose last
+  statement has no value of its own to show (it ends in `xs.each: ...`, or an `if` with a block)
+  shows what it returns on the empty line right below it, small, at the indentation of its body
+  (`↵ null`); without an empty line there it does not show. A breakpoint on that line pauses there,
+  at the end of the function.
 - A `return` shows the values it returned, separated by commas (`return a // b, a % b` shows
-  `→ 3, 2`; hovering shows them as a list), fitted to the room before the right edge of the editor:
+  `↵ 3, 2`; hovering shows them as a list), fitted to the room before the right edge of the editor:
   a value that does not fit shows as much as fits (at least 3 characters) and an ellipsis; when not
   even that fits the values before it end in `, …`, or `…`, or give their last characters to an
   ellipsis, so there is always a mark that more was returned.
@@ -356,8 +362,12 @@ value (`→ too big: 10`):
 - Hovering a name in a frame shows the value it had when it threw (a `var` too).
 - The statements below are undone, so the Arrays, HashMaps and `var`s the script changes are as
   they were when it threw, and the tasks of all statements are paused (`!` tasks stop where they
-  next run). Escape, the × in the bar or editing goes back: the tasks run on, the statements below
-  run again (their io replayed).
+  next run). Escape or the × in the bar goes back: the tasks run on, the statements below run again
+  (their io replayed).
+- Editing focuses, as when paused (see below): an edit in a function on the stack focuses on its
+  call, the innermost one the edit is in; an edit elsewhere on the innermost function on the stack.
+  Only when no function is on the stack (the error is in a statement at the top level) does editing
+  go back and run all again.
 - `Out of quota` stops where the endless loop was; a thrown value that is not an Error
   (`throw "too long"`) has its stack as well.
 
@@ -374,16 +384,22 @@ for.
   the first time first (a function defined above runs in the statements below it: those run until
   one calls it). The line where a function or block starts pauses in front of its first statement.
   A blank line, a comment or the line of a statement that goes on pauses in front of the next
-  statement. A line that never runs runs the script to its end.
+  statement, except right below the last line of a function or block: that pauses at its end, after
+  its last statement ran, before it returns (in the innermost function the last line is in, or the
+  one a comment is indented in). A line that never runs runs the script to its end.
 - The bar steps from there: **over** to the next statement of this run (or where it returns to),
   **into** the first statement of the next call that starts (or the next statement), **out** until
   this run returns, to the statement after the call, **continue** on until the asked line comes up
   again, or to the end. F10, F11, Shift-F11 and F8 do the same. A call of something that is not
   traced (a native like `print`, the std lib) is stepped over, also by into, but a function of the
   script it calls (a block given to `map`) is stepped into.
+- Over and into stop at the end of a function too, after its last statement ran, and at a `return`
+  once it worked out what it returns: the gutter shows ↵ on that line, its value shows as always,
+  and the bar says what the call returns (`↵ check returns 7`); stepping on returns. Blocks (of an
+  `if`, `each:`, a loop) do not stop at their end, stepping goes on to the statement after them.
 - **◎ focus** focuses on the function of the picked frame (see below): that call runs to its end and
   runs again as it is edited.
-- Editing a function on the stack focuses on its call, the innermost one the edit is in (its first
+- Editing a function on the stack focuses on its call (also when stopped at an error), the innermost one the edit is in (its first
   line and the lines indented below it): the script is replayed up to where that call started, so
   what it changed so far is put back, and the call runs again as now written, with the arguments it
   got, on every edit, as when focused. The runs of the other frames on the stack keep showing, and
@@ -403,7 +419,8 @@ before the run numbers) focuses on the run that shows, and when stopped at an er
 picks which one). A yellow bar in the gutter, next to the code, marks the lines of the focused
 function or block (its first line and the lines indented below it, as they are edited). Hovering
 the ◎ or a run number opens no value overlay. Focused from a stop (paused, or at an error), the
-runs of the frames on its stack keep showing too.
+runs of the frames on its stack around it (its callers) keep showing too; those of the frames it
+called do not, the run may go another way now.
 
 - The script is replayed up to where that run starts: the statement it ran in runs again, with the
   code it ran with and the io of the tape, and stops right as the run starts. Everything is then as
@@ -564,7 +581,10 @@ the top by a runner task (`breakRunner`), each statement under a trace made to b
 (`_trace_new(true)`). Before a statement runs, `_code_break(code, stmts)` marks the statements to
 stop in front of in its code; `_break_set(0)` arms them. A task of that trace that comes to a marked
 `OP_STMT` parks (`tlBreakAt`, `vm/trace.c`); `_break_wait()` waits for that, `_break_stopped()` gives
-`[task, run, body, statement, depth]` and `_break_stack()` its stack. Mode `step` (`breakStep`) sets
+`[task, run, body, statement, depth, kind, values]` and `_break_stack()` its stack: kind `end` at
+the end of a body (statement one more than it has: `_code_break` takes that for a breakpoint at
+its end, `breakArmEnd`), `return` at a return, values what it returns; stepping stops at those only
+for functions (`_code_trace`'s `ends`). Mode `step` (`breakStep`) sets
 how it goes on, `_break_set(1)` into: any next statement, `_break_set(2, depth)` over: the next one at
 that depth or less, `_break_set(3, depth)` out: less (the depth counts the traced frames), then
 `_break_resume()`; the breakpoints stay armed. `/run` mode `break` with `fresh` (Re-run with a

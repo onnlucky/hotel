@@ -1642,7 +1642,15 @@ again:;
     }
     if (!op) {
         assert(v);
-        if (task->trace && bcode->trace && !frame->lazy && !tlTraceEnd(task, frame, bcode, v)) return null;
+        if (task->trace && bcode->trace && !frame->lazy) {
+            if (!tlTraceEnd(task, frame, bcode, v)) return null;
+            // stopped at its end (a breakpoint, or stepping): the task waits, and ends here again
+            if (tlBreakArmed && tlBreakAtEnd(task, frame, bcode, v)) {
+                frame->pc = pc - 1;
+                frame->stepping = 2;
+                return null;
+            }
+        }
         tlTaskPopFrame(task, (tlFrame*)frame);
         return v; // OP_END
     }
@@ -2600,18 +2608,10 @@ static tlHandle __set(tlTask* task, tlArgs* args) {
     return set;
 }
 
-static tlHandle __return(tlTask* task, tlArgs* args) {
-    int deep = tl_int(tlArgsGet(args, 0));
-    trace("RETURN SCOPES: %d", deep);
-
-    // create a return value
-    tlHandle res = tlNull;
-    if (tlArgsSize(args) == 2) res = tlArgsGet(args, 1);
-    if (tlArgsSize(args) > 2) res = tlResultFromArgsSkipOne(args);
-
+// the frame a return returns from: deep scopes up from the current frame
+static tlCodeFrame* returnScope(tlTask* task, int deep) {
     // TODO we should return our scoped function, not the first frame
     tlCodeFrame* scopeframe = tlCodeFrameAs(tlTaskCurrentFrame(task));
-    tlCodeFrame* returning = scopeframe;
     assert(scopeframe->locals);
     tlEnv* target = tlEnvGetParentAt(scopeframe->locals, deep);
 
@@ -2635,7 +2635,46 @@ static tlHandle __return(tlTask* task, tlArgs* args) {
         frame = frame->caller;
     }
     assert(scopeframe);
-    if (task->trace) tlTraceReturn(task, returning, scopeframe, res);
+    return scopeframe;
+}
+
+// a return stopped (stepping, see tlBreakAtReturn): when the task continues, it returns
+typedef struct ReturnFrame {
+    tlFrame frame;
+    int deep;
+    tlHandle res;
+} ReturnFrame;
+
+static tlHandle resumeReturn(tlTask* task, tlFrame* _frame, tlHandle value, tlHandle error) {
+    if (!value) return null; // unwound (aborted while stopped)
+    ReturnFrame* frame = (ReturnFrame*)_frame;
+    tlTaskPopFrame(task, _frame);
+    tlCodeFrame* scopeframe = returnScope(task, frame->deep);
+    return tlTaskUnwindFrame(task, ((tlFrame*)scopeframe)->caller, frame->res);
+}
+
+static tlHandle __return(tlTask* task, tlArgs* args) {
+    int deep = tl_int(tlArgsGet(args, 0));
+    trace("RETURN SCOPES: %d", deep);
+
+    // create a return value
+    tlHandle res = tlNull;
+    if (tlArgsSize(args) == 2) res = tlArgsGet(args, 1);
+    if (tlArgsSize(args) > 2) res = tlResultFromArgsSkipOne(args);
+
+    tlCodeFrame* returning = tlCodeFrameAs(tlTaskCurrentFrame(task));
+    tlCodeFrame* scopeframe = returnScope(task, deep);
+    if (task->trace) {
+        tlTraceReturn(task, returning, scopeframe, res);
+        if (tlBreakArmed) {
+            ReturnFrame* frame = tlFrameAlloc(resumeReturn, sizeof(ReturnFrame));
+            frame->deep = deep;
+            frame->res = res;
+            tlTaskPushFrame(task, (tlFrame*)frame);
+            if (tlBreakAtReturn(task, returning, scopeframe, res)) return null;
+            tlTaskPopFrame(task, (tlFrame*)frame);
+        }
+    }
     return tlTaskUnwindFrame(task, ((tlFrame*)scopeframe)->caller, res);
 }
 

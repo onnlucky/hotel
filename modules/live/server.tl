@@ -701,14 +701,33 @@ analyze = text, ast, prev ->
                 last = not cls and n == body.size and traceKind(stm) == "whole"
                 walk(stm)
                 value = traceStatement(stm, guard and pos, last)
+                # the last statement of a function: its value is what the function returns
+                p = function and not cls and n == body.size and value[1] != 0 and points.get(value[1], null)
+                if p and not p.hidden and not p?assert and not p?ret: points[value[1]] = Object.set(p, {returns=true})
                 err = addSite(stm, guard and pos)
                 at = stmStart(stm, guard and pos)
-                bodies[id].stmts.add([value[1], value[2], err, $site or 0, at[1], at[2]])
+                # one with no value of its own (`xs.each: ...`, an `if` with a block): what the
+                # function returns shows on the empty line below its body, if there is one
+                below = function and not cls and n == body.size and value[1] == 0 and returnBelow(bodies[id], at[1])
+                rec = { below }: [below, TRACE_VALUES]
+                      {       }: value
+                bodies[id].stmts.add([rec[1], rec[2], err, $site or 0, at[1], at[2]])
         # a constructor that does not run in a scope of its own has one more: where it seals the object
         if cls and not hasReturn(body): bodies[id].stmts.add([0, 0, 0, 0, null, null])
         $site = site
         $parent = outer
         null
+
+    # a point on the empty line right below body b, the last statement of it starting on line
+    # first, for what it returns (returns, after: see the page); null when the line there is not empty
+    returnBelow = b, first ->
+        if b.inline or not first: return null
+        end = bodyEnd(textLines, b.line)
+        if end < first or end >= textLines.size or textLines[end + 1].trim.size > 0: return null
+        indent = indentOf(textLines[first])
+        id = newTraceId()
+        points[id] = {line=end + 1, col=indent, end=end + 1, name=null, hidden=false, returns=true, after=true}
+        id
 
     # where a statement starts: [line, pos], [null, null] when it has no position
     stmStart = stm, fallback ->
@@ -792,7 +811,9 @@ registerCodes = module, bodies, top ->
         # the statement analyze adds for the one before a constructor seals its object has no line
         quiet = List.mutable()
         s.each: x, i -> if x[5] == null: quiet.add(i)
-        if _code_trace($code, id, s.map(x -> x[1]).toList, s.map(x -> x[2]).toList, s.map(x -> x[3]).toList, s.map(x -> x[4]).toList, b.params.toList, quiet.toList):
+        # stepping stops at the end of a function, before it returns (not of a block or class)
+        ends = (b?function or false) and not (b?cls or false)
+        if _code_trace($code, id, s.map(x -> x[1]).toList, s.map(x -> x[2]).toList, s.map(x -> x[3]).toList, s.map(x -> x[4]).toList, b.params.toList, quiet.toList, ends):
             found[id] = $code
     found
 
@@ -1805,8 +1826,10 @@ focusResponse = statements, error ->
 # breakpoint again. Any other run ends it: the stopped task is aborted, what its statement did
 # undone, and the run goes on as always (focus from a frame then replays to that run, see focusEnter).
 LIVE = Array.new([null, null, null]) # the statement running: [n (when the runner runs it), trace, shape]
-# $brk: {line, S, at}: the line asked for, the statement it is in, the line of it with the breakpoint
-# (from 1 in the statement)
+# $brk: {line, target, S, at, end}: the line asked for, where its statement starts (or the line),
+# the statement it is in, the line of it with the breakpoint (from 1 in the statement); end
+# [line, indent] when it is below the last statement of a function or block, at its end (see
+# endLineOf), the last line of the statement and how far the line asked for is indented (or null)
 var $brk = null
 var $runner = null
 var $stepping = false
@@ -1834,11 +1857,27 @@ breakLine = bodies, tops, line ->
     tops.each: st -> consider(st[1])
     $best
 
-breakStart = statements, line, version ->
+# the body that a line below the last statement of statement st (blank, a comment) ends: the line
+# with its last statement is indented deeper than the statement starts; [line in st, indent of the
+# line asked for] or null
+endLineOf = st, line, source ->
+    lines = linesOf(st.text)
+    last = st.line - st.from + 1
+    if last < 2 or last > lines.size: return null
+    if indentOf(lines[last]) <= indentOf(lines[1]): return null
+    asked = linesOf(source).get(line, "")
+    indent = { asked.trim.size > 0 }: indentOf(asked)
+             {                    }: null
+    [last, indent]
+
+breakStart = statements, line, version, source ->
     var $S = statementAt(statements, line)
     var $target = line
-    # a line below a statement (blank, a comment): the statement below it
-    if $S < statements.size and line > statements[$S].line:
+    var $end = null
+    # a line below a statement (blank, a comment): the end of the function or block its last line
+    # is in, else the statement below it
+    if $S >= 1 and line > statements[$S].line: $end = endLineOf(statements[$S], line, source)
+    if not $end and $S < statements.size and line > statements[$S].line:
         $S += 1
         $target = statements[$S].from
     if line < 1 or statements.size == 0: $S = 0
@@ -1851,7 +1890,7 @@ breakStart = statements, line, version ->
         # a statement above stopped the run (out of quota, returned): not there
         $busy = false
         return allResults(statements)
-    $brk = {line=line, target=$target, S=S, at=null}
+    $brk = {line=line, target=$target, S=S, at=null, end=$end}
     resumeAll()
     _break_set(0)
     $runner = Task.new
@@ -1863,6 +1902,7 @@ breakStart = statements, line, version ->
 # when the break ends (the statement stays in the cache)
 BREAK_CODES = List.mutable()
 breakArm = bodies, points, codes, tops ->
+    if $brk.end: return breakArmEnd(bodies, codes)
     rel = $brk.target - statements0().from + 1
     at = breakLine(bodies, tops, rel)
     $brk = Object.set($brk, {at=at})
@@ -1872,6 +1912,32 @@ breakArm = bodies, points, codes, tops ->
         if not code: continue
         _code_break(code, ns)
         BREAK_CODES.add(code)
+# a breakpoint at the end of the innermost function (else block) that the last line of the
+# statement is in, and that a comment asked for is in (indented deeper than its first line)
+breakArmEnd = bodies, codes ->
+    last = $brk.end[1]
+    indent = $brk.end[2]
+    lines = linesOf(statements0().text)
+    var $best = null
+    bodies.each: id, b ->
+        if b.inline or b.stmts.size == 0 or b.line >= last or bodyEnd(lines, b.line) < last: continue
+        if indent != null and indent <= indentOf(lines[b.line]): continue
+        fn = b?function or false
+        better = { not $best                                }: true
+                 { fn != $best[3]                           }: fn
+                 { b.line != $best[2].line                  }: b.line > $best[2].line
+                 {                                          }: b.col > $best[2].col
+        if better: $best = [id, b, fn]
+    # none (the last line of a list, not of a body): in front of the statement below, if any
+    code = $best and codes.get($best[1], null)
+    if not code:
+        S = $brk.S + 1
+        if S <= BREAK_STATEMENTS[1].size: $brk = Object.set($brk, {S=S, target=BREAK_STATEMENTS[1][S].from, end=null})
+        return
+    $brk = Object.set($brk, {at=last})
+    _code_break(code, [$best[2].stmts.size + 1])
+    BREAK_CODES.add(code)
+
 breakDisarm = ->
     BREAK_CODES.each: code -> _code_break(code, null)
     BREAK_CODES.clear
@@ -1882,7 +1948,6 @@ statements0 = -> BREAK_STATEMENTS[1][$brk.S]
 
 # runs the statements from S on, as runUpTo does
 breakRunner = statements, version ->
-    S = $brk.S
     BREAK_STATEMENTS[1] = statements
     catch: e -> breakDone(); throw e
     while cache.size < statements.size and not (cache.size > 0 and stopsRun(cache[-1])):
@@ -1890,8 +1955,9 @@ breakRunner = statements, version ->
         n = cache.size + 1
         prev = { cache.size > 0 }: cache[-1].frame
                {                }: true
-        prepare = { n == S }: breakArm
-                  {        }: null
+        # (breakArmEnd can move the breakpoint to the statement below)
+        prepare = { $brk and n == $brk.S }: breakArm
+                  {                     }: null
         LIVE[1] = n
         res = runStatement(statements[n], prev, n <= $ranTo, prepare)
         LIVE[1] = null
@@ -1954,14 +2020,18 @@ breakResponse = statements ->
     partial = {source=statements[n].text, frame=null, status="paused", value="paused", id=null, bodies=shape.get("bodies", HashMap.new),
                points=shape.get("points", HashMap.new), traces=traces, module=shape.get("module", null)}
     entries = cache.toList + [partial]
-    # where it stopped: the statement of a body (in the statement that defines it) or of statement n
+    # where it stopped: the statement of a body (in the statement that defines it) or of statement n;
+    # at the end of a body (kind "end"), its last statement with a line
+    kind = at.get(6, null)
     var $where = null
     { at[3] }:
         entries.each: res, i ->
             b = (res?bodies or HashMap.new).get(at[3], null)
             if b:
-                st = b.stmts[at[4]]
-                if st[5]: $where = [i, st[5], st[6]]
+                var $k = min(at[4], b.stmts.size)
+                while $k > 1 and not b.stmts[$k][5]: $k -= 1
+                st = b.stmts.get($k, null)
+                if st and st[5]: $where = [i, st[5], st[6]]
                 break
     {}:
         st = shape.get("tops", []).get(at[4], null)
@@ -1980,8 +2050,13 @@ breakResponse = statements ->
     frames2 = { $where and frames.size > 0 and not frames[1]?gap }: [Object.set(frames[1], {offset=$where[3]})] + frames[2:]
               {                                                  }: frames
     stack = framesOf(statements, n, frames2, entries)
-    res = allResults(statements, Object.set(partial, {stack=stack, value="paused before line $line"}))
-    Object.set(res, {brk={line=line, col=col, kind="statement", statement=n, from=statements[n].from, depth=at[5], asked=$brk.line, atEnd=false}})
+    # at the end of a function or a return: what it returns
+    returns = { kind }: (at.get(7, null) or []).map(v -> preview(v)).join(", ")
+              {      }: null
+    paused = { kind }: "paused at line $line, returning $returns"
+             {      }: "paused before line $line"
+    res = allResults(statements, Object.set(partial, {stack=stack, value=paused}))
+    Object.set(res, {brk={line=line, col=col, kind=kind or "statement", returns=returns, statement=n, from=statements[n].from, depth=at[5], asked=$brk.line, atEnd=false}})
 
 # req: {source, line, mode}; mode "break" runs to the line and pauses there (from scratch with
 # req.fresh, see breakStart), "step" steps on from there (req.how), "edit" runs up to the statement on line, "all" runs
@@ -2016,7 +2091,7 @@ run = req ->
         $quota *= 2
         $time *= 2
     if req?mode == "break":
-        return breakStart(statements, req.line, version)
+        return breakStart(statements, req.line, version, req.source or "")
     if req?mode == "focus":
         if runUpTo(statements, statements.size, version):
             why = focusEnter(req, statements)
@@ -2109,7 +2184,7 @@ traced = statements, entries, focus ->
         names = (b?names or []).map(x -> {name=x.name, line=x.line - b.line + line + at, col=x.col})
         bodies.add({id=id, line=line + at, col=b.col, inline=b.inline, fn=b?function or false, cls=b?cls or false, parent=parent, names=names.toList})
     addPoint = id, p, at, shift ->
-        points[id] = {line=p.line + shift + at, col=p.col, end=p.end + shift + at, name=p?name, hidden=p?hidden or false, param=p?param or false, passive=p?passive or false, print=p?print or false, ret=p?ret or null, assert=p?assert or false, multi=p?multi or null}
+        points[id] = {line=p.line + shift + at, col=p.col, end=p.end + shift + at, name=p?name, hidden=p?hidden or false, param=p?param or false, passive=p?passive or false, print=p?print or false, ret=p?ret or null, returns=p?returns or false, after=p?after or false, assert=p?assert or false, multi=p?multi or null}
     entries.each: res, n ->
         if not lmap:
             at = statements[n].from - 1
@@ -2173,7 +2248,8 @@ traced = statements, entries, focus ->
                         { e and isObject(e) and isString(e?text) }:
                             {line=p.line, col=p.col, end=p.end, value=printPreview(e.text), id=keep(e.text), open=false, name=null, hidden=false, print={site=e.site, seq=e.seq}}
                         { p.assert }: {line=p.line, col=p.col, end=p.end, value="✓", id=null, open=false, name=null, hidden=false, assert=true}
-                        {}: {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=p.name, hidden=p.hidden, param=p.param, passive=p.passive, values=v?values or null}
+                        # (returns: what a function returns, the value of its last statement)
+                        {}: {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=p.name, hidden=p.hidden, param=p.param, passive=p.passive, values=v?values or null, ret=p?returns or false, after=p?after or false}
                     ).toList + namesOf(run), children=run.children.map(c -> {body=c.body, count=c.count, runs=c.runs.map(place)})}
     counts = HashMap.new(default=0)
     runs = HashMap.new: HashMap.new # body -> number -> run

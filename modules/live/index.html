@@ -145,6 +145,15 @@
   /* an assert inside a function or block that passed: a check, as at the top level */
   .cm-line.live-trace.live-pass::after { color: var(--ok); }
   .cm-line.live-trace.live-passed::after { opacity: 0.55; }
+  /* what a function returns (a return, the value of its last statement): ↵ instead of →, in green */
+  .cm-line.live-end.live-return::after { content: "\21b5\00a0\00a0" attr(data-value); color: var(--ok); }
+  /* what a function whose last line has no value returns, on the empty line below it, at the
+     indentation of its body (--indent characters of the code), small as its arguments on its first line */
+  .cm-line.live-after::after { content: "\21b5\00a0" attr(data-value); color: var(--ok); font-style: italic;
+    font-size: 12px; font-family: ui-monospace, Menlo, monospace; margin-left: calc(var(--indent) * var(--code-ch, 8.4px)); }
+  /* (an empty line holds a <br>, the value would go on the next line) */
+  .cm-line.live-after > br { display: none; }
+  .cm-line.live-after.live-stale::after { opacity: 0.4; }
   .runs button.threw { color: var(--err); }
   .runs button.threw.on { color: var(--err); background: color-mix(in srgb, var(--err) 12%, transparent); border-color: color-mix(in srgb, var(--err) 35%, transparent); }
   .runs { margin-left: 1.5em; font: 11px/1 -apple-system, BlinkMacSystemFont, sans-serif;
@@ -409,6 +418,7 @@ function placement(state, from, to, result, traced) {
   const doc = state.doc
   const first = doc.lineAt(from), last = doc.lineAt(to)
   if (result.passive && (result.trace || result.status === "ok")) return null
+  if (result.after) return { at: last.to, kind: "after" }
   if (result.trace) return { at: last.to, kind: "end" }
   // a parse error shows on the line it is in, or that of the fix it hints (marked there, see parseErrorMarks)
   const errorLine = result.hint?.line ?? result.errorAt?.line
@@ -571,9 +581,12 @@ const valueLines = EditorView.decorations.compute([results, "doc", room], state 
     // several values: the ones after the first are dimmed (the `→  ` or `↳  ` before it is 3 wide)
     const multi = r.values?.length > 1 && !r.print && (p.kind === "end" || p.kind === "below") &&
       value.startsWith(r.values[0] + ", ")
-    const cls = `live-${p.kind} live-${status}${v.spec.stale ? " live-stale" : ""}${stack || jump ? " live-stack" : ""}${multi ? " live-multi" : ""}`
+    // what a function returns (a return, or the value of its last statement): its own sign
+    const ret = r.ret && r.status === "ok" && !r.print && p.kind === "end"
+    const cls = `live-${p.kind} live-${status}${v.spec.stale ? " live-stale" : ""}${stack || jump ? " live-stack" : ""}${multi ? " live-multi" : ""}${ret ? " live-return" : ""}`
     const attributes = { "data-value": value }
     if (multi) attributes.style = `--first: ${3 + [...r.values[0]].length}ch`
+    if (p.kind === "after") attributes.style = `--indent: ${r.col ?? 0}`
     if (stack) { attributes["data-stmt"] = String(r.from); attributes.title = "click to see what led to this error" }
     if (r.trace && r.status === "error") {
       const what = r.origin ? "thrown here" : "the call here threw it"
@@ -590,6 +603,7 @@ const valueLines = EditorView.decorations.compute([results, "doc", room], state 
 function statementAt(state, pos) {
   let found = null
   state.field(results).between(pos, pos, (from, to, value) => {
+    if (value.spec.result.after) return
     if (from <= pos && pos <= to && (!found || from > found.from || (from === found.from && to < found.to))) found = { from, to, value }
   })
   return found
@@ -599,6 +613,7 @@ function statementAt(state, pos) {
 function statementAround(state, line) {
   let found = null
   state.field(results).between(line.from, line.to, (from, to, value) => {
+    if (value.spec.result.after) return
     if (from < line.from && to >= line.to && (!found || from > found.from || (from === found.from && to < found.to))) found = { from, to, value }
   })
   return found
@@ -933,8 +948,16 @@ function valuesFor(state, res) {
         continue
       }
       if (v.print) printing.add(v.print.site)
+      // what a function returns, on the empty line below it: the mark is over the line break before
+      // that line (an empty line has no text to mark)
+      if (v.after) {
+        if (v.line < 2 || doc.line(v.line).text.trim() !== "") continue
+        ranges.push(valueMark({ status: "ok", value: v.value, id: v.id, open: v.open, trace: true, label, values: v.values ?? null, ret: true, after: true,
+          col: v.col }, false).range(doc.line(v.line - 1).to, line.from))
+        continue
+      }
       if (to > from) ranges.push(valueMark({ status: v.assert ? "pass" : "ok", value: v.value, id: v.id, open: v.open, trace: true, label, print: v.print ?? null, passive: v.passive,
-        values: v.values ?? null }, false).range(from, to))
+        values: v.values ?? null, ret: !!v.ret }, false).range(from, to))
     }
   })
   // a print that ran, but not in the run that shows (inside an `if`, say): it says how often it
@@ -1071,7 +1094,8 @@ function showPrintRun(l) {
 // function and block on the stack shows the run that was going on in the picked frame (the one where
 // it threw, until another is picked), the bodies those runs are in show the runs around them, and
 // nothing else shows: no other bodies, no statements below. Hovering a name in a frame shows the
-// value it had when it threw. Escape, the bar's close button or editing goes back to running all.
+// value it had when it threw. Escape or the bar's close button goes back to running all; editing
+// focuses on a call on the stack as when paused (see focusPausedEdit), or runs all when it has none.
 // stopped: {from, line, value, status, stack, frame, picks, span, choices}, stack as the server sends it (see
 // stackFor in server.tl), frame the number of the picked frame, picks body id -> run number
 // Besides the runs of the stack, every body shows its last run that is part of the error: that
@@ -1267,11 +1291,15 @@ function focusButton() {
 // an error: the frames of the stack in the gutter and the bar, each with the run it is in. From
 // there the bar steps: over (to the next line here, or where this run returns to), into (the next
 // call that starts, anywhere), out (where this run returns to), continue (to the line again), and
-// focuses on the function of the picked frame (see focus). An edit in a function on the stack
-// focuses on its call (see focusPausedEdit); other edits, Escape or × run all again.
-// paused: the server's brk while paused {line, col, kind, statement, from, depth, asked, atEnd}:
-// where it stopped, always in front of a statement (kind "statement", col where it starts), in the
-// run of a call depth deep; asked the line asked for, whose statement may start further down.
+// focuses on the function of the picked frame (see focus). Into and over also stop at the end of a
+// function, after its last statement, and at a return: kind "end" or "return", what it returns in
+// returns. An edit in a function on the stack focuses on its call (see focusPausedEdit); Escape or ×
+// run all again.
+// paused: the server's brk while paused {line, col, kind, returns, statement, from, depth, asked,
+// atEnd}: where it stopped, in front of a statement (kind "statement", col where it starts), or
+// after the last statement of a function or at a return (kind "end" or "return", returns what it
+// returns), in the run of a call depth deep; asked the line asked for, whose statement may start
+// further down (or the end of the function or block above it).
 // The line asked for stays a breakpoint (the field breakpoint, its position as the text is edited)
 // when the run ends or stepping stops: Re-run runs to it again, clicking its dot or Escape removes it
 let paused = null, stepping = false
@@ -1322,7 +1350,10 @@ function exitBreak() {
 
 function showBreakBar() {
   const p = paused
-  const msg = p.atEnd ? "paused at the end" : `paused before line ${p.line}`
+  // at the end of a function, or a return: what it is about to return
+  const ret = p.kind === "end" || p.kind === "return"
+  const fn = ret ? focusFrame() : null, name = fn?.function && fn.function !== "<main>" ? fn.function : "\u03bb"
+  const msg = p.atEnd ? "paused at the end" : ret ? `\u21b5 ${name} returns ${p.returns}` : `paused before line ${p.line}`
   // the buttons first, so they stay where they are as the message changes
   const steps = el("span", "steps")
   steps.append(el("span", "stop-msg", "\u23f8"))
@@ -1334,12 +1365,13 @@ function showBreakBar() {
     b.onclick = () => step(how)
     steps.append(b)
   }
-  button("\u21b7 over", "over", "to the next line of this run, or where it returns to (F10)")
-  button("\u2193 into", "in", "to the next call that starts, or the next line (F11)")
+  button("\u21b7 over", "over", "to the next line of this run, its end (what it returns), or where it returns to (F10)")
+  button("\u2193 into", "in", "to the next call that starts, or the next line, or the end of this run (F11)")
   button("\u2191 out", "out", "on until this run returns (Shift-F11)")
   button("\u25b6 continue", "continue", `on to line ${p.asked} again, or the end (F8)`)
   const text = el("span", "stop-msg", msg)
-  text.title = "what ran so far shows as always; step on from here, or focus on a function to run it to its end as you edit it"
+  text.title = ret ? `${p.kind === "end" ? `its last line (${p.line})` : `the return on line ${p.line}`} ran: this call of ${name} returns ${p.returns} when stepping on`
+    : "what ran so far shows as always; step on from here, or focus on a function to run it to its end as you edit it"
   const parts = [steps, text]
   const f = focusButton()
   if (f) parts.push(f)
@@ -1351,12 +1383,12 @@ class BreakMarker extends GutterMarker {
   constructor(kind) { super(); this.kind = kind }
   eq(o) { return o.kind === this.kind }
   toDOM() {
-    const m = el("span", "break-mark " + this.kind, this.kind === "at" ? "\u279c" : this.kind === "asked" ? "\u25cf" : "\u25b8")
-    m.title = this.kind === "at" ? "paused here" : this.kind === "asked" ? "breakpoint: Re-run stops here again; click to remove it (and run all)" : "run to here: stop in front of this line each time it is about to run, and step from there"
+    const m = el("span", "break-mark " + (this.kind === "ret" ? "at ret" : this.kind), this.kind === "at" ? "\u279c" : this.kind === "ret" ? "\u21b5" : this.kind === "asked" ? "\u25cf" : "\u25b8")
+    m.title = this.kind === "at" ? "paused here" : this.kind === "ret" ? "paused after this line: the run returns what it gave" : this.kind === "asked" ? "breakpoint: Re-run stops here again; click to remove it (and run all)" : "run to here: stop in front of this line each time it is about to run, and step from there"
     return m
   }
 }
-const breakHint = new BreakMarker("hint"), breakAsked = new BreakMarker("asked"), breakAt = new BreakMarker("at")
+const breakHint = new BreakMarker("hint"), breakAsked = new BreakMarker("asked"), breakAt = new BreakMarker("at"), breakRet = new BreakMarker("ret")
 const setBreakMarks = StateEffect.define()
 const breakMarks = StateField.define({
   create: () => ({ gutter: RangeSet.empty, code: Decoration.none }),
@@ -1375,7 +1407,7 @@ function breakEffects(state) {
   const at = !paused || paused.atEnd ? null : paused.line
   if (ok(asked) && asked !== at) marks.push(breakAsked.range(doc.line(asked).from))
   if (at && ok(at)) {
-    marks.push(breakAt.range(doc.line(at).from))
+    marks.push((paused.kind === "end" || paused.kind === "return" ? breakRet : breakAt).range(doc.line(at).from))
     code.push(Decoration.line({ class: "live-paused-line" }).range(doc.line(at).from))
   }
   marks.sort((a, b) => a.from - b.from)
@@ -1467,14 +1499,25 @@ function focusFrame() {
   return frames.find(f => bodies.find(b => b.id === f.body)?.fn) ?? frames[0] ?? null
 }
 
+// from a stop (paused, or at an error) the runs of the frames on its stack keep showing, up to the
+// innermost frame the run at path is (or is in): its callers. The frames that frame called do not,
+// the run goes its own way now (a frame's path is its own run, starting at a top-level body)
+function focusPicks(path) {
+  const picks = new Map()
+  const frames = (stopped?.stack ?? []).filter(f => f.inFile && f.path?.length)
+  const within = fp => fp.length <= path.length && fp.every(([b, n], i) => path[i][0] === b && path[i][1] === n)
+  const k = Math.max(0, ...frames.filter(f => within(f.path)).map(f => f.n))
+  for (const f of frames) if (f.n <= k) for (const [id, n] of f.path) picks.set(id, n)
+  for (const [id, n] of path) picks.set(id, n)
+  return picks
+}
+
 function enterFocus(path, body) {
   const b = shown?.res.traced?.bodies.find(x => x.id === body)
   if (!b || !path?.length) return
   const doc = view.state.doc
   clearTimeout(editTimer); clearTimeout(idleTimer)
-  // from a stop (paused, or at an error) the runs of the frames on its stack keep showing
-  const picks = new Map(stopped?.picks ?? [])
-  for (const [id, n] of path) picks.set(id, n)
+  const picks = focusPicks(path)
   stopped = null
   const header = doc.line(b.line).text.trim()
   focused = { path, body, picks, pos: doc.line(b.line).from + b.col,
@@ -1511,11 +1554,12 @@ function focusMarks(state) {
 }
 const focusGutter = gutter({ class: "cm-focus-gutter", markers: v => focusMarks(v.state) })
 
-// Editing while paused focuses on the call of the innermost function on the stack the edit is in
-// (its first line and the lines indented below it): the script replays up to where that call
-// started, so what it changed is put back, and it runs again as now written with the arguments it
-// got, as focus does. The runs of the other frames on the stack keep showing, nothing scrolls. An
-// edit outside those functions runs all again, as always.
+// Editing while paused, or stopped at an error, focuses on the call of the innermost function on
+// the stack the edit is in (its first line and the lines indented below it): the script replays up
+// to where that call started, so what it changed is put back, and it runs again as now written with
+// the arguments it got, as focus does. The runs of the other frames on the stack keep showing,
+// nothing scrolls. An edit outside those functions focuses on the innermost one; with no function
+// on the stack (an error in a top-level statement) it runs all again, as always.
 function bodyLines(doc, line) {
   const indent = t => /^\s*/.exec(t)[0].length, base = indent(doc.line(line).text)
   let end = line
@@ -1528,7 +1572,7 @@ function bodyLines(doc, line) {
   return [line, end]
 }
 function pausedEditFrame(u) {
-  if (!paused || focused || !stopped || shown?.doc !== u.startState.doc) return null
+  if (focused || !stopped || shown?.doc !== u.startState.doc) return null
   const doc = u.startState.doc, bodies = shown.res.traced?.bodies ?? []
   const lines = []
   u.changes.iterChangedRanges((fromA, toA) => lines.push(doc.lineAt(fromA).number, doc.lineAt(toA).number))
@@ -1548,8 +1592,7 @@ function pausedEditFrame(u) {
 }
 function focusPausedEdit({ frame, body: b }, u) {
   const old = u.startState.doc, oldPos = old.line(b.line).from + b.col
-  const picks = new Map(stopped.picks)
-  for (const [id, n] of frame.path) picks.set(id, n)
+  const picks = focusPicks(frame.path)
   const header = old.line(b.line).text.trim()
   focused = { path: frame.path, body: frame.body, picks, pos: u.changes.mapPos(oldPos),
     name: header.length > 40 ? header.slice(0, 39) + "\u2026" : header, result: null,
@@ -1574,7 +1617,7 @@ function exitFocus() {
 function showFocusBar() {
   const r = focused.result, n = focused.path[focused.path.length - 1][1]
   const parts = [el("span", "focus-name", `\u25ce ${focused.name}`), el("span", "stop-hint-inline", `run ${n}`)]
-  if (r) parts.push(el("span", r.status === "ok" ? "focus-value" : "stop-msg", r.status === "ok" ? `\u2192 ${r.value}` : `\u2717 ${r.value}`))
+  if (r) parts.push(el("span", r.status === "ok" ? "focus-value" : "stop-msg", r.status === "ok" ? `\u21b5 ${r.value}` : `\u2717 ${r.value}`))
   else parts.push(el("span", "stop-hint-inline", "replaying\u2026"))
   fillStopBar(parts, [el("span", "stop-hint", "Editing re-runs only this call, with the code as edited \u00b7 Esc to run all"),
     closeButton("stop focusing, run all statements again (Escape)", () => exitFocus())])
@@ -2508,6 +2551,7 @@ const overlays = ViewPlugin.fromClass(class {
     if (s && s.from >= line.from) return statement(s)
     let first = null
     state.field(results).between(line.from, line.to, (from, to, value) => {
+      if (value.spec.result.after) return
       if (from >= line.from && from <= line.to && (!first || from < first.from || (from === first.from && to > first.to))) first = { from, to, value }
     })
     if (first) return statement(first)
@@ -3608,6 +3652,10 @@ const view = new EditorView({
     }),
   ],
 })
+// the width of a character of the code, for what shows at an indentation (see .live-after)
+const setCodeCh = () => view.dom.style.setProperty("--code-ch", `${view.defaultCharacterWidth}px`)
+setCodeCh()
+document.fonts?.ready.then(() => { view.requestMeasure(); setTimeout(setCodeCh, 50) })
 document.getElementById("restart").onclick = () => {
   clearTimeout(editTimer); clearTimeout(idleTimer); stopped = null; focused = null
   const line = breakpointLine(view.state)

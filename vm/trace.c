@@ -425,8 +425,9 @@ static int* intsOf(tlList* list, int size) {
 //. is recorded at, sites the print site of the print in it (see _trace_here); 0 or null for none.
 //. params [[name, point]] the parameters, recorded when the first statement starts. quiet the
 //. statements (numbers from 1) not in the source, which stepping never stops in front of (the one the
-//. compiler adds before a constructor seals its object). False when the lists do not have a value
-//. for each statement of code (nothing is traced then)
+//. compiler adds before a constructor seals its object). ends true: stepping stops at the end of a
+//. run of it, before it returns (a function, see _break_set). False when the lists do not have a
+//. value for each statement of code (nothing is traced then)
 static tlHandle _code_trace(tlTask* task, tlArgs* args) {
     tlBCode* code = tlBCodeCast(tlArgsGet(args, 0));
     if (!code) TL_THROW("expect code as args[1]");
@@ -437,6 +438,7 @@ static tlHandle _code_trace(tlTask* task, tlArgs* args) {
     tlList* sites = tlListCast(tlArgsGet(args, 5));
     tlList* params = tlListCast(tlArgsGet(args, 6));
     tlList* quiet = tlListCast(tlArgsGet(args, 7));
+    bool ends = tl_bool(tlArgsGet(args, 8));
     int size = code->nstmts;
     tlList* lists[] = { values, modes, errors, sites };
     for (int i = 0; i < 4; i++) {
@@ -450,6 +452,7 @@ static tlHandle _code_trace(tlTask* task, tlArgs* args) {
     info->size = size;
     info->breaks = null;
     info->quiet = null;
+    info->ends = ends;
     for (int i = 0, n = quiet? tlListSize(quiet) : 0; i < n; i++) {
         tlHandle q = tlListGet(quiet, i);
         if (!tlIntIs(q) || tl_int(q) < 1 || tl_int(q) > size) continue;
@@ -566,13 +569,39 @@ static void breakSignal() {
 
 // how deep task is: the frames on its stack running registered code (not lazy ones, they are part
 // of the frame they are in)
+static int breakDepthFrom(tlFrame* from);
 static int breakDepthOf(tlTask* task) {
+    return breakDepthFrom(tlTaskCurrentFrame(task));
+}
+
+// how deep frame is (see breakDepthOf)
+static int breakDepthFrom(tlFrame* from) {
     int depth = 0;
-    for (tlFrame* f = tlTaskCurrentFrame(task); f; f = f->caller) {
+    for (tlFrame* f = from; f; f = f->caller) {
         if (!tlCodeFrameIs(f) || tlCodeFrameIsLazy(f)) continue;
         if (frameCode(tlCodeFrameAs(f))->trace) depth++;
     }
     return depth;
+}
+
+// whether stepping stops at depth (not at a breakpoint)
+static bool breakStepStops(int depth) {
+    if (breakStep == STEP_NONE) return false;
+    if (breakStep == STEP_OVER && depth > breakDepth) return false;
+    if (breakStep == STEP_OUT && depth >= breakDepth) return false;
+    return true;
+}
+
+// task stops: where it is goes in breakAt, [task, run, body, statement, depth, kind, values], kind
+// null in front of a statement, "end" at the end of a body (statement its last + 1), "return" at
+// a return (statement the one returning), values what it returns (a #List)
+static void breakStop(tlTask* task, tlCodeFrame* frame, tlTraceInfo* info, int at, int depth, const char* kind, tlHandle values) {
+    breakStep = STEP_NONE;
+    breakTask = task;
+    breakAt = tlListFrom(task, tlOR_NULL(frame->locals->run), tlOR_NULL(info->body), tlINT(at), tlINT(depth),
+            kind? (tlHandle)tlSTR(kind) : tlNull, values? values : tlNull, null);
+    tlTaskWaitFor(task, null);
+    breakSignal();
 }
 
 bool tlBreakAt(tlTask* task, tlCodeFrame* frame, tlBCode* code, int pc, tlHandle v) {
@@ -582,23 +611,51 @@ bool tlBreakAt(tlTask* task, tlCodeFrame* frame, tlBCode* code, int pc, tlHandle
     if (info->quiet && at >= 1 && at <= info->size && info->quiet[at - 1]) return false;
     bool stop = info->breaks && at >= 1 && at <= info->size && info->breaks[at - 1];
     int depth = breakDepthOf(task);
-    if (!stop) {
-        if (breakStep == STEP_NONE) return false;
-        if (breakStep == STEP_OVER && depth > breakDepth) return false;
-        if (breakStep == STEP_OUT && depth >= breakDepth) return false;
-    }
-    breakStep = STEP_NONE;
-    breakTask = task;
-    breakAt = tlListFrom(task, tlOR_NULL(frame->locals->run), tlOR_NULL(info->body), tlINT(at), tlINT(depth), null);
+    if (!stop && !breakStepStops(depth)) return false;
     task->value = tlOR_NULL(v);
-    tlTaskWaitFor(task, null);
-    breakSignal();
+    breakStop(task, frame, info, at, depth, null, null);
+    return true;
+}
+
+// the frame that stopped at its end: when it continues it ends again, and goes on (see beval)
+static tlCodeFrame* breakEnded = null;
+
+// a body ends with value v, its last statement ran (OP_END): stop at a breakpoint at its end
+// (statement size + 1, see _code_break), or stepping (into, over) when it is a function (ends)
+bool tlBreakAtEnd(tlTask* task, tlCodeFrame* frame, tlBCode* code, tlHandle v) {
+    tlTraceInfo* info = code->trace;
+    if (frame == breakEnded) { breakEnded = null; return false; }
+    if (!tlBreakArmed || breakTask || !task->trace->active || !task->trace->breaks || frame->lazy) return false;
+    if (!info->body || info->size == 0 || !frame->locals->run) return false;
+    bool stop = info->breaks && info->breaks[info->size];
+    int depth = breakDepthOf(task);
+    if (!stop && !(info->ends && breakStepStops(depth))) return false;
+    breakEnded = frame;
+    task->value = tlOR_NULL(v);
+    breakStop(task, frame, info, info->size + 1, depth, "end", valuesList(tlOR_NULL(v)));
+    return true;
+}
+
+// a return in frame `from` (or a lazy frame in it) worked out res, it returns from frame `to`:
+// stepping (into, over) stops when `to` is a function, as at its end; the return goes on when the
+// task continues (see __return)
+bool tlBreakAtReturn(tlTask* task, tlCodeFrame* from, tlCodeFrame* to, tlHandle res) {
+    if (!tlBreakArmed || breakTask || !task->trace || !task->trace->active || !task->trace->breaks) return false;
+    tlTraceInfo* info = frameCode(from)->trace;
+    tlTraceInfo* toInfo = frameCode(to)->trace;
+    if (!info || !info->body || !toInfo || !toInfo->ends || !from->locals->run) return false;
+    int depth = breakDepthFrom((tlFrame*)to);
+    if (!breakStepStops(depth)) return false;
+    int at = (int)tl_int(tlArrayGet(tlArrayAs(from->locals->run), RUN_STMT));
+    task->value = tlOR_NULL(res);
+    breakStop(task, from, info, at, depth, "return", valuesList(tlOR_NULL(res)));
     return true;
 }
 
 //. _code_break(code, statements): stop in front of these statements of code (registered with
-//. _code_trace; a #List of their numbers, from 1), when a task with a trace runs them and breakpoints
-//. are armed (_break_set); null or [] for none
+//. _code_trace; a #List of their numbers, from 1; one more than it has: at its end, after the last
+//. ran, before it returns), when a task with a trace runs them and breakpoints are armed
+//. (_break_set); null or [] for none
 static tlHandle _code_break(tlTask* task, tlArgs* args) {
     tlBCode* code = tlBCodeCast(tlArgsGet(args, 0));
     if (!code || !code->trace) TL_THROW("expect code with a trace (see _code_trace) as args[1]");
@@ -612,7 +669,7 @@ static tlHandle _code_break(tlTask* task, tlArgs* args) {
     memset(breaks, 0, info->size + 1);
     for (int i = 0; i < tlListSize(stmts); i++) {
         tlHandle n = tlListGet(stmts, i);
-        if (!tlIntIs(n) || tl_int(n) < 1 || tl_int(n) > info->size) TL_THROW("not a statement of that code: %s", tl_str(n));
+        if (!tlIntIs(n) || tl_int(n) < 1 || tl_int(n) > info->size + 1) TL_THROW("not a statement of that code: %s", tl_str(n));
         breaks[tl_int(n) - 1] = 1;
     }
     info->breaks = breaks;
@@ -621,19 +678,24 @@ static tlHandle _code_break(tlTask* task, tlArgs* args) {
 
 //. _break_set(step, depth): arm breakpoints (see _code_break), and step: 0 (no stepping, only at a
 //. breakpoint), 1 (in: at the next statement), 2 (over: the next statement no deeper than depth), 3
-//. (out: less deep than depth); _break_set() or _break_set(null) disarms, no task stops
+//. (out: less deep than depth); into and over also stop at the end of a function and at a return
+//. (see _code_trace); _break_set() or _break_set(null) disarms, no task stops
 static tlHandle _break_set(tlTask* task, tlArgs* args) {
     tlHandle step = tlArgsGet(args, 0);
     tlBreakArmed = step && tlIntIs(step);
+    if (!tlBreakArmed) breakEnded = null;
     breakStep = tlBreakArmed? (int)tl_int(step) : STEP_NONE;
     breakDepth = tl_int_or(tlArgsGet(args, 1), 0);
     breakSignaled = false;
     return tlNull;
 }
 
-//. _break_stopped(): where a task stopped, [task, run, body, statement, depth], or null: run the run
-//. of the frame (null for code without runs, a module's main code), body its id, statement the one
-//. it stopped in front of (from 1), depth how deep it is (see _break_set)
+//. _break_stopped(): where a task stopped, [task, run, body, statement, depth, kind, values], or
+//. null: run the run of the frame (null for code without runs, a module's main code), body its id,
+//. statement the one it stopped in front of (from 1), depth how deep it is (see _break_set); kind
+//. null there, `end` at the end of a body (statement one more than it has), `return` at a return
+//. (the statement returning; depth that of the function it returns from), values a #List of what
+//. it returns
 static tlHandle _break_stopped(tlTask* task, tlArgs* args) {
     return tlOR_NULL(breakAt);
 }
