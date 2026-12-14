@@ -128,8 +128,6 @@ pub fn install(vm: &mut Vm) {
         ("trim", Some(string_trim)),
     ];
     install_kind(vm, "String", string_methods);
-    let string_klass = vm.kind("String").klass.borrow().clone();
-    *vm.kind("Symbol").klass.borrow_mut() = string_klass;
 
     // numbers
     let number_methods: &[(&str, Option<NativeFn>)] = &[
@@ -168,6 +166,11 @@ pub fn install(vm: &mut Vm) {
             ("add", Some(list_add)),
         ],
     );
+    for (name, f) in [("add", list_add_inplace as crate::vm::InPlaceFn), ("slice", list_slice_inplace)] {
+        if let Some(Value::Native(n)) = vm.kind("List").klass.borrow().as_ref().and_then(|k| k.get(&Str::sym(name))) {
+            n.inplace.set(Some(f));
+        }
+    }
     // Map
     install_kind(vm, "Map", &[("size", Some(map_size)), ("get", Some(map_get)), ("has", Some(map_has))]);
     // Args
@@ -425,10 +428,46 @@ fn list_first(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 fn list_last(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     target_list(args).last().cloned().unwrap_or_else(Value::undef).into()
 }
+/// what add adds: its argument, null for none or undefined (as the C VM does)
+fn add_value(args: &Args) -> Value {
+    match args.get(0) {
+        None | Some(Value::Undef(_)) => Value::Null,
+        Some(v) => v.clone(),
+    }
+}
+/// the capacity of a list made by changing one: room to grow, for when it changes in place later
+fn grow(n: usize) -> usize {
+    (n + n / 2).max(4)
+}
 fn list_add(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let mut items = target_list(args);
-    items.push(args.arg(0));
+    let Value::List(l) = this(args) else { return Value::list(vec![add_value(args)]).into() };
+    let mut items = Vec::with_capacity(grow(l.items.len() + 1));
+    items.extend(l.items.iter().cloned());
+    items.push(add_value(args));
     Value::list(items).into()
+}
+fn list_add_inplace(_vm: &mut Vm, a: &mut Args) -> Option<Value> {
+    if a.names.is_some() {
+        return None;
+    }
+    let v = add_value(a);
+    let Some(Value::List(l)) = &mut a.target else { return None };
+    let list = Gc::get_mut(l)?;
+    list.items.push(v);
+    a.target.take()
+}
+fn list_slice_inplace(_vm: &mut Vm, a: &mut Args) -> Option<Value> {
+    if a.names.is_some() {
+        return None;
+    }
+    let first = tl_int_or(a.get(0), 0);
+    let last = tl_int_or(a.get(1), -1);
+    let Some(Value::List(l)) = &mut a.target else { return None };
+    let list = Gc::get_mut(l)?;
+    let (offset, len) = sub_offset(first, last, list.items.len());
+    list.items.truncate(offset + len);
+    list.items.drain(..offset);
+    a.target.take()
 }
 
 // ---- Map ----

@@ -84,6 +84,16 @@ impl Env {
         }
     }
 
+    /// the env depth scopes up, without counting it
+    #[inline]
+    pub fn parent_ref(&self, depth: usize) -> Option<&Env> {
+        let mut env = self;
+        for _ in 0..depth {
+            env = env.parent.as_deref()?;
+        }
+        Some(env)
+    }
+
     pub fn parent_at(self: &Gc<Env>, depth: usize) -> Option<Gc<Env>> {
         let mut env = self.clone();
         for _ in 0..depth {

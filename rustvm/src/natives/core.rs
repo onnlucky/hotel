@@ -81,6 +81,25 @@ pub fn install(vm: &mut Vm) {
     lazy(vm, "or", or as _, 0x2);
     lazy(vm, "while", while_ as _, 0x1);
 
+    // the operators the interpreter does itself for two Ints
+    use crate::vm::*;
+    for (name, op) in [
+        ("add", FAST_ADD),
+        ("sub", FAST_SUB),
+        ("mul", FAST_MUL),
+        ("mod", FAST_MOD),
+        ("eq", FAST_EQ),
+        ("neq", FAST_NEQ),
+        ("lt", FAST_LT),
+        ("lte", FAST_LTE),
+        ("gt", FAST_GT),
+        ("gte", FAST_GTE),
+    ] {
+        if let Some(Value::Native(n)) = vm.get_global(name) {
+            n.op.set(op);
+        }
+    }
+
     // the natives that take an undefined (see vm.c)
     for name in [
         "add", "sub", "mul", "div", "idiv", "fdiv", "mod", "pow", "neg", "bnot", "band", "bor", "bxor", "lsh",
@@ -104,10 +123,10 @@ fn allow_undefined(vm: &mut Vm, name: &str, mask: u32) {
 // ---- helpers ----
 
 /// call a block: lazy arguments and functions are called, any other value is itself (tlCallBlock)
-pub fn call_block(vm: &Vm, v: Value) -> Flow {
+pub fn call_block(vm: &mut Vm, v: Value) -> Flow {
     match &v {
-        Value::Lazy(_) | Value::LazyData(_) | Value::Closure(_) | Value::Native(_) => Flow::Call(gc(Args::new(v, vec![]))),
-        _ if vm.is_callable(&v) => Flow::Call(gc(Args::new(v, vec![]))),
+        Value::Lazy(_) | Value::LazyData(_) | Value::Closure(_) | Value::Native(_) => Flow::Call(vm.make_args(Args::new(v, vec![]))),
+        _ if vm.is_callable(&v) => Flow::Call(vm.make_args(Args::new(v, vec![]))),
         _ => Flow::Value(v),
     }
 }

@@ -191,6 +191,13 @@ pub enum Value {
     Unknown,
 }
 
+/// the names of the kinds in kind_slot order (a String and a symbol are one kind: "String")
+pub const KIND_SLOTS: [&str; 26] = [
+    "Null", "Bool", "Int", "Float", "Undefined", "String", "Num", "Decimal", "List", "Object", "Map", "Set",
+    "MutableList", "MutableMap", "MutableSet", "Args", "Result", "Function", "BLazy", "BLazyData", "Native",
+    "Class", "Env", "BCode", "BModule", "Unknown",
+];
+
 pub const NULL: Value = Value::Null;
 pub const TRUE: Value = Value::Bool(true);
 pub const FALSE: Value = Value::Bool(false);
@@ -284,6 +291,7 @@ impl Value {
         }
     }
     /// result at (0 based) of multiple results; a plain value is result 0
+    #[inline]
     pub fn result(&self, at: usize) -> Value {
         match self {
             Value::Result(r) => r.get(at).cloned().unwrap_or(Value::Null),
@@ -334,6 +342,41 @@ impl Value {
             Module(v) => addr(v),
             Opaque(v) => addr(v),
             _ => return None,
+        })
+    }
+
+    /// the slot of the kind of a value in the VM's kind table; None for an Opaque value
+    #[inline]
+    pub fn kind_slot(&self) -> Option<usize> {
+        use Value::*;
+        Some(match self {
+            Null => 0,
+            Bool(_) => 1,
+            Int(_) => 2,
+            Float(_) => 3,
+            Undef(_) => 4,
+            Str(_) => 5,
+            Big(_) => 6,
+            Dec(_) => 7,
+            List(_) => 8,
+            Object(_) => 9,
+            Map(_) => 10,
+            Set(_) => 11,
+            MList(_) => 12,
+            MMap(_) => 13,
+            MSet(_) => 14,
+            Args(_) => 15,
+            Result(_) => 16,
+            Closure(_) => 17,
+            Lazy(_) => 18,
+            LazyData(_) => 19,
+            Native(_) => 20,
+            Class(_) => 21,
+            Env(_) => 22,
+            Code(_) => 23,
+            Module(_) => 24,
+            Unknown => 25,
+            Opaque(_) => return None,
         })
     }
 

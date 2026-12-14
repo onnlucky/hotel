@@ -43,14 +43,41 @@ pub fn empty_list() -> Gc<List> {
 pub struct Object {
     pub keys: Gc<[Sym]>,
     pub vals: RefCell<Vec<Value>>,
+    index: std::cell::OnceCell<HashMap<usize, usize, PtrHash>>, // key address -> position, for big objects
 }
+
+/// a hasher for addresses: they are unique already, only spread them
+#[derive(Default, Clone, Copy)]
+pub struct PtrHash;
+pub struct PtrHasher(u64);
+impl std::hash::BuildHasher for PtrHash {
+    type Hasher = PtrHasher;
+    fn build_hasher(&self) -> PtrHasher {
+        PtrHasher(0)
+    }
+}
+impl Hasher for PtrHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 << 8 | *b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0 = ((n as u64) >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+const OBJECT_SCAN: usize = 16; // up to this many keys, a scan is faster than the index
 
 impl Object {
     pub fn empty() -> Gc<Object> {
         EMPTY_OBJECT.with(|o| o.clone())
     }
     pub fn from_sorted(keys: Gc<[Sym]>, vals: Vec<Value>) -> Object {
-        Object { keys, vals: RefCell::new(vals) }
+        Object { keys, vals: RefCell::new(vals), index: std::cell::OnceCell::new() }
     }
     /// from pairs in any order; a later key wins
     pub fn from_pairs(pairs: Vec<(Sym, Value)>) -> Gc<Object> {
@@ -73,11 +100,14 @@ impl Object {
     pub fn len(&self) -> usize {
         self.keys.len()
     }
+    /// the position of a key; keys are symbols, compared by identity
+    #[inline]
     pub fn index(&self, key: &Sym) -> Option<usize> {
-        if self.keys.len() < 8 {
+        if self.keys.len() <= OBJECT_SCAN {
             return self.keys.iter().position(|k| k.ptr_eq(key));
         }
-        self.keys.binary_search_by(|k| k.as_str().cmp(key.as_str())).ok()
+        let index = self.index.get_or_init(|| self.keys.iter().enumerate().map(|(i, k)| (k.addr(), i)).collect());
+        index.get(&key.addr()).copied()
     }
     pub fn get(&self, key: &Sym) -> Option<Value> {
         self.index(key).map(|i| self.vals.borrow()[i].clone())

@@ -29,6 +29,54 @@ pub struct Native {
     pub f: NativeFn,
     pub lazy: Cell<u32>,  // bit n: positional argument n is passed lazily
     pub undef: Cell<u32>, // bit n: positional argument n may be undefined
+    pub op: Cell<u8>,     // an operator the interpreter does itself for two Ints (see fast_op)
+    /// for a method of an immutable value: the same operation done on the target itself, when it
+    /// is the only reference to it; None when it cannot, and then `f` makes a new value
+    pub inplace: Cell<Option<InPlaceFn>>,
+}
+
+/// an operation on an immutable value that changes it in place when nothing else refers to it:
+/// gets the Args of a call that nothing else refers to; gives the result, the target changed, or
+/// None to leave it to the native (which then makes a new value, as it always may)
+pub type InPlaceFn = fn(&mut Vm, &mut Args) -> Option<Value>;
+
+// the operators the interpreter does itself when both operands are Ints (Native::op)
+pub const FAST_ADD: u8 = 1;
+pub const FAST_SUB: u8 = 2;
+pub const FAST_MUL: u8 = 3;
+pub const FAST_MOD: u8 = 4;
+pub const FAST_EQ: u8 = 5;
+pub const FAST_NEQ: u8 = 6;
+pub const FAST_LT: u8 = 7;
+pub const FAST_LTE: u8 = 8;
+pub const FAST_GT: u8 = 9;
+pub const FAST_GTE: u8 = 10;
+
+/// the result of operator op for two Ints, exactly as its native gives it; None when the native
+/// has to do it (an overflow to a bignum, a modulo by zero)
+#[inline]
+fn fast_op(op: u8, l: &Value, r: &Value) -> Option<Value> {
+    let (Value::Int(a), Value::Int(b)) = (l, r) else { return None };
+    let (a, b) = (*a, *b);
+    Some(match op {
+        FAST_ADD => Value::Int(a.checked_add(b)?),
+        FAST_SUB => Value::Int(a.checked_sub(b)?),
+        FAST_MUL => Value::Int(a.checked_mul(b)?),
+        FAST_MOD => {
+            if b == 0 {
+                return None;
+            }
+            let m = a.checked_rem(b)?;
+            Value::Int(if m != 0 && (m < 0) != (b < 0) { m + b } else { m })
+        }
+        FAST_EQ => Value::Bool(a == b),
+        FAST_NEQ => Value::Bool(a != b),
+        FAST_LT => Value::Bool(a < b),
+        FAST_LTE => Value::Bool(a <= b),
+        FAST_GT => Value::Bool(a > b),
+        FAST_GTE => Value::Bool(a >= b),
+        _ => return None,
+    })
 }
 
 /// a class of native values (tlClass): methods for its values, statics for the class itself
@@ -124,6 +172,7 @@ pub struct CallEntry {
     pub data: Vec<Value>,
     pub at: usize, // the next part: 0 target, 1 function, 2.. the arguments
     pub size: usize, // how many arguments
+    pub maybe_lazy: bool, // the function may take lazy arguments
     pub is_method: bool,
     pub setter: bool,
     pub safe: bool,
@@ -132,10 +181,18 @@ pub struct CallEntry {
 }
 
 impl CallEntry {
+    fn set_fn(&mut self, f: Value) {
+        self.maybe_lazy = match &f {
+            Value::Native(n) => n.lazy.get() != 0,
+            Value::Closure(c) => c.code.has_lazy,
+            _ => false,
+        };
+        self.fn_ = f;
+    }
     fn add(&mut self, v: Value) {
         match self.at {
             0 => self.target = Some(v),
-            1 => self.fn_ = v,
+            1 => self.set_fn(v),
             _ => self.data.push(v),
         }
         self.at += 1;
@@ -175,7 +232,7 @@ pub struct CodeFrame {
 }
 
 pub enum Frame {
-    Code(Box<CodeFrame>),
+    Code(CodeFrame),
     Native(Box<dyn NativeFrame>),
 }
 
@@ -243,7 +300,8 @@ pub struct Kind {
 pub struct Vm {
     pub stack: Vec<Frame>,
     pub globals: HashMap<Sym, Value>,
-    pub kinds: HashMap<&'static str, Gc<Kind>>,
+    pub kinds: HashMap<&'static str, Gc<Kind>>, // the kinds of Opaque values, by name
+    pub kind_table: Vec<Option<Gc<Kind>>>,       // the built-in kinds, by Value::kind_slot
     pub num: NumCtx,
     pub next_frame_id: u64,
     pub max_depth: usize,
@@ -257,6 +315,10 @@ pub struct Vm {
     pub exit_code: Option<i32>,
     pub out: Vec<u8>,
     pub syms: Syms,
+    args_pool: Vec<Gc<Args>>,   // Args of finished native calls, to use again
+    vec_pool: Vec<Vec<Value>>,  // the argument lists of those
+    env_pool: Vec<Gc<Env>>,     // Envs of finished calls that nothing captured
+    calls_pool: Vec<Vec<CallEntry>>, // the pending call lists of finished frames
 }
 
 pub struct Syms {
@@ -278,6 +340,9 @@ pub struct Syms {
 }
 
 pub type Delivery = Result<Value, Value>;
+
+const POOL_MAX: usize = 256; // how many Args (and argument lists) to keep for use again
+const POOL_VEC_MAX: usize = 16; // the largest argument list to keep
 
 impl Vm {
     pub fn new() -> Vm {
@@ -308,6 +373,7 @@ impl Vm {
             stack: vec![],
             globals: HashMap::new(),
             kinds: HashMap::new(),
+            kind_table: vec![None; crate::value::KIND_SLOTS.len()],
             num: NumCtx::default(),
             next_frame_id: 1,
             max_depth: 1_000_000,
@@ -321,8 +387,19 @@ impl Vm {
             exit_code: None,
             out: Vec::with_capacity(8192),
             syms,
+            args_pool: Vec::with_capacity(POOL_MAX),
+            vec_pool: Vec::with_capacity(POOL_MAX),
+            env_pool: Vec::with_capacity(POOL_MAX),
+            calls_pool: Vec::with_capacity(POOL_MAX),
         };
         crate::natives::install(&mut vm);
+        for (name, class) in [
+            ("Error", vm.error_class.clone()),
+            ("UndefinedError", vm.undefined_error_class.clone()),
+            ("ArgumentError", vm.argument_error_class.clone()),
+        ] {
+            vm.global(name, Value::Object(class));
+        }
         vm
     }
 
@@ -336,7 +413,7 @@ impl Vm {
     }
 
     pub fn native_fn(name: &str, f: NativeFn) -> Gc<Native> {
-        gc(Native { name: Str::sym(name), f, lazy: Cell::new(0), undef: Cell::new(0) })
+        gc(Native { name: Str::sym(name), f, lazy: Cell::new(0), undef: Cell::new(0), op: Cell::new(0), inplace: Cell::new(None) })
     }
     pub fn native(&mut self, name: &str, f: NativeFn) -> Gc<Native> {
         let n = Vm::native_fn(name, f);
@@ -376,16 +453,19 @@ impl Vm {
     }
 
     pub fn kind(&mut self, name: &'static str) -> Gc<Kind> {
+        if let Some(slot) = crate::value::KIND_SLOTS.iter().position(|n| *n == name) {
+            return self.kind_table[slot].get_or_insert_with(Default::default).clone();
+        }
         self.kinds.entry(name).or_default().clone()
     }
 
     /// the kind entry of a value (the methods of numbers, strings, lists, ...)
+    #[inline]
     pub fn kind_of(&self, v: &Value) -> Option<&Gc<Kind>> {
-        let name = match v {
-            Value::Str(_) => "String",
-            v => v.kind_name(),
-        };
-        self.kinds.get(name)
+        match v.kind_slot() {
+            Some(slot) => self.kind_table[slot].as_ref(),
+            None => self.kinds.get(v.kind_name()),
+        }
     }
 
     pub fn class_for(&self, v: &Value) -> Option<Gc<Class>> {
@@ -418,7 +498,7 @@ impl Vm {
         let mut msg = msg.into();
         if let Value::Undef(u) = u {
             if let Some(why) = u.msg() {
-                msg = format!("{} ({})", msg, why);
+                msg = format!("{} (undefined: {})", msg, why);
             }
         }
         let err = self.error_object(&self.undefined_error_class.clone(), Value::string(msg));
@@ -577,8 +657,14 @@ impl Vm {
 
     fn after(&mut self, frame: Frame, step: Step, unwinding: bool) -> Delivery {
         match step {
-            Step::Done(v) => Ok(v),
-            Step::Pass(e) => Err(e),
+            Step::Done(v) => {
+                self.free_frame(frame);
+                Ok(v)
+            }
+            Step::Pass(e) => {
+                self.free_frame(frame);
+                Err(e)
+            }
             Step::Throw(e) => {
                 if !unwinding {
                     self.stack.push(frame);
@@ -590,14 +676,14 @@ impl Vm {
                 self.invoke(call)
             }
             Step::TailCall(call) => {
-                drop(frame);
+                self.free_frame(frame);
                 self.invoke(call)
             }
             Step::Goto(depth, call) => {
                 self.stack.push(frame);
                 match self.scope_frame(depth) {
                     Some(i) => {
-                        self.stack.truncate(i);
+                        self.unwind_to(i);
                         self.invoke(call)
                     }
                     None => self.throw(self.error("goto: no scope to go to")),
@@ -633,6 +719,112 @@ impl Vm {
         }
     }
 
+    // ---- argument lists used again ----
+
+    /// an empty argument list for a call of size arguments
+    #[inline]
+    fn take_vec(&mut self, size: usize) -> Vec<Value> {
+        match self.vec_pool.pop() {
+            Some(v) => v,
+            None => Vec::with_capacity(size.max(4)),
+        }
+    }
+
+    /// the Args of a call, in an allocation used before when there is one
+    #[inline]
+    pub fn make_args(&mut self, a: Args) -> Gc<Args> {
+        match self.args_pool.pop() {
+            Some(mut g) => {
+                *Gc::get_mut(&mut g).expect("pooled Args is shared") = a;
+                g
+            }
+            None => gc(a),
+        }
+    }
+
+    /// a call is done: keep its Args and argument list for another call, unless anything else
+    /// holds on to them (a native that kept its args, a Result, ...)
+    #[inline]
+    fn recycle(&mut self, mut call: Gc<Args>) {
+        if self.args_pool.len() >= POOL_MAX {
+            return;
+        }
+        let Some(a) = Gc::get_mut(&mut call) else { return };
+        let mut data = std::mem::take(&mut a.data);
+        a.fn_ = Value::Null;
+        a.target = None;
+        a.method = None;
+        a.names = None;
+        if data.capacity() <= POOL_VEC_MAX {
+            data.clear();
+            self.vec_pool.push(data);
+        }
+        self.args_pool.push(call);
+    }
+
+    #[inline]
+    fn take_calls(&mut self, size: usize) -> Vec<CallEntry> {
+        match self.calls_pool.pop() {
+            Some(v) => v,
+            None => Vec::with_capacity(size.max(4)),
+        }
+    }
+
+    /// the Env of a call, in an allocation used before when there is one
+    #[inline]
+    fn new_env(&mut self, names: &Gc<List>, parent: Option<Gc<Env>>, args: Gc<Args>) -> Gc<Env> {
+        match self.env_pool.pop() {
+            Some(mut g) => {
+                let e = Gc::get_mut(&mut g).expect("pooled Env is shared");
+                e.parent = parent;
+                *e.args.get_mut() = Some(args);
+                e.names = names.clone();
+                e.data.get_mut().resize(names.items.len(), None);
+                g
+            }
+            None => Env::new(names.clone(), parent, Some(args)),
+        }
+    }
+
+    /// a frame is done: keep its Env, Args and call list for other calls, when nothing else
+    /// holds on to them (a closure, a lazy argument or a stack trace keeps the Env, and so its
+    /// values, as it is)
+    fn free_frame(&mut self, frame: Frame) {
+        let Frame::Code(f) = frame else { return };
+        let CodeFrame { env, args, mut calls, lazy, .. } = f;
+        if !calls.is_empty() {
+            calls.clear();
+        }
+        if calls.capacity() <= POOL_VEC_MAX && self.calls_pool.len() < POOL_MAX {
+            self.calls_pool.push(calls);
+        }
+        if lazy {
+            return; // the env and args are those of the frame it is part of
+        }
+        let mut env = env;
+        if self.env_pool.len() < POOL_MAX {
+            if let Some(e) = Gc::get_mut(&mut env) {
+                let a = e.args.get_mut().take();
+                e.parent = None;
+                *e.link.get_mut() = None;
+                *e.run.get_mut() = None;
+                e.epoch.set(0);
+                e.data.get_mut().clear();
+                drop(a);
+                self.env_pool.push(env);
+            }
+        }
+        self.recycle(args);
+    }
+
+    /// remove the frames above len, as `return` and `goto` do, keeping what they leave for use again
+    pub fn unwind_to(&mut self, len: usize) {
+        while self.stack.len() > len {
+            let f = self.stack.pop().unwrap();
+            self.free_frame(f);
+        }
+    }
+
     fn new_frame_id(&mut self) -> u64 {
         let id = self.next_frame_id;
         self.next_frame_id += 1;
@@ -654,12 +846,13 @@ impl Vm {
             return self.throw(self.error("Out of recursion"));
         }
         let code = closure.code.clone();
-        let env = Env::new(code.localnames.clone(), closure.env.clone(), Some(args.clone()));
+        let env = self.new_env(&code.localnames, closure.env.clone(), args.clone());
         let id = self.new_frame_id();
         let module = code.module();
-        self.stack.push(Frame::Code(Box::new(CodeFrame {
+        let calls = self.take_calls(code.calldepth.get());
+        self.stack.push(Frame::Code(CodeFrame {
             id,
-            calls: Vec::with_capacity(code.calldepth.get()),
+            calls,
             code,
             module,
             closure_env: closure.env.clone(),
@@ -672,7 +865,7 @@ impl Vm {
             bcall: 0,
             invoke: None,
             depth,
-        })));
+        }));
         Ok(Value::Null)
     }
 
@@ -686,9 +879,10 @@ impl Vm {
         let id = self.new_frame_id();
         let module = code.module();
         let depth = self.depth();
-        self.stack.push(Frame::Code(Box::new(CodeFrame {
+        let calls = self.take_calls(code.calldepth.get());
+        self.stack.push(Frame::Code(CodeFrame {
             id,
-            calls: Vec::with_capacity(code.calldepth.get()),
+            calls,
             code,
             module,
             closure_env: closure.env.clone(),
@@ -701,7 +895,7 @@ impl Vm {
             bcall: 0,
             invoke: None,
             depth,
-        })));
+        }));
         Ok(Value::Null)
     }
 
@@ -721,12 +915,28 @@ impl Vm {
     pub fn invoke(&mut self, call: Gc<Args>) -> Delivery {
         let mut call = call;
         loop {
+            // a change of an immutable value nothing else refers to: done in place
+            if let Value::Native(n) = &call.fn_ {
+                if let Some(inplace) = n.inplace.get() {
+                    if let Some(a) = Gc::get_mut(&mut call) {
+                        if let Some(r) = inplace(self, a) {
+                            self.recycle(call);
+                            return Ok(r);
+                        }
+                    }
+                }
+            }
+            let mut native = false;
             let flow = match &call.fn_ {
                 Value::Closure(c) => {
                     let c = c.clone();
                     return self.push_code_frame(&c, call);
                 }
-                Value::Native(n) => (n.f)(self, &call),
+                Value::Native(n) => {
+                    native = true;
+                    let f = n.f;
+                    f(self, &call)
+                }
                 Value::Lazy(l) => {
                     let l = l.clone();
                     return self.push_lazy_frame(&l);
@@ -765,19 +975,34 @@ impl Vm {
                     }
                 }
             };
+            let done = |vm: &mut Vm, call: Gc<Args>| {
+                if native {
+                    vm.recycle(call)
+                }
+            };
             match flow {
-                Flow::Value(v) => return Ok(v),
-                Flow::Throw(e) => return self.throw(e),
-                Flow::Call(c) => call = c,
+                Flow::Value(v) => {
+                    done(self, call);
+                    return Ok(v);
+                }
+                Flow::Throw(e) => {
+                    done(self, call);
+                    return self.throw(e);
+                }
+                Flow::Call(c) => done(self, std::mem::replace(&mut call, c)),
                 Flow::Push(f) => {
+                    done(self, call);
                     self.stack.push(Frame::Native(f));
                     return Ok(Value::Null);
                 }
                 Flow::Unwind(to, then) => {
-                    self.stack.truncate(to);
+                    self.unwind_to(to);
                     match then {
-                        Then::Value(v) => return Ok(v),
-                        Then::Call(c) => call = c,
+                        Then::Value(v) => {
+                            done(self, call);
+                            return Ok(v);
+                        }
+                        Then::Call(c) => done(self, std::mem::replace(&mut call, c)),
                     }
                 }
             }
@@ -963,7 +1188,7 @@ impl Vm {
             if !resuming {
                 // again:
                 if let Some(call) = f.calls.last() {
-                    if self.call_is_lazy(call) {
+                    if call.maybe_lazy && self.call_is_lazy(call) {
                         let start = pc;
                         pc = skip_lazy(ops, len, pc);
                         let lazy = Value::Lazy(gc(Lazy { env: f.env.clone(), pc: start }));
@@ -997,9 +1222,10 @@ impl Vm {
                         target: None,
                         method: None,
                         names: None,
-                        data: Vec::with_capacity(size),
+                        data: self.take_vec(size),
                         at: 0,
                         size,
+                        maybe_lazy: false,
                         is_method,
                         setter: op == OP_SCALL,
                         safe: op & 0x08 != 0,
@@ -1026,8 +1252,44 @@ impl Vm {
                             pc = skip_pcalls(ops, len, pc);
                         }
                         f.pc = pc;
+                        // an operator on two Ints: its result as its native gives it, without a call
+                        // (not under a goto, which makes the call after unwinding)
+                        if let Value::Native(n) = &entry.fn_ {
+                            let op = n.op.get();
+                            if op != 0 && entry.names.is_none() && entry.data.len() == 2 && !self.under_goto(f) {
+                                if let Some(r) = fast_op(op, &entry.data[0], &entry.data[1]) {
+                                    v = r;
+                                    resuming = true;
+                                    continue;
+                                }
+                            }
+                        }
+                        // `x = x.add(...)`: the result goes into the slot that holds the target; the
+                        // slot lets go of it for the call, so a target nothing else refers to can
+                        // change in place (nothing but the native runs before the store)
+                        if let Value::Native(n) = &entry.fn_ {
+                            if let Some(inplace) = n.inplace.get() {
+                                if entry.is_method && !self.under_goto(f) {
+                                    if let Some((env, at)) = store_slot(f, ops, pc, entry.target.as_ref()) {
+                                        let old = env.data.borrow_mut()[at].take();
+                                        let mut call = self.make_args(entry.build());
+                                        drop(old);
+                                        let a = Gc::get_mut(&mut call).expect("new Args is shared");
+                                        if let Some(r) = inplace(self, a) {
+                                            self.recycle(call);
+                                            v = r;
+                                            resuming = true;
+                                            continue;
+                                        }
+                                        // it cannot: the slot as it was, and the call as always
+                                        env.set(at, call.target.clone().unwrap_or(Value::Null));
+                                        return Step::Call(call);
+                                    }
+                                }
+                            }
+                        }
                         let bcall = entry.bcall;
-                        let invoke = gc(entry.build());
+                        let invoke = self.make_args(entry.build());
                         // `goto f(x)`: unwind to the scope, then make the call there
                         if let Some(top) = f.calls.last() {
                             if let (Value::Native(n), Some(g)) = (&top.fn_, &self.goto_native) {
@@ -1076,7 +1338,7 @@ impl Vm {
                     OP_ENVARG => {
                         let depth = read_size(ops, &mut pc);
                         let at = read_size(ops, &mut pc);
-                        let parent = f.closure_env.as_ref().and_then(|e| e.parent_at(depth));
+                        let parent = f.closure_env.as_deref().and_then(|e| e.parent_ref(depth));
                         v = match parent {
                             Some(p) => match p.args() {
                                 Some(a) => self.arg_value(&a, at),
@@ -1091,7 +1353,14 @@ impl Vm {
                     OP_ENV => {
                         let depth = read_size(ops, &mut pc);
                         let at = read_size(ops, &mut pc);
-                        v = f.closure_env.as_ref().and_then(|e| e.parent_at(depth)).and_then(|p| p.get_var(at)).unwrap_or(Value::Null);
+                        let env = f.closure_env.as_deref().and_then(|e| e.parent_ref(depth));
+                        v = match env {
+                            Some(e) => match e.get(at) {
+                                Some(x) => x,
+                                None => f.closure_env.as_ref().and_then(|e| e.parent_at(depth)).and_then(|p| p.get_var(at)).unwrap_or(Value::Null),
+                            },
+                            None => Value::Null,
+                        };
                     }
                     OP_ARG => {
                         let at = read_size(ops, &mut pc);
@@ -1248,7 +1517,8 @@ impl Vm {
             };
 
             // add v to the call; an undefined argument is an error unless the function takes it
-            let first = v.clone().first();
+            // v is not read again until an op sets it: move it into the call
+            let first = std::mem::replace(&mut v, Value::Null).first();
             if first.is_undef() && call.at >= 2 {
                 let arg = call.at - 2;
                 let takes = {
@@ -1275,7 +1545,7 @@ impl Vm {
                     Some(m) => {
                         let call = f.calls.last_mut().unwrap();
                         call.method = Some(mname);
-                        call.fn_ = m;
+                        call.set_fn(m);
                     }
                     None if !safe => {
                         f.pc = pc;
@@ -1317,6 +1587,15 @@ impl Vm {
                     }
                 }
             }
+        }
+    }
+
+    /// the call being built around the current one is a goto
+    #[inline]
+    fn under_goto(&self, f: &CodeFrame) -> bool {
+        match (f.calls.last(), &self.goto_native) {
+            (Some(CallEntry { fn_: Value::Native(n), .. }), Some(g)) => Gc::ptr_eq(n, g),
+            _ => false,
         }
     }
 
@@ -1544,6 +1823,31 @@ pub fn class_resolve(cls: &Gc<Class>, name: &Sym) -> Option<Value> {
         c = k.superclass.clone();
     }
     None
+}
+
+/// the env and slot the op at pc stores into, if it is a plain store and the slot holds target
+fn store_slot(f: &CodeFrame, ops: &[u8], pc: usize, target: Option<&Value>) -> Option<(Gc<Env>, usize)> {
+    let target = target?;
+    let mut p = pc + 1;
+    let (env, at) = match *ops.get(pc)? {
+        OP_STORE => (f.env.clone(), read_size(ops, &mut p)),
+        OP_VSTORE => {
+            let at = read_size(ops, &mut p);
+            (f.env.var_target(at), at)
+        }
+        OP_EVSTORE => {
+            let depth = read_size(ops, &mut p);
+            let at = read_size(ops, &mut p);
+            (f.closure_env.as_ref()?.parent_at(depth)?.var_target(at), at)
+        }
+        _ => return None,
+    };
+    let holds = matches!(env.data.borrow().get(at), Some(Some(v)) if v.same(target));
+    if holds {
+        Some((env, at))
+    } else {
+        None
+    }
 }
 
 // ---- skipping over code ----
