@@ -176,7 +176,7 @@ HttpConnection = conn ->
         method = -> this.req.method
         url = -> this.req.url
         headers = -> this.req.headers
-        body = -> bodyFromConnection(conn, this.req.headers, args["stream"], this.method == "POST")
+        body = -> bodyFromConnection(conn, this.req.headers, args.get("stream", null), this.method == "POST")
 
         upgrade = to ->
             if this._didhead: Error("Already send headers").throw
@@ -218,7 +218,7 @@ HttpConnection = conn ->
     }
 
 Server = {
-    new = port -> { sock = io.Socket.listen(port, host=args.get("host", "::")), class = this.class }
+    new = port(=null) -> { sock = io.Socket.listen(port, host=args.get("host", "::")), class = this.class }
     class = {
         port = -> this.sock.port
         ip = -> this.sock.ip
@@ -246,8 +246,8 @@ openstream = url ->
 #. send(method, url, body?): do a http request, returns the body and the response
 #. [userAgent] [contentType] [accept] headers to send; [stream] return the body as a stream
 #. a request is an outside effect (see #io.effect): the live editor does it once and replays it
-send = method, url, body ->
-    opts = [userAgent=args["userAgent"], contentType=args["contentType"], accept=args["accept"], stream=args["stream"]]
+send = method, url, body(=null) ->
+    opts = [userAgent=args.get("userAgent", null), contentType=args.get("contentType", null), accept=args.get("accept", null), stream=args.get("stream", null)]
     res = io.effect(["http", method, url, body, opts.values], ->
         b, r = _send(method, url, body, userAgent=opts["userAgent"], contentType=opts["contentType"], accept=opts["accept"], stream=opts["stream"])
         [b, r]
@@ -280,7 +280,7 @@ _send = method, url, body ->
         Error("No headers received").throw
     header = conn.readString(at + 4 - 1)
     res = httpparser.response(header)
-    body = bodyFromConnection(conn, res.headers, args["stream"], method != "HEAD")
+    body = bodyFromConnection(conn, res.headers, args.get("stream", null), method != "HEAD")
     return body, res
 
 get = url ->

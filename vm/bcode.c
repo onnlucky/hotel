@@ -240,6 +240,13 @@ static bool isNameInCall(tlBCode* code, tlList* names, int arg) {
     return false;
 }
 
+static tlHandle tlBCallArgSpec(tlArgs* call, int arg);
+
+// the interpreter tests every argument and every result for undefined: a test as narrow as it gets
+// (a ref whose kind is Undefined), the rare case out of line
+static inline bool isUndef(tlHandle v) {
+    return __builtin_expect(tlRefIs(v) && (tlKind*)(get_kptr(v) & ~0x7) == tlUndefinedKind, 0);
+}
 // TODO this is dog slow ...
 static bool tlBCallIsLazy(tlArgs* call, int arg) {
     arg -= 2; // 0 == target; 1 == fn; 2 == arg[0]
@@ -263,14 +270,22 @@ static bool tlBCallIsLazy(tlArgs* call, int arg) {
 
     tlBCode* code = tlBClosureAs(call->fn)->code;
     if (!tlflag_isset(code, kCodeHasLazy)) return false;
+    tlHandle spec = tlBCallArgSpec(call, arg + 2);
+    if (!spec || spec == tlNull) return false;
+    return tlTrue == tlListGet(tlListAs(spec), 2); // 0=name 1=default 2=lazy
+}
 
+// the argspec of the parameter that argument arg of a call to a function of hotel goes to, or null
+static tlHandle tlBCallArgSpec(tlArgs* call, int arg) {
+    arg -= 2;
+    tlBCode* code = tlBClosureAs(call->fn)->code;
     tlList* names = tlArgsNamesInline(call);
     if (names) {
         tlHandle name = tlListGet(names, arg);
         if (tlSymIs(name)) {
             arg = findNamedArg(code, name);
             trace("named arg is numer: %d", arg);
-            if (arg == -1) return false;
+            if (arg == -1) return null;
         } else {
             // first figure out the which unnamed argument we are
             int unnamed = 0;
@@ -289,9 +304,64 @@ static bool tlBCallIsLazy(tlArgs* call, int arg) {
         }
     }
 
-    tlHandle spec = tlListGet(tlBClosureAs(call->fn)->code->argspec, arg);
-    if (!spec || spec == tlNull) return false;
-    return tlTrue == tlListGet(tlListAs(spec), 2); // 0=name 1=default 2=lazy
+    if (arg < 0 || arg >= tlListSize(code->argspec)) return null;
+    return tlListGet(code->argspec, arg);
+}
+
+// a block may store an undefined in a var of the function it is part of, while that function runs:
+// the undefined takes a step into each frame down to it, so its origin stays whole; a var of a
+// function that is not running (a closure called later, another task) cannot hold one
+static tlHandle undefinedToOuterVar(tlTask* task, tlCodeFrame* frame, tlEnv* env, tlHandle v) {
+    tlFrame* target = null;
+    for (tlFrame* f = (tlFrame*)frame; f; f = f->caller) {
+        if (tlCodeFrameIs(f) && !tlCodeFrameAs(f)->lazy && tlCodeFrameAs(f)->locals == env) { target = f; break; }
+    }
+    if (!target) {
+        tlUndefinedErrorThrowFrom(task, tlSTR("cannot store undefined in a var of a function that is not running"), v);
+        return null;
+    }
+    for (tlFrame* f = ((tlFrame*)frame)->caller; f; f = f->caller) {
+        v = tlUndefinedStep(v, f, tlCodeFrameIs(f)? tlCodeFramePc(f) : 0, false);
+        if (f == target) break;
+    }
+    return v;
+}
+
+// a function says which arguments may be undefined: a native by its undefined mask (print, the
+// operators, isUndefined, ...), a function of hotel by taking them lazily (`&x`, see tlBCallIsLazy),
+// with undefined as their default (`x(=undefined)`), or only in `args` (more than it declares)
+static bool tlBCallTakesUndefined(tlArgs* call, int arg) {
+    arg -= 2;
+    if (arg < 0 || !call) return false;
+    if (tlNativeIs(call->fn)) {
+        unsigned undef = tlNativeAs(call->fn)->undef;
+        return undef == ~0u || (arg < 32 && (undef & (1u << arg)));
+    }
+    // a parameter with undefined as its default: `x(=undefined)`; or none: an argument the
+    // function only sees in `args` (varargs) is its to handle, like a lazy one
+    if (tlBClosureIs(call->fn)) {
+        tlHandle spec = tlBCallArgSpec(call, arg + 2);
+        if (!spec) return true;
+        return spec != tlNull && tl_bool(tlListGet(tlListAs(spec), 3));
+    }
+    return false;
+}
+
+static const char* callName(tlArgs* call) {
+    tlHandle fn = call->fn;
+    if (tlArgsMethod(call)) return tl_str(tlArgsMethod(call));
+    if (tlNativeIs(fn)) return tl_str(tlNativeName(tlNativeAs(fn)));
+    if (tlBClosureIs(fn)) {
+        tlString* name = tlBCodeName(tlBClosureAs(fn)->code);
+        if (name && tlStringSize(name) > 0) return tl_str(name);
+    }
+    return "a function";
+}
+
+static __attribute__((noinline)) void undefinedArgument(tlTask* task, tlArgs* call, tlHandle undefined) {
+    char _s[256];
+    snprintf(_s, sizeof(_s), "cannot pass undefined to '%s'", callName(call));
+    tlUndefinedErrorThrowFrom(task, tlStringFromCopy(_s, 0), undefined);
 }
 
 // TODO we should actually make the bytecode use an exact "builder" pattern against call->data layout
@@ -324,6 +394,14 @@ static int tlBCallNameIndex(tlList* names, tlSym name) {
 
 // TODO this is way to expensive ...
 // get args[n] where n represents n'th original argument, incase names have to be matched
+// a parameter the call did not give (and has no default for) is undefined, saying so; where the
+// function reads it is the first step of its origin (OP_ARG, OP_ENVARG)
+static tlHandle missingParameter(tlSym name) {
+    char buf[200];
+    snprintf(buf, sizeof(buf), "missing argument '%s'", name? tl_str(name) : "?");
+    return tlUndefMsg(tlStringFromCopy(buf, 0));
+}
+
 tlHandle tlBCallGetExtra(tlArgs* call, int at, tlBCode* code) {
     tlList* argspec = tlListAs(tlListGet(code->argspec, at));
     tlSym name = tlSymCast(tlListGet(argspec, 0));
@@ -360,7 +438,7 @@ tlHandle tlBCallGetExtra(tlArgs* call, int at, tlBCode* code) {
     bool lazy = tl_bool(tlListGet(argspec, 2));
     trace("ARG(%d) default=%s%s", at, tl_repr(v), lazy?" (lazy)":"");
     if (lazy) return tlBLazyDataNew(v);
-    if (!v) return tlNull;
+    if (!v) return missingParameter(name);
     return v;
 }
 
@@ -1498,6 +1576,8 @@ tlHandle beval(tlTask* task, tlCodeFrame* frame, tlHandle resuming) {
 
     uint8_t op = 0; // current opcode
     tlHandle v = resuming? resuming : tlNull; // tmp result register
+    // the result of a call that paused: an undefined takes a step into this frame (see OP_INVOKE)
+    if (resuming && isUndef(resuming)) v = tlUndefinedStep(resuming, (tlFrame*)frame, frame->pc, false);
 
     // we did an invoke, and paused the task, but now the result is ready; see OP_INVOKE
     // or we did a resolve, which paused
@@ -1574,7 +1654,7 @@ again:;
         trace("%d call op: 0x%X %s - %d", pc, op, op_name(op), size);
 
         if (op == OP_CCALL) {
-            if (!tl_bool(v)) {
+            if (!tl_bool(v)) { // a condition: undefined is false, as null is
                 pc = skip_ccall(ops, bcode->size, pc); // predicate is false, skip this clause
                 goto again;
             }
@@ -1689,6 +1769,9 @@ again:;
                 v = tlInvoke(task, invoke);
             }
             if (!v) return null;
+            // an undefined result takes a step: where it was made (a native gave it), or the frame
+            // a function returned it to; see error.c
+            if (isUndef(v)) v = tlUndefinedStep(v, (tlFrame*)frame, frame->pc, false);
             trace("%p after: %d", frame, pc);
             assert(tlTaskCurrentFrame(task) == (tlFrame*)frame);
             break;
@@ -1735,6 +1818,7 @@ again:;
             tlEnv* parent = tlEnvGetParentAt(closure->env, depth);
             v = tlEnvGetArg(parent, at);
             assert(v);
+            if (isUndef(v)) v = tlUndefinedStep(v, (tlFrame*)frame, frame->pc, true);
             trace("envarg[%d][%d] -> %s", depth, at, tl_str(v));
             break;
         }
@@ -1752,6 +1836,7 @@ again:;
         case OP_ARG:
             at = pcreadsize(ops, &pc);
             v = tlBCallGetExtra(args, at, bcode);
+            if (isUndef(v)) v = tlUndefinedStep(v, (tlFrame*)frame, frame->pc, false);
             trace("arg[%d] %s", at, tl_str(v));
             break;
         case OP_LOCAL:
@@ -1852,6 +1937,8 @@ again:;
             assert(parent);
             v = tlEnvGetVar(parent, at);
             if (!v) v = tlNull; // never set, e.g. its statement threw
+            // a captured undefined: note where it was read, its own steps may be of a stack gone by
+            if (isUndef(v)) v = tlUndefinedStep(v, (tlFrame*)frame, frame->pc, true);
             trace("env[%d][%d] -> %s", depth, at, tl_str(v));
             break;
         }
@@ -1861,6 +1948,7 @@ again:;
             assert(depth >= 0 && at >= 0);
             tlEnv* parent = tlEnvGetParentAt(closure->env, depth);
             assert(parent);
+            if (isUndef(v) && !(v = undefinedToOuterVar(task, frame, parent, v))) return null;
             if (!tlEnvStoreVar(task, parent, at, v)) return null;
             trace("env[%d][%d] <- %s", depth, at, tl_str(v));
             break;
@@ -1873,6 +1961,7 @@ again:;
             assert(depth >= 0 && at >= 0);
             tlEnv* parent = tlEnvGetParentAt(closure->env, depth);
             assert(parent);
+            if (isUndef(res) && !(res = undefinedToOuterVar(task, frame, parent, res))) return null;
             if (!tlEnvStore(task, parent, at, res)) return null;
             trace("env[%d][%d] <- %s (%d %s)", depth, at, tl_str(res), rat, tl_str(v));
             break;
@@ -1881,7 +1970,7 @@ again:;
         case OP_TRUE: v = tlTrue; break;
         case OP_FALSE: v = tlFalse; break;
         case OP_NULL: v = tlNull; break;
-        case OP_UNDEF: v = tlUndef(); break;
+        case OP_UNDEF: v = tlUndefinedStep(tlUndef(), (tlFrame*)frame, frame->pc, false); break; // made here
         case OP_INT: v = tlINT(pcreadsize(ops, &pc)); break;
         default: fatal("unknown op: %d (%s)", op, op_name(op));
     }
@@ -1926,9 +2015,15 @@ resume:;
         goto again;
     }
 
-    // set the data to the call
+    // set the data to the call; an undefined argument is an error unless the function takes it
     trace("load: %s[%d] = %s", tl_str(call), arg, tl_str(v));
-    tlBCallAdd_(call, tlFirst(v), arg++);
+    tlHandle first = tlFirst(v);
+    if (isUndef(first) && arg >= 2 && !tlBCallTakesUndefined(call, arg)) {
+        undefinedArgument(task, call, first);
+        if (calltop >= 0) frame->calls[calltop].at = arg;
+        return null;
+    }
+    tlBCallAdd_(call, first, arg++);
 
     // resolve method at object ...
     tlHandle target = tlArgsTargetInline(call);
@@ -1945,7 +2040,13 @@ resume:;
                 tlSuggest suggest;
                 tlSuggestInit(&suggest, tlSymData(mname));
                 tlSuggestAddKeys(&suggest, tl_names_of(target));
-                TL_THROW_NORETURN("%s has no '%s'%s", tl_preview(target), tl_str(mname), tlSuggestText(&suggest));
+                if (tlUndefinedIs(target)) {
+                    char _s[256];
+                    snprintf(_s, sizeof(_s), "undefined has no '%s'", tl_str(mname));
+                    tlUndefinedErrorThrowFrom(task, tlStringFromCopy(_s, 0), target);
+                } else {
+                    TL_THROW_NORETURN("%s has no '%s'%s", tl_preview(target), tl_str(mname), tlSuggestText(&suggest));
+                }
             }
             // TODO remove this duplication
             if (calltop >= 0) frame->calls[calltop].at = arg; // mark as current

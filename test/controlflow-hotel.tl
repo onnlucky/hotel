@@ -47,7 +47,7 @@ assert if(false, touch(3), touch(4)) == 4
 assert evaluated == 4
 
 # hotel and native versions agree on every kind of value
-values = [true, false, null, undefined, 0, 1, "", "a", [], [1], 'x']
+values = [true, false, null, 0, 1, "", "a", [], [1], 'x'] # undefined cannot be in a List
 values.each: l ->
     values.each: r ->
         assert repr(hand(l, r)) == repr(l and r)

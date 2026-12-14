@@ -16,7 +16,7 @@ input = text, pos, value -> {
         text = text
         pos = pos
         value = value
-        item = text.code(pos)
+        item = text.code(pos) or null # past the end: nothing
         end = -> this.pos > this.text.size
         set = val -> input(this.text, this.pos, val)
         do = block -> this.set(block(this.value))
@@ -26,7 +26,7 @@ input = text, pos, value -> {
     }
 
 # TODO this is crappy, use args.slice and .call ... but cannot quite do that yet?
-rule = fn -> fn = args.block or fn; (a1, a2, a3, a4, a5, a6 -> (in -> in = args.block or in; fn(in, a1, a2, a3, a4, a5, a6)))
+rule = fn -> fn = args.block or fn; (a1(=null), a2(=null), a3(=null), a4(=null), a5(=null), a6(=null) -> (in -> in = args.block or in; fn(in, a1, a2, a3, a4, a5, a6)))
 
 parse = parser, text ->
     out = (
@@ -326,22 +326,22 @@ emit = r, buf, ind ->
     { true                }: throw "InternalError emit unknown: $(r.type)"
 
 emitNot = r, buf, ind ->
-    buf.write("$ind  _in, _v = pNot(_in, _nr, (_in, _nr ->\n")
+    buf.write("$ind  _in, _v = pNot(_in, _nr, (_in, _nr(=null) ->\n")
     emit r.term, buf, ind.cat("  ")
     buf.write("$ind  ))\n")
 
 emitOpt = r, buf, ind ->
-    buf.write("$ind  _in, _v = pOpt(_in, _nr, (_in, _nr ->\n")
+    buf.write("$ind  _in, _v = pOpt(_in, _nr, (_in, _nr(=null) ->\n")
     emit r.term, buf, ind.cat("  ")
     buf.write("$ind  ))\n")
 
 emitStar = r, buf, ind ->
-    buf.write("$ind  _in, _v = pStar(_in, _nr, (_in, _nr ->\n")
+    buf.write("$ind  _in, _v = pStar(_in, _nr, (_in, _nr(=null) ->\n")
     emit r.term, buf, ind.cat("  ")
     buf.write("$ind  ))\n")
 
 emitPlus = r, buf, ind ->
-    buf.write("$ind  _in, _v = pPlus(_in, _nr, (_in, _nr ->\n")
+    buf.write("$ind  _in, _v = pPlus(_in, _nr, (_in, _nr(=null) ->\n")
     emit r.term, buf, ind.cat("  ")
     buf.write("$ind  ))\n")
 
@@ -356,19 +356,19 @@ emitOr = r, buf, ind ->
 
     buf.write("$ind  _in, _v = pOr(_in, _nr, _name\n")
     r.terms.each: r ->
-        buf.write("$ind    ,(_in, _nr ->\n")
+        buf.write("$ind    ,(_in, _nr(=null) ->\n")
         emit r, buf, ind.cat("    ")
         buf.write("$ind     )\n")
     buf.write("$ind  )\n")
 
 emitSub = r, buf, ind ->
-    buf.write("$ind  _in, _v = (_in, _nr ->\n")
+    buf.write("$ind  _in, _v = (_in, _nr(=null) ->\n")
     emit r.term, buf, ind.cat("  ")
     buf.write("$ind  )(_in, _nr)\n")
 
 emitRule = r, buf ->
     name = r.name
-    buf.write("rule_$name = (_in, _nr ->\n")
+    buf.write("rule_$name = (_in, _nr(=null) ->\n")
     buf.write("  trace(_in, \" >>  TRY $name\", _nr)\n")
     buf.write("  this = _in.oop\n")
     buf.write("  _name = \"$name\"\n")

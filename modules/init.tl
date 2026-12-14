@@ -26,8 +26,8 @@ try = &test, &otherwise ->
     if args.block: return args.block.call
     test()
 
-asBool = v -> bool(v, true, false)
-asBoolInv = v -> bool(v, false, true)
+asBool = v(=undefined) -> bool(v, true, false)
+asBoolInv = v(=undefined) -> bool(v, false, true)
 isSmaller = l, r -> return compare(l, r) == -1
 
 min = l, r ->
@@ -185,9 +185,15 @@ _sum = ->
     this.each: e -> $sum += e
     return $sum
 
+# the default a function was given (min, max, ... of an empty collection), else undefined: there
+# is no value possible
+_defaultOf = as ->
+    if as.size > 0: return as[1]
+    undefined
+
 #. List.min: return the smallest element
 _min = default ->
-    if this.size == 0: return args[1]
+    if this.size == 0: return _defaultOf(args)
     if this.size == 1: return this[1]
     var $min = this[1]
     this.each: e -> if compare(e, $min) == -1: $min = e
@@ -195,7 +201,7 @@ _min = default ->
 
 #. List.max: return the largest element
 _max = default ->
-    if this.size == 0: return args[1]
+    if this.size == 0: return _defaultOf(args)
     if this.size == 1: return this[1]
     var $max = this[1]
     this.each: e -> if compare(e, $max) == 1: $max = e
@@ -203,12 +209,12 @@ _max = default ->
 
 #. List.mean: return the sum divided by size (the average)
 _mean = default ->
-    if this.size == 0: return args[1]
+    if this.size == 0: return _defaultOf(args)
     this.sum / this.size
 
 #. List.median: return the middle element
 _median = default ->
-    if this.size == 0: return args[1]
+    if this.size == 0: return _defaultOf(args)
     if this.size == 1: return this[1]
     sorted = this.sort
     half = this.size / 2
@@ -409,7 +415,7 @@ _str = o ->
 #. toString(value): a #String representation of #value, using its toString method if it has one;
 #. an object of a class shows its class and fields, with a * when the class has var fields:
 #. `Point(x=3, y=4)`, `*Counter(count=2)`; a value object its fields by name: `{x=1, y=2}`
-toString = o ->
+toString = o(=undefined) ->
     s = o?toString
     if s: return s
     if _is_user_object(o) or isObject(o): return _value_text(o, [])
@@ -468,20 +474,19 @@ _install_method(HashMap, "toString", _collection_toString)
 
 # a value as "$v" and print write it: plain values (strings, numbers, booleans, null) as the
 # VM writes them, anything else as toString gives it
-_text_of = v ->
+_text_of = v(=undefined) ->
     { isString(v)                                                 }: v
     { isNumber(v) or isBool(v) or _same(v, null) or isUndefined(v) }: _String_cat(v)
     {                                                             }: toString(v)
 # "$a $b" when a part is not plain (see _String_text)
 _set_text_fallback(-> args.slice.map(_text_of).join(""))
 # print when a value or option is not plain: the values as one string, the options as text, a
-# missing (undefined) option is its default, a null or false one writes nothing
-_print_option = (v, default -> { isUndefined(v) }: default
-                               { v              }: _text_of(v)
-                               {                }: "")
+# missing option is its default, a null or false one writes nothing
+_print_option = (v -> { v }: _text_of(v)
+                      { }: "")
 _set_print_fallback(->
-    text = args.slice.map(_text_of).join(_print_option(args["sep"], " "))
-    print(text, begin=_print_option(args["begin"], ""), end=_print_option(args["end"], "\n"))
+    text = args.slice.map(_text_of).join(_print_option(args.get("sep", " ")))
+    print(text, begin=_print_option(args.get("begin", "")), end=_print_option(args.get("end", "\n")))
 )
 
 #. String(*values): the text of all values together: a String as it is, Bytes, MutableBytes and
@@ -580,7 +585,7 @@ _passes = block, fn, e, at ->
 #. [block] the predicate, called as `block(e, at)`
 #. without a predicate, true if at least one element is truthy
 #. > [1, 2, 3].any(x -> x > 2)
-_any = fn ->
+_any = fn(=null) ->
     block = args.block
     size = this.size
     var $at = 0
@@ -593,7 +598,7 @@ _any = fn ->
 #. [block] the predicate, called as `block(e, at)`
 #. without a predicate, true if every element is truthy
 #. > [1, 2, 3].all(x -> x > 0)
-_all = fn ->
+_all = fn(=null) ->
     block = args.block
     size = this.size
     var $at = 0
@@ -606,7 +611,7 @@ _all = fn ->
 #. [block] the predicate, called as `block(e, at)`
 #. without a predicate, the number of truthy elements
 #. > [1, 2, 3, 4].count(x -> x % 2 == 0) == 2
-_count = fn ->
+_count = fn(=null) ->
     block = args.block
     size = this.size
     var $n = 0
@@ -643,7 +648,7 @@ _map_passes = block, k, v, at ->
 #. Map.any(predicate): true if `predicate(key, value, at)` is true for at least one entry
 #. without a predicate, true if at least one value is truthy
 #. > [a=1, b=2].any(k, v -> v > 1)
-_map_any = fn ->
+_map_any = fn(=null) ->
     block = args.block or fn
     keys = this.keys
     var $at = 0
@@ -656,7 +661,7 @@ _map_any = fn ->
 #. Map.all(predicate): true if `predicate(key, value, at)` is true for every entry, also when
 #. there are none; without a predicate, true if every value is truthy
 #. > [a=1, b=2].all(k, v -> v > 0)
-_map_all = fn ->
+_map_all = fn(=null) ->
     block = args.block or fn
     keys = this.keys
     var $at = 0
@@ -669,7 +674,7 @@ _map_all = fn ->
 #. Map.count(predicate): the number of entries for which `predicate(key, value, at)` is true
 #. without a predicate, the number of truthy values
 #. > [a=1, b=2, c=3].count(k, v -> v > 1) == 2
-_map_count = fn ->
+_map_count = fn(=null) ->
     block = args.block or fn
     keys = this.keys
     var $n = 0
@@ -742,7 +747,7 @@ _map_last = ->
 #. > [a=3, b=1, c=2].min == "b"
 _map_min = default ->
     keys = this.keys
-    if keys.size == 0: return args[1]
+    if keys.size == 0: return _defaultOf(args)
     var $k = keys[1]
     var $v = this[$k]
     var $at = 1
@@ -758,7 +763,7 @@ _map_min = default ->
 #. > counts = [a=1, b=3, c=2]; k, v = counts.max; assert k == "b" and v == 3
 _map_max = default ->
     keys = this.keys
-    if keys.size == 0: return args[1]
+    if keys.size == 0: return _defaultOf(args)
     var $k = keys[1]
     var $v = this[$k]
     var $at = 1
@@ -998,7 +1003,7 @@ _install_method(IdentitySet, "each", _each)
 _install_method(IdentitySet, "map", _map)
 _install_method(IdentitySet, "reduce", _reduce)
 
-_errorConstructor = msg ->
+_errorConstructor = msg(=null) ->
     stack = Task.stacktrace(1)
     args.namesmap.set("stack", stack).set("msg", msg).set("class", this.class).toObject
 
@@ -1019,7 +1024,12 @@ _stackText = stack ->
 
 _install(Error, "class", {
     throw = -> throw this
-    toString = -> "Error: $(this.msg)\n" + _stackText(this.stack)
+    toString = ->
+        text = "Error: $(this.msg)\n" + _stackText(this.stack)
+        # an undefined caused it: where it came from
+        origin = this?origin
+        if origin: return text + "undefined from:\n" + _stackText(origin)
+        text
 })
 _install(DeadlockError, "class", {
     throw = -> throw this
@@ -1211,7 +1221,7 @@ resolve2 = name, path ->
     return null
     return null, "Unable to read module '$name': no module found"
 
-resolve = name, path ->
+resolve = name, path(=null) ->
     res, fail = resolve2(name, path)
     if res: return res
     if fail: throw Error(fail)
@@ -1267,6 +1277,15 @@ _uncaughtText = e, stack ->
     ls = Array.new
     ls.add("error: ", msg)
     if not stack: return ls.join
+    ls.add(_framesText(stack))
+    # an undefined caused it: where it came from, the place to handle it
+    origin = isObject(e) and e?origin
+    if origin: ls.add("\nundefined from:", _framesText(origin))
+    ls.join
+
+# the frames of a stack as _uncaughtText shows them: those of the script, each with its line of code
+_framesText = stack ->
+    ls = Array.new
     sources = HashMap.new
     lineOf = file, line ->
         if not sources.has(file):

@@ -14,6 +14,7 @@ struct tlStackTrace {
 };
 
 tlStackTrace* tlStackTraceNew(tlTask* task, tlFrame* stack, int skip);
+tlStackTrace* tlUndefinedOrigin(tlTask* task, tlHandle undefined);
 // the #StackTrace of an error, an object with a stack field (like Error), or null
 tlStackTrace* tlErrorStack(tlHandle err);
 

@@ -6,6 +6,7 @@
 
 #include "platform.h"
 #include "sym.h"
+#include "native.h"
 
 #include "value.h"
 #include "string.h"
@@ -136,6 +137,12 @@ void tl_register_natives(const tlNativeCbs* cbs) {
         tlNative* fn = tlNativeNew(cbs[i].cb, name);
         lhashmap_putif(globals, (void*)cbs[i].name, fn, LHASHMAP_IGNORE);
     }
+}
+
+// let native global name take undefined arguments (mask: bit n for argument n, ~0 for all)
+void tl_allow_undefined(const char* name, unsigned mask) {
+    tlNative* fn = tlNativeCast(lhashmap_get(globals, (void*)name));
+    if (fn) fn->undef = mask;
 }
 
 tlHandle tl_global(tlSym sym) {

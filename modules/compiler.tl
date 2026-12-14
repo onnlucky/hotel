@@ -46,7 +46,7 @@ encodeLiteral = v ->
     { v == {}    }: return 0b1100_0000 | 5
     { v == -2    }: return 0b1100_0000 | 6
     { v == -1    }: return 0b1100_0000 | 7
-    { v >= 0 and v <= 0b0011_1111 - 8 }: return 0b1100_0000 | (8 + v)
+    { isInt(v) and v >= 0 and v <= 0b0011_1111 - 8 }: return 0b1100_0000 | (8 + v)
     {            }: return null
 
 encodeInt = i ->
@@ -229,7 +229,7 @@ opname = op ->
     { op == "%" }: return "mod"
     { op == "**" }: return "pow"
 
-compile = (text, ast ->
+compile = (text, ast(=null) ->
     globals = HashMap.new
     functions = Array.new
     ids = Array.new
@@ -290,7 +290,7 @@ compile = (text, ast ->
             if this.block: return this.parent.gcontinue(level + 1, pos, ls.add(level))
             if this.parent: return this.parent.gcontinue(level + 1, pos, ls)
             {type="continue",scope=ls, pos=pos}
-        ref = name, level, pos ->
+        ref = name, level(=null), pos(=null) ->
             if name == "return": return this.greturn(0, pos)
             if name == "goto": return this.ggoto(0, pos)
             if name == "break": return this.gbreak(0, pos, [])
@@ -323,7 +323,7 @@ compile = (text, ast ->
     }
     # block: args and this are those of the parent; returns: return ends this scope (a function,
     # or a ( ) scope, which is a block otherwise)
-    Scope = parent, block, returns, ctor -> {
+    Scope = parent, block(=null), returns(=null), ctor -> {
         class = ScopeClass
         {parent, block, returns}
         parentVisible = parent?locals.size or 0
@@ -491,7 +491,7 @@ compile = (text, ast ->
             stmts = sourceStatements(term, defaults.size, body.size)
             {type="scope",{scope,args,body,stmts},locals=scope.locals.toList,pos=term.pos}
 
-    lex = scope, term, name, pos ->
+    lex = scope, term, name(=null), pos(=null) ->
         { term == null              }: "null"
         { not term?type             }: term
         { term.type == "string"     }: term
@@ -1142,7 +1142,7 @@ compile = (text, ast ->
         builder.function(name, main.code, locals, argspec, {line=lineFromPos(main.pos),text=text,offset=0,pos=[],lines=lines}, main?scope)
         builder.create
 
-    main, functions2 = parseemit(text, ast, args["link"])
+    main, functions2 = parseemit(text, ast, args.get("link", null))
     buf = compilemain(main, functions2)
     if args["buffer"]: return buf
     return buf.read
@@ -1180,11 +1180,11 @@ Module = m -> {
         links = -> _module_links(m)
         module = -> m
         link = ls -> Module(_module_link(m, ls))
-        frame = as ->
-            _module_frame(m, as, args["link"])
-        run = as, task, frame ->
+        frame = as(=null) ->
+            _module_frame(m, as, args.get("link", null))
+        run = as(=null), task(=null), frame(=null) ->
             _module_run(m, as, task, frame)
-        debug = stream, as, frame ->
+        debug = stream, as(=null), frame(=null) ->
             debugger = Debugger.new
             task = Task.new
             debugger.attach(task)
@@ -1206,7 +1206,7 @@ load = bytes ->
             { isBuffer(bytes) }: bytes
             {                 }: ast = parse(bytes)
                                  #print "parse", args["name"], (time() - start)
-                                 buf = compile(bytes, ast, buffer=true, link=args["link"])
+                                 buf = compile(bytes, ast, buffer=true, link=args.get("link", null))
                                  #print "compiled", args["name"], (time() - start)
                                  buf
     m = _Module_new(bytes, args["name"] or "")

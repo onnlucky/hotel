@@ -467,7 +467,8 @@ test "inner classes see the members of the outer object":
     assert c.name == "h:1"
     assert g.Cell(5).i == 5
     assert g.first isa g.Cell
-    assert g.empty.i == null
+    # a field argument not given is undefined, which a field cannot hold
+    assert try(g.empty, "threw") == "threw"
 
 test "inner classes are not part of the outer object's value":
     class Grid(w):

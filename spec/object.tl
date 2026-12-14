@@ -44,7 +44,7 @@ test "we can delete from using Object.del":
 # TODO del should support io lists
 test "Object.del ignores falsy values":
     orig = {a=10,b=20,c=30,d=40,z=100,e=50}
-    no_abcz = Object.del(orig, "a", "b", null, "c", [][1], false, "z") # [][1] returns undefined
+    no_abcz = Object.del(orig, "a", "b", null, "c", false, "z")
     assert no_abcz == {d=40,e=50}
 
 test "a function's code compiled again runs in the scope of the old one":

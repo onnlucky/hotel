@@ -268,6 +268,15 @@ void tlArgsSet_(tlArgs* args, int at, tlHandle v) {
 
 //. object Args
 
+// a missing argument is undefined (no value possible: it was not given), saying so; where it was
+// asked for is the first step of its origin (see tlUndefinedStep)
+static tlHandle missingArgument(tlHandle at) {
+    char buf[200];
+    if (tlSymIs(at)) snprintf(buf, sizeof(buf), "missing argument '%s'", tl_str(at));
+    else snprintf(buf, sizeof(buf), "missing argument %s", tl_str(at));
+    return tlUndefMsg(tlStringFromCopy(buf, 0));
+}
+
 //. size: returns how many arguments were passed in, count does not inlude named params
 static tlHandle _args_size(tlTask* task, tlArgs* args) {
     tlArgs* as = tlArgsAs(tlArgsTarget(args));
@@ -277,13 +286,15 @@ static tlHandle _args_size(tlTask* task, tlArgs* args) {
 //. first: returns the first argument, does not include named params
 static tlHandle _args_first(tlTask* task, tlArgs* args) {
     tlArgs* as = tlArgsAs(tlArgsTarget(args));
-    return tlOR_UNDEF(tlArgsGet(as, 0));
+    tlHandle res = tlArgsGet(as, 0);
+    return res? res : missingArgument(tlINT(1));
 }
 
 //. last: returns the last argument, does not include named params
 static tlHandle _args_last(tlTask* task, tlArgs* args) {
     tlArgs* as = tlArgsAs(tlArgsTarget(args));
-    return tlOR_UNDEF(tlArgsGet(as, tlArgsSize(args) - 1));
+    tlHandle res = tlArgsGet(as, tlArgsSize(as) - 1);
+    return res? res : missingArgument(tlINT(-1));
 }
 
 //. has[at|name]: returns true if there is an argument at position #at or with name #name
@@ -308,12 +319,14 @@ static tlHandle _args_get(tlTask* task, tlArgs* args) {
         int at = at_offset(tlArgsGet(args, 0), tlArgsSize(as));
         tlHandle res = tlArgsGet(as, at);
         if (res) return res;
-        return tlOR_UNDEF(tlArgsGet(args, 1));
+        if (tlArgsSize(args) > 1) return tlArgsGet(args, 1);
+        return missingArgument(v? v : tlINT(1));
     }
     if (tlSymIs(v)) {
         tlHandle res = tlArgsGetNamed(as, tlSymAs(v));
         if (res) return res;
-        return tlOR_UNDEF(tlArgsGet(args, 1));
+        if (tlArgsSize(args) > 1) return tlArgsGet(args, 1);
+        return missingArgument(v);
     }
     TL_THROW("Expected an index or name");
 }
@@ -322,14 +335,14 @@ static tlHandle _args_get(tlTask* task, tlArgs* args) {
 static tlHandle _args_this(tlTask* task, tlArgs* args) {
     tlArgs* as = tlArgsAs(tlArgsTarget(args));
     tlHandle res = tlArgsTarget(as);
-    return tlOR_UNDEF(res);
+    return tlOR_NULL(res);
 }
 
 //. msg: returns the message (the method) name of these arguments
 static tlHandle _args_msg(tlTask* task, tlArgs* args) {
     tlArgs* as = tlArgsAs(tlArgsTarget(args));
     tlHandle res = tlArgsMethod(as);
-    return tlOR_UNDEF(res);
+    return tlOR_NULL(res);
 }
 
 //. block: returns the block passed into these arguments, will not invoke the block, equivalent to
@@ -337,7 +350,7 @@ static tlHandle _args_msg(tlTask* task, tlArgs* args) {
 static tlHandle _args_block(tlTask* task, tlArgs* args) {
     tlArgs* as = tlArgsAs(tlArgsTarget(args));
     tlHandle res = tlArgsBlock(as);
-    return tlOR_UNDEF(res);
+    return tlOR_NULL(res);
 }
 
 //. lhs: returns the lhs, useful for the args to an operator method
@@ -345,7 +358,7 @@ static tlHandle _args_block(tlTask* task, tlArgs* args) {
 static tlHandle _args_lhs(tlTask* task, tlArgs* args) {
     tlArgs* as = tlArgsAs(tlArgsTarget(args));
     tlHandle res = tlArgsLhs(as);
-    return tlOR_UNDEF(res);
+    return tlOR_NULL(res);
 }
 
 //. rhs: returns the rhs, useful for the args to an operator method
@@ -353,21 +366,21 @@ static tlHandle _args_lhs(tlTask* task, tlArgs* args) {
 static tlHandle _args_rhs(tlTask* task, tlArgs* args) {
     tlArgs* as = tlArgsAs(tlArgsTarget(args));
     tlHandle res = tlArgsRhs(as);
-    return tlOR_UNDEF(res);
+    return tlOR_NULL(res);
 }
 
 //. names: return all the named arguments as an #Object
 static tlHandle _args_names(tlTask* task, tlArgs* args) {
     tlArgs* as = tlArgsAs(tlArgsTarget(args));
     tlHandle res = tlArgsObject(as);
-    return tlOR_UNDEF(res);
+    return tlOR_NULL(res);
 }
 
 //. namesmap: return all the named arguments as a #Map
 static tlHandle _args_namesmap(tlTask* task, tlArgs* args) {
     tlArgs* as = tlArgsAs(tlArgsTarget(args));
     tlHandle res = tlArgsMap(as);
-    return tlOR_UNDEF(res);
+    return tlOR_NULL(res);
 }
 
 //. slice(begin, end): return a range of the unnamed arguments in a list, equivalent to

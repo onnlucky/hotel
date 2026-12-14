@@ -27,9 +27,9 @@ PREVIEW = 40      # max characters of a value preview
 CHILDREN = 500    # max children listed when inspecting a value
 
 # args: [file] [port]; a lone number is the port: tl --editor 9000
-fileArg = args[1] and not Number(args[1]) and args[1]
-portArg = { fileArg }: args[2]
-          {         }: args[1]
+fileArg = args.get(1, null) and not Number(args[1]) and args[1]
+portArg = { fileArg }: args.get(2, null)
+          {         }: args.get(1, null)
 port = (portArg and Number(portArg)) or 8017
 
 # io.chdir is per task, and new tasks inherit it; it also makes the working directory absolute
@@ -82,31 +82,38 @@ statementAt = statements, line ->
 TOSTRING_QUOTA = 20_000 # calls a toString may make for a preview
 
 # natives of the vm the live editor needs; undefined when it is older
-vmNative = name -> _env.get(name, undefined)
+vmNative = name -> _env.get(name)
 sameFn = vmNative("_same")
-same = a, b -> { isDefined(sameFn) }: sameFn(a, b)
-               {                    }: a == b
+same = (a(=undefined), b(=undefined) ->
+    { isDefined(sameFn) }: sameFn(a, b)
+    {                    }: a == b)
+# undefined cannot be stored: the editor keeps this in its place (a statement's value, a traced
+# value), which shows as undefined
+NOVALUE = {novalue=true}
+storable = v(=undefined) -> bool(isUndefined(v), NOVALUE, v)
+unkept = v(=undefined) -> bool(isDefined(v) and sameFn(v, NOVALUE), undefined, v)
+
 versionFn = vmNative("_mutable_version")
-mutableVersion = v -> { isDefined(versionFn) }: versionFn(v)
-                      {                       }: null
+mutableVersion = v(=undefined) -> { isDefined(versionFn) }: versionFn(v)
+                                  {                       }: null
 readOnlyFn = vmNative("_journal_readonly")
 readOnlyNow = -> isDefined(readOnlyFn) and readOnlyFn()
 READ_ONLY = isDefined(readOnlyFn)
 
-isMutable = v -> isMutableList(v) or isMutableMap(v) or isMutableSet(v) or _type_name(v) == "Image"
-                  or _type_name(v) == "MutableBytes"
-isBytesValue = v -> _type_name(v) == "Bytes" or _type_name(v) == "MutableBytes"
+isMutable = v(=undefined) -> isMutableList(v) or isMutableMap(v) or isMutableSet(v) or _type_name(v) == "Image"
+                              or _type_name(v) == "MutableBytes"
+isBytesValue = v(=undefined) -> _type_name(v) == "Bytes" or _type_name(v) == "MutableBytes"
 # an object of a class with var fields shows with a *, like a mutable collection: *Counter(count=1)
 isMutableObjectFn = vmNative("isMutableObject")
-mutableMark = v -> { isDefined(isMutableObjectFn) and isMutableObjectFn(v) }: "*"
-                   {                                                     }: ""
+mutableMark = v(=undefined) -> { isDefined(isMutableObjectFn) and isMutableObjectFn(v) }: "*"
+                               {                                                     }: ""
 
 keyText = k ->
     if isName(k): return k
     return preview(k, 20)
 
 # [key, value] pairs inside a value, at most max, without calling any of its methods
-children = v, most ->
+children = v(=undefined), most ->
     max = most or CHILDREN
     res = List.mutable
     { isList(v) or isMutableList(v) or isSet(v) or isMutableSet(v) }:
@@ -126,7 +133,7 @@ children = v, most ->
     res
 
 # how a container is written: open, close, and if it shows keys
-shapeOf = v ->
+shapeOf = v(=undefined) ->
     { isList(v)          }: return "[", "]", false
     { isMutableList(v)   }: return "*[", "]", false
     { isSet(v)           }: return "[|", "|]", false
@@ -137,10 +144,10 @@ shapeOf = v ->
     { _fields_of(v).size > 0 }: return mutableMark(v) + _type_name(v) + "(", ")", true
     { }: return null
 
-isContainer = v -> isDefined(v) and v != null and shapeOf(v) != null
+isContainer = v(=undefined) -> isDefined(v) and v != null and not same(v, NOVALUE) and shapeOf(v) != null
 
 # the size a cut preview starts with: of strings and collections
-sizeOf = v ->
+sizeOf = v(=undefined) ->
     if isString(v) or isList(v) or isMutableList(v) or isSet(v) or isMutableSet(v): return v.size
     if isMap(v) or isMutableMap(v): return v.size
     if isBytesValue(v): return v.size
@@ -150,7 +157,7 @@ sizeOf = v ->
 # null. It runs read-only (see _journal_new): it may only change values it makes itself, not print
 # or do other effects, and gets TOSTRING_QUOTA calls; when it fails the preview shows the fields.
 # Only its first line shows (Error has the stack after it)
-customText = v ->
+customText = v(=undefined) ->
     if not READ_ONLY: return null
     if not try(_names_of(v).has("toString"), false): return null
     # not traced: its runs are not of the statement
@@ -170,7 +177,7 @@ paramText = p ->
     { p.size > 1 and p[2] != null }: "$name(=$(preview(p[2], 20)))"
     {                             }: name
 
-fnText = v ->
+fnText = v(=undefined) ->
     if same(v, scriptPrint): return "print(…)"
     if _type_name(v) == "Native":
         r = repr(v)
@@ -196,8 +203,8 @@ withoutAddress = r ->
 isHexChar = c -> (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f')
 
 # a value that is not a collection, as text
-atomText = v, limit ->
-    { isUndefined(v) }: return "undefined"
+atomText = v(=undefined), limit ->
+    { isUndefined(v) or same(v, NOVALUE) }: return "undefined"
     { v == null      }: return "null"
     { isString(v)    }:
         # a long string is cut anyway, do not quote all of it
@@ -214,12 +221,12 @@ atomText = v, limit ->
 # values that may have a toString of their own: objects and values of classes of the script (not
 # built in values like Bool, they have a toString too)
 userObjectFn = vmNative("_is_user_object")
-mayHaveToString = x ->
+mayHaveToString = x(=undefined) ->
     if isObject(x): return true
     isDefined(userObjectFn) and userObjectFn(x)
 
 # a value on one line in at most PREVIEW (or max) characters (see above); changed: starts with ~
-preview = v, max, changed ->
+preview = v(=undefined), max(=null), changed(=null) ->
     limit = max or PREVIEW
     out = List.mutable
     var $size = 0
@@ -236,7 +243,7 @@ preview = v, max, changed ->
         if (cuttable or out.isEmpty) and room > 0: out.add(s[:room])
         $cut = true
         false
-    walk = x ->
+    walk = x(=undefined) ->
         if $cut: return
         if mayHaveToString(x):
             custom = customText(x)
@@ -276,14 +283,14 @@ preview = v, max, changed ->
     size + mark + out.join + "..."
 
 # a Graphics or Image, the page draws it (graphics.js); how many operations a Graphics had, by id
-isDrawing = v -> isDefined(v) and v != null and (_type_name(v) == "Graphics" or _type_name(v) == "Image")
+isDrawing = v(=undefined) -> isDefined(v) and v != null and (_type_name(v) == "Graphics" or _type_name(v) == "Image")
 drawnUpto = HashMap.new
 MAX_DRAWN = 300_000 # operations of a drawing the page gets
 
 # values that can be inspected get an id, the page asks for their children by id
 handles = HashMap.new
 var $nextId = 0
-register = v ->
+register = v(=undefined) ->
     if not isContainer(v): return null
     $nextId += 1
     handles[$nextId] = v
@@ -291,9 +298,9 @@ register = v ->
 
 # every value a statement produced gets an id too, so it can be copied; a Graphics also keeps how
 # many operations it had then (version, else now), to draw it as it was (see drawing)
-keep = v, version ->
+keep = v(=undefined), version ->
     $nextId += 1
-    handles[$nextId] = v
+    handles[$nextId] = storable(v)
     if isDrawing(v): drawnUpto[$nextId] = { isNumber(version) }: version
                                           {                   }: mutableVersion(v)
     $nextId
@@ -301,7 +308,7 @@ keep = v, version ->
 # the drawing of the value with req.id as json ({width, height, ops, images}, see Graphics.toJSON), a
 # Graphics as it was when it was kept (see keep)
 drawing = req ->
-    v = handles.get(req?id, undefined)
+    v = unkept(handles.get(req?id))
     if not isDrawing(v): return json.toString({error="not a drawing"})
     if _type_name(v) == "Image": return v.toJSON
     upto = drawnUpto.get(req.id, null)
@@ -309,7 +316,7 @@ drawing = req ->
     v.toJSON(upto)
 
 inspect = req ->
-    v = handles[req.id]
+    v = unkept(handles[req.id])
     if isUndefined(v): return {children=[]}
     # previews only call code of the script read-only (see customText), and can be many, so they get
     # a quota like any statement
@@ -329,7 +336,7 @@ isName = s ->
 MAX_COPY_DEPTH = 100
 
 # the [key, value] pairs of a map-like value, all of them
-entries = v ->
+entries = v(=undefined) ->
     res = Array.new
     { isObject(v) }: Object.each(v): k, x -> if k != "class": res.add([k, x])
     { isMap(v) or isHashMap(v) }: v.each: k, x -> res.add([k, x])
@@ -337,7 +344,7 @@ entries = v ->
     res.toList
 
 # a value as hotel source code; maps with keys that are not strings become [key, value] pairs
-hotelCode = v, depth ->
+hotelCode = v(=undefined), depth ->
     if depth > MAX_COPY_DEPTH: Error("value too deep to copy").throw
     code = x -> hotelCode(x, depth + 1)
     { isUndefined(v) }: return "undefined"
@@ -358,7 +365,7 @@ hotelCode = v, depth ->
     {}: return repr(v)
 
 # a value json can write: user objects become objects of their fields, keys become strings
-jsonable = v, depth ->
+jsonable = v(=undefined), depth ->
     if depth > MAX_COPY_DEPTH: Error("value too deep to copy").throw
     plain = x -> jsonable(x, depth + 1)
     { isUndefined(v) }: return null
@@ -378,8 +385,8 @@ jsonable = v, depth ->
 
 # req: {id, format}: format "text" (strings as they are, other values as hotel code), "hotel" or "json"
 copy = req ->
-    v = handles[req.id]
-    if isUndefined(v): return {error="that value is gone, it ran again since"}
+    if not handles.has(req.id): return {error="that value is gone, it ran again since"}
+    v = unkept(handles[req.id])
     t = Task.new(QUOTA, depth=DEPTH)
     t.run(->
         text = { req?format == "json"  }: json.toString(jsonable(v, 0))
@@ -648,7 +655,7 @@ analyze = text, ast, prev ->
     # in a guard often have no position (a plain string), they get the position of the guard. In a
     # class (cls) the body is the constructor, its methods and statics are bodies of the body around
     # the class, the scope they see
-    traceBody = body, pos, guard, function, params, cls ->
+    traceBody = body, pos, guard, function, params, cls(=null) ->
         if not isList(body) or body.size == 0 or not isNumber(pos): return walk(body)
         id = newTraceId()
         firstLine = (
@@ -791,7 +798,7 @@ registerCodes = module, bodies, top ->
 
 # undo journals: each statement records the var slots, Arrays and HashMaps it changes (see
 # runStatement); a tl without them restarts the script instead (see runUpTo)
-JOURNALS = isDefined(_env.get("_journal_new", undefined))
+JOURNALS = isDefined(_env.get("_journal_new"))
 newJournal = -> { JOURNALS }: _env["_journal_new"]()
 undo = res ->
     if JOURNALS and res?journal: _env["_journal_undo"](res.journal)
@@ -800,7 +807,7 @@ undo = res ->
 # statement that runs again replays them instead of doing them again; random numbers are drawn
 # again the same, as undoing a journal rewinds them. Restart starts a new tape, so it reads and
 # draws fresh. The page marks statements whose values come from replayed io or random numbers.
-TAPES = isDefined(_env.get("_tape_new", undefined))
+TAPES = isDefined(_env.get("_tape_new"))
 var $tape = { TAPES }: _env["_tape_new"]()
 newTape = ->
     if not TAPES: return
@@ -820,7 +827,7 @@ effectsOf = journal, rerun ->
 # loaded modules are not the script's to undo: undoing the statement that first used a module
 # must not unload it
 if JOURNALS:
-    modules = _env.get("_modules", undefined)
+    modules = _env.get("_modules")
     if isDefined(modules): _env["_journal_exempt"](modules)
 
 # ---- printing: what the script prints is kept, not written to the terminal ----
@@ -866,11 +873,10 @@ printsOf = log ->
 # what print writes: its values as text, between sep, after begin, and end; like the native print,
 # named options that are null or false write nothing
 printText = values, named ->
-    textOf = (v, default -> { isUndefined(v) }: default
-                            { v            }: "$v"
-                            {              }: "")
-    sep = textOf(named["sep"], " ")
-    textOf(named["begin"], "") + values.map(v -> "$v").join(sep) + textOf(named["end"], "\n")
+    textOf = (v -> { v }: "$v"
+                   {   }: "")
+    sep = textOf(named.get("sep", " "))
+    textOf(named.get("begin", "")) + values.map(v(=undefined) -> "$v").join(sep) + textOf(named.get("end", "\n"))
 
 # print values; run is the traced run of the body the call is in, site its print point (or null),
 # named the args of the call (for sep, begin and end)
@@ -921,6 +927,7 @@ printPreview = text ->
 # print in the script: the run the code calling it is in and the print site of the statement it is
 # at, as the VM traces it (_trace_here; null at the top level, and for print passed as a value
 # when that statement has no print call of its own)
+# takes undefined, as print does: its arguments are only in args
 scriptPrint = ->
     here = _trace_here()
     run = here and here[1]
@@ -934,7 +941,7 @@ TRACE_ENV = {print=scriptPrint}
 moduleCache = HashMap.new
 if JOURNALS: _env["_journal_exempt"](moduleCache)
 resolveModule = name ->
-    known = moduleCache.get(name, undefined)
+    known = moduleCache.get(name)
     if isDefined(known): return known
     catch: e -> return undefined
     v = name.eval
@@ -966,7 +973,7 @@ compileStatement = text, prev ->
     return frame, bodies, points, site, ast.body.size == 1 and passiveAssign(ast.body[1]), module, loaded.module, all, codes, tops
 
 # whether mutable value v changed since it had version (see _mutable_version)
-changedSince = v, version -> isNumber(version) and isMutable(v) and version != mutableVersion(v)
+changedSince = v(=undefined), version -> isNumber(version) and isMutable(v) and version != mutableVersion(v)
 
 # the runs a statement recorded (HashMap body -> runs), with previews:
 # [{body, count, runs=[{n, values=[{point, value, id, open}], children=<the same, for the bodies inside>}]}]
@@ -1302,7 +1309,7 @@ evalStatement = statement, prev, trace, shape, journal, prepare ->
     t.run(->
         vs = _values_of(frame.run)
         v = vs.get(1, null)
-        [v, preview(v), vs]
+        [storable(v), preview(v), vs]
     )
     res = t.value
     _trace_stop(trace)
@@ -1312,11 +1319,11 @@ evalStatement = statement, prev, trace, shape, journal, prepare ->
     # a statement that ends in several values (a call of a function that returns `1, 2`) shows them all
     if all and res[3].size > 1:
         vs = res[3]
-        previews = vs.map(e -> preview(e))
+        previews = vs.map(e(=undefined) -> preview(e))
         return {source=statement.text, frame=frame, status="ok", value=previews.join(", "), values=previews, id=keep(vs), open=true, returned=returned}
     {source=statement.text, frame=frame, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1]), returned=returned}
 
-runStatement = statement, prev, rerun, prepare ->
+runStatement = statement, prev, rerun, prepare(=null) ->
     # the statements the runner of a break runs stop at its breakpoints, no others
     trace = _trace_new(LIVE[1] != null)
     shape = HashMap.new
@@ -1406,7 +1413,7 @@ runUpTo = statements, target, version ->
 # (io replayed from the tape).
 PAUSED = Array.new
 pauseAll = ->
-    if not JOURNALS or not isDefined(_env.get("_journal_pause", undefined)): return
+    if not JOURNALS or not isDefined(_env.get("_journal_pause")): return
     cache.each: r ->
         if r?journal: _env["_journal_pause"](r.journal); PAUSED.add(r.journal)
 resumeAll = ->
@@ -2032,7 +2039,7 @@ run = req ->
     allResults(statements)
 
 # what the page gets after a run: the results of the statements that ran, and their runs
-allResults = statements, extra ->
+allResults = statements, extra(=null) ->
     entries = { extra }: cache.toList + [extra]
               {       }: cache.toList
     results = Array.new
@@ -2284,45 +2291,47 @@ CALL_GIVES["Set"] = Set()
 CALL_GIVES["Regex"] = Regex("x")
 
 # classes are none of the other kinds of value; repr only for what is left, it can be slow
-isClass = v ->
+isClass = v(=undefined) ->
     if isUndefined(v) or v == null or isObject(v) or isFunction(v) or isString(v) or isNumber(v): return false
     if isList(v) or isArray(v) or isMap(v) or isHashMap(v) or isSet(v) or isMutableSet(v): return false
     try(repr(v).startsWith("<Class@")) or false
-isMapLike = v -> isMap(v) or isHashMap(v)
-isListLike = v -> isList(v) or isArray(v)
+isMapLike = v(=undefined) -> isMap(v) or isHashMap(v)
+isListLike = v(=undefined) -> isList(v) or isArray(v)
+
+orNull = v(=undefined) ->
+    if isUndefined(v): return null
+    v
 
 # a sample of what a receiver gives: {v, cls, base}, v the value (undefined when not known), cls
 # set when it is an instance of that class we have no value of, base the text docs are found under
 # (like "io.File"), or null
-known = v, base -> {v=v, cls=null, base=base or null}
-UNKNOWN = {v=undefined, cls=null, base=null}
-instanceOf = cls, base -> {v=undefined, cls=cls, base=base or null}
+# (an object cannot hold undefined: it keeps value and has, and v gives undefined when not known)
+sampleOf = value, has, cls, base -> {value=value, has=has, cls=cls, base=base or null, v=(-> bool(this.has, this.value, undefined))}
+known = v(=undefined), base -> sampleOf(orNull(v), isDefined(v), null, base)
+UNKNOWN = sampleOf(null, false, null, null)
+instanceOf = cls, base -> sampleOf(null, false, cls, base)
 
 # one item of a list, set or map, to stand for all of them
-anItem = v ->
-    if isListLike(v): return v.get(1, undefined)
+anItem = v(=undefined) ->
+    if isListLike(v): return v.get(1)
     if isMapLike(v): v.each: k, x -> return x
     if isSet(v) or isMutableSet(v): v.each: x -> return x
     undefined
 
 # what a computing method (filter, sort, ...) gives of a mutable collection: the immutable kind;
 # sort of a set gives a list, as of a Set
-immutableOf = v, name ->
+immutableOf = v(=undefined), name ->
     { isArray(v) }: v.toList
     { (isMutableSet(v) or isSet(v)) and name == "sort" }: v.toList
     { isMutableSet(v) }: v.toSet
     { isHashMap(v) }: v.toMap
     {}: v
 
-orNull = v ->
-    if isUndefined(v): return null
-    v
-
 # names in scope: locals (HashMap name -> value), the frame, the globals
 lookup = scope, name ->
-    if scope.locals.has(name): return known(scope.locals[name], null)
-    if scope.names.has(name): return known(scope.names[name], null)
-    g = _env.get(name, undefined)
+    if scope.locals.has(name): return known(unkept(scope.locals[name]), null)
+    if scope.names.has(name): return known(unkept(scope.names[name]), null)
+    g = _env.get(name)
     if isDefined(g): return known(g, name)
     m = resolveModule(name)
     if isDefined(m): return known(m, name)
@@ -2366,7 +2375,7 @@ sample = node, scope ->
     {}: return UNKNOWN
 
 # the value of field `name` of v without calling anything, or undefined
-fieldOf = v, name ->
+fieldOf = v(=undefined), name ->
     { isObject(v) }:
         if Object.has(v, name): return Object.get(v, name)
         return undefined
@@ -2379,7 +2388,7 @@ sampleMethod = node, scope ->
     name = node.method
     args = (node?args or []).filter(a -> not a?n)
     v = r.v
-    gives = GIVES.get(name, undefined)
+    gives = GIVES.get(name)
     byName = ->
         { gives == "this" and (isDefined(v) or r.cls) }: return r
         { gives == "same" and isDefined(v) }: return known(immutableOf(v, name), r.base)
@@ -2397,14 +2406,14 @@ sampleMethod = node, scope ->
     # indexing reads the value; a missing key or index stands for any of them
     { name == "get" and args.size == 1 and (isListLike(v) or isMapLike(v) or isString(v)) }:
         key = sample(args[1].v, scope).v
-        x = { isDefined(key) }: v.get(key, undefined)
+        x = { isDefined(key) }: v.get(key)
             {                }: undefined
         if isDefined(x): return known(x, null)
         if isString(v): return known(' ', null)
         return known(anItem(v), null)
     { name == "slice" and (isListLike(v) or isString(v)) }: return r
-    { name == "first" and isListLike(v) }: return known(v.get(1, undefined), null)
-    { name == "last" and isListLike(v)  }: return known(v.get(-1, undefined), null)
+    { name == "first" and isListLike(v) }: return known(v.get(1), null)
+    { name == "last" and isListLike(v)  }: return known(v.get(-1), null)
     { (name == "keys" or name == "values") and isMapLike(v) }:
         { name == "keys" }: return known(v.keys, null)
         {                }: return known(v.values, null)
@@ -2417,7 +2426,7 @@ sampleCall = node, scope ->
     r = sample(target, scope)
     v = r.v
     # globals like repr and Number, unless the script redefined them
-    if isObject(target) and target?type == "ref" and isDefined(CALL_GIVES.get(target.name, undefined)):
+    if isObject(target) and target?type == "ref" and isDefined(CALL_GIVES.get(target.name)):
         if not scope.locals.has(target.name) and not scope.names.has(target.name): return known(CALL_GIVES[target.name], null)
     { isClass(v) }: return instanceOf(v, r.base)
     # objects used as classes, like io.File: an instance has the same methods
@@ -2446,18 +2455,18 @@ frameNames = source, line ->
     while $i < frame.size:
         $i += 1
         v, name = frame.get($i)
-        if name: names[toString(name)] = v
+        if name: names[toString(name)] = storable(v)
     names
 
 # a completion option for the page: label, type (for its icon), detail, doc (a key of /docs), boost
-kindOf = v ->
+kindOf = v(=undefined) ->
     { isClass(v)                              }: "class"
     { isFunction(v) or _type_name(v) == "Native" }: "function"
     { isObject(v) and Object.has(v, "class")  }: "class"
     { isObject(v) and Object.has(v, "call")   }: "class"
     {                                         }: "variable"
 
-describeValue = v ->
+describeValue = v(=undefined) ->
     if kindOf(v) != "variable": return null
     preview(v, 30)
 
@@ -2477,9 +2486,11 @@ nameOptions = scope ->
         seen[name] = true
         res.add(option(name, type, detail, doc, boost))
     scope.order.each: name ->
-        v = scope.locals[name]
+        v = unkept(scope.locals[name])
         add(name, kindOf(v), describeValue(v), null, 3)
-    scope.names.each: name, v -> add(name, kindOf(v), describeValue(v), null, 2)
+    scope.names.each: name, kept ->
+        v = unkept(kept)
+        add(name, kindOf(v), describeValue(v), null, 2)
     res.toList
 
 # the globals, modules and keywords, which do not change; made once, and sent once (by /docs)
@@ -2535,8 +2546,8 @@ complete = req ->
         order = Array.new
         (req?locals or []).each: l ->
             if not isString(l?name) or locals.has(l.name): continue
-            locals[l.name] = { l?id }: handles.get(l.id, undefined)
-                             {       }: undefined
+            locals[l.name] = { l?id }: handles.get(l.id, NOVALUE)
+                             {       }: NOVALUE
             order.add(l.name)
         scope = {locals=locals, order=order, names=frameNames(req.source or "", req.line or 1)}
         if req.kind == "name": return nameOptions(scope)
@@ -2555,9 +2566,11 @@ complete = req ->
 valueOf = req ->
     t = Task.new(COMPLETE_QUOTA, depth=DEPTH)
     t.run(->
-        v = { req?id }: handles.get(req.id, undefined)
-            {       }: frameNames(req.source or "", req.line or 1).get(req?name or "", undefined)
-        if isUndefined(v) and not req?id: return {found=false}
+        names = { req?id }: null
+                {       }: frameNames(req.source or "", req.line or 1)
+        if names and not names.has(req?name or ""): return {found=false}
+        v = { req?id }: unkept(handles.get(req.id))
+            {       }: unkept(names[req.name])
         {found=true, value=preview(v), id=keep(v), open=isContainer(v)}
     )
     catch: e -> return {found=false, error=messageOf(e)}
@@ -2575,20 +2588,20 @@ evalHover = req ->
     locals = HashMap.new
     (req?locals or []).each: l ->
         if not isString(l?name) or not l?id or locals.has(l.name): continue
-        v = handles.get(l.id, undefined)
+        v = handles.get(l.id)
         if isDefined(v): locals[l.name] = v
     names = frameNames(req.source or "", req.line or 1)
     quiet = (-> null)
     env = name ->
-        { locals.has(name) }: locals[name]
-        { names.has(name)  }: names[name]
+        { locals.has(name) }: unkept(locals[name])
+        { names.has(name)  }: unkept(names[name])
         { name == "print"  }: quiet
         {                  }: undefined
     journal = newJournal()
     t = Task.new(COMPLETE_QUOTA, depth=DEPTH, journal=journal, tape=$tape)
     t.run(->
         v = (req.text or "").eval(env)
-        [v, preview(v)]
+        [storable(v), preview(v)]
     )
     res = try(t.value, null)
     # the handler on its own line: `catch: e -> return x; t.value` would make t.value part of it

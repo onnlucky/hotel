@@ -15,14 +15,23 @@ static tlKeySet* _deadlockKeys;
 static tlSym _s_msg;
 static tlSym _s_stack;
 static tlSym _s_stacks;
+static tlSym _s_origin;
 
 static tlKind _tlStackTraceKind;
 tlKind* tlStackTraceKind;
 
+// An undefined is "open": it records where it was made and each frame it was returned to, one
+// immutable node per step (so tasks can share one without locks), not a whole stack. Only when it
+// causes an error is its origin worked out: the steps, then the frames below the newest step,
+// which have not moved since, as an undefined only goes up the stack (see tlUndefinedOrigin).
 struct tlUndefined {
     tlHead head;
     tlString* msg;
-    tlStackTrace* trace;
+    tlStackTrace* trace; // the origin, once worked out
+    tlUndefined* prev;   // the step before this one, or null
+    tlFrame* frame;      // the frame of this step, or null for an undefined not seen by code yet
+    intptr_t pc;
+    bool read;           // this step read it from a captured variable
 };
 
 bool tlCodeFrameIs(tlHandle);
@@ -163,6 +172,74 @@ tlUndefined* tlUndefinedNew(tlString* msg, tlStackTrace* trace) {
     return undef;
 }
 
+// the undefined as seen in frame at pc: a new step, unless frame already is its newest step
+tlHandle tlUndefinedStep(tlHandle v, tlFrame* frame, int pc, bool read) {
+    tlUndefined* u = tlUndefinedAs(v);
+    if (u->frame == frame || u->trace) return u;
+    tlUndefined* step = tlAlloc(tlUndefinedKind, sizeof(tlUndefined));
+    step->msg = u->msg;
+    step->prev = u->frame? u : null;
+    step->frame = frame;
+    step->pc = pc;
+    step->read = read;
+    return step;
+}
+
+static bool frameOnStack(tlFrame* stack, tlFrame* frame) {
+    for (; stack; stack = stack->caller) if (stack == frame) return true;
+    return false;
+}
+
+// where an undefined came from, as a StackTrace: its steps, the oldest first (entry 0 is where it
+// was made), then, when the newest step is a frame of the current task's stack, the frames below
+// it: they wait on the same call as when the undefined came to be. Otherwise (a closure or another
+// task kept it) the steps alone. Only code and pcs are read, so this is safe from any task.
+tlStackTrace* tlUndefinedOrigin(tlTask* task, tlHandle v) {
+    tlUndefined* u = tlUndefinedCast(v);
+    if (!u) return null;
+    if (u->trace) return u->trace;
+    int steps = 0;
+    for (tlUndefined* s = u; s && s->frame; s = s->prev) steps++;
+    bool live = u->frame && task && frameOnStack(tlTaskCurrentFrame(task), u->frame);
+    int below = 0;
+    if (live) for (tlFrame* f = u->frame->caller; f; f = f->caller) below++;
+    if (below > STACKTRACE_HEAD + STACKTRACE_TAIL) below = STACKTRACE_HEAD + STACKTRACE_TAIL;
+    int size = steps + below;
+    tlStackTrace* trace = tlAlloc(tlStackTraceKind, sizeof(tlStackTrace) + sizeof(tlHandle) * size * 2);
+    trace->size = size;
+    trace->task = task;
+    int at = steps;
+    for (tlUndefined* s = u; s && s->frame; s = s->prev) {
+        at--;
+        trace->entries[at * 2] = s->frame;
+        trace->entries[at * 2 + 1] = tlINT(s->pc);
+    }
+    at = steps;
+    if (live) {
+        for (tlFrame* f = u->frame->caller; f && at < size; f = f->caller, at++) {
+            trace->entries[at * 2] = f;
+            trace->entries[at * 2 + 1] = tlINT(tlCodeFrameIs(f)? tlCodeFramePc(f) : 0);
+        }
+    }
+    trace->size = at;
+    return trace;
+}
+
+// close an undefined: work out its origin now, as it leaves the stack it came from (a task ends)
+tlHandle tlUndefinedClose(tlTask* task, tlHandle v) {
+    tlUndefined* u = tlUndefinedAs(v);
+    if (u->trace || !u->frame) return u;
+    tlUndefined* closed = tlAlloc(tlUndefinedKind, sizeof(tlUndefined));
+    closed->msg = u->msg;
+    closed->trace = tlUndefinedOrigin(task, u);
+    return closed;
+}
+
+tlString* tlUndefinedMsg(tlHandle v) {
+    tlUndefined* u = tlUndefinedCast(v);
+    return u? u->msg : null;
+}
+
 tlHandle tlUndef() {
     return tlUndefinedNew(null, null/*tlStackTraceNew(null, null, 1)*/);
 }
@@ -227,10 +304,11 @@ void error_init() {
     tlObjectSet_(undefinedErrorClass, s_class, errorClass);
     tlObjectSet_(argumentErrorClass, s_class, errorClass);
 
-    _errorKeys = tlKeySetNew(3);
+    _errorKeys = tlKeySetNew(4);
     _s_msg = tlSYM("msg"); tlKeySetAdd_(_errorKeys, _s_msg);
     _s_stack = tlSYM("stack"); tlKeySetAdd_(_errorKeys, _s_stack);
     tlKeySetAdd_(_errorKeys, s_class);
+    _s_origin = tlSYM("origin"); tlKeySetAdd_(_errorKeys, _s_origin);
 
     _deadlockKeys = tlKeySetNew(4);
     tlKeySetAdd_(_deadlockKeys, _s_msg);
@@ -258,6 +336,20 @@ tlHandle tlUndefinedErrorThrow(tlTask* task, tlHandle msg) {
     tlObject* err = tlObjectNew(_errorKeys);
     tlObjectSet_(err, _s_msg, msg);
     tlObjectSet_(err, s_class, undefinedErrorClass);
+    return tlTaskError(task, err);
+}
+// an UndefinedError, caused by undefined v: its origin is where v came from
+tlHandle tlUndefinedErrorThrowFrom(tlTask* task, tlHandle msg, tlHandle v) {
+    // why it is undefined, when it says (a missing argument): part of the message
+    tlString* why = tlUndefinedMsg(v);
+    if (why && tlStringIs(msg)) {
+        msg = tlStringCat(tlStringCat(tlStringAs(msg), tlSTR(" (undefined: ")), tlStringCat(why, tlSTR(")")));
+    }
+    tlObject* err = tlObjectNew(_errorKeys);
+    tlObjectSet_(err, _s_msg, msg);
+    tlObjectSet_(err, s_class, undefinedErrorClass);
+    tlStackTrace* origin = tlUndefinedOrigin(task, v);
+    if (origin) tlObjectSet_(err, _s_origin, origin);
     return tlTaskError(task, err);
 }
 tlHandle tlArgumentErrorThrow(tlTask* task, tlHandle msg) {

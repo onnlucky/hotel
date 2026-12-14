@@ -135,7 +135,7 @@ to_call = t, name ->
     { t.type == "resetindent" }: t
     { }: throw "ERROR to call:"+ repr(t)
 
-to_sub = t, name, rule ->
+to_sub = t, name, rule(=null) ->
     s = rulesub[name] = (rulesub[name] or 0) + 1
     name = { rule }: "$(rule)"
            {      }: "$(name)_$(s)"

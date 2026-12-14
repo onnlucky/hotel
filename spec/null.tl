@@ -2,7 +2,10 @@
 # undefined: no value is possible here (an index past the end, a key a map does not have)
 # null: there could be a value here, but there is none now (`var x`, a slot a MutableList grew
 # past, a guard with no branch taken)
-# neither is a number: arithmetic with a number throws; a String joins them as `"$x"` writes them
+# null is a value like any other, but no number: arithmetic with it throws
+# undefined is no value at all: a function may keep it in its locals and return it, operators pass
+# it on, == compares it, a condition takes it as false, and everything else that needs it throws,
+# saying where it came from
 
 # the message of the error e throws, or "no error"
 errorOf = &e ->
@@ -12,8 +15,11 @@ errorOf = &e ->
 
 throws = &e -> errorOf(e()) != "no error"
 
-# calls the block with null and with undefined
-nothings = { each = block -> (block(null); block(undefined)) }
+# true when the block throws
+fails = ->
+    catch: e -> return true
+    args.block.call
+    false
 
 test "undefined is what has no value possible":
     assert isUndefined(undefined)
@@ -24,8 +30,7 @@ test "undefined is what has no value possible":
     assert isUndefined(Bytes(1)[2])
     assert isUndefined([a=1]["b"]) and isUndefined([a=1].get("b"))
     assert isUndefined(Map.mutable(a=1)["b"])
-    g = -> args["missing"]
-    assert isUndefined(g())
+    assert isUndefined([].max) and isUndefined([=].min)
 
 test "null is what has no value now":
     assert isNull(null) and not isUndefined(null)
@@ -34,60 +39,83 @@ test "null is what has no value now":
     xs = List.mutable(1)
     xs[3] = 3
     assert isNull(xs[2]) and xs.toList == [1, null, 3]
-    f = a -> a
-    assert isNull(f())
     v = { false }: 1
     assert isNull(v)
-    class P(var a)
+    class P(var a(=null))
     assert isNull(P().a)
+
+test "an argument a call did not give is undefined, saying so":
+    f = a -> a
+    assert isUndefined(f())
+    e0 = (catch: e -> return e
+          f().abs)
+    assert e0.msg == "undefined has no 'abs' (undefined: missing argument 'a')"
+    # an optional parameter says so with a default
+    opt = a(=null) -> a
+    assert isNull(opt())
+    class C(i)
+    assert errorOf(C()) == "C.i cannot be undefined (undefined: missing argument 'i')"
+    g = -> args["missing"]
+    h = -> args[3]
+    assert isUndefined(g()) and isUndefined(h(1))
+    k = -> args.get("missing", null)
+    assert isNull(k())
+    e = (catch: e -> return e
+         g().abs)
+    assert e.msg == "undefined has no 'abs' (undefined: missing argument 'missing')"
+    e2 = (catch: e -> return e
+          h(1).abs)
+    assert e2.msg == "undefined has no 'abs' (undefined: missing argument 3)"
+
+test "a function takes undefined in arguments it only has in args":
+    u = [][1]
+    count = -> args.size
+    assert count(u, 1) == 2
+    first = a -> args[2]
+    assert isUndefined(first(1, u))
+    assert try(first(u), "threw") == "threw"
 
 test "get with a default gives the default where there is no value":
     assert [1, 2].get(3, 0) == 0
     assert [a=1].get("b", 0) == 0
     assert Map.mutable(default=0)["b"] == 0
 
-test "null and undefined are false, and the logic operators take them":
-    assert not null and not undefined
-    assert (null or 1) == 1 and (undefined or 1) == 1
-    assert isNull(null and 1)
-    assert (null xor true) == true
-    assert bool(null, 1, 2) == 2 and bool(undefined, 1, 2) == 2
+test "a function keeps undefined in its locals and returns it":
+    f = k ->
+        x = [a=1][k]
+        var y = x
+        y
+    assert isUndefined(f("b"))
+    # a block may store it in a var of the function it is part of
+    g = ->
+        var v = 1
+        [1].each: e -> v = [][1]
+        v
+    assert isUndefined(g())
 
-test "null equals only null":
-    assert null == null and not (null != null)
-    assert null != undefined
-    assert null != 0 and null != false and null != "" and null != []
-    assert undefined != 0 and undefined != false
+test "a var of a function that is no longer running cannot hold undefined":
+    mk = ->
+        var v = 1
+        (-> v = [][1])
+    set = mk()
+    assert errorOf(set()) == "cannot store undefined in a var of a function that is not running"
 
-test "arithmetic with a number and null or undefined throws":
-    nothings.each: v ->
-        assert throws(v + 1) and throws(1 + v)
-        assert throws(v - 1) and throws(1 - v)
-        assert throws(v * 2) and throws(2 * v)
-        assert throws(v / 2) and throws(2 / v)
-        assert throws(v // 2) and throws(2 // v)
-        assert throws(v /. 2) and throws(2 /. v)
-        assert throws(v % 2) and throws(2 % v)
-        assert throws(v ** 2) and throws(2 ** v)
-        assert throws(v + 1.5) and throws(1.5f * v)
-        assert throws(-v)
-        assert throws(sqrt(v))
-        assert throws(sin(v)) and throws(atan2(v, 1))
-
-test "bit operators take numbers only":
-    nothings.each: v ->
-        assert throws(v & 1) and throws(1 & v)
-        assert throws(v | 1) and throws(1 | v)
-        assert throws(v ^ 1) and throws(1 ^ v)
-        assert throws(v << 1) and throws(1 << v)
-        assert throws(v >> 1) and throws(1 >> v)
-        assert throws(v >>> 1) and throws(1 >>> v)
-        assert throws(~v)
-
-test "the error names the operator and both sides":
-    assert errorOf(null + 1) == "'+' is not an operator for: null and 1"
-    assert errorOf(2 * undefined) == "'*' is not an operator for: 2 and undefined"
-    assert errorOf(-null) == "'-' is not an operator for: null"
+test "operators pass undefined on, the left one when both are":
+    u = [][1]
+    assert isUndefined(u + 1) and isUndefined(1 + u) and isUndefined(u * 2) and isUndefined(2 / u)
+    assert isUndefined(u // 2) and isUndefined(u % 2) and isUndefined(2 ** u) and isUndefined(-u)
+    assert isUndefined(u & 1) and isUndefined(1 << u) and isUndefined(~u)
+    assert isUndefined(u + [1]) and isUndefined(u + Bytes(1)) and isUndefined(u + null)
+    # the left one when both are: its origin is that of the left one
+    fromA = -> [][1]
+    fromB = -> [a=1]["b"]
+    e = (catch: e -> return e
+         w = fromB() + fromA()
+         w.abs)
+    _, fn = e.origin.get(1)
+    assert fn == "fromB"
+    # a function is no operator
+    assert throws(sqrt(u)) and throws(sin(u))
 
 test "a String joins null and undefined as interpolation writes them":
     assert "a" + null == "anull" and null + "a" == "nulla"
@@ -95,14 +123,139 @@ test "a String joins null and undefined as interpolation writes them":
     n = null
     assert "n is $n" == "n is null" and "$(undefined)" == "undefined"
     assert repr(null) == "null" and repr(undefined) == "undefined"
+    assert toString(undefined) == "undefined"
 
-test "null and undefined are no value to a List, Bytes or each other":
-    nothings.each: v ->
-        assert throws(v + [1]) and throws([1] + v)
-        assert throws(v + Bytes(1)) and throws(Bytes(1) + v)
-        assert throws(v + v) and throws(v - v) and throws(v * v) and throws(v ** v)
-        assert throws(v / v) and throws(v // v) and throws(v % v)
-    assert throws(null + undefined) and throws(undefined - null)
+test "== compares undefined: any two are equal":
+    u = [][1]
+    v = [a=1]["b"]
+    assert u == v and u == undefined and undefined == undefined
+    assert not (u != v) and u != null and u != 0 and u != false
+    assert null == null and not (null != null) and null != undefined
+    assert null != 0 and null != false and null != "" and null != []
+
+test "comparing undefined, or values that do not compare, throws":
+    u = [][1]
+    assert throws(u < 1) and throws(1 <= u) and throws(u > u) and throws(u >= 1)
+    assert errorOf(u < 1) == "cannot compare undefined < 1"
+    assert throws(null < 1) and throws("a" < 1)
+
+test "a condition takes undefined as false":
+    u = [][1]
+    m = [a=1]
+    assert if(u, 1, 2) == 2
+    var $v = 0
+    if m["b"]: $v = 1
+    else if m["c"]: $v = 2
+    else: $v = 3
+    assert $v == 3
+    g = { u }: 1
+        {   }: 2
+    assert g == 2
+    var $n = 0
+    while [1, 2, 3][$n + 1]: $n += 1
+    assert $n == 3
+    assert not u and (u xor true) == true and bool(u, 1, 2) == 2 and asBool(u) == false
+    var $w = 0
+    $w = 1 unless m["b"]
+    assert $w == 1
+    f = a, b -> if(b, "b", "no b")
+    assert f(1) == "no b"
+    # a predicate may give undefined, it is false
+    assert [1, 2, 3].filter(x -> m.get("$x")) == [] and not [1, 2].any(x -> m.get("z"))
+    assert [1, 2].count(x -> [5][x]) == 1 and not [1, 2].all(x -> [5][x])
+    assert [a=1, b=2].filter(k, v -> [5][v]).keys == [|"a"|]
+    # assert does not: it throws, saying where the undefined came from
+    e0 = (catch: e -> return e
+          assert(u))
+    assert e0.msg == "Assertion Failed: u (undefined)" and isDefined(e0.origin)
+
+test "and and or take undefined: and passes it on, or gives its other side":
+    u = [][1]
+    assert (u or 1) == 1 and isUndefined(u and 1) and isUndefined(true and u)
+    assert (null or 1) == 1 and isNull(null and 1)
+    assert (null xor true) == true and bool(null, 1, 2) == 2
+
+test "a function given undefined throws, unless it takes it":
+    u = [][1]
+    f = x -> 1
+    assert errorOf(f(u)) == "cannot pass undefined to 'f'"
+    assert throws("abc".find(u)) and throws([1].map(u))
+    # a lazy argument, or one with undefined as its default, takes it
+    lazy = &x -> isUndefined(x())
+    opt = x(=undefined) -> isUndefined(x)
+    assert lazy(u) and opt(u)
+    assert isUndefined(u) and not isDefined(u) and not isNumber(u) and repr(u) == "undefined"
+
+test "undefined cannot be stored":
+    u = [][1]
+    assert throws([u]) and throws([a=u]) and throws({x=u}) and throws([|u|])
+    assert throws(List.mutable.add(u))
+    m = Map.mutable
+    assert(fails: m["a"] = u)
+    class P(x)
+    assert throws(P(u))
+
+test "an error caused by undefined tells where it came from":
+    lookup = k -> [a=1][k]
+    get = -> lookup("b")
+    e = (catch: e -> return e
+         get().abs)
+    assert e.msg == "undefined has no 'abs'"
+    _, fn, line = e.origin.get(1)
+    _, fn2 = e.origin.get(2)
+    assert fn == "lookup" and fn2 == "get"
+    # an undefined passed on by an operator keeps its origin
+    e2 = (catch: e -> return e
+          x = get() + 1
+          [x])
+    assert e2.msg == "cannot pass undefined to '__list'"
+    _, fn3 = e2.origin.get(1)
+    assert fn3 == "lookup"
+
+test "a task gives undefined with where it came from":
+    t = !([a=1]["b"])
+    v = t.value
+    assert isUndefined(v)
+    e = (catch: e -> return e
+         v.abs)
+    assert e.origin.size >= 1
+
+test "null in arithmetic throws":
+    v = null
+    assert throws(v + 1) and throws(1 + v)
+    assert throws(v - 1) and throws(1 - v)
+    assert throws(v * 2) and throws(2 * v)
+    assert throws(v / 2) and throws(2 / v)
+    assert throws(v // 2) and throws(2 // v)
+    assert throws(v /. 2) and throws(2 /. v)
+    assert throws(v % 2) and throws(2 % v)
+    assert throws(v ** 2) and throws(2 ** v)
+    assert throws(v + 1.5) and throws(1.5f * v)
+    assert throws(-v)
+    assert throws(sqrt(v))
+    assert throws(sin(v)) and throws(atan2(v, 1))
+
+test "bit operators take numbers only":
+    v = null
+    assert throws(v & 1) and throws(1 & v)
+    assert throws(v | 1) and throws(1 | v)
+    assert throws(v ^ 1) and throws(1 ^ v)
+    assert throws(v << 1) and throws(1 << v)
+    assert throws(v >> 1) and throws(1 >> v)
+    assert throws(v >>> 1) and throws(1 >>> v)
+    assert throws(~v)
+
+test "the error names the operator and both sides":
+    assert errorOf(null + 1) == "'+' is not an operator for: null and 1"
+    assert errorOf(2 * null) == "'*' is not an operator for: 2 and null"
+    assert errorOf(-null) == "'-' is not an operator for: null"
+
+test "null is no value to a List, Bytes or itself":
+    v = null
+    assert throws(v + [1]) and throws([1] + v)
+    assert throws(v + Bytes(1)) and throws(Bytes(1) + v)
+    assert throws(v + v) and throws(v - v) and throws(v * v) and throws(v ** v)
+    assert throws(v / v) and throws(v // v) and throws(v % v)
 
 test "op-assign with a number needs a value to start from":
     var x
@@ -147,6 +300,7 @@ test "summing a list with null in it throws":
 
 test "methods on null or undefined throw":
     assert throws(null.size) and throws(undefined.size)
+    assert errorOf(undefined.size) == "undefined has no 'size'"
     assert throws(null[1])
 
 test "null and booleans are elements of a List like any value":

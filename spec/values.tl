@@ -12,17 +12,17 @@ test "basic compare":
     assert "atom" < "you wish"
     assert "foo" > "alan"
 
-test "cannot compare unrelated values":
-    # TODO one day, would like undefined to throw if used for anything but comparing
-    assert isUndefined(null < 1)
-    assert isUndefined(null <= 1)
-    assert isUndefined(null > 1)
-    assert isUndefined(null >= 1)
+test "comparing unrelated values throws":
+    # an answer would be wrong: `if x < 1` would quietly take the else branch
+    assert try(null < 1, "threw") == "threw"
+    assert try(null <= 1, "threw") == "threw"
+    assert try(null > 1, "threw") == "threw"
+    assert try(null >= 1, "threw") == "threw"
 
-    assert isUndefined("hello" < 1)
-    assert isUndefined("hello" <= 1)
-    assert isUndefined("hello" > 1)
-    assert isUndefined("hello" >= 1)
+    assert try("hello" < 1, "threw") == "threw"
+    assert try("hello" <= 1, "threw") == "threw"
+    assert try("hello" > 1, "threw") == "threw"
+    assert try("hello" >= 1, "threw") == "threw"
 
 test "total ordering":
     assert compare(1, 2) == -1

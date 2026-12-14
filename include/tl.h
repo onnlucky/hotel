@@ -207,6 +207,12 @@ bool tlCallableIs(tlHandle v);
 
 // to and from primitive values
 tlHandle tlUndef();
+// an undefined as seen in a frame (a new step of where it went, see error.c), its origin
+void tl_allow_undefined(const char* name, unsigned mask);
+tlHandle tlUndefinedStep(tlHandle v, tlFrame* frame, int pc, bool read);
+tlHandle tlUndefinedClose(tlTask* task, tlHandle v);
+tlString* tlUndefinedMsg(tlHandle v);
+tlHandle tlUndefinedErrorThrowFrom(tlTask* task, tlHandle msg, tlHandle v);
 static inline tlHandle tlOR_UNDEF(tlHandle v) { return (v)? v : tlUndef(); }
 static inline tlHandle tlOR_NULL(tlHandle v) { return (v)? v : tlNull; }
 tlHandle tlBOOL(int c);
@@ -508,6 +514,10 @@ tlHandle tlUndefMsg(tlString* msg);
 #define TL_THROW_SET(f, x...) do {\
     char _s[2048]; snprintf(_s, sizeof(_s), f, ##x);\
     tlTaskErrorTake(task, strdup(_s)); } while (0)
+// throw an UndefinedError caused by undefined u, with u's origin
+#define TL_THROW_UNDEF(u, f, x...) do {\
+    char _s[2048]; snprintf(_s, sizeof(_s), f, ##x);\
+    return tlUndefinedErrorThrowFrom(task, tlStringFromCopy(_s, 0), u); } while (0)
 #define TL_UNDEF(f, x...) do {\
     char _s[2048]; snprintf(_s, sizeof(_s), f, ##x);\
     return tlUndefMsg(tlStringFromCopy(_s, 0)); } while (0)

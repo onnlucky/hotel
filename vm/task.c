@@ -402,6 +402,8 @@ static tlHandle tlTaskDone(tlTask* task) {
     assert(!task->stack);
     assert(task->value);
     assert(task->state == TL_STATE_RUN);
+    // a task gives an undefined closed: its origin worked out while still the task's own
+    if (!tlTaskHasError(task) && tlUndefinedIs(task->value)) task->value = tlUndefinedClose(task, task->value);
     task->state = tlTaskHasError(task)? TL_STATE_ERROR : TL_STATE_DONE;
     tlVm* vm = tlTaskGetVm(task);
     a_dec(&vm->tasks);

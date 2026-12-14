@@ -108,9 +108,9 @@ Stream = {
         readClosed = -> effect(["readClosed", this.id], -> this._readClosed)
         size = -> effect(["size", this.id], -> this._size)
         readByte = -> effect(["readByte", this.id], -> this._readByte)
-        readString = len -> effect(["readString", this.id, len], -> this._readString(len))
+        readString = len(=null) -> effect(["readString", this.id, len], -> this._readString(len))
         readLine = -> effect(["readLine", this.id], -> this._readLine)
-        read = len -> effect(["read", this.id, len], -> this._read(len))
+        read = len(=null) -> effect(["read", this.id, len], -> this._read(len))
         readInto = buf ->
             assert isBuffer buf
             res = effect(["readInto", this.id], ->
@@ -120,7 +120,7 @@ Stream = {
             )
             if res[1]: buf.write(res[1])
             return res[2]
-        find = what, from, upto -> effect(["find", this.id, what, from, upto], -> this._find(what, from, upto))
+        find = what, from(=null), upto(=null) -> effect(["find", this.id, what, from, upto], -> this._find(what, from, upto))
         flush = -> effect(["flush", this.id], -> this._flush)
         write = v ->
             values = args[1:]
@@ -163,7 +163,7 @@ Stream = {
             if this.rbuf.size > 0:
                 return buf.write(this.rbuf)
             this._readSome(buf)
-        _find = what, from, upto ->
+        _find = what, from(=null), upto(=null) ->
             loop:
                 r = this.rbuf.find(what, from, upto)
                 if r: return r
@@ -359,10 +359,10 @@ Socket = {
         host = args.get("host", "::")
         effect(["Socket.listen", port, host], -> Server.new(_ServerSocket_listen(port, host=host)))
     #. unix(name): connect to a unix domain socket (a special file, e.g. /dev/log)
-    unix = name, dgram ->
+    unix = name, dgram(=null) ->
         effect(["Socket.unix", name, dgram], -> Stream.new(_Socket_connect_unix(name, dgram)))
     #. udp(port, broadcast=false): open a udp/ip socket, can be send or received from
-    udp = port, broadcast ->
+    udp = port(=null), broadcast(=null) ->
         host = args.get("host", "::")
         effect(["Socket.udp", port, broadcast, host], -> UdpSocket.new(_Socket_udp(port, broadcast, host=host)))
 }
@@ -390,7 +390,7 @@ _run = arglist, env, check, dir ->
 #. will return output of stdin and stderr combined
 run = cmd ->
     arglist = cmd.toString.split.cat(args[2:].map(a -> a.toString))
-    _run(arglist, args["env"], not args["allowerror"], args["dir"] or Task.locals.cwd)
+    _run(arglist, args.get("env", null), not args["allowerror"], args["dir"] or Task.locals.cwd)
 
 #. shell(cmd, args*):
 #. [env?] a custom environment
@@ -401,7 +401,7 @@ run = cmd ->
 #. will return output of stdin and stderr combined
 shell = cmd ->
     arglist = ["sh", "-c", cmd.toString].cat(args[2:].map(a -> a.toString))
-    _run(arglist, args["env"], not args["allowerror"], args["dir"] or Task.locals.cwd)
+    _run(arglist, args.get("env", null), not args["allowerror"], args["dir"] or Task.locals.cwd)
 
 wait = s -> _io.wait(s)
 
@@ -436,7 +436,7 @@ return {
     pid = (-> effect(["pid"], -> _io_getpid()))
     chdir = _io_chdir
     mkdir = (name -> effect(["mkdir", name], -> _io_mkdir(name)))
-    readlink = (name, otherwise -> effect(["readlink", name, otherwise], -> _io_readlink(name, otherwise)))
+    readlink = (name, otherwise(=null) -> effect(["readlink", name, otherwise], -> _io_readlink(name, otherwise)))
     getenv = (name -> effect(["getenv", name], -> _io_getenv(name)))
     procname = _io_procname
 

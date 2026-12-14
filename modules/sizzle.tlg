@@ -12,7 +12,7 @@ parseSel = parser {
     start: rs=(. match+)* . !_      -> rs
 }
 
-walk = node, match, result ->
+walk = node, match, result(=null) ->
     if not node: return
     if not node.attrs: return
 

@@ -166,7 +166,7 @@ consumes = term ->
     { term.type == "token"}: return false
     { }: throw "unknown consumes term:"+ repr(term)
 
-emit = term, ignored ->
+emit = term, ignored(=null) ->
     signored = if(ignored,"true","ignored")
     { term.type == "call" }: "r_$(term.target)(_p, _pos, _start == _pos? _rec : 0, $signored);"
     { term.type == "prim" and try(term.text) }: "prim_$(term.target)(_p, _pos, \"$(term.text.escape(true))\", $signored);"

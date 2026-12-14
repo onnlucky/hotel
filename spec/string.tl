@@ -49,8 +49,8 @@ test "map":
     assert "hello".map(l, n -> n) == [1,2,3,4,5]
 
 test "map external function":
-    test = l, n -> n
-    assert "hello".map(test) == [null,null,null,null,null]
+    test = l, n -> isUndefined(n)
+    assert "hello".map(test) == [true, true, true, true, true]
 
 test "from various constructors":
     assert String(Bytes("hello")) == "hello"

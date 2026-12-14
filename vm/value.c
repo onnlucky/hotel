@@ -175,7 +175,9 @@ const char* tl_str(tlHandle v) {
 }
 
 static const char* undefinedtoString(tlHandle v, char* buf, int size) { return "undefined"; }
-static tlKind _tlUndefinedKind = { .name = "Undefined", .toString = undefinedtoString };
+// any two undefineds are equal: it is the same no value, wherever it came from
+static bool undefinedEquals(tlHandle left, tlHandle right) { return true; }
+static tlKind _tlUndefinedKind = { .name = "Undefined", .toString = undefinedtoString, .equals = undefinedEquals };
 
 static const char* nulltoString(tlHandle v, char* buf, int size) { return "null"; }
 static uint32_t nullHash(tlHandle v, tlHandle* unhashable) { return 553626246U; } // 0.hash + 1

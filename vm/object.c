@@ -4,6 +4,7 @@
 
 #include "platform.h"
 #include "object.h"
+#include "native.h"
 
 #include "value.h"
 #include "keyset.h"
@@ -929,6 +930,8 @@ static tlHandle _UserClass_setField(tlTask* task, tlArgs* args) {
     tlHandle v = tlOR_NULL(tlArgsGet(args, 2));
 
     tlUserClass* cls = oop->cls;
+    // a field cannot hold undefined (a constructor argument not given is one): say which field
+    if (tlUndefinedIs(v)) TL_THROW_UNDEF(v, "%s.%s cannot be undefined", tl_str(cls->name), tl_str(name));
     trace("setField: %s.%s = %s", tl_str(oop), tl_str(name), tl_str(v));
     int field = tlKeySetIndexof(cls->fields, name);
     if (field < 0) TL_THROW("not a field: '%s'", tl_str(name));
@@ -1414,7 +1417,9 @@ void object_init() {
     tl_register_global("_class_members", tlNativeNew(_class_members, tlSYM("_class_members")));
     tl_register_global("isMutableObject", tlNativeNew(_isMutableObject, tlSYM("isMutableObject")));
     tl_register_global("_class", tlNativeNew(_UserClass_call, tlSYM("_class")));
-    tl_register_global("_setfield", tlNativeNew(_UserClass_setField, tlSYM("_setfield")));
+    tlNative* setfield = tlNativeNew(_UserClass_setField, tlSYM("_setfield"));
+    setfield->undef = 0x4; // the value: throws itself, naming the field
+    tl_register_global("_setfield", setfield);
     tl_register_global("_extend", tlNativeNew(_UserClass_extend, tlSYM("_extend")));
     tl_register_global("_super", tlNativeNew(_UserClass_super, tlSYM("_super")));
     tl_register_global("_isa", tlNativeNew(_UserClass_isa, tlSYM("_isa")));

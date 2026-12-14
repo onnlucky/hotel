@@ -182,6 +182,8 @@ test "toList, any, all, count and isEmpty":
     m = [a=1, b=2, c=3]
     assert m.toList == [["a", 1], ["b", 2], ["c", 3]]
     assert [=].toList == []
+    # without a predicate the values are tested
+    assert [a=1, b=null].any and not [a=1, b=null].all and [a=1, b=null].count == 1
     assert m.any(k, v -> v > 2) and not m.any(k, v -> k == "z")
     assert m.all(k, v -> v > 0) and not m.all(k, v -> v > 1)
     assert m.count(k, v -> v > 1) == 2

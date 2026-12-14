@@ -238,46 +238,63 @@ static tlHandle _compare(tlTask* task, tlArgs* args) {
     assert(cmp == tlSmaller || cmp == tlEqual || cmp == tlLarger);
     return cmp;
 }
+// `<` and friends need two values that compare: an undefined, or values of kinds that do not
+// compare (1 < "a"), throw instead of giving an answer an `if` would quietly take as false
+static tlHandle compareOrThrow(tlTask* task, const char* op, tlHandle left, tlHandle right) {
+    if (tlUndefinedIs(left) || tlUndefinedIs(right)) {
+        char _s[256];
+        snprintf(_s, sizeof(_s), "cannot compare %s %s %s", tl_preview(left), op, tl_preview(right));
+        tlUndefinedErrorThrowFrom(task, tlStringFromCopy(_s, 0), tlUndefinedIs(left)? left : right);
+        return null;
+    }
+    tlHandle res = tlHandleCompare(left, right);
+    if (!res || tlUndefinedIs(res)) {
+        TL_THROW_NORETURN("cannot compare %s %s %s", tl_preview(left), op, tl_preview(right));
+        return null;
+    }
+    return res;
+}
 static tlHandle _lt(tlTask* task, tlArgs* args) {
     tlHandle left = tlArgsGet(args, 0); tlHandle right = tlArgsGet(args, 1);
     trace("%s < %s", tl_str(left), tl_str(right));
-    tlHandle res = tlHandleCompare(left, right);
-    if (tlUndefinedIs(res)) return res;
-    if (!res) TL_UNDEF("cannot compare %s < %s", tl_str(left),  tl_str(right));
+    tlHandle res = compareOrThrow(task, "<", left, right);
+    if (!res) return null;
     assert(res == tlSmaller || res == tlEqual || res == tlLarger);
     return tlBOOL(res == tlSmaller);
 }
 static tlHandle _lte(tlTask* task, tlArgs* args) {
     tlHandle left = tlArgsGet(args, 0); tlHandle right = tlArgsGet(args, 1);
     trace("%s <= %s", tl_str(left), tl_str(right));
-    tlHandle res = tlHandleCompare(left, right);
-    if (tlUndefinedIs(res)) return res;
-    if (!res) TL_UNDEF("cannot compare %s <= %s", tl_str(left),  tl_str(right));
+    tlHandle res = compareOrThrow(task, "<=", left, right);
+    if (!res) return null;
     assert(res == tlSmaller || res == tlEqual || res == tlLarger);
     return tlBOOL(res != tlLarger);
 }
 static tlHandle _gt(tlTask* task, tlArgs* args) {
     tlHandle left = tlArgsGet(args, 0); tlHandle right = tlArgsGet(args, 1);
     trace("%s > %s", tl_str(left), tl_str(right));
-    tlHandle res = tlHandleCompare(left, right);
-    if (tlUndefinedIs(res)) return res;
-    if (!res) TL_UNDEF("cannot compare %s > %s", tl_str(left),  tl_str(right));
+    tlHandle res = compareOrThrow(task, ">", left, right);
+    if (!res) return null;
     assert(res == tlSmaller || res == tlEqual || res == tlLarger);
     return tlBOOL(res == tlLarger);
 }
 static tlHandle _gte(tlTask* task, tlArgs* args) {
     tlHandle left = tlArgsGet(args, 0); tlHandle right = tlArgsGet(args, 1);
     trace("%s >= %s", tl_str(left), tl_str(right));
-    tlHandle res = tlHandleCompare(left, right);
-    if (tlUndefinedIs(res)) return res;
-    if (!res) TL_UNDEF("cannot compare %s >= %s", tl_str(left),  tl_str(right));
+    tlHandle res = compareOrThrow(task, ">=", left, right);
+    if (!res) return null;
     assert(res == tlSmaller || res == tlEqual || res == tlLarger);
     return tlBOOL(res != tlSmaller);
 }
 
+// operators pass an undefined on (the left one when both are): it stays a value that is not there,
+// and only throws, with where it came from, when something needs it; see error.c
+#define UNDEF_PASS(l, r) do { if (tlUndefinedIs(l)) return l; if (tlUndefinedIs(r)) return r; } while (0)
+
 // binary operators
 static tlHandle _bnot(tlTask* task, tlArgs* args) {
     tlHandle v = tlArgsGet(args, 0);
+    if (tlUndefinedIs(v)) return v;
     if (tlNumberIs(v)) {
         uint32_t vs = (uint32_t)tlNumberToInt64(v);
         uint32_t res = ~vs;
@@ -291,6 +308,7 @@ static bool bothSets(tlHandle l, tlHandle r) {
 }
 static tlHandle _band(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
+    UNDEF_PASS(l, r);
     if (tlNumberIs(l) && tlNumberIs(r)) {
         uint32_t lhs = (uint32_t)tlNumberToInt64(l);
         uint32_t rhs = (uint32_t)tlNumberToInt64(r);
@@ -302,6 +320,7 @@ static tlHandle _band(tlTask* task, tlArgs* args) {
 }
 static tlHandle _bor(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
+    UNDEF_PASS(l, r);
     if (tlNumberIs(l) && tlNumberIs(r)) {
         uint32_t lhs = (uint32_t)tlNumberToInt64(l);
         uint32_t rhs = (uint32_t)tlNumberToInt64(r);
@@ -313,6 +332,7 @@ static tlHandle _bor(tlTask* task, tlArgs* args) {
 }
 static tlHandle _bxor(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
+    UNDEF_PASS(l, r);
     if (tlNumberIs(l) && tlNumberIs(r)) {
         uint32_t lhs = (uint32_t)tlNumberToInt64(l);
         uint32_t rhs = (uint32_t)tlNumberToInt64(r);
@@ -324,6 +344,7 @@ static tlHandle _bxor(tlTask* task, tlArgs* args) {
 // TODO shifting should work on arbitrary size number include tlNUM
 static tlHandle _blshift(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
+    UNDEF_PASS(l, r);
     if (tlNumberIs(l) && tlNumberIs(r)) {
         int64_t lhs = tlNumberToInt64(l);
         int rhs = tl_int(r);
@@ -335,6 +356,7 @@ static tlHandle _blshift(tlTask* task, tlArgs* args) {
 }
 static tlHandle _brshift(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
+    UNDEF_PASS(l, r);
     if (tlNumberIs(l) && tlNumberIs(r)) {
         int64_t lhs = tlNumberToInt64(l);
         int rhs = tl_int(r);
@@ -346,6 +368,7 @@ static tlHandle _brshift(tlTask* task, tlArgs* args) {
 }
 static tlHandle _brrshift(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
+    UNDEF_PASS(l, r);
     if (tlNumberIs(l) && tlNumberIs(r)) {
         uint32_t lhs = tlNumberToInt64(l);
         int rhs = tl_int(r);
@@ -359,6 +382,7 @@ static tlHandle _brrshift(tlTask* task, tlArgs* args) {
 // int/float/bigint
 static tlHandle _neg(tlTask* task, tlArgs* args) {
     tlHandle v = tlArgsGet(args, 0);
+    if (tlUndefinedIs(v)) return v;
     if (tlNumberIs(v)) return tlNumberNeg(v); // -TL_MIN_INT does not fit an Int
     TL_THROW("'-' is not an operator for: %s", tl_preview(v));
 }
@@ -369,6 +393,7 @@ static tlHandle _add(tlTask* task, tlArgs* args) {
     // a String and anything else, null and undefined too: the other as toString gives it, "$l$r"
     if (tlStringIs(l) && tlStringIs(r)) return tlStringCat(tlStringAs(l), tlStringAs(r));
     if (tlStringIs(l) || tlStringIs(r)) return _String_text(task, args);
+    UNDEF_PASS(l, r);
     // null and undefined are no value: with anything but a String, they throw
     if (tlIntIs(l) && tlIntIs(r)) return tlNUM(tlIntToInt(l) + tlIntToInt(r));
     if (tlNumberIs(l) && tlNumberIs(r)) return tlNumberAdd(task, l, r, false);
@@ -394,6 +419,7 @@ static tlHandle _add(tlTask* task, tlArgs* args) {
 }
 static tlHandle _sub(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
+    UNDEF_PASS(l, r);
     if (tlIntIs(l) && tlIntIs(r)) return tlNUM(tlIntToInt(l) - tlIntToInt(r));
     if (tlNumberIs(l) && tlNumberIs(r)) return tlNumberAdd(task, l, r, true);
     if (bothSets(l, r)) return tlSetOperation(task, '-', l, r);
@@ -401,6 +427,7 @@ static tlHandle _sub(tlTask* task, tlArgs* args) {
 }
 static tlHandle _mul(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
+    UNDEF_PASS(l, r);
     if (tlIntIs(l) && tlIntIs(r)) {
         // TODO figure out better limits, or let tlNum be smarter when to return small int
         if (tl_int(l) > -32000 && tl_int(l) < 32000 && tl_int(r) > -32000 && tl_int(r) < 32000) {
@@ -419,11 +446,13 @@ static tlHandle _mul(tlTask* task, tlArgs* args) {
 //. > share, left = 10.00 / 3   # with Decimal.precision(2): 3.33 and 0.01
 static tlHandle _div(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
+    UNDEF_PASS(l, r);
     if (tlNumberIs(l) && tlNumberIs(r)) return tlNumberDiv(task, l, r);
     TL_THROW("'/' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 static tlHandle _idiv(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
+    UNDEF_PASS(l, r);
     if (!tlNumberIs(l) || !tlNumberIs(r)) TL_THROW("'//' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
     if (tl_double(r) == 0) TL_THROW("divide by zero");
     // floored, see there; the modulo is a second result: `q, m = a // b`
@@ -431,17 +460,20 @@ static tlHandle _idiv(tlTask* task, tlArgs* args) {
 }
 static tlHandle _fdiv(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
+    UNDEF_PASS(l, r);
     if (tlNumberIs(l) && tlNumberIs(r)) return tlFLOAT(tl_double(l) / tl_double(r));
     TL_THROW("'/.' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
 static tlHandle _mod(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
+    UNDEF_PASS(l, r);
     if (!tlNumberIs(l) || !tlNumberIs(r)) TL_THROW("'%%' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
     if (tl_double(r) == 0) TL_THROW("modulo by zero");
     return tlNumberMod(l, r); // floored, see there
 }
 static tlHandle _pow(tlTask* task, tlArgs* args) {
     tlHandle l = tlArgsGet(args, 0); tlHandle r = tlArgsGet(args, 1);
+    UNDEF_PASS(l, r);
     if (tlNumberIs(l) && tlNumberIs(r)) return tlNumberPow(task, l, r);
     TL_THROW("'**' is not an operator for: %s and %s", tl_preview(l), tl_preview(r));
 }
@@ -887,6 +919,29 @@ void tl_init() {
     graphics_record_init();
     weakmap_init();
 
+    // the natives that take an undefined: operators pass it on, == compares it, and those that
+    // ask about it or write it; any other function given one throws (see tlBCallTakesUndefined)
+    const char* takesUndefined[] = {
+        "add", "sub", "mul", "div", "idiv", "fdiv", "mod", "pow", "neg",
+        "bnot", "band", "bor", "bxor", "lsh", "rsh", "rrsh", "eq", "neq", "lt", "lte", "gt", "gte",
+        "isUndefined", "isDefined", "repr", "type", "_type_name", "_String_text", "return", "goto",
+        "_same", "isArray", "isBignum", "isBin", "isBool", "isBuffer", "isBytes", "isDecimal",
+        "isFloat", "isFrame", "isFunction", "isHashMap", "isInt", "isList", "isMap", "isMutableBytes",
+        "isMutableList", "isMutableMap", "isMutableSet", "isNull", "isNumber", "isObject", "isRegex",
+        "isSet", "isString", "isVar", "isMutableObject", "_is_user_object", "_String_cat",
+        "_names_of", "_fields_of", "_values_of", "out", "isUserClass", 0
+    };
+    // a condition takes undefined as false, as it does null: `if m[k]:`, `while row[y]`, guards
+    // (OP_CCALL), `not`, `xor`, `bool(cond, a, b)`; comparisons still throw (`compareOrThrow`)
+    tl_allow_undefined("if", 0x1);
+    tl_allow_undefined("not", ~0u);
+    tl_allow_undefined("xor", ~0u);
+    tl_allow_undefined("bool", 0x7);
+    // `and` passes an undefined on as the operators do, `or` takes the other side: `m[k] or 0`
+    tl_allow_undefined("and", 0x1);
+    tl_allow_undefined("or", 0x1);
+    for (int i = 0; takesUndefined[i]; i++) tl_allow_undefined(takesUndefined[i], ~0u);
+
     assert(!tlArgsIs(0));
     assert(tlArgsAs(0) == 0);
 }
@@ -1212,6 +1267,7 @@ static tlHandle _assert(tlTask* task, tlArgs* args) {
     for (int i = 0; i < 1000; i++) {
         tlHandle v = tlArgsGet(args, i);
         if (!v) break;
+        if (tlUndefinedIs(v)) TL_THROW_UNDEF(v, "Assertion Failed: %s (undefined)", tlStringData(str));
         if (!tl_bool(v)) TL_THROW("Assertion Failed: %s", tlStringData(str));
     }
     return tlNull;
@@ -1223,7 +1279,9 @@ void tlVmInitDefaultEnv(tlVm* vm) {
     tlNative* fallback = tlNativeNew(_set_print_fallback, tlSYM("_set_print_fallback"));
     tlVmGlobalSet(vm, tlNativeName(fallback), fallback);
 
+    print->undef = ~0u;
     tlNative* assert = tlNativeNew(_assert, tlSYM("assert"));
+    assert->undef = ~0u;
     tlVmGlobalSet(vm, tlNativeName(assert), assert);
 }
 

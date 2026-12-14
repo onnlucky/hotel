@@ -17,7 +17,7 @@ query = base, url, data ->
            {      }: null
     method = args["method"] or "GET"
     if DEBUG: print ">", method, url, try(body[:50])
-    data, res = http.send(method, url, body, contentType=args["contentType"], accept="application/json")
+    data, res = http.send(method, url, body, contentType=args.get("contentType", null), accept="application/json")
     if DEBUG: print "<", res.status, repr(data)
     if res.status >= 300: return null, data, res.status
     return data
@@ -186,5 +186,5 @@ Database = dbname, host, port, create ->
     )
     return db
 
-open = name, host, port -> Database(name, host, port, args["create"])
+open = name, host, port -> Database(name, host, port, args.get("create", null))
 {{ open }}

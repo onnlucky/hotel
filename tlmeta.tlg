@@ -84,27 +84,27 @@ emit = r, buf, ind, name ->
     { true }: throw "InternalError emit unknown: $(r.type)"
 
 emitAhead = r, buf, ind ->
-    buf.write("$ind  _in, _v = pAhead(_in, _nr, (_in, _nr ->\n")
+    buf.write("$ind  _in, _v = pAhead(_in, _nr, (_in, _nr(=null) ->\n")
     emit r.term, buf, ind.cat("  ")
     buf.write("$ind  ))\n")
 
 emitNot = r, buf, ind ->
-    buf.write("$ind  _in, _v = pNot(_in, _nr, (_in, _nr ->\n")
+    buf.write("$ind  _in, _v = pNot(_in, _nr, (_in, _nr(=null) ->\n")
     emit r.term, buf, ind.cat("  ")
     buf.write("$ind  ))\n")
 
 emitOpt = r, buf, ind ->
-    buf.write("$ind  _in, _v = pOpt(_in, _nr, (_in, _nr ->\n")
+    buf.write("$ind  _in, _v = pOpt(_in, _nr, (_in, _nr(=null) ->\n")
     emit r.term, buf, ind.cat("  ")
     buf.write("$ind  ))\n")
 
 emitStar = r, buf, ind ->
-    buf.write("$ind  _in, _v = pStar(_in, _nr, (_in, _nr ->\n")
+    buf.write("$ind  _in, _v = pStar(_in, _nr, (_in, _nr(=null) ->\n")
     emit r.term, buf, ind.cat("  ")
     buf.write("$ind  ))\n")
 
 emitPlus = r, buf, ind ->
-    buf.write("$ind  _in, _v = pPlus(_in, _nr, (_in, _nr ->\n")
+    buf.write("$ind  _in, _v = pPlus(_in, _nr, (_in, _nr(=null) ->\n")
     emit r.term, buf, ind.cat("  ")
     buf.write("$ind  ))\n")
 
@@ -120,19 +120,19 @@ emitOr = r, buf, ind ->
 
     buf.write("$ind  _in, _v = pOr(_in, _nr, _name\n")
     r.terms.each: r ->
-        buf.write("$ind    ,(_in, _nr ->\n")
+        buf.write("$ind    ,(_in, _nr(=null) ->\n")
         emit r, buf, ind.cat("    ")
         buf.write("$ind     )\n")
     buf.write("$ind  )\n")
 
 emitSub = r, buf, ind ->
-    buf.write("$ind  _in, _v = (_in, _nr ->\n")
+    buf.write("$ind  _in, _v = (_in, _nr(=null) ->\n")
     emit r.term, buf, ind.cat("  ")
     buf.write("$ind  )(_in, _nr)\n")
 
 emitRule = r, buf ->
     name = r.name
-    buf.write("rule_$name = (_in, _nr ->\n")
+    buf.write("rule_$name = (_in, _nr(=null) ->\n")
     buf.write("  trace(_in, \" >>  TRY $name\", _nr)\n")
     buf.write("  this = _in.oop\n")
     buf.write("  _name = \"$name\"\n")

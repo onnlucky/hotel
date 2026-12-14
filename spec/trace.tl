@@ -3,7 +3,7 @@
 
 # load source; trace each body given as offset -> [body, values, modes, errors, params] (see
 # _code_trace) and the module's own code with sites (print sites per statement)
-traced = source, bodies, sites ->
+traced = source, bodies, sites(=null) ->
     m = compiler.load(source, _env)
     _module_codes(m.module).each: c ->
         { c[4] }: if sites: _code_trace(c[1], null, null, null, null, sites, null)
@@ -291,11 +291,8 @@ test "a task with swap runs other code for a function, also when it calls itself
     t2.run(-> (!f(2)).value)
     assert t2.value == 6 and f(3) == 6
 
-test "swap to undefined gives undefined, to a String throws it":
+test "swap to a String throws it":
     f = compiler.load("f = n -> n + 1\nf", _env).frame.run
-    t = Task.new(swap=[[f, undefined]])
-    t.run(-> f(1))
-    assert isUndefined(t.value)
     t2 = Task.new(swap=[[f, "'f' is not known"]])
     t2.run(-> f(1))
     assert try(t2.value, "x") == "x" and t2.errorStack

@@ -214,12 +214,27 @@ Buffer.new  Regex("[0-9]+")               # misc; a Buffer is a stream: write at
 - **Slices are inclusive**: `"hello"[2:4] == "ell"`, `xs[2:]`, `xs[:-2]` (drop last).
 - Out-of-range index returns `undefined` (not an error).
 - `undefined` is "no value possible here": an index past the end, a key a Map or MutableMap does
-  not have, `get` without a default. `null` is "no value now": `var x`, a slot a MutableList grew
-  past, a missing argument, a guard with no branch taken. Both are falsy; `==`, `<` and the like,
-  `and`/`or`/`not` take them, but no other operator except `+` with a String (`null + 1`, `2 * undefined`, `-null`, `null + [1]`,
-  `null + null` and `sqrt(null)` throw); a String joins them as `"$x"` writes them
-  (`"a" + null == "anull"`). `o.unknown` and an unknown name throw; `o?unknown` gives null. Undefined
-  may go away later. Spec: `spec/null.tl`.
+  not have, `get` without a default, `[].max`, an argument a call did not give: a parameter
+  (`f = a, b ->` called as `f(1)`, also a class's `class C(i)` as `C()`) or one read through `args`
+  (`args["x"]`, `args[n]`); its error says "missing argument 'b'". An optional parameter says so
+  with a default, `b(=null) ->`; read an option with `args.get("x", null)`. `null` is "no value
+  now": `var x`, a slot a MutableList grew past, a guard with no branch taken. null is a value:
+  falsy, it compares with `==`, `and`/`or`/`not` take it, a String joins it
+  (`"a" + null == "anull"`); any other operator throws (`null + 1`, `null + [1]`, `sqrt(null)`), and
+  so does `<` (`null < 1`, `1 < "a"`: values that do not compare).
+- undefined is no value at all. A function may keep it in its locals (a block may store it in a var
+  of its function, while that function runs) and return it; operators pass it on (`m[k] + 1` is
+  undefined, the left one when both are), `and` passes it on, `or` gives its other side
+  (`m[k] or 0`), `==` holds for any two, a String joins it, and a condition takes it as false (`if
+  m[k]:`, `else if`, guards, `while`, `unless`, `not`, `xor`, the predicate of `filter any all count
+  find`). Everything else throws an UndefinedError whose `origin` is a StackTrace of where the
+  undefined came from (printed as "undefined from:"): `<` and the other comparisons, `assert`,
+  passing it to a function, a method call on it, storing it in a collection or object. Test with `isUndefined(x)`, `x == undefined`, `m.has(k)`, `m.get(k, null)`.
+  A function takes it when the argument is lazy (`&x`), has undefined as default
+  (`x(=undefined)`), or is one it only has in `args` (more than it declares, like `print`); natives by their `undef` mask (`tl_allow_undefined` in `vm/vm.c`: operators,
+  `print`, `repr`, `isX`, ...). How it works: an undefined records a step (frame, pc) where it is
+  made and in each frame it is returned to (`tlUndefinedStep`, hooks in `beval`), and works out its
+  origin only when an error needs it (`tlUndefinedOrigin`, `vm/error.c`). Spec: `spec/null.tl`.
 
 ### Operators
 `+ - * / // /. % ** << >> >>> & | ^ ~` · `== != < <= > >=` · `and or xor not` · `isa`
@@ -261,7 +276,9 @@ if valid a and valid b: …         # comparison, `and`, `or` or `xor`: assert(s
 print g x, y                      # first call takes all (print x == 3); without those, the rest: g(x, y)
 f(y=2, 1)                         # named arguments, any order
 lazy = &cond -> cond()            # lazy arg: passed as a thunk
-d = (x(=10) -> x)                 # default value (no space before `(`); `x(@Number)` annotates a type
+d = (x(=10) -> x)                 # default value (no space before `(`); `x(@Number)` annotates a type;
+                                  # a parameter without one that a call does not give is undefined:
+                                  # write `x(=null)` for an optional one
                                   # a literal default is that value; any other is evaluated when the
                                   # argument is missing (or undefined): `(x, y(=x * 2) -> ...)`
 args, args[2:], args["name"], args.block   # inside any function: all args, rest, named, block

@@ -19,8 +19,8 @@ send = subject, body, to, from ->
     to = addresses_to(to)
     if to.size == 0 or to.size == 1 and to[1].size == 0: Error("require at least a 'to' address").throw
     from = addresses(from, "-r")
-    cc = addresses(args["cc"], "-c")
-    bcc = addresses(args["bcc"], "-b")
+    cc = addresses(args.get("cc", null), "-c")
+    bcc = addresses(args.get("bcc", null), "-b")
 
     cmd = (["mail", "-s", toString(subject)] + cc + bcc + from + to).filter
     child = _io_launch("/tmp", cmd, true, true, false, true, null, false)
