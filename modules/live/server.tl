@@ -1287,8 +1287,9 @@ evalStatement = statement, prev, trace, shape, journal, prepare ->
         task = shape.get("task", null)
         crash = task and try(errorFrames(task.errorStack), null)
         return {source=statement.text, frame=prev, status=status, value=msg, id=null, crash=crash, task=task}
-    frame, bodies, points, site, passive, module, _, all, codes, tops = compileStatement(statement.text, prev)
+    frame, bodies, points, site, passive, module, mod, all, codes, tops = compileStatement(statement.text, prev)
     shape["tops"] = tops
+    shape["mod"] = mod
     if prepare: prepare(bodies, points, codes, tops)
     shape["bodies"] = bodies
     shape["points"] = points
@@ -1334,7 +1335,7 @@ runStatement = statement, prev, rerun, prepare ->
     $current = t
     t.run(-> summarize(runs))
     traces = try(t.value, [])
-    res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun), prints=log, passive=shape.get("passive", false), module=shape.get("module", null), quota=$quota, time=$time})
+    res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun), prints=log, passive=shape.get("passive", false), module=shape.get("module", null), mod=shape.get("mod", null), quota=$quota, time=$time})
     # a statement that ends in a print shows what that printed last; one that has no value (null)
     # what it printed last
     if res.status != "ok": return res
@@ -1507,7 +1508,8 @@ focusEnter = req, statements ->
         _env["_journal_pause"](res.journal)
         PAUSED.add(res.journal)
     $focus = {S=$at, S0=S0, old=old, replay=res, fn=[Object.get($call, "fn")], args=$call.args, parent=hit[4], path=path,
-              body=req.body, oldText=text, h0=h0, e0=bodyEnd(linesOf(text), h0), col=req.col, result=null}
+              body=req.body, oldText=text, h0=h0, e0=bodyEnd(linesOf(text), h0), col=req.col, result=null,
+              oldSource=req.source, oldStatements=statements}
     null
 
 # end focusing: the replay is undone, the statements from S run again (see runUpTo)
@@ -1516,73 +1518,241 @@ leaveFocus = ->
     undo($focus.replay)
     $focus = null
 
-# call the focused function or block again, compiled from the text it now has (line, col where it
-# starts), in the place it had: the text of the statement as when focused with the lines of the
-# body replaced (edits around the body apply when focus ends). Sets $focus.result: {status, value,
-# id, open, bodies, points, run, callees, h, e}: bodies and points of the body as compiled now (ids
-# of the new code, lines of the statement), run the runs of the body (one), callees those of the
-# functions it called that are not inside it, h and e its first and last line in the statement
-focusRerun = statements, line, col ->
+# CodeMirror's ChangeSet as JSON, the changes since focusing (the page sends them): a number keeps
+# that many characters, [n, line, ...] replaces n characters with the lines (joined by new lines).
+# Gives per line of oldText the line it is on in newText: a line start where text was inserted moves
+# after it; a line in text that was replaced is on the line of the new text that is the same, else
+# on one that defines the same name (`name =`), else where the new text starts if it started there;
+# else (deleted) null
+lineMap = changes, oldText, newText ->
+    olds = linesOf(oldText)
+    news = linesOf(newText)
+    res = Array.new
+    var $i = 1
+    var $pos = 0
+    var $a = 0
+    var $b = 0
+    var $line = 1
+    var $start = 0
+    lineAt = off ->
+        while $line < news.size and $start + news[$line].size + 1 <= off:
+            $start += news[$line].size + 1
+            $line += 1
+        $line
+    # as [kept, deleted, inserted text], replacements next to each other as one
+    parts = Array.new
+    ((changes or []) + [1_000_000_000]).each: part ->
+        { isNumber(part) }: parts.add([true, part, null])
+        {                }:
+            text = part[2:].join("\n")
+            { parts.size > 0 and not parts[-1][1] }: parts[-1] = [false, parts[-1][2] + part[1], parts[-1][3] + text]
+            {                                     }: parts.add([false, part[1], text])
+    nameOf = l ->
+        m = Regex('^[ \t]*([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*=[^=]').match(l)
+        m and m[1]
+    parts.each: part ->
+        kept = part[1]
+        del = part[2]
+        ins = { kept }: del
+              {      }: part[3].size
+        # the inserted lines that start a line, and the line they are on
+        # (lineAt only goes forward: the line the new text starts on first)
+        first = lineAt($b)
+        starts = Array.new
+        if not kept:
+            var $o = $b
+            part[3].split("\n", trim=false, keepempty=true).each: l, k ->
+                ln = lineAt($o)
+                if k > 1 or $start == $o: starts.add([l, ln])
+                $o += l.size + 1
+        while $i <= olds.size and ($pos < $a + del or ($pos == $a and not kept)):
+            old = olds[$i]
+            same = (not kept) and starts.find(s -> s[1] == old)
+            name = (not kept) and nameOf(old)
+            named = name and starts.find(s -> nameOf(s[1]) == name)
+            off = { kept                    }: $b + $pos - $a
+                  { $pos == $a and del == 0 }: $b + ins
+                  {                         }: null
+            to = { off != null              }: lineAt(off)
+                 { same                     }: starts[same][2]
+                 { named                    }: starts[named][2]
+                 { $pos == $a and ins > 0 and $pos + old.size + 1 > $a + del }: first
+                 {                          }: null
+            res.add(to)
+            $pos += olds[$i].size + 1
+            $i += 1
+        $a += del
+        $b += ins
+    res.toList
+
+# the line ranges [h, e] (in the statement, from 1) of the outermost functions and blocks of a
+# statement: a body's first line and the lines indented below it; bodies on one line share one
+regionsOf = bodies, lines ->
+    rs = bodies.values.map(b -> [b.line, bodyEnd(lines, min(b.line, lines.size))]).toList
+    out = Array.new
+    rs.sort((x, y -> x[1] < y[1] or (x[1] == y[1] and x[2] > y[2]))).each: g ->
+        if out.size == 0 or g[1] > out[-1][2]: out.add(g)
+    out.toList
+
+# what calling a function that was deleted while focused throws: what using its name would
+unknownMsg = text ->
+    m = Regex('^[ \t]*([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*=').match(text)
+    { m }: "'$(m[1])' is not known"
+    {   }: "that function is not there anymore"
+
+# the bodies of a statement on its line l, in order (by column)
+bodiesOn = bodies, l -> bodies.filter(id, b -> b.line == l).toList.sort((x, y -> x[2].col < y[2].col)).map(x -> x[1]).toList
+
+# Call the focused function or block again, with the code as written now (source, line and col where
+# the focused body starts now, changes those since focusing: see lineMap), from the state its call
+# started in and with the arguments it got. Nothing else runs: in the statements up to the one the
+# call ran in, each outermost function or block that changed (and the focused body, but not the
+# functions around it: its callers) is put as written now into the text of its statement as it was,
+# which is compiled again (the scope stays laid out as it ran); the call runs with the old code of
+# those swapped for the new (Task.new(swap), also for a recursive call, and a function called that
+# was made earlier), a function that does not compile now for one that gives undefined, one that is
+# gone for one that throws as its name would. Gives $focus.result: {status, value, id, open, newId,
+# line, col, lmap, regions, run, callees}: lmap the line map, regions the changed ones {n, h0, e0
+# (old lines in statement n), hh (where in the statement compiled now), newAbs (the line it starts
+# on now), len, focus, shown (it ran), bodies, points}, run the runs of the body (the call first,
+# then its recursive calls), callees those of the functions it called that are not inside it
+focusRerun = statements, line, col, source, changes ->
     f = $focus
-    S0 = statementAt(statements, line)
-    if S0 != f.S0: return focusFailed("the focused function moved to another statement")
-    lines = linesOf(statements[S0].text)
-    h = line - statements[S0].from + 1
-    if h < 1 or h > lines.size: return focusFailed("the focused function is gone")
-    e = bodyEnd(lines, h)
-    oldLines = linesOf(f.oldText)
-    hybrid = Array.new
-    var $offset = col
-    oldLines.each: l, i ->
-        if i < f.h0:
-            hybrid.add(l)
-            $offset += l.size + 1
-    lines.each: l, i -> if i >= h and i <= e: hybrid.add(l)
-    oldLines.each: l, i -> if i > f.e0: hybrid.add(l)
-    text = hybrid.toList.join("\n")
-    prev = { S0 > 1 }: cache[S0 - 1].frame
-           {        }: true
-    compiled = (
-        catch: err -> return focusFailed(messageOf(err))
-        frame, bodies, points, site, passive, name, module = compileStatement(text, prev)
-        {bodies=bodies, points=points, module=module}
-    )
-    if compiled?status: return compiled
-    var $id = null
-    compiled.bodies.each: id, b -> if b.pos == $offset: $id = id
-    # a guard with its body below it is where the guard is, its code where the body starts (see guardHead)
-    if not $id: compiled.bodies.each: id, b -> if b.line == f.h0 and b.col == col: $id = id
-    code = $id and _env["_module_code_at"](compiled.module, compiled.bodies[$id].pos)
-    if not $id or not code: return focusFailed("cannot find the focused function in what is written")
-    fn = _env["_closure_with_code"](f.fn[1], code)
+    lmap = lineMap(changes, f.oldSource, source)
+    failed = msg -> Object.set(focusFailed(msg), {lmap=lmap})
+    olds = f.oldStatements
+    news = linesOf(source)
+    newOf = abs -> lmap.get(abs, null)
+    # the lines (absolute, now) of the function that starts on line h now
+    extentAt = h ->
+        m = statementAt(statements, h)
+        if m < 1: return null
+        ls = linesOf(statements[m].text)
+        rel = h - statements[m].from + 1
+        if rel < 1 or rel > ls.size: return null
+        [h, h + bodyEnd(ls, rel) - rel]
+    swaps = Array.new
+    regions = Array.new
+    var $focusId = null
+    var $focusCode = null
+    var $focusCls = false
+    1.to(f.S): n ->
+        # the bodies as shown (what ran), and the code as it runs (statement S ran again to focus)
+        shown = { n == f.S }: f.old
+                {          }: cache[n]
+        ran = { n == f.S }: f.replay
+              {          }: cache[n]
+        ols = linesOf(olds[n].text)
+        oldCode = b -> ran?mod and _env["_module_code_at"](ran.mod, b.pos)
+        gone = h0, e0, why ->
+            ran.bodies.each: id, b ->
+                if b.line < h0 or b.line > e0: continue
+                c = oldCode(b)
+                if c: swaps.add([c, why])
+        var $rs = regionsOf(shown.bodies, ols)
+        isFocus = n == f.S0
+        if isFocus: $rs = $rs.filter(g -> not (g[1] <= f.h0 and g[2] >= f.e0)).toList + [[f.h0, f.e0]]
+        changed = Array.new
+        $rs.each: g ->
+            foc = isFocus and g[1] == f.h0 and g[2] == f.e0
+            h = { foc }: line
+                {     }: newOf(olds[n].from + g[1] - 1)
+            ext = h and extentAt(h)
+            if not ext:
+                if foc: return failed("the focused function is gone")
+                gone(g[1], g[2], unknownMsg(ols[g[1]]))
+                continue
+            nl = news[ext[1]:ext[2]]
+            if not foc and nl == ols[g[1]:g[2]]: continue
+            changed.add({h0=g[1], e0=g[2], newAbs=ext[1], lines=nl, focus=foc})
+        if changed.size == 0: continue
+        # the statement as it was, with the changed functions as written now
+        hybrid = Array.new
+        placed = Array.new
+        var $i = 1
+        changed.toList.sort((x, y -> x.h0 < y.h0)).each: c ->
+            while $i < c.h0:
+                hybrid.add(ols[$i])
+                $i += 1
+            placed.add(Object.set(c, {hh=hybrid.size + 1, len=c.lines.size - 1}))
+            c.lines.each: l -> hybrid.add(l)
+            $i = c.e0 + 1
+        while $i <= ols.size:
+            hybrid.add(ols[$i])
+            $i += 1
+        prev = { n > 1 }: cache[n - 1].frame
+               {       }: true
+        compiled = (
+            catch: err -> return {failed=messageOf(err)}
+            frame, bodies, points, site, passive, name, module = compileStatement(hybrid.toList.join("\n"), prev)
+            {bodies=bodies, points=points, module=module}
+        )
+        if compiled?failed:
+            if placed.any(c -> c.focus): return failed(compiled.failed)
+            # until it compiles again, what changed gives undefined
+            placed.each: c -> gone(c.h0, c.e0, undefined)
+            continue
+        newCode = b -> _env["_module_code_at"](compiled.module, b.pos)
+        placed.each: c ->
+            # an old body and its new one: on the line it moved to, the same in order on that line
+            ran.bodies.each: id, b ->
+                if b.line < c.h0 or b.line > c.e0: continue
+                old = oldCode(b)
+                if not old: continue
+                at = { c.focus and b.line == c.h0 }: line
+                     {                           }: newOf(olds[n].from + b.line - 1)
+                k = bodiesOn(ran.bodies, b.line).indexOf(id)
+                ids = at and bodiesOn(compiled.bodies, c.hh + at - c.newAbs)
+                nid = ids and k and ids.get(k, null)
+                to = nid and newCode(compiled.bodies[nid])
+                { to }: swaps.add([old, to])
+                {    }: swaps.add([old, unknownMsg(ols[b.line])])
+            if c.focus:
+                ids = bodiesOn(compiled.bodies, c.hh)
+                var $id = ids.filter(x -> compiled.bodies[x].col == col).toList.get(1, null)
+                if not $id:
+                    k = bodiesOn(f.old.bodies, f.h0).indexOf(f.body)
+                    $id = k and ids.get(k, null)
+                if $id:
+                    $focusId = $id
+                    $focusCode = newCode(compiled.bodies[$id])
+                    $focusCls = compiled.bodies[$id]?cls or false
+            ids = Set.mutable
+            compiled.bodies.each: id, b -> if b.line >= c.hh and b.line <= c.hh + c.len: ids.add(id)
+            regions.add({n=n, h0=c.h0, e0=c.e0, hh=c.hh, newAbs=c.newAbs, len=c.len, focus=c.focus, col=col, ids=ids.toSet, bodies=compiled.bodies, points=compiled.points})
+    if not $focusId or not $focusCode: return failed("cannot find the focused function in what is written")
     journal = newJournal()
     trace = _trace_new()
     PRINTING[1] = newPrintLog()
-    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time, trace=trace)
+    pairs = [[f.fn[1], $focusCode]] + swaps.toList
+    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time, trace=trace, swap=pairs)
     $current = t
     # a constructor runs again on a new object (the one it built is sealed, see _constructor_args)
-    callArgs = { compiled.bodies[$id]?cls and CONSTRUCTOR_ARGS }: CONSTRUCTOR_ARGS(f.args)
-               {                                              }: f.args
+    callArgs = { $focusCls and CONSTRUCTOR_ARGS }: CONSTRUCTOR_ARGS(f.args)
+               {                              }: f.args
     t.run(->
-        v = _env["_call_with_args"](fn, callArgs)
+        v = _env["_call_with_args"](f.fn[1], callArgs)
         [v, preview(v)]
     )
     out = focusValue(t)
     PRINTING[1] = null
     _trace_stop(trace)
     runs = _trace_runs(trace)
+    id = $focusId
     # the runs, before undoing what the call changed (the run it is in gets it as a child)
     container = { f.parent }: f.parent[2]
                 {          }: runs
     mine = HashMap.new
-    if container and container.get($id, null): mine[$id] = container[$id]
+    if container and container.get(id, null): mine[id] = container[id]
     others = HashMap.new
-    runs.each: b, r -> if b != $id and b != f.body: others[b] = r
+    runs.each: b, r -> if b != id and b != f.body: others[b] = r
     s = Task.new(QUOTA, depth=DEPTH)
     s.run(-> [summarize(mine), summarize(others)])
     sums = try(s.value, [[], []])
     if JOURNALS: _env["_journal_undo"](journal)
-    Object.set(out, {newId=$id, bodies=compiled.bodies, points=compiled.points, run=sums[1], callees=sums[2], h=h, e=e})
+    # a changed function shows as written now when it ran in this call, else as it ran before
+    shownRegions = regions.map(g -> Object.set(g, {shown=g.focus or g.ids.any(x -> runs.has(x)), ids=null})).toList
+    Object.set(out, {newId=id, line=line, col=col, lmap=lmap, regions=shownRegions, run=sums[1], callees=sums[2]})
 
 # a re-run that could not run (what is written does not compile, say): the old run keeps showing
 focusFailed = msg -> {status="error", value=msg, id=null, open=false}
@@ -1600,13 +1770,17 @@ focusValue = t ->
 focusResponse = statements, error ->
     f = $focus
     entries = cache.toList + [f.old]
+    # the statements as when focused, on the lines they are on now (see lineMap)
+    lmap = f.result and f.result?lmap
+    fromOf = st -> (lmap and lmap.get(st.from, null)) or st.from
     results = entries.map(res, n ->
-        st = statements[n]
+        old = f.oldStatements[n]
+        st = {from=fromOf(old), line=fromOf(old) + old.line - old.from}
         {from=st.from, line=st.line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=null}
     ).toList
     r = f.result
     focus = {path=f.path, body=f.body, status=r and r.status, value=r and r.value, id=(r and r?id) or null, open=(r and r?open) or false,
-             error=error or null, statement=statements[f.S].from}
+             error=error or null, statement=fromOf(f.oldStatements[f.S])}
     {results=results, total=statements.size, traced=traced(statements, entries, f), names=topNames(), focus=focus}
 
 # ---- breakpoints: running up to a line, then stepping ----
@@ -1824,7 +1998,7 @@ run = req ->
     $busy = true
     catch: e -> $busy = false; throw e
     if req?mode == "focusEdit" and $focus:
-        $focus = Object.set($focus, {result=focusRerun(statements, req.line, req.col)})
+        $focus = Object.set($focus, {result=focusRerun(statements, req.line, req.col, req.source, req?changes)})
         $busy = false
         return focusResponse(statements, null)
     resumeAll()
@@ -1840,7 +2014,7 @@ run = req ->
         if runUpTo(statements, statements.size, version):
             why = focusEnter(req, statements)
             if not why:
-                $focus = Object.set($focus, {result=focusRerun(statements, req.line, req.col)})
+                $focus = Object.set($focus, {result=focusRerun(statements, req.line, req.col, req.source, req?changes)})
                 $busy = false
                 return focusResponse(statements, null)
             target = statements.size
@@ -1917,39 +2091,49 @@ traced = statements, entries, focus ->
     points = HashMap.new
     r = focus and focus.result
     rerun = r and r?newId
-    # the body of focus, its lines in its statement: old ones (h0..e0) and new (h..e)
-    # (`and` and `or` bind the same in hotel, left to right: parenthesized)
+    # focused, the statements are as when focused, on the lines they are on now (r.lmap); the changed
+    # functions that ran in the re-run (regions, see focusRerun) as compiled now
+    lmap = r and r?lmap
+    regions = (rerun and r.regions) or []
+    # on the first line of the focused body, what is after where it starts is in it
     # (a point at where the body starts is a parameter of it, a body there the body itself)
-    after = b, point -> b.col > focus.col or (point and b.col == focus.col)
-    inOld = b, point -> rerun and ((b.line > focus.h0 and b.line <= focus.e0) or (b.line == focus.h0 and after(b, point)))
-    inNew = b, point -> (b.line > focus.h0 and b.line <= focus.h0 + r.e - r.h) or (b.line == focus.h0 and after(b, point))
-    delta = { rerun }: r.e - r.h - (focus.e0 - focus.h0)
-            {       }: 0
+    after = b, point, c -> b.col > c or (point and b.col == c)
     addBody = id, b, at, line, parent ->
         names = (b?names or []).map(x -> {name=x.name, line=x.line - b.line + line + at, col=x.col})
         bodies.add({id=id, line=line + at, col=b.col, inline=b.inline, fn=b?function or false, cls=b?cls or false, parent=parent, names=names.toList})
     addPoint = id, p, at, shift ->
         points[id] = {line=p.line + shift + at, col=p.col, end=p.end + shift + at, name=p?name, hidden=p?hidden or false, param=p?param or false, passive=p?passive or false, print=p?print or false, ret=p?ret or null, assert=p?assert or false, multi=p?multi or null}
     entries.each: res, n ->
-        at = statements[n].from - 1
-        here = rerun and n == focus.S0
+        if not lmap:
+            at = statements[n].from - 1
+            res.bodies.each: id, b -> addBody(id, b, at, b.line, b.parent)
+            res.points.each: id, p -> addPoint(id, p, at, 0)
+            continue
+        at0 = focus.oldStatements[n].from - 1
+        newLine = l -> lmap.get(at0 + l, null)
+        gs = regions.filter(g -> g.n == n and g.shown).toList
+        inOld = g, b, point -> { g.focus }: (b.line > g.h0 and b.line <= g.e0) or (b.line == g.h0 and after(b, point, focus.col))
+                               {         }: b.line >= g.h0 and b.line <= g.e0
         res.bodies.each: id, b ->
-            if here and id != focus.body and inOld(b, false): continue
-            shift = { here and b.line > focus.e0 }: delta
-                    {                            }: 0
-            addBody(id, b, at, b.line + shift, b.parent)
+            if rerun and id == focus.body:
+                addBody(id, Object.set(b, {col=r.col}), 0, r.line, b.parent)
+                continue
+            if gs.any(g -> inOld(g, b, false)): continue
+            l = newLine(b.line)
+            if l: addBody(id, b, 0, l, b.parent)
         res.points.each: id, p ->
-            if here and inOld(p, true): continue
-            shift = { here and p.line > focus.e0 }: delta
-                    {                            }: 0
-            addPoint(id, p, at, shift)
-        if here:
-            r.bodies.each: id, b ->
-                if id == r.newId or not inNew(b, false): continue
-                parent = { b.parent == r.newId }: focus.body
-                         {                    }: b.parent
-                addBody(id, b, at, b.line, parent)
-            r.points.each: id, p -> if inNew(p, true): addPoint(id, p, at, 0)
+            if gs.any(g -> inOld(g, p, true)): continue
+            l = newLine(p.line)
+            if l: addPoint(id, p, 0, l - p.line)
+        gs.each: g ->
+            inNew = b, point -> { g.focus }: (b.line > g.hh and b.line <= g.hh + g.len) or (b.line == g.hh and after(b, point, g.col))
+                                {         }: b.line >= g.hh and b.line <= g.hh + g.len
+            g.bodies.each: id, b ->
+                if (g.focus and id == r.newId) or not inNew(b, false): continue
+                parent = { g.focus and b.parent == r.newId }: focus.body
+                         {                                }: b.parent
+                addBody(id, b, 0, g.newAbs + b.line - g.hh, parent)
+            g.points.each: id, p -> if inNew(p, true): addPoint(id, p, 0, g.newAbs - g.hh)
     # a return shows all values it returned, previews in values; its value (to hover) is the list
     # of them when there are several
     placeReturn = p, v ->
@@ -1995,13 +2179,16 @@ traced = statements, entries, focus ->
             counts[tr.body] += tr.count
     redone = HashMap.new
     if rerun:
-        # the re-run in place of the run focused on, n as that run had
+        # the re-run in place of the run focused on, n as that run had: the call is the first run of
+        # the body as compiled now (its ids are new each time), the runs after it are its recursive
+        # calls (they run the new code too, see focusRerun), which show as the runs they replay
         path = focus.path
         again = r.run.get(1, null)
-        last = again and again.runs.get(-1, null)
+        at = again and again.runs.find(x -> x.n == 1)
+        call = at and again.runs[at]
         first = runs[path[1][1]].get(path[1][2], null)
-        if last and first:
-            runs[path[1][1]][path[1][2]] = replaceRun(first, path, 2, Object.set(last, {n=path[-1][2], rerun=true}))
+        if call and first:
+            runs[path[1][1]][path[1][2]] = replaceRun(first, path, 2, Object.set(call, {n=path[-1][2], rerun=true}))
         # the functions it called, with their runs in it; but a function the focused run is in
         # (a block in a recursive function that calls it) keeps the run with the focused run in it
         onPath = Set.mutable

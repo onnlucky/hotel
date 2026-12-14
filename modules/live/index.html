@@ -330,7 +330,7 @@
 <script type="module">
 import { basicSetup } from "codemirror"
 import { EditorView, ViewPlugin, Decoration, WidgetType, keymap, gutter, GutterMarker } from "@codemirror/view"
-import { StateField, StateEffect, EditorSelection, Prec, RangeSet } from "@codemirror/state"
+import { StateField, StateEffect, EditorSelection, Prec, RangeSet, ChangeSet } from "@codemirror/state"
 import { StreamLanguage, syntaxHighlighting, HighlightStyle, indentUnit } from "@codemirror/language"
 import { indentMore, indentLess, moveLineUp, moveLineDown, toggleComment } from "@codemirror/commands"
 import { openSearchPanel, gotoLine } from "@codemirror/search"
@@ -1452,9 +1452,11 @@ function showQuotaBar(q) {
 // arguments it got, every time it is edited, showing the new run in place of the old: the runs it
 // is in show the run it is in, the functions it calls show what they did in it, nothing below runs.
 // Escape (or the bar's ×) ends it: the script runs from the top again.
-// focused: {path, body, picks, pos, name, result}: path [[body, n]] to the run, as traced has it;
-// picks body -> n of it; pos where the body starts in the document (it moves with edits); result
-// what the last run of it gave {status, value, id, open}
+// focused: {path, body, picks, pos, name, result, changes}: path [[body, n]] to the run, as traced has
+// it; picks body -> n of it; pos where the body starts in the document (it moves with edits); result
+// what the last run of it gave {status, value, id, open}; changes the edits since focusing (from the
+// text the server focused on), sent with each re-run: every function the call runs uses its code
+// as edited, the rest of the script runs again only when focus ends
 let focused = null
 
 // the frame to focus on when stopped at an error: the nearest function at or around the picked frame
@@ -1476,7 +1478,7 @@ function enterFocus(path, body) {
   stopped = null
   const header = doc.line(b.line).text.trim()
   focused = { path, body, picks, pos: doc.line(b.line).from + b.col,
-    name: header.length > 40 ? header.slice(0, 39) + "\u2026" : header, result: null }
+    name: header.length > 40 ? header.slice(0, 39) + "\u2026" : header, result: null, changes: ChangeSet.empty(doc.length) }
   view.plugin(overlays)?.cancelHover()
   view.dispatch({ effects: setFocusAt.of(focused.pos) })
   showStopBar()
@@ -1531,12 +1533,17 @@ function pausedEditFrame(u) {
   const lines = []
   u.changes.iterChangedRanges((fromA, toA) => lines.push(doc.lineAt(fromA).number, doc.lineAt(toA).number))
   const frames = stopped.stack.filter(f => f.inFile && f.body != null && f.path?.length).sort((a, b) => b.n - a.n)
+  // an edit outside the functions on the stack (one they call, the top level) focuses on the
+  // innermost: it runs again with the code as edited, the rest when focus ends
+  let inner = null
   for (const f of frames) {
     const b = bodies.find(x => x.id === f.body)
     if (!b?.fn || b.line < 1 || b.line > doc.lines) continue
     const [from, to] = bodyLines(doc, b.line)
     if (lines.every(l => l >= from && l <= to)) return { frame: f, body: b }
+    inner ??= { frame: f, body: b, from, to }
   }
+  if (inner && lines.every(l => l < inner.from || l > inner.to)) return { frame: inner.frame, body: inner.body }
   return null
 }
 function focusPausedEdit({ frame, body: b }, u) {
@@ -1546,7 +1553,7 @@ function focusPausedEdit({ frame, body: b }, u) {
   const header = old.line(b.line).text.trim()
   focused = { path: frame.path, body: frame.body, picks, pos: u.changes.mapPos(oldPos),
     name: header.length > 40 ? header.slice(0, 39) + "\u2026" : header, result: null,
-    barHeight: stopBar.hidden ? 0 : stopBar.offsetHeight }
+    barHeight: stopBar.hidden ? 0 : stopBar.offsetHeight, changes: u.changes }
   clearTimeout(editTimer); clearTimeout(idleTimer)
   setTimeout(() => {
     view.plugin(overlays)?.cancelHover()
@@ -1569,7 +1576,7 @@ function showFocusBar() {
   const parts = [el("span", "focus-name", `\u25ce ${focused.name}`), el("span", "stop-hint-inline", `run ${n}`)]
   if (r) parts.push(el("span", r.status === "ok" ? "focus-value" : "stop-msg", r.status === "ok" ? `\u2192 ${r.value}` : `\u2717 ${r.value}`))
   else parts.push(el("span", "stop-hint-inline", "replaying\u2026"))
-  fillStopBar(parts, [el("span", "stop-hint", "Editing will only re-run this function \u00b7 Esc to run all"),
+  fillStopBar(parts, [el("span", "stop-hint", "Editing re-runs only this call, with the code as edited \u00b7 Esc to run all"),
     closeButton("stop focusing, run all statements again (Escape)", () => exitFocus())])
 }
 
@@ -1798,6 +1805,7 @@ async function run(mode, at, how, fresh, old) {
     if (!focused) return
     const pos = old?.pos ?? focused.pos, l = doc.lineAt(Math.min(pos, doc.length))
     Object.assign(extra, { line: l.number, col: pos - l.from, path: focused.path, body: focused.body })
+    if (mode === "focusEdit") extra.changes = focused.changes.toJSON()
   }
   if (how) extra.how = how
   if (fresh) extra.fresh = true
@@ -3579,6 +3587,7 @@ const view = new EditorView({
       if (focused) {
         // the focused run runs again as written now
         focused.pos = u.changes.mapPos(focused.pos)
+        focused.changes = focused.changes.compose(u.changes)
         if (!dirty) { dirty = true; showFile() }
         keepSoon()
         clearTimeout(editTimer); clearTimeout(idleTimer)

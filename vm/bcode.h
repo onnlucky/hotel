@@ -108,6 +108,9 @@ int tlBCodePosOpsForPc(tlBCode* code, int pc);
 int tlBCodeStmtAt(tlBCode* code, int pc);
 // whether code is the main code of its module
 bool tlBCodeIsModuleBody(tlBCode* code);
+// Task.new(swap=pairs): the list a task keeps of pairs [[code or function, to], ...], or null with an
+// error thrown
+tlList* tlBCodeSwapList(tlTask* task, tlHandle pairs);
 tlHandle tlBCallGetExtra(tlArgs* call, int at, tlBCode* code);
 
 void tlCodeFrameDump(tlFrame* frame);

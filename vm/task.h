@@ -27,6 +27,7 @@ struct tlTask {
 
     tlDebugger* debugger; // current debugger
     struct tlTrace* trace; // if set, the runs of traced bodies are recorded here (trace.c)
+    tlList* swap;          // if set, code that runs other code when called: [code, to, ...] (see tlBCodeSwap)
     tlQueue* yields;      // for Task.add and Task.get
 
     // TODO remove these in favor a some flags

@@ -387,8 +387,9 @@ for.
   line and the lines indented below it): the script is replayed up to where that call started, so
   what it changed so far is put back, and the call runs again as now written, with the arguments it
   got, on every edit, as when focused. The runs of the other frames on the stack keep showing, and
-  the code does not move.
-- Any other edit, Escape or the bar's × stop stepping: the script runs as always again.
+  the code does not move. An edit outside the functions on the stack (a function they call, the top
+  level) focuses on the innermost one the same way.
+- Escape or the bar's × stop stepping: the script runs as always again.
 - The line asked for stays a breakpoint, its dot in the gutter, also when the script ran to its end
   or stepping stopped; it moves with its line as the text is edited. **Re-run** then runs to it
   again, from scratch (reading files and drawing random numbers fresh). Clicking the dot, or Escape
@@ -420,8 +421,16 @@ runs of the frames on its stack keep showing too.
 - The functions and blocks the run is in show the run it is in; nothing else shows. A function the
   run is in that it also calls (a guard or block in a recursive function) keeps showing the run it is
   in, not the calls it made.
-- Only edits inside the focused function or block take effect; edits elsewhere (a function it calls,
-  the code around it) wait until focus ends. A recursive call inside it calls the old code.
+- The call runs with the code as edited: of the focused function or block, and of every function
+  above it in the script (in the statements up to the one the call ran in) that it calls, also
+  itself when it recurses, and one made before it ran (a closure kept in a variable). Nothing else
+  runs while focused: edits to the code around the focused body (the functions it is in: its
+  callers) and to the top level of the script wait until focus ends, and focus never moves by
+  itself. A function that does not compile (while typing it) gives `undefined` when called, until it
+  compiles again; one that was deleted throws `'name' is not known`, as its name would. A function
+  that was renamed is still the same function (its recursive calls too, until they are renamed).
+  Focused on a call of a recursive function, the function shows that call (the run focused on, or
+  paused in), not the calls it makes of itself, though those run the edited code too.
 - Escape (or the bar's ×) ends focus: the script runs from the top again, with all edits.
 
 Re-running a statement puts back what it changed first: each statement runs with an undo journal
@@ -529,11 +538,17 @@ Focus (`/run` mode `focus`, see `focusEnter`): the run's path `[[body, n]]` find
 ran in; that statement is undone and runs again with `_trace_trap(path)` (`vm/trace.c`), which
 makes the task throw when that run starts, past the script's catch handlers. The
 frame of the call is the first in its `errorStack`; `frame(n)` gives its function and args. Mode
-`focusEdit` (`focusRerun`) puts the lines of the body as written now into the statement as it was,
-compiles that (the compiler records where each function starts, `_module_code_at` finds the new
-code), makes a function of the new code in the scope of the old one (`_closure_with_code`), calls it
-with the old args (`_call_with_args`) under a journal of its own, summarizes the runs, and undoes
-it; `traced` puts that run in place of the focused one.
+`focusEdit` (`focusRerun`) gets the changes since focusing (CodeMirror's ChangeSet as JSON;
+`lineMap` maps each line as it was to where it is now). In each statement up to the focused one,
+the outermost functions that changed (and the focused body, but not the functions around it) are
+put as written now into the statement as it was, which is compiled again (the compiler records
+where each function starts, `_module_code_at` finds the new code). Old and new code pair up by the
+line a body moved to and its place on that line; the call runs with the old args
+(`_call_with_args`) in a task with `Task.new(swap=[[old code, new code], ...])` (`vm/bcode.c`
+`eval_args`: a call of the old code runs the new in the closure's scope; `undefined` for code that
+does not compile, a String to throw for code that is gone) under a journal of its own, summarizes
+the runs, and undoes it; `traced` puts that run in place of the focused one, the functions that
+changed and ran as compiled now, the rest as they ran before, on the lines they are on now.
 For tracing, `server.tl` compiles each statement as written: the compiler puts an `OP_STMT` before
 each statement of the source, and the statement runs in a task with a trace (`_trace_new`,
 `Task.new(trace=t)`, see `vm/trace.c`). `analyze` walks the parse tree for the bodies, their

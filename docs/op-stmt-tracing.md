@@ -307,9 +307,10 @@ With the VM hooks:
    is not touched, since everything the repetition changed is put back before anything else runs.
 4. **Any code block**: guards, blocks, `( )` scopes and bodies in other modules have runs like
    functions, so all of them can be focused. Calls inside the repeated body (its callees, also
-   recursive calls) are traced as children of the repeated run with no extra work; with
-   `enters` on the same body, a recursive call could also be hot-swapped to the new code, the
-   open item from the focus prototype.
+   recursive calls) are traced as children of the repeated run with no extra work. Done
+   differently: `Task.new(swap=...)` hot-swaps code per task in `eval_args` (old code → new code,
+   undefined or an error), so a recursive call and every function the focused call reaches run as
+   edited (README "Focusing on a run").
 
 ## Build order
 

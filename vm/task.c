@@ -17,6 +17,7 @@
 #include "task.h"
 #include "journal.h"
 #include "trace.h"
+#include "bcode.h"
 
 #include "value.h"
 #include "worker.h"
@@ -551,6 +552,7 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
     ntask->journal = task->journal;
     ntask->tape = task->tape;
     ntask->trace = task->trace;
+    ntask->swap = task->swap;
     tlTaskEval(ntask, v);
     tlTaskStart(ntask);
     return ntask;
@@ -571,6 +573,11 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
 //. task does them again (see #io.effect); default is that of the current task, null records nothing
 //. [trace] a trace from #_trace_new that records what the functions and blocks the live editor
 //. registered did (see vm/trace.c); default is that of the current task, null records nothing
+//. [swap] a list of pairs [code, to]: in the task (and the tasks it starts) a call of a function
+//. whose code is code (or that of a function) runs to instead, new code in the scope of the function
+//. (compiled in a scope laid out the same, see #_closure_with_code); undefined returns undefined
+//. without running anything, a String throws it. The live editor runs a focused call with the code
+//. as edited; default is that of the current task, null swaps nothing
 //. > t = Task.new(100_000, depth=1000)
 //. > t.run: loop: 1 + 1
 //. > t.value  #. throws "Out of quota"
@@ -606,6 +613,12 @@ static tlHandle _Task_new_none(tlTask* task, tlArgs* args) {
         if (tlNullIs(trace)) ntask->trace = null;
         else if (tlTraceIs(trace)) ntask->trace = tlTraceAs(trace);
         else TL_THROW("trace must be a Trace or null");
+    }
+    ntask->swap = task->swap;
+    tlHandle swap = tlArgsGetNamed(args, tlSYM("swap"));
+    if (swap && !tlUndefinedIs(swap)) {
+        if (tlNullIs(swap)) ntask->swap = null;
+        else if (!(ntask->swap = tlBCodeSwapList(task, swap))) return null;
     }
     return ntask;
 }

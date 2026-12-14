@@ -277,3 +277,26 @@ test "a disarmed breakpoint, a task without a trace or of a trace not made to br
     t3.run(-> f(3))
     assert t3.value == 3
     _break_set()
+
+codeOf = m -> _module_codes(m.module).filter(c -> c[2] == 4)[1][1]
+
+test "a task with swap runs other code for a function, also when it calls itself":
+    f = compiler.load("f = n ->\n    if n <= 0: return 0\n    n + f(n - 1)\nf", _env).frame.run
+    g = compiler.load("f = n ->\n    if n <= 0: return 0\n    2 * n + f(n - 1)\nf", _env)
+    t = Task.new(swap=[[f, codeOf(g)]])
+    t.run(-> f(3))
+    assert t.value == 12
+    # the tasks it starts swap too, other tasks run the code as it was
+    t2 = Task.new(swap=[[f, codeOf(g)]])
+    t2.run(-> (!f(2)).value)
+    assert t2.value == 6 and f(3) == 6
+
+test "swap to undefined gives undefined, to a String throws it":
+    f = compiler.load("f = n -> n + 1\nf", _env).frame.run
+    t = Task.new(swap=[[f, undefined]])
+    t.run(-> f(1))
+    assert isUndefined(t.value)
+    t2 = Task.new(swap=[[f, "'f' is not known"]])
+    t2.run(-> f(1))
+    assert try(t2.value, "x") == "x" and t2.errorStack
+    assert try(Task.new(swap=[[1, 2]]), "bad") == "bad"

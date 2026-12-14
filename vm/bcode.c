@@ -1385,8 +1385,45 @@ tlHandle eval_resume(tlTask* task, tlFrame* _frame, tlHandle value, tlHandle err
     return beval(task, frame, value);
 }
 
+// what a call of code runs instead in this task (see Task.new(swap)): other code, tlUndefined (no
+// code, the call gives undefined), a String (thrown), or null: code itself
+static tlHandle swapFor(tlTask* task, tlBCode* code) {
+    tlList* swap = task->swap;
+    for (int i = 0; i + 1 < tlListSize(swap); i += 2) {
+        if (tlListGet(swap, i) == code) return tlListGet(swap, i + 1);
+    }
+    return null;
+}
+
+tlList* tlBCodeSwapList(tlTask* task, tlHandle pairs) {
+    tlList* list = tlListCast(pairs);
+    if (!list) TL_THROW("swap must be a list of pairs [code, to] or null");
+    tlArray* res = tlArrayNew();
+    for (int i = 0; i < tlListSize(list); i++) {
+        tlList* pair = tlListCast(tlListGet(list, i));
+        if (!pair || tlListSize(pair) != 2) TL_THROW("swap must be a list of pairs [code, to]");
+        tlHandle from = tlListGet(pair, 0), to = tlListGet(pair, 1);
+        if (tlBClosureIs(from)) from = tlBClosureAs(from)->code;
+        if (!tlBCodeIs(from)) TL_THROW("swap: expect code or a function, not %s", tl_str(from));
+        if (tlBClosureIs(to)) to = tlBClosureAs(to)->code;
+        if (!tlBCodeIs(to) && !tlUndefinedIs(to) && !tlStringIs(to)) TL_THROW("swap: expect code, undefined or a String to run instead, not %s", tl_str(to));
+        tlArrayAdd(res, from);
+        tlArrayAdd(res, to);
+    }
+    return tlArrayToList(res);
+}
+
 tlHandle eval_args(tlTask* task, tlArgs* args) {
     trace("%s", tl_str(args));
+    if (task->swap) {
+        tlBClosure* fn = tlBClosureAs(args->fn);
+        tlHandle to = swapFor(task, fn->code);
+        if (to) {
+            if (tlStringIs(to)) return tlErrorThrow(task, to);
+            if (!tlBCodeIs(to)) return tlUndef();
+            args->fn = tlBClosureNew(tlBCodeAs(to), fn->env);
+        }
+    }
     tlCodeFrame* frame = tlCodeFrameNew(args, null);
 
     // init debugger state if needed
