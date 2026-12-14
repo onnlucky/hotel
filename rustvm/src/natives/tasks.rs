@@ -40,15 +40,44 @@ fn task_new_bang(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     task_value(&task).into()
 }
 
-/// Task.new(depth=): a task that runs nothing yet (see run)
+/// Task.new(limit, depth=, time=): a task that runs nothing yet (see run); it throws "Out of
+/// quota" after limit calls, "Out of recursion" past depth nested calls (0 unlimited, default that
+/// of the current task) and "Out of time" after running time seconds (waiting does not count)
 fn task_class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let task = vm.new_task();
-    if let Some(d) = args.get_named(&crate::value::Str::sym("depth")) {
-        match d {
-            Value::Int(n) if *n >= 0 => task.inner.borrow_mut().max_depth = *n as usize,
-            Value::Undef(_) | Value::Null => {}
-            _ => return vm.fail("depth must be >= 0"),
+    {
+        let mut t = task.inner.borrow_mut();
+        // 0 is no limit, 1 is at the limit: one more than the calls it may make
+        t.limit = match args.get(0) {
+            Some(Value::Int(n)) if *n >= 0 => *n as u64 + 1,
+            _ => 0,
+        };
+        match args.get_named(&crate::value::Str::sym("depth")) {
+            None | Some(Value::Undef(_)) | Some(Value::Null) => {}
+            Some(Value::Int(n)) if *n >= 0 => t.max_depth = *n as usize,
+            Some(Value::Int(_)) => return vm.fail("depth must be >= 0"),
+            Some(_) => {}
         }
+        match args.get_named(&crate::value::Str::sym("time")) {
+            None | Some(Value::Undef(_)) | Some(Value::Null) => {}
+            Some(v) if v.is_number() && crate::number::to_f64(v) >= 0.0 => t.time_limit = crate::number::to_f64(v),
+            Some(_) => return vm.fail("time must be a number of seconds >= 0"),
+        }
+    }
+    task_value(&task).into()
+}
+
+/// abort: the task throws "Out of quota" at its next call, and at every one after (so no handler
+/// can keep it going)
+fn task_abort(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let task = match target_task(vm, args) {
+        Ok(t) => t,
+        Err(f) => return f,
+    };
+    if Gc::ptr_eq(&task, &vm.task) {
+        vm.limit = 1;
+    } else {
+        task.inner.borrow_mut().limit = 1;
     }
     task_value(&task).into()
 }
@@ -369,6 +398,7 @@ pub fn install(vm: &mut Vm) {
         ("id", Some(task_id)),
         ("run", Some(task_run)),
         ("isDone", Some(task_is_done)),
+        ("abort", Some(task_abort)),
         ("wait", Some(task_wait)),
         ("value", Some(task_wait)),
         ("errorStack", Some(task_error_stack)),

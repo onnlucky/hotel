@@ -324,6 +324,15 @@ pub struct Vm {
     pub next_task_id: u64,
     /// the current task waits: the run loop stops
     pub suspend: bool,
+    /// of the current task: calls until it lets others run, its quota of calls (0 none, 1 used
+    /// up), how long it may run (0 no limit, < 0 ran out), how long it ran before and since when
+    pub ticks: i64,
+    pub limit: u64,
+    pub time_limit: f64,
+    pub run_time: f64,
+    pub run_start: f64,
+    /// seconds, to measure the time tasks run (see task::default_clock)
+    pub clock: fn() -> f64,
     /// how many runs of hotel code natives started inside each other (Vm::call): a task cannot wait
     /// inside one, it would have to leave the native
     nested: usize,
@@ -397,6 +406,12 @@ impl Vm {
             run_q: Default::default(),
             next_task_id: 0,
             suspend: false,
+            ticks: crate::task::START_TICKS,
+            limit: 0,
+            time_limit: 0.0,
+            run_time: 0.0,
+            run_start: 0.0,
+            clock: crate::task::default_clock,
             nested: 0,
             error_class,
             undefined_error_class,
@@ -957,6 +972,19 @@ impl Vm {
     pub fn invoke(&mut self, call: Gc<Args>) -> Delivery {
         let mut call = call;
         loop {
+            match self.tick() {
+                crate::task::Tick::Go => {}
+                crate::task::Tick::Yield => {
+                    if self.nested == 0 {
+                        self.yield_call(call);
+                        return Ok(Value::Null);
+                    }
+                }
+                crate::task::Tick::Throw(e) => {
+                    self.recycle(call);
+                    return self.throw(e);
+                }
+            }
             // a change of an immutable value nothing else refers to: done in place
             if let Value::Native(n) = &call.fn_ {
                 if let Some(inplace) = n.inplace.get() {
@@ -1313,9 +1341,11 @@ impl Vm {
                             let op = n.op.get();
                             if op != 0 && entry.names.is_none() && entry.data.len() == 2 && !self.under_goto(f) {
                                 if let Some(r) = fast_op(op, &entry.data[0], &entry.data[1]) {
-                                    v = r;
-                                    resuming = true;
-                                    continue;
+                                    if self.tick_quick() {
+                                        v = r;
+                                        resuming = true;
+                                        continue;
+                                    }
                                 }
                             }
                         }
@@ -1324,7 +1354,7 @@ impl Vm {
                         // change in place (nothing but the native runs before the store)
                         if let Value::Native(n) = &entry.fn_ {
                             if let Some(inplace) = n.inplace.get() {
-                                if entry.is_method && !self.under_goto(f) {
+                                if entry.is_method && !self.under_goto(f) && self.tick_quick() {
                                     if let Some((env, at)) = store_slot(f, ops, pc, entry.target.as_ref()) {
                                         let old = env.data.borrow_mut()[at].take();
                                         let mut call = self.make_args(entry.build());
@@ -1338,8 +1368,10 @@ impl Vm {
                                         }
                                         // it cannot: the slot as it was, and the call as always
                                         env.set(at, call.target.clone().unwrap_or(Value::Null));
+                                        self.untick();
                                         return Step::Call(call);
                                     }
+                                    self.untick();
                                 }
                             }
                         }

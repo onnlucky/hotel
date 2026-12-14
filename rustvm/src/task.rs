@@ -69,6 +69,40 @@ pub struct TaskInner {
     /// the task it waits for (to find a deadlock)
     pub wait_for: Option<Gc<Task>>,
     pub background: bool,
+    /// see the fields of the same name on Vm, swapped in while it runs
+    pub ticks: i64,
+    pub limit: u64,
+    pub time_limit: f64,
+    pub run_time: f64,
+    pub run_start: f64,
+}
+
+/// how many calls a task makes before it lets the other tasks run (as C)
+pub const START_TICKS: i64 = 10_000;
+
+/// what a call may do, by the task's ticks (tlTaskTick)
+pub enum Tick {
+    Go,
+    /// let the other tasks run first
+    Yield,
+    /// out of quota or time
+    Throw(Value),
+}
+
+/// seconds since the start of the program, to measure how long tasks run; in wasm the embedder
+/// sets Vm::clock (there is no clock without one, so no time limits either)
+pub fn default_clock() -> f64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::sync::OnceLock;
+        use std::time::Instant;
+        static START: OnceLock<Instant> = OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_secs_f64()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        0.0
+    }
 }
 
 impl Task {
@@ -88,6 +122,11 @@ impl Task {
                 waiters: vec![],
                 wait_for: None,
                 background: false,
+                ticks: START_TICKS,
+                limit: 0,
+                time_limit: 0.0,
+                run_time: 0.0,
+                run_start: 0.0,
             }),
         }
     }
@@ -175,6 +214,9 @@ impl Vm {
         let outer = std::mem::replace(&mut self.task, task.clone());
         self.switch(&task);
         task.state.set(TaskState::Run);
+        if self.time_limit > 0.0 {
+            self.run_start = (self.clock)();
+        }
         let (start, resume) = {
             let mut t = task.inner.borrow_mut();
             (t.start.take(), t.resume.take())
@@ -186,6 +228,9 @@ impl Vm {
         };
         let d = if self.suspend { d } else { self.run_until(0, d) };
         let waits = std::mem::replace(&mut self.suspend, false);
+        if self.time_limit > 0.0 {
+            self.run_time += (self.clock)() - self.run_start;
+        }
         self.switch(&task);
         self.task = outer;
         if !waits {
@@ -201,6 +246,91 @@ impl Vm {
         std::mem::swap(&mut self.num, &mut t.num);
         std::mem::swap(&mut self.error_value, &mut t.error_value);
         std::mem::swap(&mut self.error_stack, &mut t.error_stack);
+        std::mem::swap(&mut self.ticks, &mut t.ticks);
+        std::mem::swap(&mut self.limit, &mut t.limit);
+        std::mem::swap(&mut self.time_limit, &mut t.time_limit);
+        std::mem::swap(&mut self.run_time, &mut t.run_time);
+        std::mem::swap(&mut self.run_start, &mut t.run_start);
+    }
+
+    /// a call: count it against the quota and time limit of the task; every START_TICKS calls the
+    /// task lets the others run (tlTaskTick)
+    #[inline]
+    pub fn tick(&mut self) -> Tick {
+        self.ticks -= 1;
+        if self.ticks <= 0 {
+            self.ticks = START_TICKS;
+            return Tick::Yield;
+        }
+        match self.tick_limits() {
+            Some(e) => Tick::Throw(e),
+            None => Tick::Go,
+        }
+    }
+
+    /// a tick of `loop`, whose body may make no calls: it never yields itself, the call of its
+    /// body does (so it counts twice per round, as in C)
+    pub fn tick_loop(&mut self) -> Option<Value> {
+        if self.ticks > 1 {
+            self.ticks -= 1;
+        }
+        self.tick_limits()
+    }
+
+    #[inline]
+    fn tick_limits(&mut self) -> Option<Value> {
+        if self.limit != 0 {
+            if self.limit == 1 {
+                return Some(self.error("Out of quota"));
+            }
+            self.limit -= 1;
+        }
+        // the clock is read every 256 calls; once out of time, every call throws again (like the quota)
+        if self.time_limit < 0.0
+            || (self.time_limit > 0.0
+                && self.ticks & 255 == 0
+                && self.run_time + (self.clock)() - self.run_start > self.time_limit)
+        {
+            self.time_limit = -1.0;
+            return Some(self.error("Out of time"));
+        }
+        None
+    }
+
+    /// a tick for a call the interpreter does itself (an operator, a change in place): only when it
+    /// neither yields, throws nor reads the clock; false, and nothing counted, when it would
+    #[inline]
+    pub fn tick_quick(&mut self) -> bool {
+        if self.ticks <= 1
+            || self.limit == 1
+            || self.time_limit < 0.0
+            || (self.time_limit > 0.0 && (self.ticks - 1) & 255 == 0)
+        {
+            return false;
+        }
+        self.ticks -= 1;
+        if self.limit > 1 {
+            self.limit -= 1;
+        }
+        true
+    }
+
+    /// take back a tick_quick, for a call that is made after all
+    #[inline]
+    pub fn untick(&mut self) {
+        self.ticks += 1;
+        if self.limit > 0 {
+            self.limit += 1;
+        }
+    }
+
+    /// the current task lets the others run first; it makes call when it goes on
+    pub fn yield_call(&mut self, call: Gc<Args>) {
+        let task = self.task.clone();
+        task.inner.borrow_mut().start = Some(Start::Call(call));
+        task.state.set(TaskState::Ready);
+        self.run_q.push_back(task);
+        self.suspend = true;
     }
 
     fn task_done(&mut self, task: &Gc<Task>, d: Delivery) {

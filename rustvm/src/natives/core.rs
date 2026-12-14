@@ -231,11 +231,18 @@ impl NativeFrame for LoopFrame {
     fn name(&self) -> &str {
         "loop"
     }
-    fn resume(&mut self, _vm: &mut Vm, _value: Value) -> Step {
+    fn resume(&mut self, vm: &mut Vm, _value: Value) -> Step {
+        // a loop body can make no calls: the loop counts against the quota itself
+        if let Some(e) = vm.tick_loop() {
+            return Step::Throw(e);
+        }
         Step::Call(gc(Args::new(self.block.clone(), vec![])))
     }
     fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
         if is_jump(vm, &error, &vm.syms.continue_) {
+            if let Some(e) = vm.tick_loop() {
+                return Step::Throw(e);
+            }
             return Step::Call(gc(Args::new(self.block.clone(), vec![])));
         }
         if is_jump(vm, &error, &vm.syms.break_) {
