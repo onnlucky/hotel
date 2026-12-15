@@ -1,0 +1,1109 @@
+// The core globals: control flow, operators, literals, errors and output (vm.c, controlflow.c,
+// bcode.c and error.c of the C VM).
+
+use std::cmp::Ordering;
+
+use crate::args::Args;
+use crate::collections::{List, Map, Object, Set, Table};
+use crate::env::Env;
+use crate::heap::{gc, Gc};
+use crate::number;
+use crate::ops::{value_cmp, value_eq};
+use crate::print::{self, tl_str};
+use crate::value::{Str, Value};
+use crate::vm::{Flow, NativeFrame, Step, Then, Vm};
+
+pub fn install(vm: &mut Vm) {
+    vm.natives(&[
+        ("out", out),
+        ("bool", bool_),
+        ("not", not),
+        ("xor", xor),
+        ("throw", throw),
+        ("catch", catch),
+        ("break", break_),
+        ("continue", continue_),
+        ("loop", loop_),
+        ("multi", multi),
+        ("return", return_),
+        ("__list", list_literal),
+        ("__map", map_literal),
+        ("__set", set_literal),
+        ("__object", object_literal),
+        ("eq", eq),
+        ("neq", neq),
+        ("compare", compare),
+        ("lt", lt),
+        ("lte", lte),
+        ("gt", gt),
+        ("gte", gte),
+        ("add", add),
+        ("sub", sub),
+        ("mul", mul),
+        ("div", div),
+        ("idiv", idiv),
+        ("fdiv", fdiv),
+        ("mod", mod_),
+        ("pow", pow),
+        ("neg", neg),
+        ("bnot", bnot),
+        ("band", band),
+        ("bor", bor),
+        ("bxor", bxor),
+        ("lsh", lsh),
+        ("rsh", rsh),
+        ("rrsh", rrsh),
+        ("sqrt", sqrt),
+        ("repr", repr),
+        ("str", str_),
+        ("_to_repr", to_repr),
+        ("_from_repr", from_repr),
+        ("_base64encode", base64encode),
+        ("_base64decode", base64decode),
+        ("_urlencode", urlencode),
+        ("_urldecode", urldecode),
+        ("isUndefined", is_undefined),
+        ("isDefined", is_defined),
+        ("_String_text", string_text),
+        ("_String_cat", string_cat),
+        ("_with_lock", with_lock),
+        ("_identity", identity),
+        ("_undefined", undefined),
+        ("assert", assert),
+    ]);
+    let goto = vm.native("goto", goto);
+    vm.goto_native = Some(goto);
+
+    let lazy = |vm: &mut Vm, name: &str, f, mask| {
+        let n = vm.native(name, f);
+        n.lazy.set(mask);
+    };
+    lazy(vm, "if", if_ as _, 0x6);
+    lazy(vm, "and", and as _, 0x2);
+    lazy(vm, "or", or as _, 0x2);
+    lazy(vm, "while", while_ as _, 0x1);
+
+    // the operators the interpreter does itself for two Ints
+    use crate::vm::*;
+    for (name, op) in [
+        ("add", FAST_ADD),
+        ("sub", FAST_SUB),
+        ("mul", FAST_MUL),
+        ("mod", FAST_MOD),
+        ("eq", FAST_EQ),
+        ("neq", FAST_NEQ),
+        ("lt", FAST_LT),
+        ("lte", FAST_LTE),
+        ("gt", FAST_GT),
+        ("gte", FAST_GTE),
+    ] {
+        if let Some(Value::Native(n)) = vm.get_global(name) {
+            n.op.set(op);
+        }
+    }
+
+}
+
+/// the natives that take an undefined (tl_allow_undefined in vm.c); assert throws its own error
+pub fn allow_undefineds(vm: &mut Vm) {
+    for name in [
+        "add", "sub", "mul", "div", "idiv", "fdiv", "mod", "pow", "neg", "bnot", "band", "bor", "bxor", "lsh",
+        "rsh", "rrsh", "eq", "neq", "lt", "lte", "gt", "gte", "isUndefined", "isDefined", "repr", "type",
+        "_type_name", "_String_text", "return", "goto", "_same", "isArray", "isBignum", "isBin", "isBool",
+        "isBuffer", "isBytes", "isDecimal", "isFloat", "isFrame", "isFunction", "isHashMap", "isInt", "isList",
+        "isMap", "isMutableBytes", "isMutableList", "isMutableMap", "isMutableSet", "isNull", "isNumber",
+        "isObject", "isRegex", "isSet", "isString", "isVar", "isMutableObject", "_is_user_object",
+        "_String_cat", "_names_of", "_fields_of", "_values_of", "out", "isUserClass", "not", "xor", "assert",
+    ] {
+        allow_undefined(vm, name, !0);
+    }
+    allow_undefined(vm, "if", 0x1);
+    allow_undefined(vm, "bool", 0x7);
+    allow_undefined(vm, "and", 0x1);
+    allow_undefined(vm, "or", 0x1);
+}
+
+pub fn allow_undefined(vm: &mut Vm, name: &str, mask: u32) {
+    if let Some(Value::Native(n)) = vm.get_global(name) {
+        n.undef.set(mask);
+    }
+}
+
+// ---- helpers ----
+
+/// call a block: lazy arguments and functions are called, any other value is itself (tlCallBlock)
+pub fn call_block(vm: &mut Vm, v: Value) -> Flow {
+    match &v {
+        Value::Lazy(_) | Value::LazyData(_) | Value::Closure(_) | Value::Native(_) => Flow::Call(vm.make_args(Args::new(v, vec![]))),
+        _ if vm.is_callable(&v) => Flow::Call(vm.make_args(Args::new(v, vec![]))),
+        _ => Flow::Value(v),
+    }
+}
+
+/// the value of a lazy argument (tlForce)
+pub fn force(v: Value) -> Flow {
+    match &v {
+        Value::Lazy(_) => Flow::Call(gc(Args::new(v, vec![]))),
+        Value::LazyData(d) => Flow::Value((**d).clone()),
+        _ => Flow::Value(v),
+    }
+}
+
+fn arg(args: &Args, at: usize) -> Value {
+    args.arg(at)
+}
+
+// ---- output ----
+
+fn out(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    for i in 0..args.size() {
+        let s = print::text_of(&args.arg(i));
+        vm.write_out(s.as_str());
+    }
+    vm.flush();
+    Value::Null.into()
+}
+
+fn repr(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::string(print::repr(&arg(args, 0))).into()
+}
+fn str_(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Str(print::text_of(&arg(args, 0))).into()
+}
+
+// ---- control flow ----
+
+fn bool_(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if arg(args, 0).truthy() {
+        args.get(1).cloned().unwrap_or(Value::Bool(true)).into()
+    } else {
+        args.get(2).cloned().unwrap_or(Value::Bool(false)).into()
+    }
+}
+fn not(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Bool(!arg(args, 0).truthy()).into()
+}
+fn xor(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Bool(arg(args, 0).truthy() != arg(args, 1).truthy()).into()
+}
+fn if_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if arg(args, 0).truthy() {
+        let then = args.block().cloned().or_else(|| args.get(1).cloned()).unwrap_or(Value::Null);
+        return call_block(vm, then);
+    }
+    let els = args.get_named(&vm.syms.else_.clone()).cloned().or_else(|| args.get(2).cloned()).unwrap_or(Value::Null);
+    call_block(vm, els)
+}
+fn and(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let left = arg(args, 0);
+    if !left.truthy() {
+        return left.into();
+    }
+    force(arg(args, 1))
+}
+fn or(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let left = arg(args, 0);
+    if left.truthy() {
+        return left.into();
+    }
+    force(arg(args, 1))
+}
+fn multi(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Result(gc(args.positional())).into()
+}
+fn identity(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    arg(args, 0).into()
+}
+fn undefined(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match args.get(0) {
+        Some(Value::Str(s)) => Value::undef_msg(s.as_str()).into(),
+        _ => Value::undef().into(),
+    }
+}
+
+fn break_(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    Flow::Throw(Value::Str(vm.syms.break_.clone()))
+}
+fn continue_(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    Flow::Throw(Value::Str(vm.syms.continue_.clone()))
+}
+
+pub(crate) fn is_jump(vm: &Vm, e: &Value, which: &Str) -> bool {
+    let _ = vm;
+    matches!(e, Value::Str(s) if s.ptr_eq(which))
+}
+
+struct LoopFrame {
+    block: Value,
+}
+impl NativeFrame for LoopFrame {
+    fn name(&self) -> &str {
+        "loop"
+    }
+    fn resume(&mut self, vm: &mut Vm, _value: Value) -> Step {
+        // a loop body can make no calls: the loop counts against the quota itself
+        if let Some(e) = vm.tick_loop() {
+            return Step::Throw(e);
+        }
+        Step::Call(gc(Args::new(self.block.clone(), vec![])))
+    }
+    fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
+        if is_jump(vm, &error, &vm.syms.continue_) {
+            if let Some(e) = vm.tick_loop() {
+                return Step::Throw(e);
+            }
+            return Step::Call(gc(Args::new(self.block.clone(), vec![])));
+        }
+        if is_jump(vm, &error, &vm.syms.break_) {
+            return Step::Done(Value::Null);
+        }
+        Step::Pass(error)
+    }
+}
+fn loop_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(block) = args.block().cloned() else { return vm.fail("loop requires a block") };
+    Flow::Push(Box::new(LoopFrame { block }))
+}
+
+struct WhileFrame {
+    cond: Value,
+    block: Value,
+    incond: bool,
+}
+impl WhileFrame {
+    fn call(&self, v: &Value) -> Step {
+        match v {
+            Value::Lazy(_) | Value::LazyData(_) | Value::Closure(_) | Value::Native(_) | Value::Object(_) => {
+                Step::Call(gc(Args::new(v.clone(), vec![])))
+            }
+            v => Step::Call(gc(Args::new(Value::LazyData(gc(v.clone())), vec![]))),
+        }
+    }
+}
+impl NativeFrame for WhileFrame {
+    fn name(&self) -> &str {
+        "while"
+    }
+    fn resume(&mut self, _vm: &mut Vm, value: Value) -> Step {
+        if self.incond {
+            if !value.truthy() {
+                return Step::Done(Value::Null);
+            }
+            self.incond = false;
+            return self.call(&self.block.clone());
+        }
+        self.incond = true;
+        self.call(&self.cond.clone())
+    }
+    fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
+        if is_jump(vm, &error, &vm.syms.continue_) {
+            self.incond = true;
+            return self.call(&self.cond.clone());
+        }
+        if is_jump(vm, &error, &vm.syms.break_) {
+            return Step::Done(Value::Null);
+        }
+        Step::Pass(error)
+    }
+}
+fn while_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(block) = args.block().cloned() else { return vm.fail("while expects a block") };
+    Flow::Push(Box::new(WhileFrame { cond: arg(args, 0), block, incond: false }))
+}
+
+// ---- errors, return, goto ----
+
+fn throw(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Flow::Throw(arg(args, 0))
+}
+
+fn catch(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let handler = args.block().cloned().or_else(|| args.get(0).cloned()).unwrap_or(Value::Null);
+    for f in vm.stack.iter_mut().rev() {
+        if let crate::vm::Frame::Code(c) = f {
+            c.handler = Some(handler);
+            break;
+        }
+    }
+    Value::Null.into()
+}
+
+fn return_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let deep = number::to_i64(&arg(args, 0)).max(0) as usize;
+    let res = match args.size() {
+        0 | 1 => Value::Null,
+        2 => arg(args, 1),
+        _ => Value::Result(gc(args.positional()[1..].to_vec())),
+    };
+    let Some(to) = vm.scope_frame(deep) else { return vm.fail("return: no scope to return from") };
+    if vm.trace.is_some() {
+        if vm.tr.return_resumed {
+            // a return that stopped (below), done again now the task continues
+            vm.tr.return_resumed = false;
+        } else if let Some(from) = vm.stack.iter().rposition(|f| f.as_code().is_some()) {
+            vm.trace_return(from, to, &res);
+            if vm.tr.armed && vm.break_at_return(from, to, &res) {
+                vm.stack.push(crate::vm::Frame::Native(Box::new(ReturnFrame { args: Some(args.clone()) })));
+                return Flow::Wait;
+            }
+        }
+    }
+    Flow::Unwind(to, Then::Value(res))
+}
+
+/// a return stopped at (stepping, see trace.rs): when the task continues, it returns
+struct ReturnFrame {
+    args: Option<Gc<Args>>,
+}
+impl crate::vm::NativeFrame for ReturnFrame {
+    fn name(&self) -> &str {
+        "return"
+    }
+    fn resume(&mut self, vm: &mut Vm, _value: Value) -> crate::vm::Step {
+        vm.tr.return_resumed = true;
+        crate::vm::Step::TailCall(self.args.take().unwrap())
+    }
+}
+
+// if goto is called itself, there was no invoke
+fn goto(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if args.raw_size() != 2 {
+        return vm.fail("goto requires a single argument");
+    }
+    let deep = number::to_i64(&arg(args, 0)).max(0) as usize;
+    match vm.scope_frame(deep) {
+        Some(i) => Flow::Unwind(i, Then::Value(arg(args, 1))),
+        None => vm.fail("goto: no scope"),
+    }
+}
+
+fn with_lock(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match args.block() {
+        Some(b) => Flow::Call(gc(Args::new(b.clone(), vec![]))),
+        None => vm.fail("_with_lock expects a block"),
+    }
+}
+
+// ---- literals ----
+
+fn list_literal(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::list(args.positional()).into()
+}
+
+fn object_literal(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Object(base)) = args.get(0) else { return vm.fail("__object expects an Object") };
+    let mut pairs = base.pairs();
+    let mut i = 1;
+    while i < args.size() {
+        let Some(k) = arg(args, i).as_sym() else { return vm.fail("object key must be a String") };
+        let v = arg(args, i + 1);
+        match pairs.iter_mut().find(|(pk, _)| pk.ptr_eq(&k)) {
+            Some(p) => p.1 = v,
+            None => pairs.push((k, v)),
+        }
+        i += 2;
+    }
+    Value::Object(Object::from_pairs(pairs)).into()
+}
+
+fn map_literal(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let size = args.size();
+    let first = if size % 2 == 1 && matches!(args.get(0), Some(Value::Object(_))) { 1 } else { 0 };
+    let mut table = Table::new();
+    let mut i = first;
+    while i + 1 < size + 1 && i < size {
+        table.set(arg(args, i), arg(args, i + 1));
+        i += 2;
+    }
+    Value::Map(gc(Map { table })).into()
+}
+
+fn set_literal(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let mut table = Table::new();
+    for v in args.positional() {
+        table.set(v, Value::Null);
+    }
+    Value::Set(gc(Set { table })).into()
+}
+
+/// the locals of a running function as an object (tlEnvLocalObject)
+pub fn env_local_object(vm: &Vm, env: &Gc<Env>) -> Gc<Object> {
+    let mut pairs: Vec<(crate::value::Sym, Value)> = vec![];
+    let mut put = |k: crate::value::Sym, v: Value| match pairs.iter_mut().find(|(pk, _)| pk.ptr_eq(&k)) {
+        Some(p) => p.1 = v,
+        None => pairs.push((k, v)),
+    };
+    for (i, name) in env.names.items.iter().enumerate() {
+        let Some(name) = name.as_sym() else { continue };
+        if let Some(v) = env.get(i) {
+            put(name, v);
+        }
+    }
+    if let Some(args) = env.args() {
+        if let Value::Closure(c) = &args.fn_ {
+            for (i, spec) in c.code.args.iter().enumerate() {
+                let Some(name) = &spec.name else { continue };
+                put(name.clone(), vm.arg_value(&args, i));
+            }
+        }
+        if let Some(Value::Object(t)) = &args.target {
+            if let Some(m) = t.get(&vm.syms.methods) {
+                put(vm.syms.class.clone(), m);
+            }
+        }
+    }
+    Object::from_pairs(pairs)
+}
+
+// ---- comparing ----
+
+fn eq(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Bool(value_eq(&arg(args, 0), &arg(args, 1))).into()
+}
+fn neq(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Bool(!value_eq(&arg(args, 0), &arg(args, 1))).into()
+}
+
+fn compare_or_throw(vm: &mut Vm, args: &Gc<Args>, op: &str) -> Result<Ordering, Flow> {
+    let l = arg(args, 0);
+    let r = arg(args, 1);
+    for v in [&l, &r] {
+        if v.is_undef() {
+            let e = vm.undefined_error(format!("cannot compare {} {} {}", vm.preview(&l), op, vm.preview(&r)), v);
+            return Err(Flow::Throw(e));
+        }
+    }
+    match value_cmp(&l, &r) {
+        Some(o) => Ok(o),
+        None => Err(vm.fail(format!("cannot compare {} {} {}", vm.preview(&l), op, vm.preview(&r)))),
+    }
+}
+
+fn compare(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let l = arg(args, 0);
+    let r = arg(args, 1);
+    match value_cmp(&l, &r) {
+        Some(o) => Value::Int(o as i64).into(),
+        None => {
+            // a total order (as the C VM): by kind index, the higher first, then kind name; values
+            // of one kind that do not compare give 1
+            let _ = vm;
+            let (a, b) = (crate::ops::kind_index(&l), crate::ops::kind_index(&r));
+            if a != b {
+                return Value::Int(if b < a { -1 } else { 1 }).into();
+            }
+            match l.kind_name().cmp(r.kind_name()) {
+                std::cmp::Ordering::Less => Value::Int(-1).into(),
+                _ => Value::Int(1).into(),
+            }
+        }
+    }
+}
+
+macro_rules! cmp_native {
+    ($name:ident, $op:expr, $test:expr) => {
+        fn $name(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+            match compare_or_throw(vm, args, $op) {
+                Ok(o) => Value::Bool($test(o)).into(),
+                Err(f) => f,
+            }
+        }
+    };
+}
+cmp_native!(lt, "<", |o| o == Ordering::Less);
+cmp_native!(lte, "<=", |o| o != Ordering::Greater);
+cmp_native!(gt, ">", |o| o == Ordering::Greater);
+cmp_native!(gte, ">=", |o| o != Ordering::Less);
+
+// ---- arithmetic ----
+
+fn not_op(vm: &Vm, op: &str, l: &Value, r: &Value) -> Flow {
+    vm.fail(format!("'{}' is not an operator for: {} and {}", op, vm.preview(l), vm.preview(r)))
+}
+
+/// operators pass an undefined on (UNDEF_PASS); null throws
+macro_rules! undef_pass {
+    ($l:expr, $r:expr) => {
+        if $l.is_undef() {
+            return $l.clone().into();
+        }
+        if $r.is_undef() {
+            return $r.clone().into();
+        }
+    };
+}
+
+fn add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let l = arg(args, 0);
+    let r = arg(args, 1);
+    if let (Value::Str(a), Value::Str(b)) = (&l, &r) {
+        return Value::string(format!("{}{}", a, b)).into();
+    }
+    if l.is_str() || r.is_str() {
+        return string_text(vm, args);
+    }
+    undef_pass!(l, r);
+    if let (Value::Int(a), Value::Int(b)) = (&l, &r) {
+        if let Some(s) = a.checked_add(*b) {
+            return Value::Int(s).into();
+        }
+    }
+    if l.is_number() && r.is_number() {
+        return number::add(&l, &r, false).into();
+    }
+    let ll = match &l {
+        Value::List(x) => Some(x.items.clone()),
+        Value::Args(a) => Some(a.positional()),
+        _ => None,
+    };
+    let rl = match &r {
+        Value::List(x) => Some(x.items.clone()),
+        Value::Args(a) => Some(a.positional()),
+        _ => None,
+    };
+    if let (Some(mut a), Some(b)) = (ll, rl) {
+        a.extend(b);
+        return Value::list(a).into();
+    }
+    if let (Some(a), Some(b)) = (super::buffers::bytes_data(&l), super::buffers::bytes_data(&r)) {
+        return super::buffers::bytes_value([a, b].concat()).into();
+    }
+    not_op(vm, "+", &l, &r)
+}
+
+fn sub(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let l = arg(args, 0);
+    let r = arg(args, 1);
+    undef_pass!(l, r);
+    if let (Value::Int(a), Value::Int(b)) = (&l, &r) {
+        if let Some(s) = a.checked_sub(*b) {
+            return Value::Int(s).into();
+        }
+    }
+    if l.is_number() && r.is_number() {
+        return number::add(&l, &r, true).into();
+    }
+    if let Some(v) = super::sets::binop('-', &l, &r) {
+        return v.into();
+    }
+    not_op(vm, "-", &l, &r)
+}
+
+fn mul(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let l = arg(args, 0);
+    let r = arg(args, 1);
+    undef_pass!(l, r);
+    if l.is_number() && r.is_number() {
+        return number::mul(&l, &r, vm.num).into();
+    }
+    not_op(vm, "*", &l, &r)
+}
+
+fn div(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let l = arg(args, 0);
+    let r = arg(args, 1);
+    undef_pass!(l, r);
+    if l.is_number() && r.is_number() {
+        return match number::div(&l, &r, vm.num) {
+            Some(v) => v.into(),
+            None => vm.fail("divide by zero"),
+        };
+    }
+    not_op(vm, "/", &l, &r)
+}
+
+fn idiv(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let l = arg(args, 0);
+    let r = arg(args, 1);
+    undef_pass!(l, r);
+    if !(l.is_number() && r.is_number()) {
+        return not_op(vm, "//", &l, &r);
+    }
+    if number::to_f64(&r) == 0.0 {
+        return vm.fail("divide by zero");
+    }
+    match number::floor_divmod(&l, &r) {
+        Some((q, m)) => Value::Result(gc(vec![q, m])).into(),
+        None => vm.fail("divide by zero"),
+    }
+}
+
+fn fdiv(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let l = arg(args, 0);
+    let r = arg(args, 1);
+    undef_pass!(l, r);
+    if l.is_number() && r.is_number() {
+        return Value::Float(number::to_f64(&l) / number::to_f64(&r)).into();
+    }
+    not_op(vm, "/.", &l, &r)
+}
+
+fn mod_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let l = arg(args, 0);
+    let r = arg(args, 1);
+    undef_pass!(l, r);
+    if !(l.is_number() && r.is_number()) {
+        return not_op(vm, "%", &l, &r);
+    }
+    if number::to_f64(&r) == 0.0 {
+        return vm.fail("modulo by zero");
+    }
+    match number::floor_divmod(&l, &r) {
+        Some((_, m)) => m.into(),
+        None => vm.fail("modulo by zero"),
+    }
+}
+
+fn pow(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let l = arg(args, 0);
+    let r = arg(args, 1);
+    undef_pass!(l, r);
+    if l.is_number() && r.is_number() {
+        return match number::pow(&l, &r, vm.num) {
+            Ok(v) => v.into(),
+            Err(e) => {
+                let (a, b) = (print::tl_str(&l), print::tl_str(&r));
+                vm.fail(match e {
+                    number::PowError::Range => format!("'**' out of range: {} ** {}", a, b),
+                    number::PowError::DivZero => format!("divide by zero: {} ** {}", a, b),
+                    number::PowError::NoResult => format!("'**' has no number result: {} ** {}", a, b),
+                })
+            }
+        };
+    }
+    not_op(vm, "**", &l, &r)
+}
+
+fn neg(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let v = arg(args, 0);
+    if v.is_undef() {
+        return v.into();
+    }
+    if v.is_number() {
+        return number::neg(&v).into();
+    }
+    vm.fail(format!("'-' is not an operator for: {}", vm.preview(&v)))
+}
+
+fn sqrt(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let v = arg(args, 0);
+    if v.is_number() {
+        return match number::sqrt(&v, vm.num) {
+            Some(r) => r.into(),
+            None => vm.fail(format!("sqrt of a negative number: {}", print::tl_str(&v))),
+        };
+    }
+    vm.fail(format!("sqrt needs a number, not: {}", vm.preview(&v)))
+}
+
+fn bnot(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let v = arg(args, 0);
+    if v.is_undef() {
+        return v.into();
+    }
+    if v.is_number() {
+        let x = number::to_i64(&v) as u32;
+        return Value::Int((!x) as i64).into();
+    }
+    vm.fail(format!("'~' is not an operator for: {}", vm.preview(&v)))
+}
+
+macro_rules! bit_native {
+    ($name:ident, $op:expr, $f:expr) => {
+        fn $name(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+            let l = arg(args, 0);
+            let r = arg(args, 1);
+            undef_pass!(l, r);
+            if l.is_number() && r.is_number() {
+                return Value::Int($f(number::to_i64(&l), number::to_i64(&r))).into();
+            }
+            if let Some(v) = super::sets::binop($op.chars().next().unwrap(), &l, &r) {
+                return v.into();
+            }
+            not_op(vm, $op, &l, &r)
+        }
+    };
+}
+bit_native!(band, "&", |a: i64, b: i64| ((a as u32) & (b as u32)) as i64);
+bit_native!(bor, "|", |a: i64, b: i64| ((a as u32) | (b as u32)) as i64);
+bit_native!(bxor, "^", |a: i64, b: i64| ((a as u32) ^ (b as u32)) as i64);
+bit_native!(lsh, "<<", |a: i64, b: i64| {
+    if b <= -64 || b >= 64 {
+        0
+    } else if b >= 0 {
+        ((a as u64) << b) as i64
+    } else {
+        a >> -b
+    }
+});
+bit_native!(rsh, ">>", |a: i64, b: i64| {
+    if b <= -64 || b >= 64 {
+        0
+    } else if b >= 0 {
+        a >> b
+    } else {
+        ((a as u64) << -b) as i64
+    }
+});
+bit_native!(rrsh, ">>>", |a: i64, b: i64| {
+    if b < -64 || b > 64 {
+        0
+    } else if b >= 0 {
+        (a as u32).checked_shr(b as u32).unwrap_or(0) as i64
+    } else {
+        (a as u32).checked_shl(-b as u32).unwrap_or(0) as i64
+    }
+});
+
+// ---- strings ----
+
+pub fn string_text(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(f) = vm.text_fallback.clone() {
+        if !(0..args.size()).all(|i| crate::natives::boot::is_plain(&args.arg(i))) {
+            return crate::natives::boot::fallback_call(&f, args);
+        }
+    }
+    let mut s = String::new();
+    for i in 0..args.size() {
+        s.push_str(print::text_of(&arg(args, i)).as_str());
+    }
+    Value::string(s).into()
+}
+fn string_cat(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    string_text(vm, args)
+}
+
+fn is_undefined(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Bool(args.get(0).map_or(true, |v| v.is_undef())).into()
+}
+fn is_defined(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Bool(args.get(0).map_or(false, |v| !v.is_undef())).into()
+}
+
+// ---- serializing ----
+
+fn to_repr(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Opaque(crate::heap::gc_opaque(crate::natives::kinds::Buffer::from_bytes(print::to_repr(&arg(args, 0)).into_bytes()))).into()
+}
+
+fn from_repr(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let text = match &arg(args, 0) {
+        Value::Opaque(o) => match crate::vm::downcast_opaque::<crate::natives::kinds::Buffer>(o) {
+            Some(b) => b.take_string(),
+            None => return vm.fail("from_repr requires a Buffer"),
+        },
+        Value::Str(s) => s.to_string(),
+        _ => return vm.fail("from_repr requires a Buffer"),
+    };
+    let mut p = ReprParser { s: text.as_bytes(), at: 0 };
+    match p.parse() {
+        Some(v) => v.into(),
+        None => vm.fail("from_repr input malformed"),
+    }
+}
+
+struct ReprParser<'a> {
+    s: &'a [u8],
+    at: usize,
+}
+impl<'a> ReprParser<'a> {
+    fn peek(&self) -> u8 {
+        *self.s.get(self.at).unwrap_or(&0)
+    }
+    fn ws(&mut self) {
+        while self.peek() != 0 && self.peek() <= 32 {
+            self.at += 1;
+        }
+    }
+    fn string(&mut self, quote: u8) -> Option<String> {
+        self.at += 1;
+        let mut out = Vec::new();
+        loop {
+            let c = self.peek();
+            if c == 0 {
+                return None;
+            }
+            self.at += 1;
+            if c == quote {
+                break;
+            }
+            if c == b'\\' {
+                let e = self.peek();
+                self.at += 1;
+                out.push(match e {
+                    b'0' => 0,
+                    b't' => b'\t',
+                    b'n' => b'\n',
+                    b'r' => b'\r',
+                    c => c,
+                });
+            } else {
+                out.push(c);
+            }
+        }
+        Some(String::from_utf8_lossy(&out).into_owned())
+    }
+    fn key(&mut self) -> Option<Str> {
+        self.ws();
+        let c = self.peek();
+        if c == 0 {
+            return None;
+        }
+        if c == b'"' || c == b'\'' {
+            return self.string(c).map(|s| Str::sym(&s));
+        }
+        let start = self.at;
+        while !matches!(self.peek(), 0..=32 | b'=' | b',' | b']' | b'}') {
+            self.at += 1;
+        }
+        Some(Str::sym(std::str::from_utf8(&self.s[start..self.at]).ok()?))
+    }
+    fn number(&mut self) -> Option<Value> {
+        let start = self.at;
+        let mut dot = false;
+        let mut isfloat = false;
+        loop {
+            let c = self.peek();
+            if c.is_ascii_digit() || matches!(c, b'-' | b'+' | b'e' | b'E') {
+                self.at += 1;
+                continue;
+            }
+            if c == b'.' && !dot {
+                dot = true;
+                self.at += 1;
+                continue;
+            }
+            if c == b'f' && self.at > start {
+                isfloat = true;
+            }
+            break;
+        }
+        let text = std::str::from_utf8(&self.s[start..self.at]).ok()?;
+        if isfloat {
+            self.at += 1;
+            return Some(Value::Float(text.parse().ok()?));
+        }
+        if dot {
+            return number::parse_decimal(text);
+        }
+        Some(Value::Int(text.parse::<i64>().ok()? as i32 as i64))
+    }
+    fn parse(&mut self) -> Option<Value> {
+        self.ws();
+        match self.peek() {
+            b'{' => {
+                self.at += 1;
+                let mut pairs: Vec<(Str, Value)> = vec![];
+                loop {
+                    let Some(k) = self.key() else { break };
+                    self.ws();
+                    if self.peek() != b'=' {
+                        return None;
+                    }
+                    self.at += 1;
+                    let v = self.parse()?;
+                    match pairs.iter_mut().find(|(pk, _)| pk.ptr_eq(&k)) {
+                        Some(p) => p.1 = v,
+                        None => pairs.push((k, v)),
+                    }
+                    self.ws();
+                    if self.peek() != b',' {
+                        break;
+                    }
+                    self.at += 1;
+                }
+                self.ws();
+                if self.peek() != b'}' {
+                    return None;
+                }
+                self.at += 1;
+                Some(Value::Object(Object::from_pairs(pairs)))
+            }
+            b'[' => {
+                self.at += 1;
+                let mut items = vec![];
+                loop {
+                    self.ws();
+                    if self.peek() == b']' {
+                        break;
+                    }
+                    let Some(v) = self.parse() else { break };
+                    items.push(v);
+                    self.ws();
+                    if self.peek() != b',' {
+                        break;
+                    }
+                    self.at += 1;
+                }
+                self.ws();
+                if self.peek() != b']' {
+                    return None;
+                }
+                self.at += 1;
+                Some(Value::List(gc(List::new(items))))
+            }
+            q @ (b'"' | b'\'') => self.string(q).map(Value::string),
+            b'n' => {
+                self.at += 4;
+                Some(Value::Null)
+            }
+            b'f' => {
+                self.at += 5;
+                Some(Value::Bool(false))
+            }
+            b't' => {
+                self.at += 4;
+                Some(Value::Bool(true))
+            }
+            b'0'..=b'9' | b'-' | b'+' | b'.' => self.number(),
+            _ => None,
+        }
+    }
+}
+
+// ---- base64 ----
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn bytes_of(v: &Value) -> Option<Vec<u8>> {
+    match v {
+        Value::Str(s) => Some(s.as_str().as_bytes().to_vec()),
+        Value::Opaque(o) => crate::vm::downcast_opaque::<crate::natives::kinds::Buffer>(o).map(|b| b.bytes()),
+        _ => None,
+    }
+}
+
+fn base64encode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(data) = bytes_of(&arg(args, 0)) else { return vm.fail("base64encode expects a String or Buffer") };
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        out.push(B64[(n >> 18) as usize & 63] as char);
+        out.push(B64[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { B64[n as usize & 63] as char } else { '=' });
+    }
+    Value::string(out).into()
+}
+
+/// the value of a base64 character: 64 for none, 128 for the padding (`=` or `.`)
+fn b64_value(c: u8) -> u8 {
+    match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' | b'-' => 62,
+        b'/' | b'_' => 63,
+        b'=' | b'.' => 128,
+        _ => 64,
+    }
+}
+
+/// _base64decode(text): as the C VM, groups of 4, padding only at the end
+fn base64decode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(data) = bytes_of(&arg(args, 0)) else { return vm.fail("expect a String") };
+    let len = data.len();
+    if len == 0 {
+        return Value::str("").into();
+    }
+    if len % 4 != 0 {
+        return vm.fail("invalid base64");
+    }
+    let padding = (b64_value(data[len - 1]) == 128) as usize + (b64_value(data[len - 2]) == 128) as usize;
+    if padding == 2 && data[len - 1] != data[len - 2] {
+        return vm.fail("invalid base64");
+    }
+    let outlen = len * 3 / 4 - padding;
+    let mut out = Vec::with_capacity(outlen + 3);
+    for (k, group) in data.chunks(4).enumerate() {
+        let d: Vec<u8> = group.iter().map(|c| b64_value(*c)).collect();
+        let or = d[0] | d[1] | d[2] | d[3];
+        // the last group may have the padding
+        let bad = if (k + 1) * 4 < len { or & 0xC0 != 0 } else { or & 0x40 != 0 };
+        if bad {
+            return vm.fail("invalid base64");
+        }
+        out.push(d[0] << 2 | d[1] >> 4);
+        out.push(d[1] << 4 | d[2] >> 2);
+        out.push(d[2] << 6 | d[3]);
+    }
+    out.truncate(outlen);
+    Value::string(String::from_utf8_lossy(&out).into_owned()).into()
+}
+
+fn url_unreserved(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'~')
+}
+
+/// _urlencode(text): all but letters, digits and `-_.~` as %XX
+fn urlencode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Value::Str(s) = arg(args, 0) else { return vm.fail("expect a String") };
+    let mut out = String::new();
+    for &c in s.as_str().as_bytes() {
+        if url_unreserved(c) {
+            out.push(c as char);
+        } else {
+            out.push_str(&format!("%{:02X}", c));
+        }
+    }
+    Value::string(out).into()
+}
+
+/// _urldecode(text): %XX as the character, leaving out control characters and non ascii ones
+fn urldecode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Value::Str(s) = arg(args, 0) else { return vm.fail("expect a String") };
+    let d = s.as_str().as_bytes();
+    if !d.contains(&b'%') {
+        return Value::Str(s).into();
+    }
+    let hex = |c: u8| (c as char).to_digit(16).map(|v| v as u8);
+    let mut out = vec![];
+    let mut i = 0;
+    while i < d.len() {
+        if d[i] != b'%' {
+            out.push(d[i]);
+            i += 1;
+            continue;
+        }
+        if i + 2 >= d.len() {
+            break;
+        }
+        let (Some(h), Some(l)) = (hex(d[i + 1]), hex(d[i + 2])) else {
+            // as the C VM: the % is dropped, what follows is read as is
+            i += 1;
+            continue;
+        };
+        i += 3;
+        let c = h * 16 + l;
+        if (c < 32 && c != b'\n' && c != b'\r' && c != b'\t') || c > 127 {
+            continue;
+        }
+        out.push(c);
+    }
+    Value::string(String::from_utf8_lossy(&out).into_owned()).into()
+}
+
+pub fn tl_text(v: &Value) -> String {
+    tl_str(v)
+}
+
+fn assert(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let text = match args.named("string") {
+        Some(Value::Str(s)) => s.to_string(),
+        _ => String::new(),
+    };
+    if args.block().is_some() {
+        return vm.fail("assert was given a block, so it checks nothing: the block goes to assert, not to the call before the ':'; write assert(call: block)");
+    }
+    for v in args.positional() {
+        if v.is_undef() {
+            let e = vm.undefined_error(format!("Assertion Failed: {} (undefined)", text), &v);
+            return Flow::Throw(e);
+        }
+        if !v.truthy() {
+            return vm.fail(format!("Assertion Failed: {}", text));
+        }
+    }
+    Value::Null.into()
+}

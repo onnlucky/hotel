@@ -1,0 +1,547 @@
+// The natives of tasks (vm/task.c) and message queues (vm/queue.c): `!expr` (_Task_new), the Task
+// class and the methods of a task, MsgQueue, its input, and the messages sent to it.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
+use crate::args::Args;
+use crate::heap::Gc;
+use crate::task::{Start, Task, TaskState};
+use crate::value::Value;
+use crate::vm::{downcast_opaque, Flow, Opaque, Vm};
+
+fn task_value(t: &Gc<Task>) -> Value {
+    let o: Gc<dyn Opaque> = t.clone().into_opaque();
+    Value::Opaque(o)
+}
+
+fn as_task(v: Option<&Value>) -> Option<Gc<Task>> {
+    match v? {
+        Value::Opaque(o) => downcast_opaque::<Task>(o),
+        _ => None,
+    }
+}
+
+/// what a new task does: call a function, or give a value
+fn start_of(vm: &Vm, args: &Args) -> Start {
+    let v = args.block().cloned().unwrap_or_else(|| args.arg(0));
+    if vm.is_callable(&v) {
+        Start::Call(crate::heap::gc(Args::new(v, vec![])))
+    } else {
+        Start::Value(v)
+    }
+}
+
+/// `!expr`: run expr (a function, called without arguments) in a new task; the task
+fn task_new_bang(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let start = start_of(vm, args);
+    let task = vm.new_task();
+    vm.start_task(&task, start);
+    task_value(&task).into()
+}
+
+/// Task.new(limit, depth=, time=): a task that runs nothing yet (see run); it throws "Out of
+/// quota" after limit calls, "Out of recursion" past depth nested calls (0 unlimited, default that
+/// of the current task) and "Out of time" after running time seconds (waiting does not count)
+fn task_class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let task = vm.new_task();
+    {
+        let mut t = task.inner.borrow_mut();
+        // 0 is no limit, 1 is at the limit: one more than the calls it may make
+        t.limit = match args.get(0) {
+            Some(Value::Int(n)) if *n >= 0 => *n as u64 + 1,
+            _ => 0,
+        };
+        match args.get_named(&crate::value::Str::sym("depth")) {
+            None | Some(Value::Undef(_)) | Some(Value::Null) => {}
+            Some(Value::Int(n)) if *n >= 0 => t.max_depth = *n as usize,
+            Some(Value::Int(_)) => return vm.fail("depth must be >= 0"),
+            Some(_) => {}
+        }
+        // journal=, tape=, trace=: those of the task, null for none (it inherits them otherwise)
+        if let Some(v) = args.named("journal") {
+            t.journal = super::journals::journal_of(Some(v));
+        }
+        if let Some(v) = args.named("tape") {
+            t.tape = super::journals::tape_of(Some(v));
+        }
+        if let Some(v) = args.named("trace") {
+            t.trace = match v {
+                Value::Opaque(o) => crate::vm::downcast_opaque::<crate::trace::Trace>(o),
+                _ => None,
+            };
+        }
+        match args.named("swap") {
+            None | Some(Value::Undef(_)) => {}
+            Some(Value::Null) => t.swap = None,
+            Some(v) => match swap_list(v) {
+                Ok(l) => t.swap = Some(crate::heap::gc(l)),
+                Err(e) => return vm.fail(e),
+            },
+        }
+        match args.get_named(&crate::value::Str::sym("time")) {
+            None | Some(Value::Undef(_)) | Some(Value::Null) => {}
+            Some(v) if v.is_number() && crate::number::to_f64(v) >= 0.0 => t.time_limit = crate::number::to_f64(v),
+            Some(_) => return vm.fail("time must be a number of seconds >= 0"),
+        }
+    }
+    task_value(&task).into()
+}
+
+/// abort: the task throws "Out of quota" at its next call, and at every one after (so no handler
+/// can keep it going)
+fn task_abort(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let task = match target_task(vm, args) {
+        Ok(t) => t,
+        Err(f) => return f,
+    };
+    if Gc::ptr_eq(&task, &vm.task) {
+        vm.limit = 1;
+    } else {
+        task.inner.borrow_mut().limit = 1;
+    }
+    task_value(&task).into()
+}
+
+fn task_current(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    task_value(&vm.task.clone()).into()
+}
+
+fn task_class_id(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    Value::Int(vm.task.id as i64).into()
+}
+
+/// Task.yield: let the other ready tasks run first
+fn task_yield(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    let me = vm.task.clone();
+    let _ = vm.wait_for(None);
+    vm.ready(&me, Ok(Value::Null));
+    Flow::Wait
+}
+
+fn target_task(vm: &Vm, args: &Args) -> Result<Gc<Task>, Flow> {
+    as_task(args.target.as_ref()).ok_or_else(|| vm.fail("expected a Task"))
+}
+
+fn task_run(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let task = match target_task(vm, args) {
+        Ok(t) => t,
+        Err(f) => return f,
+    };
+    if task.state.get() != TaskState::Init {
+        return vm.fail("cannot reuse tasks");
+    }
+    let start = start_of(vm, args);
+    vm.start_task(&task, start);
+    task_value(&task).into()
+}
+
+fn task_id(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match target_task(vm, args) {
+        Ok(t) => Value::Int(t.id as i64).into(),
+        Err(f) => f,
+    }
+}
+
+fn task_is_done(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match target_task(vm, args) {
+        Ok(t) => Value::Bool(t.is_done()).into(),
+        Err(f) => f,
+    }
+}
+
+/// wait (and value): the result of a task, waiting for it to be done; throws what it threw
+fn task_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let task = match target_task(vm, args) {
+        Ok(t) => t,
+        Err(f) => return f,
+    };
+    if task.is_done() {
+        let (result, stack) = {
+            let t = task.inner.borrow();
+            (t.result.clone().unwrap_or(Ok(Value::Null)), t.error_stack.clone())
+        };
+        return match result {
+            Ok(v) => v.into(),
+            Err(e) => {
+                // thrown again here, with the stack of the task it was thrown in
+                vm.rethrow_stack = stack;
+                Flow::Throw(e)
+            }
+        };
+    }
+    if let Err(tasks) = vm.wait_for(Some(&task)) {
+        let stacks = Value::list(tasks.iter().map(task_value).collect());
+        return Flow::Throw(vm.deadlock_error(stacks));
+    }
+    task.inner.borrow_mut().waiters.push(vm.task.clone());
+    Flow::Wait
+}
+
+fn task_error_stack(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let task = match target_task(vm, args) {
+        Ok(t) => t,
+        Err(f) => return f,
+    };
+    let stack = if Gc::ptr_eq(&task, &vm.task) { vm.error_stack.clone() } else { task.inner.borrow().error_stack.clone() };
+    match stack {
+        Some(s) => {
+            let o: Gc<dyn Opaque> = s.into_opaque();
+            Value::Opaque(o).into()
+        }
+        None => Value::Null.into(),
+    }
+}
+
+fn task_to_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match &args.target {
+        Some(t @ Value::Opaque(o)) => Value::string(o.to_text(t)).into(),
+        _ => vm.fail("expected a Task"),
+    }
+}
+
+/// background(flag?): a background task does not keep the program running (it never does here:
+/// the program ends with its main task)
+fn task_background(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let task = match target_task(vm, args) {
+        Ok(t) => t,
+        Err(f) => return f,
+    };
+    if args.size() == 0 {
+        return Value::Bool(task.inner.borrow().background).into();
+    }
+    if !Gc::ptr_eq(&task, &vm.task) && task.state.get() != TaskState::Init {
+        return vm.fail("cannot change a running task from the outside");
+    }
+    let b = args.arg(0).truthy();
+    task.inner.borrow_mut().background = b;
+    Value::Bool(b).into()
+}
+
+// ---- MsgQueue ----
+
+/// a queue of messages: what its input receives as method calls, for a task to `get`
+struct QueueState {
+    messages: VecDeque<Gc<Message>>,
+    getters: VecDeque<Gc<Task>>,
+}
+
+pub struct MsgQueue {
+    state: Gc<RefCell<QueueState>>,
+    input: Value,
+}
+
+/// the input of a MsgQueue: any method called on it is a message (the caller waits for its reply)
+pub struct MsgQueueInput {
+    state: Gc<RefCell<QueueState>>,
+    send: Value,
+}
+
+pub struct Message {
+    sender: Gc<Task>,
+    args: Gc<Args>,
+    replied: std::cell::Cell<bool>,
+}
+
+impl Opaque for MsgQueue {
+    fn kind_name(&self) -> &'static str {
+        "MsgQueue"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+impl Opaque for MsgQueueInput {
+    fn kind_name(&self) -> &'static str {
+        "MsgQueueInput"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+impl Opaque for Message {
+    fn kind_name(&self) -> &'static str {
+        "Message"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+fn opaque_of<T: 'static>(v: Option<&Value>) -> Option<Gc<T>> {
+    match v? {
+        Value::Opaque(o) => downcast_opaque::<T>(o),
+        _ => None,
+    }
+}
+
+fn msg_queue_new(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    let state = Gc::new(RefCell::new(QueueState { messages: VecDeque::new(), getters: VecDeque::new() }));
+    let send = Value::Native(Vm::native_fn("send", msg_queue_send));
+    let input: Gc<dyn Opaque> = crate::heap::gc_opaque(MsgQueueInput { state: state.clone(), send });
+    let queue: Gc<dyn Opaque> = crate::heap::gc_opaque(MsgQueue { state, input: Value::Opaque(input) });
+    Value::Opaque(queue).into()
+}
+
+fn msg_queue_input(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match opaque_of::<MsgQueue>(args.target.as_ref()) {
+        Some(q) => q.input.clone().into(),
+        None => vm.fail("expected a MsgQueue"),
+    }
+}
+
+fn message_value(m: Gc<Message>) -> Value {
+    let o: Gc<dyn Opaque> = m.into_opaque();
+    Value::Opaque(o)
+}
+
+/// get: the next message, waiting for one
+fn msg_queue_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(q) = opaque_of::<MsgQueue>(args.target.as_ref()) else { return vm.fail("expected a MsgQueue") };
+    let next = q.state.borrow_mut().messages.pop_front();
+    if let Some(m) = next {
+        return message_value(m).into();
+    }
+    let _ = vm.wait_for(None);
+    q.state.borrow_mut().getters.push_back(vm.task.clone());
+    Flow::Wait
+}
+
+/// poll: the next message, or null when there is none
+fn msg_queue_poll(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(q) = opaque_of::<MsgQueue>(args.target.as_ref()) else { return vm.fail("expected a MsgQueue") };
+    let next = q.state.borrow_mut().messages.pop_front();
+    next.map_or(Value::Null, message_value).into()
+}
+
+/// a method called on a queue's input: a message, the caller waits until it is replied to
+fn msg_queue_send(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(input) = opaque_of::<MsgQueueInput>(args.target.as_ref()) else { return vm.fail("expected a MsgQueueInput") };
+    let msg = Gc::new(Message { sender: vm.task.clone(), args: args.clone(), replied: Default::default() });
+    let _ = vm.wait_for(None);
+    let getter = input.state.borrow_mut().getters.pop_front();
+    match getter {
+        Some(g) => vm.ready(&g, Ok(message_value(msg))),
+        None => input.state.borrow_mut().messages.push_back(msg),
+    }
+    Flow::Wait
+}
+
+/// every method of a queue's input sends a message
+pub fn msg_queue_input_resolve(o: &Gc<dyn Opaque>) -> Option<Value> {
+    o.as_any().downcast_ref::<MsgQueueInput>().map(|i| i.send.clone())
+}
+
+fn target_message(vm: &Vm, args: &Args) -> Result<Gc<Message>, Flow> {
+    opaque_of::<Message>(args.target.as_ref()).ok_or_else(|| vm.fail("expected a Message"))
+}
+
+fn deliver(vm: &mut Vm, m: &Message, d: crate::vm::Delivery) -> Result<(), Flow> {
+    if m.replied.replace(true) {
+        return Err(vm.fail("message already replied to"));
+    }
+    vm.ready(&m.sender, d);
+    Ok(())
+}
+
+/// reply(value): the result of the method call that sent the message
+fn message_reply(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let m = match target_message(vm, args) {
+        Ok(m) => m,
+        Err(f) => return f,
+    };
+    let v = match args.get(0) {
+        None | Some(Value::Undef(_)) => Value::Null,
+        Some(v) => v.clone(),
+    };
+    match deliver(vm, &m, Ok(v.clone())) {
+        Ok(()) => v.into(),
+        Err(f) => f,
+    }
+}
+
+/// throw(value): the method call that sent the message throws value
+fn message_throw(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let m = match target_message(vm, args) {
+        Ok(m) => m,
+        Err(f) => return f,
+    };
+    let v = match args.get(0) {
+        None | Some(Value::Undef(_)) => Value::Null,
+        Some(v) => v.clone(),
+    };
+    match deliver(vm, &m, Err(v.clone())) {
+        Ok(()) => v.into(),
+        Err(f) => f,
+    }
+}
+
+/// name: the name of the method called
+fn message_name(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match target_message(vm, args) {
+        Ok(m) => m.args.method.clone().map_or(Value::Null, Value::Str).into(),
+        Err(f) => f,
+    }
+}
+
+/// get(n) or get(name): an argument of the method call, by position (from 1) or name
+fn message_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let m = match target_message(vm, args) {
+        Ok(m) => m,
+        Err(f) => return f,
+    };
+    let key = args.get(0);
+    if let Some(Value::Int(_)) = key {
+        return match super::kinds::at_offset(key, m.args.size()) {
+            Some(i) => m.args.get(i).cloned().unwrap_or_else(Value::undef).into(),
+            None => Value::undef().into(),
+        };
+    }
+    match key.and_then(|k| k.as_sym()) {
+        Some(name) => m.args.get_named(&name).cloned().unwrap_or_else(Value::undef).into(),
+        None => Value::undef().into(),
+    }
+}
+
+/// Task.locals: an Object with the state of the task that the tasks it starts inherit, as cwd
+fn task_locals(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    Value::Object(vm.task_locals()).into()
+}
+
+fn task_set_locals(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Task.setLocals requires an object") };
+    vm.locals = Some(o.clone());
+    Value::Object(o.clone()).into()
+}
+
+pub fn install(vm: &mut Vm) {
+    vm.natives(&[("_Task_new", task_new_bang)]);
+    let class = Vm::methods(&[
+        ("new", Some(task_class_new)),
+        ("id", Some(task_class_id)),
+        ("current", Some(task_current)),
+        ("yield", Some(task_yield)),
+        ("stacktrace", Some(task_stacktrace)),
+        ("locals", Some(task_locals)),
+        ("setLocals", Some(task_set_locals)),
+    ]);
+    vm.global("Task", Value::Object(class));
+    let klass = Vm::methods(&[
+        ("id", Some(task_id)),
+        ("run", Some(task_run)),
+        ("isDone", Some(task_is_done)),
+        ("abort", Some(task_abort)),
+        ("wait", Some(task_wait)),
+        ("value", Some(task_wait)),
+        ("errorStack", Some(task_error_stack)),
+        ("toString", Some(task_to_string)),
+        ("background", Some(task_background)),
+    ]);
+    *vm.kind("Task").klass.borrow_mut() = Some(klass);
+
+    let class = Vm::methods(&[("new", Some(msg_queue_new))]);
+    vm.global("MsgQueue", Value::Object(class));
+    let klass = Vm::methods(&[("input", Some(msg_queue_input)), ("get", Some(msg_queue_get)), ("poll", Some(msg_queue_poll))]);
+    *vm.kind("MsgQueue").klass.borrow_mut() = Some(klass);
+    let klass = Vm::methods(&[
+        ("reply", Some(message_reply)),
+        ("throw", Some(message_throw)),
+        ("name", Some(message_name)),
+        ("get", Some(message_get)),
+    ]);
+    *vm.kind("Message").klass.borrow_mut() = Some(klass);
+}
+
+// ---- for the host (host.rs) and io natives ----
+
+/// reply to a message (a Value holding one); nothing when it is no message or was replied to
+pub fn reply_message(vm: &mut Vm, m: &Value, d: crate::vm::Delivery) {
+    if let Some(m) = opaque_of::<Message>(Some(m)) {
+        let _ = deliver(vm, &m, d);
+    }
+}
+
+/// the task that sent a message
+pub fn message_sender(m: &Value) -> Option<Gc<Task>> {
+    opaque_of::<Message>(Some(m)).map(|m| m.sender.clone())
+}
+
+/// whether a MsgQueue has no messages; None when it is no queue
+pub fn queue_is_empty(q: &Value) -> Option<bool> {
+    opaque_of::<MsgQueue>(Some(q)).map(|q| q.state.borrow().messages.is_empty())
+}
+
+/// a new MsgQueue (_io_init)
+pub fn new_queue(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    msg_queue_new(vm, args)
+}
+
+/// Task.stacktrace(skip=0): the stack of the current task, without its first skip frames
+fn task_stacktrace(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let skip = match args.get(0) {
+        Some(Value::Int(i)) if *i > 0 => *i as usize,
+        _ => 0,
+    };
+    let t: Gc<dyn Opaque> = vm.stack_trace(skip).into_opaque();
+    Value::Opaque(t).into()
+}
+
+/// the pairs of Task.new(swap=[[code or fn, to], ...]): to is code (or a function), undefined, or
+/// a String to throw
+fn swap_list(v: &Value) -> Result<Vec<(Gc<crate::code::Code>, Value)>, String> {
+    let Value::List(list) = v else { return Err("swap must be a list of pairs [code, to] or null".into()) };
+    let mut res = vec![];
+    for pair in list.items.iter() {
+        let Value::List(pair) = pair else { return Err("swap must be a list of pairs [code, to]".into()) };
+        if pair.items.len() != 2 {
+            return Err("swap must be a list of pairs [code, to]".into());
+        }
+        let from = match &pair.items[0] {
+            Value::Closure(c) => c.code.clone(),
+            Value::Code(c) => c.clone(),
+            v => return Err(format!("swap: expect code or a function, not {}", crate::print::tl_str(v))),
+        };
+        let to = match &pair.items[1] {
+            Value::Closure(c) => Value::Code(c.code.clone()),
+            v @ (Value::Code(_) | Value::Undef(_) | Value::Str(_)) => v.clone(),
+            v => return Err(format!("swap: expect code, undefined or a String to run instead, not {}", crate::print::tl_str(v))),
+        };
+        res.push((from, to));
+    }
+    Ok(res)
+}
+
+// ---- what the collector sees (heap.rs) ----
+
+impl crate::heap::Trace for RefCell<QueueState> {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        if let Ok(q) = self.try_borrow() {
+            q.messages.iter().for_each(|m| t.gc(m));
+            q.getters.iter().for_each(|g| t.gc(g));
+        }
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut q) = self.try_borrow_mut() {
+            q.messages.clear();
+            q.getters.clear();
+        }
+    }
+}
+impl crate::heap::Trace for MsgQueue {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.state);
+        t.value(&self.input);
+    }
+}
+impl crate::heap::Trace for MsgQueueInput {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.state);
+        t.value(&self.send);
+    }
+}
+impl crate::heap::Trace for Message {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.sender);
+        t.gc(&self.args);
+    }
+}

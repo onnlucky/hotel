@@ -1,0 +1,192 @@
+// The String methods not in kinds.rs (string.c of the C VM). Positions count characters (code
+// points), from 1.
+
+use crate::args::Args;
+use crate::heap::Gc;
+use crate::number;
+use crate::ops::value_hash;
+use crate::print;
+use crate::value::{Str, Value};
+use crate::vm::{Flow, Vm};
+
+fn target(args: &Args) -> Str {
+    match &args.target {
+        Some(Value::Str(s)) => s.clone(),
+        _ => Str::empty(),
+    }
+}
+
+fn num_of(v: &Value) -> Option<i64> {
+    match v {
+        Value::Int(i) => Some(*i),
+        Value::Float(_) | Value::Dec(_) => Some(number::to_i64(v)),
+        _ => None,
+    }
+}
+
+/// at_offset_min: a start position, 0 based; 0 for none
+fn offset_min(v: Option<&Value>, size: i64) -> Option<i64> {
+    let Some(v) = v.filter(|v| !v.is_null()) else { return Some(0) };
+    let mut at = num_of(v)?;
+    if at < 0 {
+        at = size + at + 1;
+    }
+    Some(if at <= 0 { 0 } else if at > size { size } else { at - 1 })
+}
+
+/// at_offset_max: an end position (exclusive), 0 based; size for none
+fn offset_max(v: Option<&Value>, size: i64) -> Option<i64> {
+    let Some(v) = v.filter(|v| !v.is_null()) else { return Some(size) };
+    let mut at = num_of(v)?;
+    if at < 0 {
+        at = size + at + 1;
+    }
+    Some(if at <= 0 { 0 } else if at > size { size } else { at })
+}
+
+pub fn to_sym(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Str(target(args).intern()).into()
+}
+pub fn is_interned(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Bool(target(args).is_sym()).into()
+}
+pub fn intern(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let s = target(args);
+    if s.byte_len() > 512 {
+        return vm.fail("can only intern strings < 512 bytes");
+    }
+    Value::Str(s.intern()).into()
+}
+pub fn byte_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Int(target(args).byte_len() as i64).into()
+}
+pub fn hash(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Int((value_hash(&Value::Str(target(args))) & 0xFFFF_FFFF) as i64).into()
+}
+
+/// find(what, from, upto, backward=false): the position of a String or a code point, or null
+pub fn find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let s = target(args);
+    let backward = args.named("backward").map(|b| b.truthy()).unwrap_or(false);
+    let chars: Vec<char> = s.as_str().chars().collect();
+    let size = chars.len() as i64;
+    let mut at = 1;
+    let afrom = args.named("from").cloned().or_else(|| {
+        at += 1;
+        args.get(1).cloned()
+    });
+    let aupto = args.named("upto").cloned().or_else(|| args.get(at).cloned());
+    let (from, upto) = if backward {
+        (offset_max(afrom.as_ref(), size), offset_min(aupto.as_ref(), size))
+    } else {
+        (offset_min(afrom.as_ref(), size), offset_max(aupto.as_ref(), size))
+    };
+    let Some(from) = from else {
+        return vm.fail(format!("from must be Number, not: {}", print::tl_str(afrom.as_ref().unwrap())));
+    };
+    let Some(upto) = upto else {
+        return vm.fail(format!("upto must be Number, not: {}", print::tl_str(aupto.as_ref().unwrap())));
+    };
+    let what = args.arg(0);
+    let needle: Vec<char> = match &what {
+        Value::Str(f) => f.as_str().chars().collect(),
+        v => match num_of(v).and_then(|c| char::from_u32(c as u32)) {
+            Some(c) => vec![c],
+            None if num_of(v).is_some() => return Value::Null.into(),
+            None => return vm.fail("expected a String or a Number (a code point)"),
+        },
+    };
+    let n = needle.len() as i64;
+    let matches = |at: i64| at >= 0 && at + n <= size && chars[at as usize..(at + n) as usize] == needle[..];
+    if backward {
+        // the last match that starts before from, not before upto
+        let mut at = from - 1;
+        while at >= upto {
+            if matches(at) {
+                return Value::Int(at + 1).into();
+            }
+            at -= 1;
+        }
+        return Value::Null.into();
+    }
+    if n == 0 {
+        return Value::Int(from + 1).into();
+    }
+    let mut at = from;
+    while at + n <= upto {
+        if matches(at) {
+            return Value::Int(at + 1).into();
+        }
+        at += 1;
+    }
+    Value::Null.into()
+}
+
+pub fn escape(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let s = target(args);
+    let cstr = args.get(0).map(|v| v.truthy()).unwrap_or(false);
+    Value::string(print::escape(s.as_str(), cstr)).into()
+}
+
+pub fn reverse(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::string(target(args).as_str().chars().rev().collect::<String>()).into()
+}
+
+/// upper and lower map one character to one (as C: "ß".upper == "ß")
+fn map_chars(s: &str, upper: bool) -> String {
+    s.chars()
+        .map(|c| {
+            let m: Vec<char> = if upper { c.to_uppercase().collect() } else { c.to_lowercase().collect() };
+            if m.len() == 1 {
+                m[0]
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+pub fn upper(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::string(map_chars(target(args).as_str(), true)).into()
+}
+pub fn lower(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::string(map_chars(target(args).as_str(), false)).into()
+}
+
+/// the operator method: a String and anything as its text
+pub fn add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let l = args.get_named(&vm.syms.lhs).cloned().or_else(|| args.target.clone()).unwrap_or(Value::Null);
+    let r = args.get_named(&vm.syms.rhs).cloned().or_else(|| args.get(0).cloned()).unwrap_or(Value::Null);
+    let mut s = print::text_of(&l).as_str().to_string();
+    s.push_str(print::text_of(&r).as_str());
+    Value::string(s).into()
+}
+
+pub fn mul(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let s = target(args);
+    let Some(times) = args.get(0).and_then(num_of) else { return Value::undef().into() };
+    if times < 0 {
+        return vm.fail("String.* requires a positive number");
+    }
+    if s.byte_len() > 0 && times > (1024 * 1024 * 1024) / s.byte_len() as i64 {
+        return vm.fail("String.* result too large");
+    }
+    Value::string(s.as_str().repeat(times as usize)).into()
+}
+
+/// String.cat(values*): the values as text, together
+pub fn cat(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let mut s = String::new();
+    for v in args.positional() {
+        s.push_str(print::text_of(&v).as_str());
+    }
+    Value::string(s).into()
+}
+
+/// String.bytes: the utf8 of the text as Bytes
+pub fn to_bytes(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let b = match &args.target {
+        Some(Value::Str(s)) => s.as_str().as_bytes().to_vec(),
+        _ => vec![],
+    };
+    super::buffers::bytes_value(b).into()
+}

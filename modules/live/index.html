@@ -1826,8 +1826,24 @@ statusEl.onclick = () => setStatus("")
 let unreachable = false
 
 // ---- talking to the server ----
-const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(body) }).then(r => r.json())
+// the server is `tl --editor` over http, or, in the browser build (rustvm/web/build.sh), the
+// hotel VM in this page: the same server.tl, asked through hotel.js. There the scratch text starts
+// from what this browser kept of it (see keep), and the file system is in memory
+const SCRATCH_PATH = "/home/.tlscratch.tl"
+const wasm = window.HOTEL_WASM ? await Hotel.start({
+  args: ["/modules/live/start.tl"],
+  files: { [SCRATCH_PATH]: localStorage.getItem("tleditor:" + SCRATCH_PATH) ?? "" },
+}) : null
+if (wasm) {
+  wasm.onoutput = text => console.log(text)
+  wasm.ondone = result => console.error("the hotel VM stopped:", result)
+}
+// what the server answers to url, given body (or nothing: a GET), as parsed json
+const ask = (url, body, signal) => wasm
+  ? wasm.request(url, body === undefined ? "" : JSON.stringify(body)).then(JSON.parse)
+  : fetch(url, body === undefined ? { signal } : { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body), signal }).then(r => r.json())
+const post = (url, body) => ask(url, body)
 
 let latest = 0 // only the newest request may update the editor
 // old {doc, pos}: run on the text as it was (doc), focused on the body starting at pos in it (see
@@ -2871,7 +2887,7 @@ function receiverBefore(text, end) {
 
 // the doc index and the options for global names, modules and keywords, loaded once
 let loading = null
-const loadDocs = () => loading ??= fetch("/docs").then(r => r.json()).catch(() => { loading = null; return { docs: {}, globals: [] } })
+const loadDocs = () => loading ??= ask("/docs").catch(() => { loading = null; return { docs: {}, globals: [] } })
 
 let docsLoaded = {} // key -> [signature, text]
 let globalOptions = []
@@ -2930,7 +2946,7 @@ async function hotelComplete(ctx) {
     const body = { ...req, source: ctx.state.doc.toString(), line: line.number, locals: localsAt(ctx.state, ctx.pos) }
     let loaded
     ;[res, loaded] = await Promise.all([
-      fetch("/complete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: abort.signal }).then(r => r.json()),
+      ask("/complete", body, abort.signal),
       loadDocs(),
     ])
     docsLoaded = loaded.docs
@@ -3487,7 +3503,7 @@ const tabKeys = Prec.high(keymap.of([
 
 // the file being edited; without one this is the scratch file (kept by the server as you
 // type), which "Save as" turns into a real file
-const loaded = await fetch("/source").then(r => r.json())
+const loaded = await ask("/source")
 let file = loaded.file || null, dirty = false, path = loaded.path
 
 // what is typed is also kept in the browser, under `tleditor:<absolute path>` with the time it was
@@ -3542,6 +3558,8 @@ function showFile() {
 }
 
 async function save() {
+  // in the browser there are no files yet: the text is kept in this browser
+  if (wasm) { keep(); setStatus("kept in this browser"); return }
   if (!file) return saveAs()
   const res = await post("/save", { source: view.state.doc.toString() })
   if (res.saved) { dirty = false; showFile(); keep() }
@@ -3567,7 +3585,7 @@ async function saveAs() {
 const upgradeEl = document.getElementById("upgrade")
 upgradeEl.onmousedown = e => e.preventDefault()
 upgradeEl.onclick = () => saveAndReload()
-setInterval(async () => {
+if (!wasm) setInterval(async () => {
   const res = await fetch("/build").then(r => r.ok ? r.json() : null).catch(() => null)
   if (!res) return // not reachable, or reloading
   const n = res.changed.length
@@ -3575,6 +3593,7 @@ setInterval(async () => {
   upgradeEl.title = n ? `tl or the editor changed (${res.changed.slice(0, 3).join(", ")}${n > 3 ? ` and ${n - 3} more` : ""}): save and reload the editor to upgrade` : ""
 }, 1000)
 async function saveAndReload() {
+  if (wasm) { keep(); location.reload(); return }
   const boot = await fetch("/boot").then(r => r.text()).catch(() => null)
   const res = await post("/reload", { source: view.state.doc.toString() }).catch(e => ({ error: String(e) }))
   if (!res.reloading) { setStatus(`save and reload: ${res.error ?? "the server did not reload"}`); return }

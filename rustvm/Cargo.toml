@@ -1,0 +1,24 @@
+[package]
+name = "hotel"
+version = "0.1.0"
+edition = "2021"
+description = "The hotel language: a bytecode VM in Rust (port of the C VM in ../vm)"
+license = "MIT"
+
+[[bin]]
+name = "tlr"
+path = "src/main.rs"
+
+[dependencies]
+num-bigint = "0.4"
+num-traits = "0.2"
+num-integer = "0.1"
+
+[profile.release]
+debug = 1
+
+# the event loop of the native host (posix): mio for readiness of pipes, ttys and sockets; libc for
+# what mio leaves out (process exit through kqueue or pidfd)
+[target.'cfg(unix)'.dependencies]
+mio = { version = "1", features = ["os-poll", "os-ext"] }
+libc = "0.2"

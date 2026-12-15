@@ -1,0 +1,482 @@
+// The host interface: how the VM is driven from outside without ever blocking.
+//
+// A browser (wasm, on the main thread) cannot block, so the VM never waits itself. The host calls
+// `run(budget)`, which runs tasks for at most budget seconds and says what is next (RunState):
+//
+//   Ready         there is more to run: call run again (after letting the browser draw)
+//   Wait(due)     every task waits: for the timer due at `due` (the clock's time), and/or for the
+//                 commands taken with `take_commands`; call run again when the timer is due or
+//                 after `complete` of a command
+//   Done          the main task is done, its result is in `result()`
+//
+// The outside effects are commands (Command): the task that needs one waits until the host calls
+// `complete(id, reply)`. The host may complete a command right away (a file system on
+// localStorage) or later (fetch). Output goes to `take_output`.
+//
+// Files are handles the host gives out (Open); 0, 1 and 2 are stdin, stdout and stderr. What is
+// written to 1 goes to `take_output` (in order with print); reading and writing anything else are
+// commands. A host may still have Write and Close commands to do after run says Done.
+//
+// What a host can do differs: a browser cannot run processes, Windows has no signals. A host says
+// what it can and what it is in HostInfo (Vm::host.info) before the VM runs; a command it cannot do
+// gets Reply::Unsupported. Natives check the info first, so a script gets a clear error.
+//
+// Requests: a host can ask a script things (the browser editor asks the editor's handlers, see
+// modules/live/server.tl). `request(url, body)` queues one; the script takes them with
+// _host_request() (waiting while there are none) and answers with _host_reply(id, text), which
+// the host gets from `take_replies`.
+//
+// Timers are the VM's own: io.wait sends "wait" to the io loop of io.tl (the protocol of the C VM),
+// whose _io_wait sets a timer here and whose _io_block hands control to the host when it has
+// nothing else to do.
+
+use std::collections::HashMap;
+
+use crate::heap::Gc;
+use crate::task::{Task, TaskState};
+use crate::value::Value;
+use crate::vm::{Delivery, Vm};
+
+/// what the host is to do next, see the top of this file
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RunState {
+    Ready,
+    Wait(Option<f64>),
+    Done,
+}
+
+/// an outside effect for the host to do; the task that asked for it waits for `complete`
+#[derive(Debug, Clone)]
+pub struct Command {
+    pub id: u64,
+    pub op: Op,
+}
+
+#[derive(Debug, Clone)]
+pub enum Op {
+    /// what is at path (absolute): Reply::Stat
+    Stat { path: String },
+    /// the bytes of a file: Reply::Bytes, or Reply::Error
+    ReadFile { path: String },
+    /// open a file, flags are open_flags: Reply::Handle, or Reply::Error (the reason only, as
+    /// strerror gives it: "No such file or directory")
+    Open { path: String, flags: i64 },
+    /// the next bytes of a handle, as many as there are now: Reply::Bytes, empty at the end
+    Read { handle: u64 },
+    /// write all bytes to a handle: Reply::Done
+    Write { handle: u64, bytes: Vec<u8> },
+    /// close a handle; nobody waits for the reply
+    Close { handle: u64 },
+    /// the names in a directory: Reply::Names
+    ListDir { path: String },
+    /// make a directory: Reply::Done
+    Mkdir { path: String },
+    /// remove an empty directory: Reply::Done
+    Rmdir { path: String },
+    /// remove a file: Reply::Done
+    Unlink { path: String },
+    /// where a symbolic link points: Reply::Link, None when path is no link
+    Readlink { path: String },
+    /// start a process: argv[0] is found on PATH, in directory cwd; env is added to the
+    /// environment of the VM (to an empty one when reset_env). Each of stdin, stdout and stderr is
+    /// a pipe when asked for, else empty (reads end at once, writes go nowhere); join_err writes
+    /// stderr to stdout. Reply::Launched, or Reply::Error
+    Launch {
+        cwd: String,
+        argv: Vec<String>,
+        env: Vec<(String, String)>,
+        reset_env: bool,
+        stdin: bool,
+        stdout: bool,
+        stderr: bool,
+        join_err: bool,
+    },
+    /// wait until a process of Launch has ended: Reply::Exit
+    Wait { process: u64 },
+}
+
+/// the flags of Op::Open (the values of macOS, as the C VM gives them to scripts)
+pub mod open_flags {
+    pub const RDONLY: i64 = 0;
+    pub const WRONLY: i64 = 1;
+    pub const RDWR: i64 = 2;
+    pub const ACCMODE: i64 = 3;
+    pub const APPEND: i64 = 0x8;
+    pub const CREAT: i64 = 0x200;
+    pub const TRUNC: i64 = 0x400;
+    pub const EXCL: i64 = 0x800;
+}
+
+/// what a host found for a command
+#[derive(Debug, Clone)]
+pub enum Reply {
+    /// None: nothing at that path
+    Stat(Option<StatInfo>),
+    Bytes(Vec<u8>),
+    Handle(u64),
+    Names(Vec<String>),
+    Link(Option<String>),
+    Done,
+    /// what went wrong, as strerror says it
+    Error(String),
+    /// a process started: its handle for Wait, its pid, and the handles of its stdin, stdout and
+    /// stderr
+    Launched { process: u64, pid: i64, stdin: u64, stdout: u64, stderr: u64 },
+    /// how a process ended: its exit code (128 + the signal when a signal ended it)
+    Exit(i64),
+    /// this host cannot do that
+    Unsupported,
+}
+
+/// what the host is and can do (see the top of this file); a host sets Vm::host.info before
+/// running the VM
+#[derive(Debug, Clone)]
+pub struct HostInfo {
+    /// the process id of the VM, 0 where there is none
+    pub pid: i64,
+    /// the name the VM runs as (_io_procname)
+    pub procname: String,
+    /// it can run processes (Op::Launch, Op::Wait)
+    pub processes: bool,
+}
+
+impl Default for HostInfo {
+    fn default() -> HostInfo {
+        HostInfo { pid: 0, procname: "tl".into(), processes: false }
+    }
+}
+
+/// as stat(2) gives it; a host without some of these gives 0
+#[derive(Debug, Clone, Default)]
+pub struct StatInfo {
+    pub dev: i64,
+    pub ino: i64,
+    pub mode: i64,
+    pub nlink: i64,
+    pub uid: i64,
+    pub gid: i64,
+    pub rdev: i64,
+    pub size: i64,
+    pub blksize: i64,
+    pub blocks: i64,
+    pub atime: i64,
+    pub mtime: i64,
+}
+
+/// turns the reply of a command into what the waiting task gets
+pub type Convert = Box<dyn FnOnce(&mut Vm, Reply) -> Delivery>;
+
+enum Waiter {
+    /// a task that waits in a native
+    Task(Gc<Task>, Convert),
+    /// a message of io.tl's io loop, replied to with null
+    Message(Value),
+    /// a read (true) or write of a stream (natives/files.rs)
+    Stream(Gc<crate::natives::files::Stream>, bool),
+    /// a native's own continuation, that no task waits for
+    Callback(Box<dyn FnOnce(&mut Vm, Reply)>),
+}
+
+struct Timer {
+    due: f64,
+    seq: u64,
+    waiter: Waiter,
+    counts: bool,
+}
+
+#[derive(Default)]
+pub struct HostState {
+    timers: Vec<Timer>,
+    commands: Vec<Command>,
+    pending: HashMap<u64, (Waiter, bool)>,
+    next_id: u64,
+    /// the io loop task, when it waits for an event (_io_block)
+    io_task: Option<Gc<Task>>,
+    /// timers and commands of tasks that are not in the background: while there are any, the io
+    /// loop goes on
+    events: usize,
+    pub env: HashMap<String, String>,
+    pub cwd: String,
+    pub info: HostInfo,
+    /// requests of the host, for _host_request: id, url, body
+    requests: std::collections::VecDeque<(u64, String, String)>,
+    /// the task waiting in _host_request, and whether it counts as an event
+    request_waiter: Option<(Gc<Task>, bool)>,
+    replies: Vec<(u64, String)>,
+    next_request: u64,
+}
+
+impl Vm {
+    /// run tasks for at most budget seconds (of the clock), see RunState
+    pub fn run(&mut self, budget: f64) -> RunState {
+        let start = (self.clock)();
+        loop {
+            let Some(main) = self.main.clone() else { return RunState::Done };
+            if main.is_done() {
+                return RunState::Done;
+            }
+            self.fire_timers();
+            let Some(task) = self.run_q.pop_front() else {
+                if self.host.io_task.is_some() || self.host.events > 0 || !self.host.timers.is_empty() || !self.host.pending.is_empty() {
+                    return RunState::Wait(self.next_timer());
+                }
+                let e = self.error("deadlock: all tasks wait, and nothing can wake them");
+                self.task_done_main(&main, Err(e));
+                return RunState::Done;
+            };
+            if task.state.get() != TaskState::Ready {
+                continue; // aborted, or queued twice
+            }
+            self.run_task_now(task);
+            // between tasks no Rust code holds a borrow of a value's cells: free garbage cycles
+            crate::heap::collect_if_due();
+            if (self.clock)() - start >= budget {
+                return RunState::Ready;
+            }
+        }
+    }
+
+    /// the result of the main task, once run says Done
+    pub fn result(&self) -> Option<Delivery> {
+        self.main.as_ref().and_then(|m| m.inner.borrow().result.clone())
+    }
+
+    /// the commands for the host to do; each is answered with `complete`
+    pub fn take_commands(&mut self) -> Vec<Command> {
+        std::mem::take(&mut self.host.commands)
+    }
+
+    /// the output written since the last call
+    pub fn take_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.out)
+    }
+
+    /// the reply to a command: the task that waits for it can go on
+    pub fn complete(&mut self, id: u64, reply: Reply) {
+        let Some((waiter, counts)) = self.host.pending.remove(&id) else { return };
+        if counts {
+            self.host.events -= 1;
+        }
+        match waiter {
+            Waiter::Task(task, convert) => {
+                let d = convert(self, reply);
+                self.ready(&task, d);
+            }
+            Waiter::Message(m) => crate::natives::tasks::reply_message(self, &m, Ok(Value::Null)),
+            Waiter::Stream(s, read) => crate::natives::files::stream_done(self, &s, read, reply),
+            Waiter::Callback(f) => f(self, reply),
+        }
+        self.wake_io();
+    }
+
+    /// ask the script something (see the top of this file); the id its reply comes with
+    pub fn request(&mut self, url: &str, body: &str) -> u64 {
+        self.host.next_request += 1;
+        let id = self.host.next_request;
+        let req = (id, url.to_string(), body.to_string());
+        match self.host.request_waiter.take() {
+            Some((task, counted)) => {
+                self.event_done(counted);
+                let v = request_value(req);
+                self.ready(&task, Ok(v));
+            }
+            None => self.host.requests.push_back(req),
+        }
+        id
+    }
+
+    /// the replies to requests since the last call: id and text
+    pub fn take_replies(&mut self) -> Vec<(u64, String)> {
+        std::mem::take(&mut self.host.replies)
+    }
+
+    /// _host_request: the next request, [id, url, body]; waits while there is none
+    pub fn host_next_request(&mut self) -> crate::vm::Flow {
+        if let Some(req) = self.host.requests.pop_front() {
+            return request_value(req).into();
+        }
+        if self.nested > 0 {
+            return self.fail("a task cannot wait inside a native call");
+        }
+        if self.host.request_waiter.is_some() {
+            return self.fail("_host_request: another task waits for requests already");
+        }
+        let counted = self.event_wait();
+        self.host.request_waiter = Some((self.task.clone(), counted));
+        let _ = self.wait_for(None);
+        crate::vm::Flow::Wait
+    }
+
+    /// _host_reply(id, text)
+    pub fn host_reply(&mut self, id: u64, text: String) {
+        self.host.replies.push((id, text));
+    }
+
+    /// the clock time the next timer is due, if any
+    pub fn next_timer(&self) -> Option<f64> {
+        self.host.timers.iter().map(|t| t.due).reduce(f64::min)
+    }
+
+    /// a native that needs the host: the current task waits for the reply, which convert turns
+    /// into its result
+    pub fn host_request(&mut self, op: Op, convert: impl FnOnce(&mut Vm, Reply) -> Delivery + 'static) -> crate::vm::Flow {
+        if self.nested > 0 {
+            return self.fail("a task cannot wait inside a native call");
+        }
+        self.host.next_id += 1;
+        let id = self.host.next_id;
+        let counts = !self.task.inner.borrow().background;
+        if counts {
+            self.host.events += 1;
+        }
+        self.host.pending.insert(id, (Waiter::Task(self.task.clone(), Box::new(convert)), counts));
+        self.host.commands.push(Command { id, op });
+        let _ = self.wait_for(None);
+        crate::vm::Flow::Wait
+    }
+
+    /// a command for a stream: its reply goes to files::stream_done
+    pub fn host_stream(&mut self, op: Op, stream: Gc<crate::natives::files::Stream>, read: bool) {
+        self.host.next_id += 1;
+        let id = self.host.next_id;
+        self.host.events += 1;
+        self.host.pending.insert(id, (Waiter::Stream(stream, read), true));
+        self.host.commands.push(Command { id, op });
+    }
+
+    /// a command whose reply f handles; no task waits for it, and it does not keep the io loop
+    /// going
+    pub fn host_callback(&mut self, op: Op, f: impl FnOnce(&mut Vm, Reply) + 'static) {
+        self.host.next_id += 1;
+        let id = self.host.next_id;
+        self.host.pending.insert(id, (Waiter::Callback(Box::new(f)), false));
+        self.host.commands.push(Command { id, op });
+    }
+
+    /// the current task waits for an event a native keeps track of itself (a process to end): it
+    /// counts as one for the io loop, as the C VM's waitevent, unless the task is in the
+    /// background; event_done when it is over (with what this returned)
+    pub fn event_wait(&mut self) -> bool {
+        let counts = !self.task.inner.borrow().background;
+        if counts {
+            self.host.events += 1;
+        }
+        counts
+    }
+
+    pub fn event_done(&mut self, counted: bool) {
+        if counted {
+            self.host.events -= 1;
+        }
+    }
+
+    /// a command nobody waits for
+    pub fn host_send(&mut self, op: Op) {
+        self.host.next_id += 1;
+        let id = self.host.next_id;
+        self.host.commands.push(Command { id, op });
+    }
+
+    /// a timer that replies to a message of the io loop after seconds
+    pub fn timer_message(&mut self, seconds: f64, msg: Value, background: bool) {
+        self.host.next_id += 1;
+        let due = (self.clock)() + seconds.max(0.0);
+        if !background {
+            self.host.events += 1;
+        }
+        self.host.timers.push(Timer { due, seq: self.host.next_id, waiter: Waiter::Message(msg), counts: !background });
+    }
+
+    /// _io_block: false when the io loop should go on, true when nothing is left for it to do,
+    /// or None when the io task waits for an event (the host runs, see run)
+    pub fn io_block(&mut self, queue_empty: bool) -> Option<bool> {
+        if !queue_empty {
+            return Some(false);
+        }
+        let running = self.run_q.len() + 1;
+        if running <= 1 && self.host.events == 0 {
+            return Some(true);
+        }
+        if running > 1 {
+            self.fire_timers();
+            return Some(false);
+        }
+        self.host.io_task = Some(self.task.clone());
+        let _ = self.wait_for(None);
+        None
+    }
+
+    /// reply to the timers that are due
+    fn fire_timers(&mut self) {
+        if self.host.timers.is_empty() {
+            return;
+        }
+        let now = (self.clock)();
+        let mut due: Vec<Timer> = vec![];
+        let mut i = 0;
+        while i < self.host.timers.len() {
+            if self.host.timers[i].due <= now {
+                due.push(self.host.timers.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        if due.is_empty() {
+            return;
+        }
+        due.sort_by(|a, b| a.due.total_cmp(&b.due).then(a.seq.cmp(&b.seq)));
+        for t in due {
+            if t.counts {
+                self.host.events -= 1;
+            }
+            match t.waiter {
+                Waiter::Message(m) => crate::natives::tasks::reply_message(self, &m, Ok(Value::Null)),
+                Waiter::Task(task, convert) => {
+                    let d = convert(self, Reply::Done);
+                    self.ready(&task, d);
+                }
+                Waiter::Stream(s, read) => crate::natives::files::stream_done(self, &s, read, Reply::Done),
+                Waiter::Callback(f) => f(self, Reply::Done),
+            }
+        }
+        self.wake_io();
+    }
+
+    /// an event happened: the io loop goes on
+    fn wake_io(&mut self) {
+        if let Some(t) = self.host.io_task.take() {
+            self.ready(&t, Ok(Value::Bool(false)));
+        }
+    }
+
+    /// a path relative to the working directory of the VM
+    pub fn host_path(&self, name: &str) -> String {
+        let cwd = self.cwd();
+        if name.starts_with('/') || cwd.is_empty() {
+            return name.to_string();
+        }
+        format!("{}/{}", cwd.trim_end_matches('/'), name)
+    }
+
+    /// the working directory of the current task (Task.locals.cwd, as the C VM)
+    pub fn cwd(&self) -> String {
+        match self.locals.as_ref().and_then(|l| l.get_str("cwd")) {
+            Some(Value::Str(s)) => s.to_string(),
+            _ => self.host.cwd.clone(),
+        }
+    }
+
+    /// the task locals, made when first asked for
+    pub fn task_locals(&mut self) -> Gc<crate::collections::Object> {
+        if let Some(l) = &self.locals {
+            return l.clone();
+        }
+        let l = crate::collections::Object::from_pairs(vec![(crate::value::Str::sym("cwd"), Value::string(self.host.cwd.clone()))]);
+        self.locals = Some(l.clone());
+        l
+    }
+}
+
+fn request_value((id, url, body): (u64, String, String)) -> Value {
+    Value::list(vec![Value::Int(id as i64), Value::string(url), Value::string(body)])
+}

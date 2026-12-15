@@ -1,0 +1,48 @@
+// The parsers of the Rust VM, generated from the grammars of hotelparser/ by tlmeta.tl with
+// rustabstract.tl (as the C VM's are with abstract.tl): `make` in rustvm/ regenerates hotel.rs.
+
+pub mod hotel;
+pub mod json;
+pub mod meta;
+
+use crate::args::Args;
+use crate::heap::Gc;
+use crate::value::Value;
+use crate::vm::{Flow, Vm};
+
+/// the parse tree of hotel code, as the C VM's parser gives it to the compiler; the error as it
+/// says it: "parse error: <expected> at: <line>:<char>"
+pub fn parse_hotel(code: &str) -> Result<Value, String> {
+    let mut p = meta::Parser::new(code);
+    if p.parse(hotel::parse_start) {
+        return Ok(std::mem::replace(&mut p.value, Value::Null));
+    }
+    Err(format!("parse error: {} at: {}:{}", p.error_msg.as_deref().unwrap_or("(null)"), p.error_line, p.error_char))
+}
+
+/// the value of a JSON text (a bit more lenient than JSON: see hotelparser/json.tlg)
+pub fn parse_json(text: &str) -> Result<Value, String> {
+    let mut p = meta::Parser::new(text);
+    if p.parse(json::parse_start) {
+        return Ok(std::mem::replace(&mut p.value, Value::Null));
+    }
+    Err(format!("parse error: {} at: {}:{}", p.error_msg.as_deref().unwrap_or("(null)"), p.error_line, p.error_char))
+}
+
+/// _json_parse(text)
+pub fn json_parse(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Str(text)) = args.get(0) else { return vm.fail("expected a String") };
+    match parse_json(text.as_str()) {
+        Ok(v) => v.into(),
+        Err(e) => vm.fail(e),
+    }
+}
+
+/// parse(code): the global the compiler calls
+pub fn parse(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Str(code)) = args.get(0) else { return vm.fail("expected a String") };
+    match parse_hotel(code.as_str()) {
+        Ok(v) => v.into(),
+        Err(e) => vm.fail(e),
+    }
+}
