@@ -40,11 +40,7 @@ This is editing a solution for: https://adventofcode.com/2026/day/9 . The
 error in this code is that the `baseTime` function receives a `#` in the 5th
 run, but doesn't return a value for it.
 
-**Try it in your browser: https://onnlucky.github.io/hotel/** — the editor with
-hotel running in WebAssembly, nothing to install. To use it offline, download
-[hotel.html](https://onnlucky.github.io/hotel/hotel.html): the same editor in
-one file. In the browser your scratch file is kept in the browser's storage,
-other files live in memory, and there are no sockets or processes.
+Try it for yourself: https://onnlucky.github.io/hotel/
 
 
 ## Mini Tutorial
@@ -72,8 +68,8 @@ mutability:
 ```
 
 The choice is yours. But hotel's default choices are immutable. Like in this
-example, `String.split` returns a `List` which is an immutable. Like strings
-themselves, which are immutable in most languages.
+example, `String.split` returns a `List` which is an immutable. Just like
+strings themselves, which are immutable in most languages.
 
 As a last example:
 

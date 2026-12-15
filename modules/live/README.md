@@ -168,9 +168,9 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   what the browser kept for it asks to restore that text; Cancel keeps the file and forgets it.
   A minute after the page opens, what was kept more than a month (30 days) ago is removed.
   The browser build (on the Rust VM in wasm) has no file system to keep the scratch file in: it
-  starts from what the browser kept, or in a browser that kept nothing, from a short demo (`DEMO`
-  in `index.html`: values, runs of a function, and a `Row` of `Rect`s that lays out and draws
-  the fibonacci numbers on a `Canvas`).
+  starts from what the browser kept, or in a browser that kept nothing, from a short demo,
+  `demo.tl` (in the modules the page loads, see `rustvm/web/build.sh`): values, runs of a function, and
+  a `Row` of `Rect`s that lays out and draws the fibonacci numbers on a `Canvas`.
 - Typing reruns the statement you are editing and all statements below it, 300ms after the last
   edit. Values that are out of date are dimmed until they are recomputed.
   A run answers after 50ms with what ran so far, and goes on with the rest (with twice the time each
