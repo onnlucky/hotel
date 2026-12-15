@@ -144,7 +144,36 @@ serve = conn ->
     reply(conn, 200, TYPES.get(ext, "application/octet-stream"), io.File(file).read)
 
 io.mkdir(OUT) unless io.Path(OUT).isDir
+
+# One dev.tl per build: two would each write their build into the same index.html, and the page of
+# one would always see a newer build in the other. dev.pid says which one runs (pid and port)
+PIDFILE = "$OUT/dev.pid"
+running = (
+    catch: e -> return null
+    was = io.File(PIDFILE).readString.trim.split(" ")
+    out, code = io.shell('ps -p "$0" -o command=', was[1], allowerror=true)
+    { code == 0 and out.find("dev.tl") }: was
+)
+if running: throw "dev.tl already serves this build (pid $(running[1]), port $(running[2])): stop it first"
+
+# Another server on the port would answer some of the page's requests: localhost is both ::1 and
+# 127.0.0.1, and a server listening on one (or on all of IPv6, as `python3 -m http.server`) does not
+# keep another from listening on the other. The page then may get its dev.json from that one.
+answers = host ->
+    catch: e -> return false
+    http.get("http://$host:$PORT/")
+    true
+taken = ["127.0.0.1", "[::1]"].filter(h -> answers(h))
+if not taken.isEmpty: throw "port $PORT is in use (on $(taken.join(" and "))): stop that server, or give dev.tl another port"
+
+# dev.json is served from memory, a file of it (dev.py wrote one) would be stale
+["dev.json", "dev.json.tmp"].each: f -> if io.Path("$OUT/$f").exists: io.Path("$OUT/$f").unlink
+io.File(PIDFILE).write("$(io.pid()) $PORT")
+
 server = http.Server.new(PORT, host="127.0.0.1")
+# (no IPv6 loopback: IPv4 only)
+server6 = try(http.Server.new(PORT, host="::1"), null)
 print "dev: serving rustvm/target/web at http://localhost:$PORT"
 !watch()
+if server6: !(server6.serve: conn -> serve(conn))
 server.serve: conn -> serve(conn)
