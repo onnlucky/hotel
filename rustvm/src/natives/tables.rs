@@ -10,6 +10,7 @@ use super::kinds;
 use super::lists;
 use super::numbers;
 use super::regex;
+use super::frames;
 use super::strings;
 use super::todo;
 use crate::vm::NativeFn;
@@ -124,11 +125,11 @@ pub const K_BCLOSURE: &[(&str, Option<NativeFn>)] = &[
 
 // klass:Frame (bcode.c)
 pub const K_FRAME: &[(&str, Option<NativeFn>)] = &[
-    ("run", Some(todo)), // _frame_run
-    ("size", Some(todo)), // _frame_size
-    ("get", Some(todo)), // _frame_get
-    ("locals", Some(todo)), // _frame_locals
-    ("allStored", Some(todo)), // _frame_allStored
+    ("run", Some(frames::frame_run)),
+    ("size", Some(frames::frame_size)),
+    ("get", Some(frames::frame_get)),
+    ("locals", Some(frames::frame_locals)),
+    ("allStored", Some(frames::frame_all_stored)),
 ];
 
 // Bytes (bin.c), constructor _Bytes_new
@@ -208,11 +209,11 @@ pub const K_CONSTRUCTOR: &[(&str, Option<NativeFn>)] = &[
     ("has", Some(kinds::object_has)),
     ("get", Some(kinds::object_get)),
     ("set", Some(kinds::object_set)),
-    ("del", Some(todo)), // _Object_del
+    ("del", Some(kinds::object_del)),
     ("keys", Some(kinds::object_keys)),
     ("values", Some(kinds::object_values)),
     ("toMap", Some(todo)), // _Object_toMap
-    ("merge", Some(todo)), // _Object_merge
+    ("merge", Some(kinds::object_merge)),
     ("inherit", Some(kinds::object_inherit)),
     ("each", None),
     ("map", None),

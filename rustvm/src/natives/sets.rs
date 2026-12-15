@@ -56,7 +56,7 @@ fn set_of(table: Table) -> Value {
     Value::Set(gc(Set { table }))
 }
 fn mset_of(table: Table) -> Value {
-    Value::MSet(gc(MSet { table: std::cell::RefCell::new(table), version: std::cell::Cell::new(0) }))
+    Value::MSet(gc(MSet::new(table)))
 }
 
 /// a table of the elements of other, to test with has (asSet and setArg)
@@ -239,33 +239,41 @@ pub fn mset_slice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 pub fn mset_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = mset!(vm, args);
+    if let Some(f) = vm.change(&s) {
+        return f;
+    }
     add_to(&mut s.table.borrow_mut(), args.positional());
-    s.changed();
     Value::MSet(s).into()
 }
 pub fn mset_add_all(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = mset!(vm, args);
     let from = args.arg(0);
     let Some(items) = elements_of(&from) else { return expected_all(vm, &from) };
+    if let Some(f) = vm.change(&s) {
+        return f;
+    }
     add_to(&mut s.table.borrow_mut(), items);
-    s.changed();
     Value::MSet(s).into()
 }
 pub fn mset_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = mset!(vm, args);
     {
+        if let Some(f) = vm.change(&s) {
+            return f;
+        }
         let mut t = s.table.borrow_mut();
         for v in args.positional() {
             t.del(&v);
         }
     }
-    s.changed();
     Value::MSet(s).into()
 }
 pub fn mset_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = mset!(vm, args);
+    if let Some(f) = vm.change(&s) {
+        return f;
+    }
     s.table.borrow_mut().clear();
-    s.changed();
     Value::MSet(s).into()
 }
 fn mset_op(vm: &mut Vm, args: &Gc<Args>, op: char) -> Flow {
@@ -292,13 +300,15 @@ fn keep_in(vm: &mut Vm, args: &Gc<Args>, keep: bool) -> Flow {
     let from = args.arg(0);
     let Some(other) = table_of(&from) else { return expected_all(vm, &from) };
     {
+        if let Some(f) = vm.change(&s) {
+            return f;
+        }
         let mut t = s.table.borrow_mut();
         let drop: Vec<Value> = keys(&t).filter(|v| other.has(v) != keep).collect();
         for v in &drop {
             t.del(v);
         }
     }
-    s.changed();
     Value::MSet(s).into()
 }
 pub fn mset_intersect_in_place(vm: &mut Vm, args: &Gc<Args>) -> Flow {

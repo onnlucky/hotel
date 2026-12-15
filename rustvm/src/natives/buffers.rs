@@ -108,6 +108,17 @@ pub fn bytes_code(d: &[u8]) -> String {
 
 pub struct MutableBytes {
     pub data: std::cell::RefCell<Vec<u8>>,
+    pub version: std::cell::Cell<i64>,
+    pub epoch: std::cell::Cell<i64>, // see journal.rs
+}
+impl MutableBytes {
+    pub fn new(data: Vec<u8>) -> MutableBytes {
+        MutableBytes {
+            data: std::cell::RefCell::new(data),
+            version: std::cell::Cell::new(0),
+            epoch: std::cell::Cell::new(crate::journal::epoch_now()),
+        }
+    }
 }
 impl Opaque for MutableBytes {
     fn kind_name(&self) -> &'static str {
@@ -121,7 +132,7 @@ impl Opaque for MutableBytes {
     }
 }
 pub fn mutable_bytes_value(b: Vec<u8>) -> Value {
-    Value::Opaque(gc(MutableBytes { data: std::cell::RefCell::new(b) }))
+    Value::Opaque(gc(MutableBytes::new(b)))
 }
 pub fn mutable_bytes_of(v: &Value) -> Option<Gc<MutableBytes>> {
     match v {
@@ -354,6 +365,9 @@ pub fn mb_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(byte) = byte_of(&v) else {
         return vm.fail(format!("set: a byte is a whole number from 0 to 255, not {}", crate::preview::preview(&v)));
     };
+    if let Some(f) = vm.change(&m) {
+        return f;
+    }
     let mut d = m.data.borrow_mut();
     if at >= d.len() {
         d.resize(at + 1, 0);
@@ -368,6 +382,9 @@ pub fn mb_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(b) => b,
         Err(f) => return f,
     };
+    if let Some(f) = vm.change(&m) {
+        return f;
+    }
     m.data.borrow_mut().extend_from_slice(&b);
     args.target.clone().unwrap().into()
 }
@@ -383,6 +400,9 @@ pub fn mb_insert(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(b) => b,
         Err(f) => return f,
     };
+    if let Some(f) = vm.change(&m) {
+        return f;
+    }
     m.data.borrow_mut().splice(at..at, b);
     args.target.clone().unwrap().into()
 }
@@ -393,6 +413,9 @@ pub fn mb_remove(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     let size = m.data.borrow().len();
     let Some(at) = super::kinds::at_offset(args.get(0), size) else { return Value::undef().into() };
+    if let Some(f) = vm.change(&m) {
+        return f;
+    }
     let b = m.data.borrow_mut().remove(at);
     Value::Int(b as i64).into()
 }
@@ -408,11 +431,17 @@ pub fn mb_splice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(b) => b,
         Err(f) => return f,
     };
+    if let Some(f) = vm.change(&m) {
+        return f;
+    }
     m.data.borrow_mut().splice(from..to, b);
     args.target.clone().unwrap().into()
 }
 pub fn mb_pop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let m = target_mb!(vm, args);
+    if let Some(f) = vm.change(&m) {
+        return f;
+    }
     let v = m.data.borrow_mut().pop();
     match v {
         Some(b) => Value::Int(b as i64).into(),
@@ -421,11 +450,17 @@ pub fn mb_pop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 pub fn mb_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let m = target_mb!(vm, args);
+    if let Some(f) = vm.change(&m) {
+        return f;
+    }
     m.data.borrow_mut().clear();
     args.target.clone().unwrap().into()
 }
 pub fn mb_reverse_in_place(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let m = target_mb!(vm, args);
+    if let Some(f) = vm.change(&m) {
+        return f;
+    }
     m.data.borrow_mut().reverse();
     args.target.clone().unwrap().into()
 }

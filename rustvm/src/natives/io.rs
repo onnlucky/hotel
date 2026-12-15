@@ -145,7 +145,22 @@ fn time(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if args.size() > 0 {
         return vm.fail("time(object) is not in the Rust VM yet");
     }
-    let t = (vm.wall_clock)();
+    // an outside effect: recorded and replayed when the task has a tape
+    let key = Value::sym("time");
+    let hit = match super::journals::tape_lookup(vm, &key) {
+        Ok(h) => h,
+        Err(f) => return f,
+    };
+    let t = match hit {
+        super::journals::Hit::Replay(Value::List(l)) if !l.items.is_empty() => number::to_f64(&l.items[0]),
+        hit => {
+            let t = (vm.wall_clock)();
+            if let super::journals::Hit::Record = hit {
+                super::journals::tape_record(vm, key, Value::list(vec![Value::Float(t)]));
+            }
+            t
+        }
+    };
     number::from_f64_rounded(t, 6, vm.num.rounding).unwrap_or(Value::Float(t)).into()
 }
 
@@ -247,8 +262,19 @@ fn module_run(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Some(Value::List(l)) => Args::new(Value::Null, l.items.clone()),
         Some(v) => return vm.fail(format!("require an Args or List as args[2], not: {}", crate::print::tl_str(v))),
     };
-    if args.get(3).is_some_and(|f| !f.is_null()) {
-        return vm.fail("_module_run with a frame is not in the Rust VM yet");
+    if let Some(f) = super::frames::frame_of(args.get(3)) {
+        if f.ran.replace(true) {
+            return vm.fail("cannot reuse frames");
+        }
+        return match args.get(2) {
+            None | Some(Value::Null) => vm.push_frame_value(&f),
+            Some(Value::Opaque(o)) => {
+                let Some(task) = crate::vm::downcast_opaque::<crate::task::Task>(o) else { return vm.fail("expected a Task") };
+                vm.start_task(&task, crate::task::Start::Frame(f));
+                Value::Null.into()
+            }
+            Some(_) => vm.fail("expected a Task"),
+        };
     }
     call.fn_ = Value::Closure(gc(crate::code::Closure { code: m.body.clone(), env: None }));
     call.target = None;

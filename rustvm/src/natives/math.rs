@@ -81,11 +81,23 @@ fn lcm(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     gcd_lcm(vm, args, true)
 }
 
+/// the next random number; the state is recorded in journals like a mutable value, so undoing a
+/// journal draws the same numbers again; a read-only journal draws from a copy
 fn rng_next(vm: &mut Vm) -> u64 {
     let mut s = vm.rng;
     s ^= s >> 12;
     s ^= s << 25;
     s ^= s >> 27;
+    if let Some(j) = vm.journal.clone() {
+        if j.readonly {
+            return s.wrapping_mul(2685821657736338717);
+        }
+        if vm.rng_epoch < j.epoch {
+            j.entries.borrow_mut().push((crate::journal::Entry::Rng(vm.rng), vm.rng_epoch));
+            vm.rng_epoch = j.epoch;
+        }
+        j.random.set(j.random.get() + 1);
+    }
     vm.rng = s;
     s.wrapping_mul(2685821657736338717)
 }

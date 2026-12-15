@@ -192,7 +192,7 @@ pub struct Code {
     pub calldepth: Cell<usize>,
     pub ops: Box<[u8]>,
     pub stmts: RefCell<Vec<usize>>, // where the OP_STMTs are
-    pub trace: RefCell<Option<Value>>, // what the live editor traces of it
+    pub trace: RefCell<Option<std::rc::Rc<crate::trace::TraceInfo>>>, // what the live editor traces of it
 }
 
 impl Code {

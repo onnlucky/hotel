@@ -12,6 +12,29 @@ use num_traits::ToPrimitive;
 use crate::number;
 use crate::value::Value;
 
+// an object that is not fully constructed cannot be hashed; value_hash notes the first one it
+// meets, and the VM throws when the native that hashed it returns (take_unhashable)
+static UNHASHABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    static UNHASHABLE_VALUE: std::cell::RefCell<Option<Value>> = const { std::cell::RefCell::new(None) };
+}
+
+fn note_unhashable(v: &Value) {
+    if !UNHASHABLE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        UNHASHABLE_VALUE.with(|u| *u.borrow_mut() = Some(v.clone()));
+    }
+}
+
+/// the value an operation tried to hash that cannot be (an object not fully constructed)
+#[inline]
+pub fn take_unhashable() -> Option<Value> {
+    if !UNHASHABLE.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    UNHASHABLE.store(false, std::sync::atomic::Ordering::Relaxed);
+    UNHASHABLE_VALUE.with(|u| u.borrow_mut().take())
+}
+
 pub fn value_eq(a: &Value, b: &Value) -> bool {
     use Value::*;
     match (a, b) {
@@ -50,6 +73,7 @@ pub fn value_eq(a: &Value, b: &Value) -> bool {
                 || (x.table.len() == y.table.len() && x.table.entries.iter().all(|(k, _)| y.table.has(k)))
         }
         (Opaque(x), Opaque(y)) => crate::heap::same(x, y) || x.equals(b),
+        (UObject(x), UObject(y)) => crate::userclass::equals(x, y, &value_eq),
         _ => a.same(b),
     }
 }
@@ -112,6 +136,19 @@ pub fn value_hash(v: &Value) -> u64 {
         }),
         Set(s) => s.table.entries.iter().fold(19u64, |acc, (k, _)| acc.wrapping_add(value_hash(k))),
         Opaque(o) => o.hash().unwrap_or_else(|| v.heap_addr().unwrap_or(0) as u64),
+        UObject(o) if !o.cls.mutable => {
+            let fields = o.visible();
+            if fields.iter().any(|(_, e)| e.is_none()) {
+                note_unhashable(v);
+                return 0;
+            }
+            fields.iter().fold(23u64, |acc, (k, e)| {
+                acc.wrapping_mul(31)
+                    .wrapping_add(value_hash(&Value::Str(k.clone())))
+                    .wrapping_mul(31)
+                    .wrapping_add(e.as_ref().map_or(0, value_hash))
+            })
+        }
         _ => (v.heap_addr().unwrap_or(0) as u64).wrapping_mul(0x9E3779B97F4A7C15),
     }
 }
@@ -150,6 +187,26 @@ pub fn value_cmp(a: &Value, b: &Value) -> Option<Ordering> {
             Some(x.keys.len().cmp(&y.keys.len()))
         }
         (Opaque(x), _) => x.compare(b),
+        (UObject(x), UObject(y)) => {
+            if crate::heap::same(x, y) {
+                return Some(Ordering::Equal);
+            }
+            if !crate::heap::same(&x.cls, &y.cls) {
+                return Some(crate::heap::addr(&x.cls).cmp(&crate::heap::addr(&y.cls)));
+            }
+            // the fields in the order they were declared: Point(1, 9) < Point(2, 0)
+            for ((_, a), (_, b)) in x.visible().iter().zip(y.visible().iter()) {
+                match value_cmp(a.as_ref()?, b.as_ref()?)? {
+                    Ordering::Equal => {}
+                    o => return Some(o),
+                }
+            }
+            if value_eq(a, b) {
+                Some(Ordering::Equal)
+            } else {
+                Some(crate::heap::addr(x).cmp(&crate::heap::addr(y)))
+            }
+        }
         _ => {
             if std::mem::discriminant(a) == std::mem::discriminant(b) {
                 if value_eq(a, b) {

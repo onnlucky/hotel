@@ -58,6 +58,27 @@ fn task_class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             Some(Value::Int(_)) => return vm.fail("depth must be >= 0"),
             Some(_) => {}
         }
+        // journal=, tape=, trace=: those of the task, null for none (it inherits them otherwise)
+        if let Some(v) = args.named("journal") {
+            t.journal = super::journals::journal_of(Some(v));
+        }
+        if let Some(v) = args.named("tape") {
+            t.tape = super::journals::tape_of(Some(v));
+        }
+        if let Some(v) = args.named("trace") {
+            t.trace = match v {
+                Value::Opaque(o) => crate::vm::downcast_opaque::<crate::trace::Trace>(o),
+                _ => None,
+            };
+        }
+        match args.named("swap") {
+            None | Some(Value::Undef(_)) => {}
+            Some(Value::Null) => t.swap = None,
+            Some(v) => match swap_list(v) {
+                Ok(l) => t.swap = Some(crate::heap::gc(l)),
+                Err(e) => return vm.fail(e),
+            },
+        }
         match args.get_named(&crate::value::Str::sym("time")) {
             None | Some(Value::Undef(_)) | Some(Value::Null) => {}
             Some(v) if v.is_number() && crate::number::to_f64(v) >= 0.0 => t.time_limit = crate::number::to_f64(v),
@@ -450,4 +471,29 @@ fn task_stacktrace(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     };
     let t: Gc<dyn Opaque> = vm.stack_trace(skip);
     Value::Opaque(t).into()
+}
+
+/// the pairs of Task.new(swap=[[code or fn, to], ...]): to is code (or a function), undefined, or
+/// a String to throw
+fn swap_list(v: &Value) -> Result<Vec<(Gc<crate::code::Code>, Value)>, String> {
+    let Value::List(list) = v else { return Err("swap must be a list of pairs [code, to] or null".into()) };
+    let mut res = vec![];
+    for pair in list.items.iter() {
+        let Value::List(pair) = pair else { return Err("swap must be a list of pairs [code, to]".into()) };
+        if pair.items.len() != 2 {
+            return Err("swap must be a list of pairs [code, to]".into());
+        }
+        let from = match &pair.items[0] {
+            Value::Closure(c) => c.code.clone(),
+            Value::Code(c) => c.clone(),
+            v => return Err(format!("swap: expect code or a function, not {}", crate::print::tl_str(v))),
+        };
+        let to = match &pair.items[1] {
+            Value::Closure(c) => Value::Code(c.code.clone()),
+            v @ (Value::Code(_) | Value::Undef(_) | Value::Str(_)) => v.clone(),
+            v => return Err(format!("swap: expect code, undefined or a String to run instead, not {}", crate::print::tl_str(v))),
+        };
+        res.push((from, to));
+    }
+    Ok(res)
 }

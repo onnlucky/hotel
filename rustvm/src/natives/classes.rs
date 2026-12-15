@@ -1,0 +1,375 @@
+// The natives of user classes (object.c of the C VM): `_class` makes one from what the compiler
+// gives it, `_extend`, `_setfield` and `_seal` build an object in its constructor, `_super`,
+// `_isa`, and what the live editor and the REPL ask of classes and objects.
+
+use crate::args::Args;
+use crate::collections::{List, MMap};
+use crate::heap::{gc, Gc};
+use crate::userclass::{UserClass, UserObject};
+use crate::value::{Sym, Value};
+use crate::vm::{Flow, Vm};
+
+thread_local! {
+    static SET: Value = Value::Native(Vm::native_fn("_set", uobj_set));
+    static UNSET: Value = Value::Native(Vm::native_fn("_unset", uobj_unset));
+}
+
+pub fn install(vm: &mut Vm) {
+    vm.natives(&[
+        ("_class", class_new),
+        ("_extend", extend),
+        ("_seal", seal),
+        ("_super", super_),
+        ("_isa", isa),
+        ("isUserClass", is_user_class),
+        ("_is_user_object", is_user_object),
+        ("isMutableObject", is_mutable_object),
+        ("_class_members", class_members),
+        ("_fields_of", fields_of),
+        ("_constructor_args", constructor_args),
+        ("_call_with_args", call_with_args),
+    ]);
+    // the value may be undefined: it throws itself, naming the field
+    let n = vm.native("_setfield", setfield);
+    n.undef.set(0x4);
+}
+
+/// a method or field of a user object: methods first (tlUserObjectResolve)
+pub fn resolve(o: &Gc<UserObject>, name: &Sym) -> Option<Value> {
+    if let Some(m) = o.cls.method(name) {
+        return Some(m);
+    }
+    match o.cls.slot(name) {
+        Some(i) => Some(o.get(i).unwrap_or_else(|| UNSET.with(|u| u.clone()))),
+        None if name.as_str() == "_set" => Some(SET.with(|s| s.clone())),
+        None => None,
+    }
+}
+
+/// the call of the constructor of cls: args (class, ...) and a new object as this
+pub fn construct(cls: &Gc<UserClass>, call: &Args) -> Gc<Args> {
+    let obj = Value::UObject(gc(UserObject::new(cls)));
+    let mut a = prepend(call, Value::UClass(cls.clone()));
+    a.fn_ = cls.constructor.clone();
+    a.method = Some(cls.name.clone());
+    a.target = Some(obj);
+    gc(a)
+}
+
+/// a copy of call with v as its first argument
+fn prepend(call: &Args, v: Value) -> Args {
+    let mut a = call.clone();
+    a.data.insert(0, v);
+    if let Some(names) = &call.names {
+        let mut n = Vec::with_capacity(names.items.len() + 1);
+        n.push(Value::Null);
+        n.extend(names.items.iter().cloned());
+        a.names = Some(gc(List::new(n)));
+    }
+    a
+}
+
+fn syms(v: Option<&Value>) -> Vec<Sym> {
+    match v {
+        Some(Value::List(l)) => l.items.iter().filter_map(|n| n.as_sym()).collect(),
+        _ => vec![],
+    }
+}
+
+/// _class(name, mutable, constructor, extends, fields, methods, classfields, varfields, hidden)
+fn class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let name = args.arg(0).as_sym().unwrap_or_else(|| crate::value::sym("<Anon>"));
+    let mutable = args.arg(1).truthy();
+    let constructor = args.arg(2);
+    let mut extends = vec![];
+    if let Some(Value::List(l)) = args.get(3) {
+        for e in l.items.iter() {
+            match e {
+                Value::UClass(c) => extends.push(c.clone()),
+                e => {
+                    let p = vm.preview(e);
+                    return vm.fail(format!("{} cannot extend '{}', it is not a class", name, p));
+                }
+            }
+        }
+    }
+    let own = syms(args.get(4));
+    let methods = match args.get(5) {
+        Some(Value::Object(o)) => o.clone(),
+        _ => crate::collections::Object::empty(),
+    };
+    let classfields = match args.get(6) {
+        Some(Value::Object(o)) => o.clone(),
+        _ => crate::collections::Object::empty(),
+    };
+    let ownvars = match args.get(7) {
+        Some(Value::List(_)) => syms(args.get(7)),
+        _ if mutable => own.clone(),
+        _ => vec![],
+    };
+    let ownhidden = syms(args.get(8));
+
+    // all fields of the classes it extends, those first
+    let mut order: Vec<Sym> = vec![];
+    let mut vars: Vec<Sym> = vec![];
+    let mut hidden: Vec<Sym> = vec![];
+    let has = |l: &Vec<Sym>, n: &Sym| l.iter().any(|x| x.ptr_eq(n));
+    for base in extends.iter() {
+        for (i, n) in base.order.iter().enumerate() {
+            if base.var[i] && !has(&vars, n) {
+                vars.push(n.clone());
+            }
+            if base.hidden[i] && !has(&hidden, n) {
+                hidden.push(n.clone());
+            }
+            if !has(&order, n) {
+                order.push(n.clone());
+            }
+        }
+    }
+    for n in own.iter() {
+        if !has(&order, n) {
+            order.push(n.clone());
+        }
+    }
+    vars.extend(ownvars);
+    hidden.extend(ownhidden);
+    let var: Vec<bool> = order.iter().map(|n| has(&vars, n)).collect();
+    let hide: Vec<bool> = order.iter().map(|n| has(&hidden, n)).collect();
+    let mutable = var.iter().any(|v| *v);
+    if mutable {
+        if let Some(base) = extends.iter().find(|b| b.is_value_class()) {
+            let v = order.iter().zip(var.iter()).find(|(_, v)| **v).map(|(n, _)| n.clone()).unwrap();
+            return vm.fail(format!("{} is a value class, {} cannot extend it with var field '{}'", base.name, name, v));
+        }
+    }
+    Value::UClass(gc(UserClass {
+        name,
+        mutable,
+        constructor,
+        extends,
+        order,
+        var,
+        hidden: hide,
+        methods,
+        classfields,
+    }))
+    .into()
+}
+
+/// _extend(class, this, n, args...): run the constructor of base n of class for this, once
+fn extend(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let (Some(Value::UClass(cls)), Some(Value::UObject(target))) = (args.get(0), args.get(1)) else {
+        return vm.fail("_extend: expected a class and an object");
+    };
+    let n = args.arg(2).as_int().unwrap_or(-1);
+    let Some(base) = (n >= 0).then(|| cls.extends.get(n as usize)).flatten().cloned() else {
+        return vm.fail("_extend: no such base class");
+    };
+    {
+        let mut building = target.building.borrow_mut();
+        if let Some(b) = building.as_mut() {
+            if b.iter().any(|c| Gc::ptr_eq(c, &base)) {
+                return Value::UObject(target.clone()).into();
+            }
+            b.push(base.clone());
+        }
+    }
+    // the raw arguments past the first three, with the base class first
+    let mut a = (**args).clone();
+    a.data.drain(0..2);
+    a.data[0] = Value::UClass(base.clone());
+    if let Some(names) = &args.names {
+        let mut nm: Vec<Value> = names.items.iter().skip(2).cloned().collect();
+        nm[0] = Value::Null;
+        a.names = Some(gc(List::new(nm)));
+    }
+    a.fn_ = base.constructor.clone();
+    a.method = Some(base.name.clone());
+    a.target = Some(Value::UObject(target.clone()));
+    Flow::Call(gc(a))
+}
+
+/// _setfield(this, name, value): a constructor sets a field; one that is not var only once
+fn setfield(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::UObject(o)) = args.get(0) else {
+        let p = vm.preview(&args.arg(0));
+        return vm.fail(format!("can only set fields of an object in its constructor, not of '{}'", p));
+    };
+    let name = args.arg(1).as_sym().unwrap_or_else(|| crate::value::sym(""));
+    let v = args.arg(2);
+    let cls = &o.cls;
+    if v.is_undef() {
+        let e = vm.undefined_error(format!("{}.{} cannot be undefined", cls.name, name), &v);
+        return Flow::Throw(e);
+    }
+    let Some(i) = cls.slot(&name) else { return vm.fail(format!("not a field: '{}'", name)) };
+    let var = cls.var[i];
+    if !var && (o.sealed.get() || o.get(i).is_some()) {
+        return vm.fail(format!("{}.{} is already set", cls.name, name));
+    }
+    o.fields.borrow_mut()[i] = Some(v.clone());
+    if !o.sealed.get() && !var {
+        o.try_seal();
+    }
+    v.into()
+}
+
+/// _seal(this, class): the end of a constructor; seals this unless it is that of a base class
+fn seal(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let v = args.arg(0);
+    if let (Value::UObject(o), Some(Value::UClass(c))) = (&v, args.get(1)) {
+        if Gc::ptr_eq(&o.cls, c) {
+            if !o.sealed.get() {
+                o.seal();
+            }
+            *o.building.borrow_mut() = None;
+        }
+    }
+    v.into()
+}
+
+/// _super(this, name): the method of a base class, or a field one declares (as a lazy value)
+fn super_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::UObject(o)) = args.get(0) else { return vm.fail("not an class based object") };
+    let Some(name) = args.arg(1).as_sym() else { return vm.fail("require a name") };
+    if let Some(m) = crate::userclass::list_method(&o.cls.extends, &name) {
+        return m.into();
+    }
+    for base in o.cls.extends.iter() {
+        if base.slot(&name).is_some() {
+            let i = o.cls.slot(&name).unwrap();
+            return match o.get(i) {
+                Some(v) => Value::LazyData(gc(v)).into(),
+                None => vm.fail(format!("{}.{} is not set yet", o.cls.name, name)),
+            };
+        }
+    }
+    let p = vm.preview(&args.arg(0));
+    vm.fail(format!("'{}' is not a property of super('{}')", name, p))
+}
+
+fn isa(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::UClass(c)) = args.get(0) else { return vm.fail("isa expects a class as first argument") };
+    let r = matches!(args.get(1), Some(Value::UObject(o)) if o.cls.isa(c));
+    Value::Bool(r).into()
+}
+
+fn is_user_class(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Bool(matches!(args.get(0), Some(Value::UClass(_)))).into()
+}
+
+fn is_user_object(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Bool(matches!(args.get(0), Some(Value::UObject(_)))).into()
+}
+
+fn is_mutable_object(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let r = match args.get(0) {
+        Some(Value::UClass(c)) => c.mutable,
+        Some(Value::UObject(o)) => o.cls.mutable,
+        _ => false,
+    };
+    Value::Bool(r).into()
+}
+
+fn members_add(res: &mut Vec<(Sym, &'static str)>, cls: &UserClass, depth: usize) {
+    if depth > 32 {
+        return;
+    }
+    for (k, _) in cls.methods.pairs() {
+        if !res.iter().any(|(n, _)| n.ptr_eq(&k)) {
+            res.push((k, "method"));
+        }
+    }
+    for (i, n) in cls.order.iter().enumerate() {
+        if res.iter().any(|(k, _)| k.ptr_eq(n)) {
+            continue;
+        }
+        let kind = if cls.hidden[i] {
+            "class"
+        } else if cls.var[i] {
+            "var"
+        } else {
+            "field"
+        };
+        res.push((n.clone(), kind));
+    }
+    for e in cls.extends.iter() {
+        members_add(res, e, depth + 1);
+    }
+}
+
+/// _class_members(class): a MutableMap of name -> "field", "var", "method" or "class"
+fn class_members(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let mut res = vec![];
+    if let Some(Value::UClass(c)) = args.get(0) {
+        members_add(&mut res, c, 0);
+    }
+    let m = MMap::new();
+    {
+        let mut t = m.table.borrow_mut();
+        for (k, kind) in res {
+            t.set(Value::Str(k), Value::str(kind));
+        }
+    }
+    Value::MMap(gc(m)).into()
+}
+
+/// _fields_of(object): its fields as [name, value] in declared order, not inner classes, an unset
+/// one as undefined
+fn fields_of(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::UObject(o)) = args.get(0) else { return Value::list(vec![]).into() };
+    let items = o
+        .visible()
+        .into_iter()
+        .map(|(n, v)| Value::list(vec![Value::str(n.as_str()), v.unwrap_or_else(Value::undef)]))
+        .collect();
+    Value::list(items).into()
+}
+
+/// _constructor_args(args): the args a constructor got with a new object of its class as this
+fn constructor_args(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Args(from)) = args.get(0) else { return vm.fail("expect args as args[1]") };
+    let (Some(Value::UClass(cls)), Some(Value::UObject(_))) = (from.get(0), from.target.as_ref()) else {
+        return Value::Args(from.clone()).into();
+    };
+    let mut a = (**from).clone();
+    a.target = Some(Value::UObject(gc(UserObject::new(cls))));
+    Value::Args(gc(a)).into()
+}
+
+/// o._set(name, value): set a var field
+fn uobj_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::UObject(o)) = args.target.as_ref() else { return vm.fail("expected an object") };
+    let name = args.arg(0).as_sym().unwrap_or_else(|| crate::value::sym(""));
+    let v = args.arg(1);
+    let Some(i) = o.cls.slot(&name) else { return vm.fail(format!("not a field: '{}'", name)) };
+    if !o.cls.var[i] {
+        return vm.fail(format!("cannot set {}.{}, it is not a var field", o.cls.name, name));
+    }
+    if vm.readonly() {
+        return vm.fail(crate::journal::REFUSED);
+    }
+    o.fields.borrow_mut()[i] = Some(v.clone());
+    v.into()
+}
+
+/// reading a field that is not set yet
+fn uobj_unset(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let cls = match args.target.as_ref() {
+        Some(Value::UObject(o)) => o.cls.name.to_string(),
+        _ => "?".into(),
+    };
+    let name = args.method.as_ref().map(|m| m.to_string()).unwrap_or("?".into());
+    vm.fail(format!("{}.{} is not set yet", cls, name))
+}
+
+/// _call_with_args(fn, args): call fn with an Args as a function gets it (its `args`), with this
+/// and the names it has
+fn call_with_args(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(f @ Value::Closure(_)) = args.get(0) else { return vm.fail("expect a function as args[1]") };
+    let Some(Value::Args(from)) = args.get(1) else { return vm.fail("expect args as args[2]") };
+    let mut a = (**from).clone();
+    a.fn_ = f.clone();
+    Flow::Call(gc(a))
+}

@@ -227,10 +227,11 @@ pub struct Set {
 pub struct MList {
     pub items: RefCell<Vec<Value>>,
     pub version: Cell<i64>,
+    pub epoch: Cell<i64>, // see journal.rs
 }
 impl MList {
     pub fn new(items: Vec<Value>) -> MList {
-        MList { items: RefCell::new(items), version: Cell::new(0) }
+        MList { items: RefCell::new(items), version: Cell::new(0), epoch: Cell::new(crate::journal::epoch_now()) }
     }
     pub fn changed(&self) {
         self.version.set(self.version.get() + 1)
@@ -243,10 +244,17 @@ pub struct MMap {
     /// called as factory(key) for a missing key, the result stored (`Map.mutable: List.mutable`)
     pub factory: Option<Value>,
     pub version: Cell<i64>,
+    pub epoch: Cell<i64>, // see journal.rs
 }
 impl MMap {
     pub fn new() -> MMap {
-        MMap { table: RefCell::new(Table::new()), default: None, factory: None, version: Cell::new(0) }
+        MMap {
+            table: RefCell::new(Table::new()),
+            default: None,
+            factory: None,
+            version: Cell::new(0),
+            epoch: Cell::new(crate::journal::epoch_now()),
+        }
     }
     pub fn changed(&self) {
         self.version.set(self.version.get() + 1)
@@ -256,8 +264,12 @@ impl MMap {
 pub struct MSet {
     pub table: RefCell<Table>,
     pub version: Cell<i64>,
+    pub epoch: Cell<i64>, // see journal.rs
 }
 impl MSet {
+    pub fn new(table: Table) -> MSet {
+        MSet { table: RefCell::new(table), version: Cell::new(0), epoch: Cell::new(crate::journal::epoch_now()) }
+    }
     pub fn changed(&self) {
         self.version.set(self.version.get() + 1)
     }

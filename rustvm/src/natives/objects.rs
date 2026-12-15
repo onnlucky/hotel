@@ -11,10 +11,6 @@ pub fn install(vm: &mut Vm) {
         ("_settable", settable),
         ("_same", same),
         ("_type_name", type_name),
-        ("_is_user_object", |_, _| Value::Bool(false).into()),
-        ("isMutableObject", |_, _| Value::Bool(false).into()),
-        ("isUserClass", |_, _| Value::Bool(false).into()),
-        ("_isa", isa),
     ]);
 }
 
@@ -57,13 +53,9 @@ fn type_name(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match args.get(0) {
         None => Value::Null.into(),
         Some(Value::Class(c)) => Value::Str(c.name.clone()).into(),
+        Some(Value::UClass(c)) => Value::str(c.name.as_str()).into(),
+        Some(Value::UObject(o)) => Value::str(o.cls.name.as_str()).into(),
         Some(v) => Value::str(type_name_of(v)).into(),
     }
 }
 
-fn isa(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    if !matches!(args.get(0), Some(Value::Class(_))) {
-        return vm.fail("isa expects a class as first argument");
-    }
-    Value::Bool(false).into()
-}

@@ -198,17 +198,21 @@ pub fn mmap_mutable(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 pub fn mmap_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_mmap(args) else { return vm.fail("clear expects a MutableMap") };
+    if let Some(f) = vm.change(&m) {
+        return f;
+    }
     m.table.borrow_mut().clear();
-    m.changed();
     Value::MMap(m).into()
 }
 pub fn mmap_set_all(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_mmap(args) else { return vm.fail("setAll expects a MutableMap") };
     let res = {
+        if let Some(f) = vm.change(&m) {
+            return f;
+        }
         let mut table = m.table.borrow_mut();
         add_all(vm, &mut table, &args.positional(), "expected an Object, Map, MutableMap or [key, value] List")
     };
-    m.changed();
     match res {
         Ok(()) => Value::MMap(m).into(),
         Err(f) => f,
@@ -264,13 +268,15 @@ impl NativeFrame for DefaultFrame {
     fn name(&self) -> &str {
         "MutableMap.get"
     }
-    fn resume(&mut self, _vm: &mut Vm, value: Value) -> Step {
+    fn resume(&mut self, vm: &mut Vm, value: Value) -> Step {
         if let Some(f) = self.factory.take() {
             return Step::Call(gc(Args::new(f, vec![self.key.clone()])));
         }
         let v = stored(value.first());
+        if let Some(Flow::Throw(e)) = vm.change(&self.map) {
+            return Step::Throw(e);
+        }
         self.map.table.borrow_mut().set(self.key.clone(), v.clone());
-        self.map.changed();
         Step::Done(v)
     }
 }

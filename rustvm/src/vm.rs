@@ -127,6 +127,8 @@ pub enum Flow {
     /// the current task waits (see Vm::wait_for): it stops here, and is resumed with what
     /// another task delivers (Vm::ready) as the result of this call
     Wait,
+    /// the native pushed a code frame itself; its result is the result
+    Pushed,
 }
 
 pub enum Then {
@@ -154,6 +156,8 @@ pub enum Step {
     Pass(Value),
     /// `goto`: unwind down to the scope `depth` scopes up, and make the call there
     Goto(usize, Gc<Args>),
+    /// the frame stays, and the task waits (stopped at a breakpoint, see trace.rs)
+    Wait,
 }
 
 pub trait NativeFrame {
@@ -234,6 +238,8 @@ pub struct CodeFrame {
     pub bcall: u8,
     pub invoke: Option<Gc<Args>>,
     pub depth: usize,
+    /// stopped at a breakpoint (see trace.rs): it continues at pc, with what it is resumed with
+    pub stopped: bool,
 }
 
 pub enum Frame {
@@ -313,6 +319,19 @@ pub struct Vm {
     pub next_frame_id: u64,
     pub max_depth: usize,
     pub error_value: Option<Value>,
+    /// the undo journal, tape and trace of the current task (see journal.rs, trace.rs)
+    pub journal: Option<Gc<crate::journal::Journal>>,
+    pub tape: Option<Gc<crate::journal::Tape>>,
+    pub taping: i64,
+    pub trace: Option<Gc<crate::trace::Trace>>,
+    /// a traced run recorded the error being thrown (see trace.rs unwind)
+    pub error_traced: bool,
+    /// the epoch of the random state (see journal.rs)
+    pub rng_epoch: i64,
+    /// what calls of code run instead in this task (Task.new(swap)): code, undefined or a String
+    pub swap: Option<Gc<Vec<(Gc<Code>, Value)>>>,
+    /// tracing state shared by all tasks: runs counted, the trap, breakpoints (see trace.rs)
+    pub tr: crate::trace::TraceGlobals,
     /// the handler of the last error caught (a value thrown again in it keeps its stack)
     pub caught_handler: Option<Value>,
     /// the stack the next throw of a plain value gets (a task's error, thrown again where it is
@@ -431,6 +450,14 @@ impl Vm {
             error_value: None,
             caught_handler: None,
             rethrow_stack: None,
+            journal: None,
+            tape: None,
+            taping: 0,
+            trace: None,
+            error_traced: false,
+            rng_epoch: 0,
+            tr: crate::trace::TraceGlobals::new(),
+            swap: None,
             error_stack: None,
             task: Gc::new(crate::task::Task::new(0, 1_000_000, NumCtx::default())),
             run_q: Default::default(),
@@ -620,6 +647,9 @@ impl Vm {
             }
         }
         let is_jump = matches!(&error, Value::Str(s) if s.ptr_eq(&self.syms.break_) || s.ptr_eq(&self.syms.continue_));
+        if self.trace.is_some() && !(self.error_value.as_ref().is_some_and(|v| v.same(&error)) && self.in_handler()) {
+            self.error_traced = false;
+        }
         let rethrow = self.rethrow_stack.take();
         if stack.is_none() && !is_jump {
             let again = self.error_stack.is_some()
@@ -640,6 +670,46 @@ impl Vm {
         Err(error)
     }
 
+    /// before a native changes mutable value v: counts the change, and records v in the journal
+    /// of the task; Some(throw) when a read-only journal refuses it
+    #[inline]
+    pub fn change<T: crate::journal::Journaled>(&mut self, v: &Gc<T>) -> Option<Flow> {
+        v.bump();
+        let j = self.journal.as_ref()?;
+        match crate::journal::record(j, v) {
+            Ok(()) => None,
+            Err(()) => Some(self.fail(crate::journal::REFUSED)),
+        }
+    }
+
+    /// before a var slot of env changes: record env in the journal; Some(error) when refused
+    #[inline]
+    fn record_env(&mut self, env: &Gc<Env>) -> Option<Value> {
+        let j = self.journal.as_ref()?;
+        match crate::journal::record(j, env) {
+            Ok(()) => None,
+            Err(()) => Some(self.error(crate::journal::REFUSED)),
+        }
+    }
+
+    /// whether a read-only journal refuses outside effects and changes not made in it
+    pub fn readonly(&self) -> bool {
+        self.journal.as_ref().is_some_and(|j| j.readonly)
+    }
+
+    /// the error for a native that tried to hash an object not fully constructed
+    fn unhashable_error(&mut self, u: &Value, flow: &Flow) -> Flow {
+        let name = match u {
+            Value::UObject(o) => o.cls.name.to_string(),
+            u => crate::natives::objects::type_name_of(u).to_string(),
+        };
+        match flow {
+            Flow::Value(Value::Map(_)) => self.fail(format!("a {} cannot be a key of a Map, it is not fully constructed", name)),
+            Flow::Value(Value::MMap(_)) => self.fail(format!("a {} cannot be a key, it is not fully constructed", name)),
+            _ => self.fail(format!("a {} cannot be in a Set, it is not fully constructed", name)),
+        }
+    }
+
     /// is the task running the handler of the last error it caught (or something it called)
     fn in_handler(&self) -> bool {
         let Some(h) = &self.caught_handler else { return false };
@@ -648,43 +718,7 @@ impl Vm {
 
     /// the stack as it is now, from the top code frame, skipping `skip` code frames
     pub fn stack_trace(&self, skip: usize) -> Gc<StackTrace> {
-        let mut skip = skip;
-        let mut start = None;
-        for (i, f) in self.stack.iter().enumerate().rev() {
-            if let Frame::Code(_) = f {
-                if skip > 0 {
-                    skip -= 1;
-                    continue;
-                }
-                start = Some(i);
-                break;
-            }
-        }
-        let mut entries = vec![];
-        if let Some(start) = start {
-            let frames: Vec<&Frame> = self.stack[..=start].iter().rev().collect();
-            let size = frames.len();
-            let omit = size > STACKTRACE_HEAD + STACKTRACE_TAIL + 1;
-            for (n, f) in frames.iter().enumerate() {
-                if omit && n >= STACKTRACE_HEAD && n < size - STACKTRACE_TAIL {
-                    if n == STACKTRACE_HEAD {
-                        entries.push(TraceEntry::Omitted(size - STACKTRACE_HEAD - STACKTRACE_TAIL));
-                    }
-                    continue;
-                }
-                entries.push(match f {
-                    Frame::Code(c) => TraceEntry::Code {
-                        code: c.code.clone(),
-                        env: c.env.clone(),
-                        args: c.args.clone(),
-                        pc: c.pc,
-                        lazy: c.lazy,
-                    },
-                    Frame::Native(n) => TraceEntry::Native(n.name().to_string()),
-                });
-            }
-        }
-        gc(StackTrace { entries, task: Value::Opaque(self.task.clone()) })
+        stack_trace_of(&self.stack, skip, Value::Opaque(self.task.clone()))
     }
 
     /// where an undefined came from: its steps, then the frames below the newest step when that
@@ -784,6 +818,11 @@ impl Vm {
             Step::TailCall(call) => {
                 self.free_frame(frame);
                 self.invoke(call)
+            }
+            Step::Wait => {
+                self.stack.push(frame);
+                self.suspend = true;
+                Ok(Value::Null)
             }
             Step::Goto(depth, call) => {
                 self.stack.push(frame);
@@ -899,6 +938,7 @@ impl Vm {
                 *e.args.get_mut() = Some(args);
                 e.names = names.clone();
                 e.data.get_mut().resize(names.items.len(), None);
+                e.epoch.set(crate::journal::epoch_now());
                 g
             }
             None => Env::new(names.clone(), parent, Some(args)),
@@ -961,13 +1001,42 @@ impl Vm {
         0
     }
 
+    /// run a frame of module code made before (see natives/frames.rs)
+    pub fn push_frame_value(&mut self, f: &crate::natives::frames::FrameValue) -> Flow {
+        match self.push_code_frame_env(&f.closure, f.args.clone(), Some(f.env.clone())) {
+            Ok(_) => Flow::Pushed,
+            Err(e) => Flow::Throw(e),
+        }
+    }
+
     fn push_code_frame(&mut self, closure: &Gc<Closure>, args: Gc<Args>) -> Delivery {
+        if let Some(swap) = &self.swap {
+            if let Some((_, to)) = swap.iter().find(|(c, _)| Gc::ptr_eq(c, &closure.code)) {
+                return match to {
+                    Value::Code(to) => {
+                        let closure = gc(Closure { code: to.clone(), env: closure.env.clone() });
+                        let mut a = (*args).clone();
+                        a.fn_ = Value::Closure(closure.clone());
+                        self.push_code_frame_env(&closure, gc(a), None)
+                    }
+                    Value::Str(_) => self.throw(to.clone()),
+                    _ => Ok(Value::undef()),
+                };
+            }
+        }
+        self.push_code_frame_env(closure, args, None)
+    }
+
+    fn push_code_frame_env(&mut self, closure: &Gc<Closure>, args: Gc<Args>, env: Option<Gc<Env>>) -> Delivery {
         let depth = self.depth() + 1;
         if self.max_depth > 0 && depth > self.max_depth {
             return self.throw(self.error("Out of recursion"));
         }
         let code = closure.code.clone();
-        let env = self.new_env(&code.localnames, closure.env.clone(), args.clone());
+        let env = match env {
+            Some(e) => e,
+            None => self.new_env(&code.localnames, closure.env.clone(), args.clone()),
+        };
         let id = self.new_frame_id();
         let module = code.module();
         let calls = self.take_calls(code.calldepth.get());
@@ -982,6 +1051,7 @@ impl Vm {
             pc: 0,
             lazy: false,
             started: false,
+            stopped: false,
             handler: None,
             bcall: 0,
             invoke: None,
@@ -1012,6 +1082,7 @@ impl Vm {
             pc: lazy.pc,
             lazy: true,
             started: false,
+            stopped: false,
             handler: None,
             bcall: 0,
             invoke: None,
@@ -1069,7 +1140,11 @@ impl Vm {
                 Value::Native(n) => {
                     native = true;
                     let f = n.f;
-                    f(self, &call)
+                    let flow = f(self, &call);
+                    match crate::ops::take_unhashable() {
+                        None => flow,
+                        Some(u) => self.unhashable_error(&u, &flow),
+                    }
                 }
                 Value::Lazy(l) => {
                     let l = l.clone();
@@ -1082,9 +1157,19 @@ impl Vm {
                     // (a class is called, `o.Inner(1)`, but `o.class` is the class)
                     let is_class = call.method.as_ref() == Some(&self.syms.class);
                     if call.target.is_some() && !self.is_callable(&fn_) && (is_class || !matches!(fn_, Value::Class(_))) {
-                        return Ok(fn_);
+                        // a class in a field (an inner class) called with arguments makes an
+                        // object: `grid.Cell(1)`
+                        let construct = !is_class && matches!(fn_, Value::UClass(_)) && call.raw_size() > 0;
+                        if !construct {
+                            return Ok(fn_);
+                        }
                     }
                     match &fn_ {
+                        Value::UClass(c) => Flow::Call(crate::natives::classes::construct(c, &call)),
+                        Value::UObject(o) => match crate::natives::classes::resolve(o, &self.syms.call) {
+                            Some(f) => Flow::Call(gc(Args::from(&call, f, Some(self.syms.call.clone()), Some(fn_.clone())))),
+                            None => self.not_callable(&call, &fn_),
+                        },
                         Value::Object(o) => match o.get(&self.syms.call) {
                             Some(field) => {
                                 if !self.is_callable(&field) {
@@ -1129,6 +1214,10 @@ impl Vm {
                 Flow::Push(f) => {
                     done(self, call);
                     self.stack.push(Frame::Native(f));
+                    return Ok(Value::Null);
+                }
+                Flow::Pushed => {
+                    done(self, call);
                     return Ok(Value::Null);
                 }
                 Flow::Wait => {
@@ -1215,6 +1304,13 @@ impl Vm {
                 }
                 c.statics.borrow().get(name)
             }
+            Value::UObject(o) => crate::natives::classes::resolve(o, name),
+            Value::UClass(c) => {
+                if name.ptr_eq(&self.syms.class) {
+                    return self.class_class.clone().map(Value::Class);
+                }
+                c.classfields.get(name)
+            }
             Value::Opaque(o) => {
                 if let Some(r) = crate::natives::opaque_resolve(self, o, target, name) {
                     return Some(r);
@@ -1242,6 +1338,15 @@ impl Vm {
     // ---- the interpreter ----
 
     fn code_error(&mut self, f: &mut CodeFrame, error: Value) -> Step {
+        if self.trace.is_some() {
+            self.trace_unwind(f, &error);
+            // a trap of the live editor (_trace_trap) unwinds all the way, the script cannot catch it
+            if error.same(&self.tr.trapped_error)
+                && self.tr.trapped_task.as_ref().is_some_and(|t| Gc::ptr_eq(t, &self.task))
+            {
+                return Step::Pass(error);
+            }
+        }
         let Some(handler) = f.handler.clone() else { return Step::Pass(error) };
         self.caught_handler = Some(handler.clone());
         match &handler {
@@ -1329,6 +1434,11 @@ impl Vm {
             f.started = true;
             v = Value::Null;
             resuming = false;
+        } else if f.stopped {
+            // stopped at a statement or its end (see trace.rs): continue there with the value it had
+            f.stopped = false;
+            v = input;
+            resuming = false;
         } else {
             v = input;
             if let Value::Undef(u) = &v {
@@ -1353,12 +1463,38 @@ impl Vm {
                 let mut op = ops[pc];
                 pc += 1;
                 if op == OP_STMT {
+                    // a statement of the source starts; v is the value of the one before it
+                    if self.trace.is_some() {
+                        let info = code.trace.borrow().clone();
+                        if let Some(info) = info {
+                            if !self.trace_stmt(f, &info, &v) {
+                                return Step::Throw(self.tr.trapped_error.clone());
+                            }
+                            if self.tr.armed && self.break_at(f, &info, pc, &v) {
+                                f.pc = pc;
+                                f.stopped = true;
+                                return Step::Wait;
+                            }
+                        }
+                    }
                     f.pc = pc;
                     op = ops[pc];
                     pc += 1;
                 }
                 if op == OP_END {
                     f.pc = pc - 1;
+                    if self.trace.is_some() && !f.lazy {
+                        let info = code.trace.borrow().clone();
+                        if let Some(info) = info {
+                            if !self.trace_end(f, &info, &v) {
+                                return Step::Throw(self.tr.trapped_error.clone());
+                            }
+                            if self.tr.armed && self.break_at_end(f, &info, &v) {
+                                f.stopped = true;
+                                return Step::Wait;
+                            }
+                        }
+                    }
                     return Step::Done(v);
                 }
 
@@ -1425,7 +1561,9 @@ impl Vm {
                         if let Value::Native(n) = &entry.fn_ {
                             if let Some(inplace) = n.inplace.get() {
                                 if entry.is_method && !self.under_goto(f) && self.tick_quick() {
-                                    if let Some((env, at)) = store_slot(f, ops, pc, entry.target.as_ref()) {
+                                    if let Some((env, at)) = store_slot(f, ops, pc, entry.target.as_ref())
+                                        .filter(|(env, _)| self.record_env(env).is_none())
+                                    {
                                         let old = env.data.borrow_mut()[at].take();
                                         let mut call = self.make_args(entry.build());
                                         drop(old);
@@ -1580,12 +1718,20 @@ impl Vm {
                     }
                     OP_VSTORE => {
                         let at = read_size(ops, &mut pc);
-                        f.env.var_target(at).set(at, v.clone().first());
+                        let env = f.env.var_target(at);
+                        if let Some(e) = self.record_env(&env) {
+                            return Step::Throw(e);
+                        }
+                        env.set(at, v.clone().first());
                     }
                     OP_VRSTORE => {
                         let rat = read_size(ops, &mut pc);
                         let at = read_size(ops, &mut pc);
-                        f.env.var_target(at).set(at, v.result(rat));
+                        let env = f.env.var_target(at);
+                        if let Some(e) = self.record_env(&env) {
+                            return Step::Throw(e);
+                        }
+                        env.set(at, v.result(rat));
                     }
                     OP_EVGET => {
                         let depth = read_size(ops, &mut pc);
@@ -1607,7 +1753,11 @@ impl Vm {
                                 return Step::Throw(e);
                             }
                         }
-                        parent.var_target(at).set(at, val);
+                        let env = parent.var_target(at);
+                        if let Some(e) = self.record_env(&env) {
+                            return Step::Throw(e);
+                        }
+                        env.set(at, val);
                     }
                     OP_EVRSTORE => {
                         let rat = read_size(ops, &mut pc);
@@ -1621,6 +1771,9 @@ impl Vm {
                             if let Err(e) = self.undefined_to_outer_var(f, &parent) {
                                 return Step::Throw(e);
                             }
+                        }
+                        if let Some(e) = self.record_env(&parent) {
+                            return Step::Throw(e);
                         }
                         parent.set(at, res);
                     }
@@ -2090,4 +2243,45 @@ fn skip_pcalls(ops: &[u8], len: usize, mut pc: usize) -> usize {
         }
     }
     panic!("bytecode invalid");
+}
+
+/// the StackTrace of frames, from the top code frame, skipping `skip` code frames
+pub fn stack_trace_of(stack: &[Frame], skip: usize, task: Value) -> Gc<StackTrace> {
+    let mut skip = skip;
+    let mut start = None;
+    for (i, f) in stack.iter().enumerate().rev() {
+            if let Frame::Code(_) = f {
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                start = Some(i);
+                break;
+            }
+        }
+        let mut entries = vec![];
+        if let Some(start) = start {
+            let frames: Vec<&Frame> = stack[..=start].iter().rev().collect();
+            let size = frames.len();
+            let omit = size > STACKTRACE_HEAD + STACKTRACE_TAIL + 1;
+            for (n, f) in frames.iter().enumerate() {
+                if omit && n >= STACKTRACE_HEAD && n < size - STACKTRACE_TAIL {
+                    if n == STACKTRACE_HEAD {
+                        entries.push(TraceEntry::Omitted(size - STACKTRACE_HEAD - STACKTRACE_TAIL));
+                    }
+                    continue;
+                }
+                entries.push(match f {
+                    Frame::Code(c) => TraceEntry::Code {
+                        code: c.code.clone(),
+                        env: c.env.clone(),
+                        args: c.args.clone(),
+                        pc: c.pc,
+                        lazy: c.lazy,
+                    },
+                    Frame::Native(n) => TraceEntry::Native(n.name().to_string()),
+                });
+            }
+        }
+        gc(StackTrace { entries, task })
 }

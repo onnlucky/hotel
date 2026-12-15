@@ -25,6 +25,8 @@ pub fn tl_str(v: &Value) -> String {
             format!("<Function@{} {}>", addr_text(v), c.code.name().map(|s| s.as_str()).unwrap_or(""))
         }
         Value::Class(c) => format!("<Class@{} {}>", addr_text(v), c.name),
+        Value::UClass(c) => format!("<Class@{} {}{}>", addr_text(v), if c.mutable { "*" } else { "" }, c.name),
+        Value::UObject(o) => format!("<{}{}@{}>", if o.cls.mutable { "*" } else { "" }, o.cls.name, addr_text(v)),
         Value::Native(n) => format!("<Native@{} {}>", addr_text(v), n.name),
         Value::Opaque(o) => o.to_text(v),
         _ => format!("<{}@{}>", v.kind_name(), addr_text(v)),

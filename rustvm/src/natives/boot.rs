@@ -29,7 +29,7 @@ pub fn install(vm: &mut Vm) {
         ("isList", |_, a| is(a, |v| matches!(v, Value::List(_)))),
         ("isObject", |_, a| is(a, |v| matches!(v, Value::Object(_)))),
         ("isFunction", |_, a| is(a, |v| matches!(v, Value::Closure(_)))),
-        ("isFrame", |_, a| is(a, |v| opaque_is(v, "CodeFrame"))),
+        ("isFrame", |_, a| is(a, |v| opaque_is(v, "Frame"))),
         ("isSet", |_, a| is(a, |v| matches!(v, Value::Set(_)))),
         ("isMap", |_, a| is(a, |v| matches!(v, Value::Map(_)))),
         ("isBytes", |_, a| is(a, |v| opaque_is(v, "Bytes"))),

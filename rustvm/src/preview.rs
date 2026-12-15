@@ -146,6 +146,32 @@ impl Preview {
                 }
                 self.str("}");
             }
+            Value::UObject(o) => {
+                if o.cls.mutable {
+                    self.str("*");
+                }
+                self.str(o.cls.name.as_str());
+                self.str("(");
+                for (i, (k, v)) in o.visible().iter().enumerate() {
+                    if self.full {
+                        break;
+                    }
+                    if i > 0 {
+                        self.str(", ");
+                    }
+                    self.key(&Value::Str(k.clone()), depth);
+                    self.str("=");
+                    match v {
+                        Some(v) => self.value(v, depth + 1),
+                        None => self.str("undefined"),
+                    }
+                }
+                self.str(")");
+            }
+            Value::UClass(c) => {
+                self.str("class ");
+                self.str(c.name.as_str());
+            }
             Value::Closure(c) => match c.code.name() {
                 Some(n) if !n.is_empty() => {
                     self.str("function ");
@@ -290,6 +316,24 @@ fn names_add_class(res: &mut Vec<(Str, &'static str)>, cls: &Gc<Class>, kind: &'
     }
 }
 
+fn names_add_userclass(res: &mut Vec<(Str, &'static str)>, cls: &crate::userclass::UserClass, statics: bool, depth: usize) {
+    if depth > 32 {
+        return;
+    }
+    names_add_object(res, &cls.methods, "method");
+    for n in cls.order.iter() {
+        if !res.iter().any(|(k, _)| k.as_str() == n.as_str()) {
+            res.push((n.clone(), "field"));
+        }
+    }
+    if statics {
+        names_add_object(res, &cls.classfields, "static");
+    }
+    for e in cls.extends.iter() {
+        names_add_userclass(res, e, statics, depth + 1);
+    }
+}
+
 /// what can follow `v.`: name and "field", "method" or "static", without calling anything
 /// (tl_names_of)
 pub fn names_of(vm: &Vm, v: &Value) -> Vec<(Str, &'static str)> {
@@ -305,6 +349,8 @@ pub fn names_of(vm: &Vm, v: &Value) -> Vec<(Str, &'static str)> {
             names_add_object(&mut res, &c.statics.borrow(), "static");
             names_add_class(&mut res, c, "method", 0);
         }
+        Value::UObject(o) => names_add_userclass(&mut res, &o.cls, false, 0),
+        Value::UClass(c) => names_add_userclass(&mut res, c, true, 0),
         v => {
             if let Some(k) = vm.kind_of(v) {
                 if let Some(m) = k.klass.borrow().as_ref() {

@@ -184,6 +184,7 @@ pub fn install(vm: &mut Vm) {
     vm.global("Regex", Value::Object(Vm::methods(t::K_REGEXSTATIC)));
     install_kind(vm, "Match", t::K_MATCH);
     install_kind(vm, "StackTrace", t::K_STACKTRACE);
+    install_kind(vm, "Frame", t::K_FRAME);
 
     // as C: an object, init.tl installs each, map and filter
     vm.global("Object", Value::Object(Vm::methods(t::K_CONSTRUCTOR)));
@@ -618,6 +619,9 @@ pub fn mlist_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(l) = target_mlist(args) else { return vm.fail("set expects a MutableList") };
     let at = tl_int_or(args.get(0), 0);
     let v = args.arg(1);
+    if let Some(f) = vm.change(&l) {
+        return f;
+    }
     let mut items = l.items.borrow_mut();
     let len = items.len() as i64;
     let at = if at < 0 { len + at + 1 } else { at };
@@ -629,23 +633,26 @@ pub fn mlist_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         items.resize(at + 1, Value::Null);
     }
     items[at] = v.clone();
-    l.changed();
     v.into()
 }
 pub fn mlist_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(l) = target_mlist(args) else { return vm.fail("add expects a MutableList") };
     let n = {
+        if let Some(f) = vm.change(&l) {
+            return f;
+        }
         let mut items = l.items.borrow_mut();
         items.extend(args.positional());
         items.len()
     };
-    l.changed();
     Value::Result(gc(vec![Value::MList(l), Value::Int(n as i64)])).into()
 }
 pub fn mlist_pop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(l) = target_mlist(args) else { return vm.fail("pop expects a MutableList") };
+    if let Some(f) = vm.change(&l) {
+        return f;
+    }
     let v = l.items.borrow_mut().pop();
-    l.changed();
     v.unwrap_or_else(Value::undef).into()
 }
 pub fn mlist_to_list(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -686,8 +693,10 @@ pub fn mmap_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn mmap_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_mmap(args) else { return vm.fail("set expects a MutableMap") };
     let v = args.arg(1);
+    if let Some(f) = vm.change(&m) {
+        return f;
+    }
     m.table.borrow_mut().set(args.arg(0), v.clone());
-    m.changed();
     v.into()
 }
 pub fn mmap_has(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -695,8 +704,10 @@ pub fn mmap_has(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 pub fn mmap_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_mmap(args) else { return vm.fail("del expects a MutableMap") };
+    if let Some(f) = vm.change(&m) {
+        return f;
+    }
     let v = m.table.borrow_mut().del(&args.arg(0));
-    m.changed();
     v.unwrap_or_else(Value::undef).into()
 }
 pub fn hashmap_new(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
@@ -744,6 +755,49 @@ pub fn object_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Object(o).into()
 }
+/// Object.del(object, keys...): without those keys; falsy values are skipped
+pub fn object_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
+    let mut pairs = o.pairs();
+    for i in 1..args.size() {
+        match args.arg(i) {
+            Value::Str(k) => {
+                let k = k.intern();
+                pairs.retain(|(n, _)| !n.ptr_eq(&k));
+            }
+            a if !a.truthy() => {}
+            a => return vm.fail(format!("Expected a String key or falsy value, not '{}'", crate::print::repr(&a))),
+        }
+    }
+    Value::Object(Object::from_pairs(pairs)).into()
+}
+
+fn object_merge2(a: &Gc<Object>, b: &Gc<Object>) -> Gc<Object> {
+    let mut o = a.clone();
+    for (k, v) in b.pairs() {
+        let v = match (a.get(&k), &v) {
+            (Some(Value::Object(x)), Value::Object(y)) => Value::Object(object_merge2(&x, y)),
+            _ => v,
+        };
+        o = o.set(&k, v);
+    }
+    o
+}
+
+/// Object.merge(objects...): merge all the objects recursively, later ones taking precedence
+pub fn object_merge(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
+    let mut o = o.clone();
+    for i in 1..args.size() {
+        match args.arg(i) {
+            Value::Object(b) => o = object_merge2(&o, &b),
+            a if !a.truthy() => {}
+            a => return vm.fail(format!("Expected a Object, not '{}'", crate::print::repr(&a))),
+        }
+    }
+    Value::Object(o).into()
+}
+
 pub fn object_inherit(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let class = vm.syms.class.clone();

@@ -162,8 +162,10 @@ pub fn clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(l) => l,
         Err(f) => return f,
     };
+    if let Some(f) = vm.change(&l) {
+        return f;
+    }
     l.items.borrow_mut().clear();
-    l.changed();
     Value::MList(l).into()
 }
 /// cat(lists*): add all elements of the lists to this one
@@ -176,12 +178,14 @@ pub fn mlist_cat(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         match &v {
             Value::List(_) | Value::MList(_) => {
                 let add = items_of(&v).unwrap();
+                if let Some(f) = vm.change(&l) {
+                    return f;
+                }
                 l.items.borrow_mut().extend(add);
             }
             _ => return vm.fail("expected an Array or List"),
         }
     }
-    l.changed();
     Value::MList(l).into()
 }
 pub fn reverse_in_place(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -189,8 +193,10 @@ pub fn reverse_in_place(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(l) => l,
         Err(f) => return f,
     };
+    if let Some(f) = vm.change(&l) {
+        return f;
+    }
     l.items.borrow_mut().reverse();
-    l.changed();
     Value::MList(l).into()
 }
 /// the 0 based position set and insert take: past the end is fine
@@ -213,6 +219,9 @@ pub fn insert(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     };
     let v = args.arg(1);
     {
+        if let Some(f) = vm.change(&l) {
+            return f;
+        }
         let mut items = l.items.borrow_mut();
         if at >= items.len() {
             items.resize(at, Value::Null);
@@ -221,7 +230,6 @@ pub fn insert(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             items.insert(at, v.clone());
         }
     }
-    l.changed();
     v.into()
 }
 /// remove(at): remove the element at a position, and return it
@@ -235,8 +243,10 @@ pub fn mlist_remove(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     };
     let size = l.items.borrow().len();
     let Some(at) = at_offset(args.get(0), size) else { return vm.fail("index must be >= 1") };
+    if let Some(f) = vm.change(&l) {
+        return f;
+    }
     let v = l.items.borrow_mut().remove(at);
-    l.changed();
     v.into()
 }
 /// splice(from, to, lists*): replace a range by the elements of the lists
@@ -275,8 +285,10 @@ pub fn splice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             _ => return vm.fail("expected an Array or List"),
         }
     }
+    if let Some(f) = vm.change(&l) {
+        return f;
+    }
     l.items.borrow_mut().splice(from as usize..to as usize, add);
-    l.changed();
     Value::MList(l).into()
 }
 pub fn mlist_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {

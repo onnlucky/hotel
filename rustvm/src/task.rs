@@ -43,6 +43,7 @@ impl TaskState {
 /// what a task does when it first runs
 pub enum Start {
     Call(Gc<Args>),
+    Frame(Gc<crate::natives::frames::FrameValue>),
     Value(Value),
 }
 
@@ -76,6 +77,12 @@ pub struct TaskInner {
     pub time_limit: f64,
     pub run_time: f64,
     pub run_start: f64,
+    pub journal: Option<Gc<crate::journal::Journal>>,
+    pub tape: Option<Gc<crate::journal::Tape>>,
+    pub taping: i64,
+    pub trace: Option<Gc<crate::trace::Trace>>,
+    pub error_traced: bool,
+    pub swap: Option<Gc<Vec<(Gc<crate::code::Code>, Value)>>>,
 }
 
 /// how many calls a task makes before it lets the other tasks run (as C)
@@ -137,6 +144,12 @@ impl Task {
                 time_limit: 0.0,
                 run_time: 0.0,
                 run_start: 0.0,
+                journal: None,
+                tape: None,
+                taping: 0,
+                trace: None,
+                error_traced: false,
+                swap: None,
             }),
         }
     }
@@ -161,7 +174,15 @@ impl Vm {
     /// a new task, not started; it inherits the depth limit and number settings of the current one
     pub fn new_task(&mut self) -> Gc<Task> {
         self.next_task_id += 1;
-        Gc::new(Task::new(self.next_task_id, self.max_depth, self.num))
+        let t = Gc::new(Task::new(self.next_task_id, self.max_depth, self.num));
+        {
+            let mut i = t.inner.borrow_mut();
+            i.journal = self.journal.clone();
+            i.tape = self.tape.clone();
+            i.trace = self.trace.clone();
+            i.swap = self.swap.clone();
+        }
+        t
     }
 
     /// start a task: it runs start when its turn comes
@@ -178,6 +199,12 @@ impl Vm {
             t.resume = Some(resume);
             t.wait_for = None;
         }
+        task.state.set(TaskState::Ready);
+        self.run_q.push_back(task.clone());
+    }
+
+    /// a parked task runs again when its turn comes, as it was (what it resumes with kept)
+    pub fn requeue(&mut self, task: &Gc<Task>) {
         task.state.set(TaskState::Ready);
         self.run_q.push_back(task.clone());
     }
@@ -208,6 +235,13 @@ impl Vm {
     /// run tasks until main is done; its result
     /// run a task until it waits or is done
     pub(crate) fn run_task_now(&mut self, task: Gc<Task>) {
+        // a task whose journal is paused does not run: it is parked until the journal resumes
+        let paused = task.inner.borrow().journal.clone().filter(|j| j.paused.get());
+        if let Some(j) = paused {
+            task.state.set(TaskState::Wait);
+            j.parked.borrow_mut().push(task);
+            return;
+        }
         let outer = std::mem::replace(&mut self.task, task.clone());
         self.switch(&task);
         task.state.set(TaskState::Run);
@@ -221,6 +255,10 @@ impl Vm {
         let d = match start {
             Some(Start::Call(call)) => self.invoke(call),
             Some(Start::Value(v)) => Ok(v),
+            Some(Start::Frame(f)) => match self.push_frame_value(&f) {
+                crate::vm::Flow::Throw(e) => self.throw(e),
+                _ => Ok(Value::Null),
+            },
             None => resume.unwrap_or(Ok(Value::Null)),
         };
         let d = if self.suspend { d } else { self.run_until(0, d) };
@@ -249,6 +287,12 @@ impl Vm {
         std::mem::swap(&mut self.time_limit, &mut t.time_limit);
         std::mem::swap(&mut self.run_time, &mut t.run_time);
         std::mem::swap(&mut self.run_start, &mut t.run_start);
+        std::mem::swap(&mut self.journal, &mut t.journal);
+        std::mem::swap(&mut self.tape, &mut t.tape);
+        std::mem::swap(&mut self.taping, &mut t.taping);
+        std::mem::swap(&mut self.trace, &mut t.trace);
+        std::mem::swap(&mut self.error_traced, &mut t.error_traced);
+        std::mem::swap(&mut self.swap, &mut t.swap);
     }
 
     /// a call: count it against the quota and time limit of the task; every START_TICKS calls the

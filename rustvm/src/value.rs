@@ -195,17 +195,20 @@ pub enum Value {
     Env(Gc<Env>),
     Code(Gc<Code>),
     Module(Gc<Module>),
-    /// all other kinds of values: Buffer, StackTrace, user objects, ...
+    /// a class of a script, and an object of one
+    UClass(Gc<crate::userclass::UserClass>),
+    UObject(Gc<crate::userclass::UserObject>),
+    /// all other kinds of values: Buffer, StackTrace, ...
     Opaque(Gc<dyn Opaque>),
     /// a global the linker could not find (tlUnknown)
     Unknown,
 }
 
 /// the names of the kinds in kind_slot order (a String and a symbol are one kind: "String")
-pub const KIND_SLOTS: [&str; 26] = [
+pub const KIND_SLOTS: [&str; 28] = [
     "Null", "Bool", "Int", "Float", "Undefined", "String", "Num", "Decimal", "List", "Object", "Map", "Set",
     "MutableList", "MutableMap", "MutableSet", "Args", "Result", "Function", "BLazy", "BLazyData", "Native",
-    "Class", "Env", "BCode", "BModule", "Unknown",
+    "Class", "Env", "BCode", "BModule", "Unknown", "UserClass", "UserObject",
 ];
 
 pub const NULL: Value = Value::Null;
@@ -306,6 +309,8 @@ impl Value {
         match self {
             Value::Result(r) => r.get(at).cloned().unwrap_or(Value::Null),
             v if at == 0 => v.clone(),
+            // `a, b = undefined`: all undefined
+            v @ Value::Undef(_) => v.clone(),
             _ => Value::Null,
         }
     }
@@ -350,6 +355,8 @@ impl Value {
             Env(v) => addr(v),
             Code(v) => addr(v),
             Module(v) => addr(v),
+            UClass(v) => addr(v),
+            UObject(v) => addr(v),
             Opaque(v) => addr(v),
             _ => return None,
         })
@@ -386,6 +393,8 @@ impl Value {
             Code(_) => 23,
             Module(_) => 24,
             Unknown => 25,
+            UClass(_) => 26,
+            UObject(_) => 27,
             Opaque(_) => return None,
         })
     }
@@ -425,6 +434,14 @@ impl Value {
             Env(_) => "Env",
             Code(_) => "BCode",
             Module(_) => "BModule",
+            UClass(_) => "UserClass",
+            UObject(o) => {
+                if o.cls.mutable {
+                    "MutableUserObject"
+                } else {
+                    "UserObject"
+                }
+            }
             Opaque(o) => o.kind_name(),
             Unknown => "Unknown",
         }

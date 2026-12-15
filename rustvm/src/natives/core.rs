@@ -335,9 +335,33 @@ fn return_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         2 => arg(args, 1),
         _ => Value::Result(gc(args.positional()[1..].to_vec())),
     };
-    match vm.scope_frame(deep) {
-        Some(i) => Flow::Unwind(i, Then::Value(res)),
-        None => vm.fail("return: no scope to return from"),
+    let Some(to) = vm.scope_frame(deep) else { return vm.fail("return: no scope to return from") };
+    if vm.trace.is_some() {
+        if vm.tr.return_resumed {
+            // a return that stopped (below), done again now the task continues
+            vm.tr.return_resumed = false;
+        } else if let Some(from) = vm.stack.iter().rposition(|f| f.as_code().is_some()) {
+            vm.trace_return(from, to, &res);
+            if vm.tr.armed && vm.break_at_return(from, to, &res) {
+                vm.stack.push(crate::vm::Frame::Native(Box::new(ReturnFrame { args: Some(args.clone()) })));
+                return Flow::Wait;
+            }
+        }
+    }
+    Flow::Unwind(to, Then::Value(res))
+}
+
+/// a return stopped at (stepping, see trace.rs): when the task continues, it returns
+struct ReturnFrame {
+    args: Option<Gc<Args>>,
+}
+impl crate::vm::NativeFrame for ReturnFrame {
+    fn name(&self) -> &str {
+        "return"
+    }
+    fn resume(&mut self, vm: &mut Vm, _value: Value) -> crate::vm::Step {
+        vm.tr.return_resumed = true;
+        crate::vm::Step::TailCall(self.args.take().unwrap())
     }
 }
 

@@ -503,9 +503,6 @@ pub fn install(vm: &mut Vm) {
         ("_var_set", var_set_fn),
         ("isVar", |_, a| Value::Bool(of::<Var>(a.get(0)).is_some()).into()),
         ("_unique", unique),
-        // the Rust VM has no tapes yet: every effect is done for real
-        ("_tape_get", |_, _| Value::Bool(true).into()),
-        ("_tape_put", |_, a| a.get(1).cloned().unwrap_or(Value::Null).into()),
         ("_tty_is", |_, _| Value::Bool(false).into()),
     ];
     vm.natives(natives);

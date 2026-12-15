@@ -27,7 +27,7 @@ impl Env {
             names,
             data: RefCell::new(vec![None; n]),
             run: RefCell::new(None),
-            epoch: Cell::new(0),
+            epoch: Cell::new(crate::journal::epoch_now()),
         })
     }
 
