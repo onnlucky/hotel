@@ -1,0 +1,184 @@
+// Processes (_io_launch and Child of evio.c in the C VM), on the host interface of host.rs: a host
+// that can (HostInfo::processes) starts them with Op::Launch; their stdin, stdout and stderr are
+// Files over host handles, and their end comes as the reply to an Op::Wait sent when they start.
+
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+
+use crate::args::Args;
+use crate::heap::{gc, Gc};
+use crate::host::{Op, Reply};
+use crate::task::Task;
+use crate::value::Value;
+use crate::vm::{downcast_opaque, Flow, Opaque, Vm};
+
+use super::files::file_value;
+
+pub struct Child {
+    pid: i64,
+    stdin: Value,
+    stdout: Value,
+    stderr: Value,
+    /// its exit code, once it ended
+    exit: Cell<Option<i64>>,
+    /// the tasks in wait, and whether each counts as an event
+    waiters: RefCell<Vec<(Gc<Task>, bool)>>,
+}
+
+impl Opaque for Child {
+    fn kind_name(&self) -> &'static str {
+        "Child"
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn to_text(&self, _v: &Value) -> String {
+        format!("<Child@{}>", self.pid)
+    }
+}
+
+pub fn install(vm: &mut Vm) {
+    vm.natives(&[("_io_launch", io_launch)]);
+    super::kinds::install_kind(vm, "Child", super::tables::K_CHILD);
+    vm.natives(&[("_io_getpid", io_getpid), ("_io_procname", io_procname)]);
+}
+
+fn io_getpid(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    Value::Int(vm.host.info.pid).into()
+}
+
+fn io_procname(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    Value::string(vm.host.info.procname.clone()).into()
+}
+
+fn child_of(args: &Args) -> Option<Gc<Child>> {
+    match args.target.as_ref()? {
+        Value::Opaque(o) => downcast_opaque::<Child>(o),
+        _ => None,
+    }
+}
+
+fn bool_or(v: Option<&Value>, or: bool) -> bool {
+    match v {
+        None | Some(Value::Null) | Some(Value::Undef(_)) => or,
+        Some(v) => v.truthy(),
+    }
+}
+
+fn text(v: &Value) -> Option<String> {
+    match v {
+        Value::Str(s) => Some(s.to_string()),
+        _ => None,
+    }
+}
+
+/// _io_launch(cwd, argv, in=true, out=true, err=true, joinerr=false, env, resetenv=false): start a
+/// process; a Child
+pub fn io_launch(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if !vm.host.info.processes {
+        return vm.fail("cannot run processes here: this platform has none");
+    }
+    let Some(cwd) = args.get(0).and_then(text) else { return vm.fail("expected a String as cwd") };
+    let Some(Value::List(list)) = args.get(1) else { return vm.fail("expected a List") };
+    let mut argv = vec![];
+    for a in list.items.iter() {
+        match text(a) {
+            Some(a) => argv.push(a),
+            None => return vm.fail("expected a String as arg"),
+        }
+    }
+    let mut env = vec![];
+    match args.get(6) {
+        None | Some(Value::Null) | Some(Value::Undef(_)) | Some(Value::Bool(false)) => {}
+        Some(Value::Object(o)) => {
+            for (k, v) in o.pairs() {
+                let Some(v) = text(&v) else { return vm.fail("expected only Strings in the environment map") };
+                env.push((k.to_string(), v));
+            }
+        }
+        Some(Value::Map(m)) => {
+            for (k, v) in m.table.entries.iter() {
+                let (Some(k), Some(v)) = (text(k), text(v)) else {
+                    return vm.fail("expected only Strings in the environment map");
+                };
+                env.push((k, v));
+            }
+        }
+        Some(_) => return vm.fail("environment must be a map"),
+    }
+    let op = Op::Launch {
+        cwd,
+        argv,
+        env,
+        reset_env: bool_or(args.get(7), false),
+        stdin: bool_or(args.get(2), true),
+        stdout: bool_or(args.get(3), true),
+        stderr: bool_or(args.get(4), true),
+        join_err: bool_or(args.get(5), false),
+    };
+    vm.host_request(op, |vm, reply| match reply {
+        Reply::Launched { process, pid, stdin, stdout, stderr } => {
+            let child = gc(Child {
+                pid,
+                stdin: file_value(stdin),
+                stdout: file_value(stdout),
+                stderr: file_value(stderr),
+                exit: Cell::new(None),
+                waiters: RefCell::new(vec![]),
+            });
+            // its end, whether anybody waits for it or not (isRunning)
+            let c = child.clone();
+            vm.host_callback(Op::Wait { process }, move |vm, reply| {
+                let code = match reply {
+                    Reply::Exit(code) => code,
+                    _ => -1,
+                };
+                c.exit.set(Some(code));
+                let waiters: Vec<(Gc<Task>, bool)> = c.waiters.borrow_mut().drain(..).collect();
+                for (t, counted) in waiters {
+                    vm.event_done(counted);
+                    vm.ready(&t, Ok(Value::Int(code)));
+                }
+            });
+            Ok(Value::Opaque(child))
+        }
+        Reply::Unsupported => Err(vm.error("cannot run processes here: this platform has none")),
+        Reply::Error(e) => Err(vm.error(format!("child exec: failed: {}", e))),
+        _ => Err(vm.error("child exec: failed")),
+    })
+}
+
+/// wait: wait until the process ended; its exit code
+pub fn child_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(c) = child_of(args) else { return vm.fail("expected a Child") };
+    if let Some(code) = c.exit.get() {
+        return Value::Int(code).into();
+    }
+    if vm.nested > 0 {
+        return vm.fail("a task cannot wait inside a native call");
+    }
+    let counted = vm.event_wait();
+    c.waiters.borrow_mut().push((vm.task.clone(), counted));
+    let _ = vm.wait_for(None);
+    Flow::Wait
+}
+
+pub fn child_running(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(c) = child_of(args) else { return vm.fail("expected a Child") };
+    Value::Bool(c.exit.get().is_none()).into()
+}
+
+pub fn child_in(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(c) = child_of(args) else { return vm.fail("expected a Child") };
+    c.stdin.clone().into()
+}
+
+pub fn child_out(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(c) = child_of(args) else { return vm.fail("expected a Child") };
+    c.stdout.clone().into()
+}
+
+pub fn child_err(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(c) = child_of(args) else { return vm.fail("expected a Child") };
+    c.stderr.clone().into()
+}

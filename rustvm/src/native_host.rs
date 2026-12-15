@@ -1,13 +1,17 @@
-// A host for the command line: does the commands of host.rs with the file system of the machine,
-// and sleeps until the next timer.
+// A host for the command line: does the commands of host.rs on the machine. On posix the commands
+// that would block wait for events (posix.rs); elsewhere they are done as they come, and the VM
+// cannot run processes yet.
 
-use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::time::{Duration, UNIX_EPOCH};
 
-use crate::host::{open_flags, Op, Reply, RunState, StatInfo};
+use crate::host::{HostInfo, Op, Reply, RunState, StatInfo};
 use crate::value::Value;
 use crate::vm::{Delivery, Vm};
+
+#[cfg(unix)]
+use crate::posix::Platform;
+#[cfg(not(unix))]
+use sync::Platform;
 
 impl Vm {
     /// run until the main task is done, doing what the host is asked to here
@@ -15,32 +19,35 @@ impl Vm {
         if self.host.cwd.is_empty() {
             self.host.cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
         }
-        let mut files = Files::default();
+        self.host.info = host_info();
+        let mut platform = Platform::new();
         loop {
             match self.run(f64::INFINITY) {
                 RunState::Done => {
+                    // what nobody waits for: writes and closes
                     for c in self.take_commands() {
-                        let _ = files.execute(&c.op);
+                        let _ = platform.execute(c.id, c.op);
                     }
                     return self.result().unwrap_or(Ok(Value::Null));
                 }
                 RunState::Ready => {}
                 RunState::Wait(due) => {
-                    let commands = self.take_commands();
-                    if commands.is_empty() {
-                        if let Some(due) = due {
-                            let wait = due - (self.clock)();
-                            if wait > 0.0 {
-                                std::thread::sleep(Duration::from_secs_f64(wait));
-                            }
-                        }
-                    }
-                    for c in commands {
+                    let mut replied = false;
+                    for c in self.take_commands() {
                         if let Op::Write { handle: 2, .. } = c.op {
                             self.flush(); // stdout first, as the C VM writes it
                         }
-                        let reply = files.execute(&c.op);
-                        self.complete(c.id, reply);
+                        if let Some(reply) = platform.execute(c.id, c.op) {
+                            self.complete(c.id, reply);
+                            replied = true;
+                        }
+                    }
+                    if replied {
+                        continue;
+                    }
+                    let timeout = due.map(|due| Duration::from_secs_f64((due - (self.clock)()).max(0.0)));
+                    for (id, reply) in platform.wait(timeout) {
+                        self.complete(id, reply);
                     }
                 }
             }
@@ -48,8 +55,17 @@ impl Vm {
     }
 }
 
+/// what this host is and can do
+fn host_info() -> HostInfo {
+    let procname = std::env::args()
+        .next()
+        .map(|a| a.rsplit('/').next().unwrap_or(&a).to_string())
+        .unwrap_or_else(|| "tl".into());
+    HostInfo { pid: std::process::id() as i64, procname, processes: cfg!(unix) }
+}
+
 /// the reason of an error, as strerror says it
-fn reason(e: &std::io::Error) -> String {
+pub fn reason(e: &std::io::Error) -> String {
     let s = e.to_string();
     match s.find(" (os error") {
         Some(i) => s[..i].to_string(),
@@ -64,75 +80,8 @@ fn done(r: std::io::Result<()>) -> Reply {
     }
 }
 
-/// the files the VM has open, by handle; 0, 1 and 2 are stdin, stdout and stderr
-#[derive(Default)]
-pub struct Files {
-    open: HashMap<u64, std::fs::File>,
-    next: u64,
-}
-
-impl Files {
-    pub fn execute(&mut self, op: &Op) -> Reply {
-        match op {
-            Op::Open { path, flags } => {
-                let mut o = std::fs::OpenOptions::new();
-                match flags & open_flags::ACCMODE {
-                    open_flags::WRONLY => o.write(true),
-                    open_flags::RDWR => o.read(true).write(true),
-                    _ => o.read(true),
-                };
-                o.append(flags & open_flags::APPEND != 0).truncate(flags & open_flags::TRUNC != 0);
-                if flags & open_flags::CREAT != 0 {
-                    if flags & open_flags::EXCL != 0 {
-                        o.create_new(true);
-                    } else {
-                        o.create(true);
-                    }
-                }
-                match o.open(path) {
-                    Ok(f) => {
-                        self.next = self.next.max(2) + 1;
-                        self.open.insert(self.next, f);
-                        Reply::Handle(self.next)
-                    }
-                    Err(e) => Reply::Error(reason(&e)),
-                }
-            }
-            Op::Read { handle } => {
-                let mut buf = vec![0u8; 64 * 1024];
-                let r = match handle {
-                    0 => std::io::stdin().read(&mut buf),
-                    h => match self.open.get_mut(h) {
-                        Some(f) => f.read(&mut buf),
-                        None => return Reply::Error("Bad file descriptor".into()),
-                    },
-                };
-                match r {
-                    Ok(n) => {
-                        buf.truncate(n);
-                        Reply::Bytes(buf)
-                    }
-                    Err(e) => Reply::Error(reason(&e)),
-                }
-            }
-            Op::Write { handle, bytes } => match handle {
-                1 => done(std::io::stdout().write_all(bytes).and_then(|_| std::io::stdout().flush())),
-                2 => done(std::io::stderr().write_all(bytes)),
-                h => match self.open.get_mut(h) {
-                    Some(f) => done(f.write_all(bytes)),
-                    None => Reply::Error("Bad file descriptor".into()),
-                },
-            },
-            Op::Close { handle } => {
-                self.open.remove(handle);
-                Reply::Done
-            }
-            op => execute(op),
-        }
-    }
-}
-
-pub fn execute(op: &Op) -> Reply {
+/// the commands on paths, which complete at once
+pub fn execute_path(op: &Op) -> Reply {
     match op {
         Op::Stat { path } => match std::fs::metadata(path) {
             Ok(m) => Reply::Stat(Some(stat_info(&m))),
@@ -156,6 +105,7 @@ pub fn execute(op: &Op) -> Reply {
             Err(e) if e.raw_os_error() == Some(22) => Reply::Link(None), // EINVAL: no link
             Err(e) => Reply::Error(reason(&e)),
         },
+        Op::Launch { .. } | Op::Wait { .. } => Reply::Unsupported,
         Op::Open { .. } | Op::Read { .. } | Op::Write { .. } | Op::Close { .. } => {
             Reply::Error("no files open here".into())
         }
@@ -192,4 +142,100 @@ fn stat_info(m: &std::fs::Metadata) -> StatInfo {
 /// the time since the epoch, in seconds
 pub fn wall_clock() -> f64 {
     std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// the host where commands are done as they come (not posix)
+#[cfg(not(unix))]
+mod sync {
+    use std::collections::HashMap;
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    use super::{done, execute_path, reason};
+    use crate::host::{open_flags, Op, Reply};
+
+    /// the files the VM has open, by handle; 0, 1 and 2 are stdin, stdout and stderr
+    #[derive(Default)]
+    pub struct Platform {
+        open: HashMap<u64, std::fs::File>,
+        next: u64,
+    }
+    
+    impl Platform {
+        pub fn new() -> Platform {
+            Platform::default()
+        }
+    
+        /// do command id now (it may block)
+        pub fn execute(&mut self, _id: u64, op: Op) -> Option<Reply> {
+            Some(self.execute_now(&op))
+        }
+    
+        /// nothing waits: just wait for the time
+        pub fn wait(&mut self, timeout: Option<Duration>) -> Vec<(u64, Reply)> {
+            if let Some(t) = timeout {
+                std::thread::sleep(t);
+            }
+            vec![]
+        }
+    
+        fn execute_now(&mut self, op: &Op) -> Reply {
+            match op {
+                Op::Open { path, flags } => {
+                    let mut o = std::fs::OpenOptions::new();
+                    match flags & open_flags::ACCMODE {
+                        open_flags::WRONLY => o.write(true),
+                        open_flags::RDWR => o.read(true).write(true),
+                        _ => o.read(true),
+                    };
+                    o.append(flags & open_flags::APPEND != 0).truncate(flags & open_flags::TRUNC != 0);
+                    if flags & open_flags::CREAT != 0 {
+                        if flags & open_flags::EXCL != 0 {
+                            o.create_new(true);
+                        } else {
+                            o.create(true);
+                        }
+                    }
+                    match o.open(path) {
+                        Ok(f) => {
+                            self.next = self.next.max(2) + 1;
+                            self.open.insert(self.next, f);
+                            Reply::Handle(self.next)
+                        }
+                        Err(e) => Reply::Error(reason(&e)),
+                    }
+                }
+                Op::Read { handle } => {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    let r = match handle {
+                        0 => std::io::stdin().read(&mut buf),
+                        h => match self.open.get_mut(h) {
+                            Some(f) => f.read(&mut buf),
+                            None => return Reply::Error("Bad file descriptor".into()),
+                        },
+                    };
+                    match r {
+                        Ok(n) => {
+                            buf.truncate(n);
+                            Reply::Bytes(buf)
+                        }
+                        Err(e) => Reply::Error(reason(&e)),
+                    }
+                }
+                Op::Write { handle, bytes } => match handle {
+                    1 => done(std::io::stdout().write_all(bytes).and_then(|_| std::io::stdout().flush())),
+                    2 => done(std::io::stderr().write_all(bytes)),
+                    h => match self.open.get_mut(h) {
+                        Some(f) => done(f.write_all(bytes)),
+                        None => Reply::Error("Bad file descriptor".into()),
+                    },
+                },
+                Op::Close { handle } => {
+                    self.open.remove(handle);
+                    Reply::Done
+                }
+                op => execute_path(op),
+            }
+        }
+    }
 }

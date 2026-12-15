@@ -17,6 +17,10 @@
 // written to 1 goes to `take_output` (in order with print); reading and writing anything else are
 // commands. A host may still have Write and Close commands to do after run says Done.
 //
+// What a host can do differs: a browser cannot run processes, Windows has no signals. A host says
+// what it can and what it is in HostInfo (Vm::host.info) before the VM runs; a command it cannot do
+// gets Reply::Unsupported. Natives check the info first, so a script gets a clear error.
+//
 // Timers are the VM's own: io.wait sends "wait" to the io loop of io.tl (the protocol of the C VM),
 // whose _io_wait sets a timer here and whose _io_block hands control to the host when it has
 // nothing else to do.
@@ -68,6 +72,22 @@ pub enum Op {
     Unlink { path: String },
     /// where a symbolic link points: Reply::Link, None when path is no link
     Readlink { path: String },
+    /// start a process: argv[0] is found on PATH, in directory cwd; env is added to the
+    /// environment of the VM (to an empty one when reset_env). Each of stdin, stdout and stderr is
+    /// a pipe when asked for, else empty (reads end at once, writes go nowhere); join_err writes
+    /// stderr to stdout. Reply::Launched, or Reply::Error
+    Launch {
+        cwd: String,
+        argv: Vec<String>,
+        env: Vec<(String, String)>,
+        reset_env: bool,
+        stdin: bool,
+        stdout: bool,
+        stderr: bool,
+        join_err: bool,
+    },
+    /// wait until a process of Launch has ended: Reply::Exit
+    Wait { process: u64 },
 }
 
 /// the flags of Op::Open (the values of macOS, as the C VM gives them to scripts)
@@ -94,6 +114,31 @@ pub enum Reply {
     Done,
     /// what went wrong, as strerror says it
     Error(String),
+    /// a process started: its handle for Wait, its pid, and the handles of its stdin, stdout and
+    /// stderr
+    Launched { process: u64, pid: i64, stdin: u64, stdout: u64, stderr: u64 },
+    /// how a process ended: its exit code (128 + the signal when a signal ended it)
+    Exit(i64),
+    /// this host cannot do that
+    Unsupported,
+}
+
+/// what the host is and can do (see the top of this file); a host sets Vm::host.info before
+/// running the VM
+#[derive(Debug, Clone)]
+pub struct HostInfo {
+    /// the process id of the VM, 0 where there is none
+    pub pid: i64,
+    /// the name the VM runs as (_io_procname)
+    pub procname: String,
+    /// it can run processes (Op::Launch, Op::Wait)
+    pub processes: bool,
+}
+
+impl Default for HostInfo {
+    fn default() -> HostInfo {
+        HostInfo { pid: 0, procname: "tl".into(), processes: false }
+    }
 }
 
 /// as stat(2) gives it; a host without some of these gives 0
@@ -123,6 +168,8 @@ enum Waiter {
     Message(Value),
     /// a read (true) or write of a stream (natives/files.rs)
     Stream(Gc<crate::natives::files::Stream>, bool),
+    /// a native's own continuation, that no task waits for
+    Callback(Box<dyn FnOnce(&mut Vm, Reply)>),
 }
 
 struct Timer {
@@ -145,6 +192,7 @@ pub struct HostState {
     events: usize,
     pub env: HashMap<String, String>,
     pub cwd: String,
+    pub info: HostInfo,
 }
 
 impl Vm {
@@ -203,6 +251,7 @@ impl Vm {
             }
             Waiter::Message(m) => crate::natives::tasks::reply_message(self, &m, Ok(Value::Null)),
             Waiter::Stream(s, read) => crate::natives::files::stream_done(self, &s, read, reply),
+            Waiter::Callback(f) => f(self, reply),
         }
         self.wake_io();
     }
@@ -237,6 +286,32 @@ impl Vm {
         self.host.events += 1;
         self.host.pending.insert(id, (Waiter::Stream(stream, read), true));
         self.host.commands.push(Command { id, op });
+    }
+
+    /// a command whose reply f handles; no task waits for it, and it does not keep the io loop
+    /// going
+    pub fn host_callback(&mut self, op: Op, f: impl FnOnce(&mut Vm, Reply) + 'static) {
+        self.host.next_id += 1;
+        let id = self.host.next_id;
+        self.host.pending.insert(id, (Waiter::Callback(Box::new(f)), false));
+        self.host.commands.push(Command { id, op });
+    }
+
+    /// the current task waits for an event a native keeps track of itself (a process to end): it
+    /// counts as one for the io loop, as the C VM's waitevent, unless the task is in the
+    /// background; event_done when it is over (with what this returned)
+    pub fn event_wait(&mut self) -> bool {
+        let counts = !self.task.inner.borrow().background;
+        if counts {
+            self.host.events += 1;
+        }
+        counts
+    }
+
+    pub fn event_done(&mut self, counted: bool) {
+        if counted {
+            self.host.events -= 1;
+        }
     }
 
     /// a command nobody waits for
@@ -305,6 +380,7 @@ impl Vm {
                     self.ready(&task, d);
                 }
                 Waiter::Stream(s, read) => crate::natives::files::stream_done(self, &s, read, Reply::Done),
+                Waiter::Callback(f) => f(self, Reply::Done),
             }
         }
         self.wake_io();
@@ -319,9 +395,28 @@ impl Vm {
 
     /// a path relative to the working directory of the VM
     pub fn host_path(&self, name: &str) -> String {
-        if name.starts_with('/') || self.host.cwd.is_empty() {
+        let cwd = self.cwd();
+        if name.starts_with('/') || cwd.is_empty() {
             return name.to_string();
         }
-        format!("{}/{}", self.host.cwd.trim_end_matches('/'), name)
+        format!("{}/{}", cwd.trim_end_matches('/'), name)
+    }
+
+    /// the working directory of the current task (Task.locals.cwd, as the C VM)
+    pub fn cwd(&self) -> String {
+        match self.locals.as_ref().and_then(|l| l.get_str("cwd")) {
+            Some(Value::Str(s)) => s.to_string(),
+            _ => self.host.cwd.clone(),
+        }
+    }
+
+    /// the task locals, made when first asked for
+    pub fn task_locals(&mut self) -> Gc<crate::collections::Object> {
+        if let Some(l) = &self.locals {
+            return l.clone();
+        }
+        let l = crate::collections::Object::from_pairs(vec![(crate::value::Str::sym("cwd"), Value::string(self.host.cwd.clone()))]);
+        self.locals = Some(l.clone());
+        l
     }
 }

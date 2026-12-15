@@ -328,6 +328,9 @@ pub struct Vm {
     pub error_traced: bool,
     /// the epoch of the random state (see journal.rs)
     pub rng_epoch: i64,
+    /// the task locals (Task.locals): an Object, with cwd its working directory; None until asked
+    /// for, then {cwd=host.cwd}
+    pub locals: Option<Gc<crate::collections::Object>>,
     /// what calls of code run instead in this task (Task.new(swap)): code, undefined or a String
     pub swap: Option<Gc<Vec<(Gc<Code>, Value)>>>,
     /// tracing state shared by all tasks: runs counted, the trap, breakpoints (see trace.rs)
@@ -458,6 +461,7 @@ impl Vm {
             rng_epoch: 0,
             tr: crate::trace::TraceGlobals::new(),
             swap: None,
+            locals: None,
             error_stack: None,
             task: Gc::new(crate::task::Task::new(0, 1_000_000, NumCtx::default())),
             run_q: Default::default(),

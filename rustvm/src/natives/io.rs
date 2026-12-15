@@ -17,8 +17,6 @@ pub fn install(vm: &mut Vm) {
         ("_io_init", tasks::new_queue),
         ("_io_wait", io_wait),
         ("_io_block", io_block),
-        ("_io_getpid", |_, _| Value::Int(0).into()),
-        ("_io_procname", |_, _| Value::str("tl").into()),
         ("_Path_stat", path_stat),
         ("_bufferFromFile", buffer_from_file),
         ("_stringFromFile", string_from_file),

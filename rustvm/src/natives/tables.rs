@@ -11,6 +11,7 @@ use super::lists;
 use super::numbers;
 use super::regex;
 use super::frames;
+use super::process;
 use super::strings;
 use super::todo;
 use crate::vm::NativeFn;
@@ -264,11 +265,11 @@ pub const K_DIR: &[(&str, Option<NativeFn>)] = &[
 
 // klass:Child (evio.c)
 pub const K_CHILD: &[(&str, Option<NativeFn>)] = &[
-    ("isRunning", Some(todo)), // _child_running
-    ("wait", Some(todo)), // _child_wait
-    ("in", Some(todo)), // _child_in
-    ("out", Some(todo)), // _child_out
-    ("err", Some(todo)), // _child_err
+    ("isRunning", Some(process::child_running)),
+    ("wait", Some(process::child_wait)),
+    ("in", Some(process::child_in)),
+    ("out", Some(process::child_out)),
+    ("err", Some(process::child_err)),
 ];
 
 // Graphics (graphics.c)

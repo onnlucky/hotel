@@ -403,6 +403,17 @@ fn message_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
+/// Task.locals: an Object with the state of the task that the tasks it starts inherit, as cwd
+fn task_locals(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    Value::Object(vm.task_locals()).into()
+}
+
+fn task_set_locals(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Task.setLocals requires an object") };
+    vm.locals = Some(o.clone());
+    Value::Object(o.clone()).into()
+}
+
 pub fn install(vm: &mut Vm) {
     vm.natives(&[("_Task_new", task_new_bang)]);
     let class = Vm::methods(&[
@@ -411,6 +422,8 @@ pub fn install(vm: &mut Vm) {
         ("current", Some(task_current)),
         ("yield", Some(task_yield)),
         ("stacktrace", Some(task_stacktrace)),
+        ("locals", Some(task_locals)),
+        ("setLocals", Some(task_set_locals)),
     ]);
     vm.global("Task", Value::Object(class));
     let klass = Vm::methods(&[

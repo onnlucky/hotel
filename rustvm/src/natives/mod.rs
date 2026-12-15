@@ -12,6 +12,7 @@ pub mod maps;
 pub mod classes;
 pub mod frames;
 pub mod journals;
+pub mod process;
 pub mod math;
 pub mod numbers;
 pub mod objects;
@@ -37,6 +38,7 @@ pub fn install(vm: &mut Vm) {
     classes::install(vm);
     frames::install(vm);
     journals::install(vm);
+    process::install(vm);
     crate::trace::install(vm);
     vm.native("parse", crate::parser::parse);
     vm.native("_json_parse", crate::parser::json_parse);

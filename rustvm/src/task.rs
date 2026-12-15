@@ -83,6 +83,7 @@ pub struct TaskInner {
     pub trace: Option<Gc<crate::trace::Trace>>,
     pub error_traced: bool,
     pub swap: Option<Gc<Vec<(Gc<crate::code::Code>, Value)>>>,
+    pub locals: Option<Gc<crate::collections::Object>>,
 }
 
 /// how many calls a task makes before it lets the other tasks run (as C)
@@ -150,6 +151,7 @@ impl Task {
                 trace: None,
                 error_traced: false,
                 swap: None,
+                locals: None,
             }),
         }
     }
@@ -181,6 +183,7 @@ impl Vm {
             i.tape = self.tape.clone();
             i.trace = self.trace.clone();
             i.swap = self.swap.clone();
+            i.locals = self.locals.clone();
         }
         t
     }
@@ -293,6 +296,7 @@ impl Vm {
         std::mem::swap(&mut self.trace, &mut t.trace);
         std::mem::swap(&mut self.error_traced, &mut t.error_traced);
         std::mem::swap(&mut self.swap, &mut t.swap);
+        std::mem::swap(&mut self.locals, &mut t.locals);
     }
 
     /// a call: count it against the quota and time limit of the task; every START_TICKS calls the

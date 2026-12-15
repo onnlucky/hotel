@@ -16,3 +16,9 @@ num-integer = "0.1"
 
 [profile.release]
 debug = 1
+
+# the event loop of the native host (posix): mio for readiness of pipes, ttys and sockets; libc for
+# what mio leaves out (process exit through kqueue or pidfd)
+[target.'cfg(unix)'.dependencies]
+mio = { version = "1", features = ["os-poll", "os-ext"] }
+libc = "0.2"

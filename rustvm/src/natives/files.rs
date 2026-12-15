@@ -33,6 +33,8 @@ pub struct Stream {
     wclosed: Cell<bool>,
     write_msg: RefCell<Option<Value>>,
     write_error: RefCell<Option<String>>,
+    /// closed while a write was still being done: the host closes it once that is done
+    close_after_write: Cell<bool>,
 }
 
 pub struct File {
@@ -84,6 +86,7 @@ pub fn file_value(handle: u64) -> Value {
         wclosed: Cell::new(false),
         write_msg: RefCell::new(None),
         write_error: RefCell::new(None),
+        close_after_write: Cell::new(false),
     });
     let reader = Value::Opaque(gc(Reader(stream.clone())));
     let writer = Value::Opaque(gc(Writer(stream.clone())));
@@ -118,6 +121,9 @@ pub fn stream_done(vm: &mut Vm, s: &Gc<Stream>, read: bool, reply: Reply) {
         }
     } else {
         s.writing.set(false);
+        if s.close_after_write.replace(false) {
+            vm.host_send(Op::Close { handle: s.handle });
+        }
         if let Reply::Error(e) = reply {
             *s.write_error.borrow_mut() = Some(e);
         }
@@ -226,7 +232,11 @@ fn close_stream(vm: &mut Vm, s: &Gc<Stream>) {
         return;
     }
     s.closed.set(true);
-    vm.host_send(Op::Close { handle: s.handle });
+    if s.writing.get() {
+        s.close_after_write.set(true);
+    } else {
+        vm.host_send(Op::Close { handle: s.handle });
+    }
     for m in [s.read_msg.borrow_mut().take(), s.write_msg.borrow_mut().take()].into_iter().flatten() {
         tasks::reply_message(vm, &m, Ok(Value::Null));
     }
@@ -419,10 +429,18 @@ fn io_chdir(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(name) = str_arg(args, 0) else { return vm.fail("expected a String") };
     let path = normalize(&vm.host_path(&name));
     let p = path.clone();
+    // the reply comes while another task may run: change the locals of this one
+    let task = vm.task.clone();
+    let locals = vm.task_locals();
     vm.host_request(Op::Stat { path }, move |vm, reply| -> Delivery {
         match reply {
             Reply::Stat(Some(s)) if s.mode & 0o170000 == 0o040000 => {
-                vm.host.cwd = p;
+                let locals = locals.set(&crate::value::Str::sym("cwd"), Value::string(p));
+                if Gc::ptr_eq(&vm.task, &task) {
+                    vm.locals = Some(locals);
+                } else {
+                    task.inner.borrow_mut().locals = Some(locals);
+                }
                 Ok(Value::Null)
             }
             Reply::Stat(Some(_)) => Err(vm.error(format!("chdir: not a directory: {}", p))),
@@ -546,9 +564,9 @@ pub fn install(vm: &mut Vm) {
     super::kinds::install_kind(vm, "Dir", &[("read", Some(dir_read)), ("each", Some(dir_each)), ("close", Some(dir_close))]);
     super::kinds::install_kind(vm, "Var", &[("get", Some(var_get)), ("set", Some(var_set_method))]);
     vm.global("Var", Value::Object(Vm::methods(&[("new", Some(var_new))])));
-    // not in the Rust VM yet: processes, sockets, terminals
+    // not in the Rust VM yet: sockets, terminals
     for name in [
-        "_io_launch", "_Socket_sendto", "_Socket_recvfrom", "_Socket_resolve", "_Socket_connect",
+        "_Socket_sendto", "_Socket_recvfrom", "_Socket_resolve", "_Socket_connect",
         "_ServerSocket_listen", "_Socket_connect_unix", "_Socket_udp", "_tty_setRaw", "_tty_setup",
         "_tty_restore", "_tty_size", "_tty_echoOff", "_tty_echoOn",
     ] {
