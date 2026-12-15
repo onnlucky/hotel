@@ -1036,7 +1036,11 @@ fn bytes_of(v: &Value) -> Option<Vec<u8>> {
 }
 
 fn base64encode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let Some(data) = bytes_of(&arg(args, 0)) else { return vm.fail("base64encode expects a String or Buffer") };
+    // a String, Bytes or MutableBytes, as in C; a Buffer too
+    let v = arg(args, 0);
+    let Some(data) = bytes_of(&v).or_else(|| super::buffers::bytes_data(&v)) else {
+        return vm.fail("expected a String or Bytes");
+    };
     Value::string(base64(&data)).into()
 }
 

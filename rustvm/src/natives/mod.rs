@@ -14,6 +14,7 @@ pub mod frames;
 pub mod journals;
 pub mod process;
 pub mod canvas;
+pub mod crypto;
 pub mod image;
 pub mod math;
 pub mod mutable;
@@ -39,6 +40,7 @@ pub fn install(vm: &mut Vm) {
     time::install(vm);
     mutable::install(vm);
     canvas::install(vm);
+    crypto::install(vm);
     files::install(vm);
     math::install(vm);
     objects::install(vm);

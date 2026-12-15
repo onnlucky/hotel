@@ -24,6 +24,9 @@ extern "C" {
     fn hotel_wall() -> f64;
     /// a panic: the VM is broken, its message (utf8) for the console
     fn hotel_panic(ptr: *const u8, len: usize);
+    /// fill len bytes at ptr from a secure random source (crypto.getRandomValues): 1, or 0 when
+    /// there is none
+    fn hotel_random(ptr: *mut u8, len: usize) -> i32;
     /// a new canvas of width by height pixels: its handle, or -1 when there are none here
     fn hotel_canvas_new(width: u32, height: u32) -> i32;
     /// do canvas commands: per command its canvas (u32), its length (u32), the command (see
@@ -88,6 +91,9 @@ fn clock() -> f64 {
 }
 fn wall_clock() -> f64 {
     unsafe { hotel_wall() / 1000.0 }
+}
+fn entropy(buf: &mut [u8]) -> bool {
+    unsafe { hotel_random(buf.as_mut_ptr(), buf.len()) == 1 }
 }
 
 struct State {
@@ -177,6 +183,7 @@ pub unsafe extern "C" fn hotel_boot(args: *mut u8, args_len: usize) -> i32 {
         let mut vm = Vm::new();
         vm.clock = clock;
         vm.wall_clock = wall_clock;
+        vm.entropy = entropy;
         vm.canvas = Some(Box::new(PageCanvas::default()));
         vm.host.cwd = "/home".into();
         vm.host.env.insert("TL_MODULE_PATH".into(), "/modules".into());

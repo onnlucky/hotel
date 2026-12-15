@@ -500,6 +500,13 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   `Image` as ImageData. A canvas keeps its first 1000 commands so the live editor's re-runs skip what
   was drawn before and redraw from where a run differs (`_canvas_settle` after a run); past that it
   just draws. `HOTEL_TEST_CANVAS=1 tlr runspec.tl ../rustvm/tests/canvas` tests it with a recording host.
+- `crypto` (Rust VM only, `rustvm/src/natives/crypto.rs`, the RustCrypto crates, the same in wasm):
+  `crypto.sha256(x)` gives Bytes (`.toHex`), also `md5 sha1 sha224 sha384 sha512` and
+  `crypto.hash(name, x)`; x is a String (utf8), Bytes, MutableBytes or a Buffer (not read).
+  `h = crypto.Hash("sha256")`, `h.add(x)` (returns h, journaled), `h.addAll(stream)` (its readInto
+  to the end), `h.digest` (h goes on after), `crypto.hmac(name, key, x)`, `crypto.Hmac(name, key)`,
+  `crypto.randomBytes(n)` (an effect on the tape), `crypto.equal(a, b)` (constant time).
+  `openssl.md5`/`openssl.sha1` as in C. `tlr runspec.tl ../rustvm/tests/crypto` tests it.
 - `Regex` is **POSIX ERE** — no `\d`/`\w`; use `[0-9]`, `[a-z]`. `Regex("([0-9]+)").match(s)[1]`, `.find(s)`.
   A regex prints as `<Regex(2) "([a-z]+) (.+)">` (`r.size` groups, `r.pattern`), a match as
   `<Match(2) ["x", "hello"]>` (the main match when there are no groups); `toString(width)` on either

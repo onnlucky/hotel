@@ -215,6 +215,8 @@ fn mutable_version(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
                 i.pixels.version.get()
             } else if let Some(c) = downcast_opaque::<super::canvas::Canvas>(o) {
                 c.version()
+            } else if let Some(h) = downcast_opaque::<super::crypto::Hash>(o) {
+                h.version.get()
             } else {
                 return Value::Null.into();
             }

@@ -13,6 +13,10 @@ path = "src/main.rs"
 num-bigint = "0.4"
 num-traits = "0.2"
 num-integer = "0.1"
+md-5 = "0.11.0"
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+hmac = "0.13.0"
 
 [profile.release]
 debug = 1

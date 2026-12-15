@@ -366,6 +366,8 @@ pub struct Vm {
     pub compiler: Option<Gc<[u8]>>,
     /// seconds since the epoch, for time() (the clock above only measures)
     pub wall_clock: fn() -> f64,
+    /// fills the bytes from a secure random source; false when there is none (crypto.randomBytes)
+    pub entropy: fn(&mut [u8]) -> bool,
     /// the main task: the program is done when it is
     pub main: Option<Gc<crate::task::Task>>,
     /// timers, commands for the host, and its environment (host.rs)
@@ -494,6 +496,7 @@ impl Vm {
             modules: vec![],
             compiler: None,
             wall_clock: crate::task::wall_clock,
+            entropy: crate::natives::crypto::entropy,
             host: Default::default(),
             out: Vec::with_capacity(8192),
             syms,

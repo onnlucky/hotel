@@ -40,6 +40,7 @@ pub enum Entry {
     MMap(Gc<MMap>, Table),
     MSet(Gc<MSet>, Table),
     MBytes(Gc<crate::natives::buffers::MutableBytes>, Vec<u8>),
+    Hash(Gc<crate::natives::crypto::Hash>, crate::natives::crypto::State),
     Rng(u64),
 }
 
@@ -107,6 +108,10 @@ impl Journal {
                 Entry::MBytes(b, d) => {
                     *b.data.borrow_mut() = d;
                     b.epoch.set(epoch);
+                }
+                Entry::Hash(h, s) => {
+                    *h.state.borrow_mut() = s;
+                    h.epoch.set(epoch);
                 }
                 Entry::Rng(s) => {
                     *rng = s;
@@ -253,7 +258,7 @@ impl crate::heap::Trace for Journal {
                             t.value(v)
                         });
                     }
-                    Entry::MBytes(..) | Entry::Rng(_) => {}
+                    Entry::MBytes(..) | Entry::Hash(..) | Entry::Rng(_) => {}
                 }
             }
         }

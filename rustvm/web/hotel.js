@@ -212,6 +212,12 @@ class Hotel {
     const imports = { env: {
       hotel_now: () => performance.now(),
       hotel_wall: () => Date.now(),
+      // getRandomValues fills at most 64k at a time
+      hotel_random: (ptr, len) => {
+        if (!globalThis.crypto?.getRandomValues) return 0
+        for (let at = 0; at < len; at += 65536) globalThis.crypto.getRandomValues(new Uint8Array(memory.buffer, ptr + at, Math.min(65536, len - at)))
+        return 1
+      },
       hotel_panic: (ptr, len) => console.error("hotel VM panic:", new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len))),
       ...canvases.imports(),
     } }
