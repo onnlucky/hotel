@@ -2793,9 +2793,47 @@ buildChanged = ->
 autosave = req ->
     if not $file and isString(req?source): io.File(SCRATCH).write(req.source)
 
-# ---- http ----
+# ---- what the page asks ----
 
 JSON = "application/json; charset=utf-8"
+
+# the answer to url as [content type, text], or null when there is none; body gives what the page
+# sent with it (parsed json), the same for http and the browser (below)
+handle = url, body ->
+    io.chdir(dirOf())
+    { url == "/source"  }: return [JSON, json.toString(Object.set(fileInfo(), {source=source()}))]
+    { url == "/run"     }: req = body(); autosave(req); return [JSON, json.toString(run(req))]
+    { url == "/prints"  }: return [JSON, json.toString(printLog(body()))]
+    { url == "/inspect" }: return [JSON, json.toString(inspect(body()))]
+    { url == "/graphics" }: return [JSON, drawing(body())]
+    { url == "/copy"    }: return [JSON, json.toString(copy(body()))]
+    { url == "/eval"    }: return [JSON, json.toString(evalHover(body()))]
+    { url == "/value"   }: return [JSON, json.toString(valueOf(body()))]
+    { url == "/complete" }: return [JSON, json.toString(complete(body()))]
+    { url == "/docs"    }: return [JSON, json.toString(docIndex())]
+    { url == "/save"    }: return [JSON, json.toString(save(body()))]
+    { url == "/saveas"  }: return [JSON, json.toString(saveAs(body()))]
+    { url == "/reload"  }: return [JSON, json.toString(reload(body()))]
+    { url == "/boot"    }: return ["text/plain; charset=utf-8", BOOT]
+    { url == "/build"   }: return [JSON, json.toString(buildChanged())]
+    null
+
+# in the browser (the Rust VM in wasm) the page asks through the host instead of http (see
+# rustvm/src/host.rs and rustvm/web/hotel.js): each request in a task of its own, as http does
+if system?platform == "web":
+    loop:
+        req = _host_request()
+        !(
+            text = (
+                catch: e -> return json.toString({error=try(e.msg, toString(e))})
+                res = handle(req[2], -> (req[3] and json.parse(req[3])) or null)
+                { res }: res[2]
+                {     }: json.toString({error="not found: $(req[2])"})
+            )
+            _host_reply(req[1], text)
+        )
+
+# ---- http ----
 
 reply = conn, type, body ->
     conn.setContentType(type)
@@ -2816,25 +2854,11 @@ print "hotel live editor: http://localhost:$actualPort/"
 {       }: print "editing the scratch file $SCRATCH"
 
 server.serve: conn ->
-    io.chdir(dirOf())
     url = try(conn.url.path)
     if not url: return # a connection without a request, like a port check
-    { url == "/"        }: reply(conn, "text/html; charset=utf-8", io.File("$here/index.html").readString)
-    { url == "/source"  }: reply(conn, JSON, json.toString(Object.set(fileInfo(), {source=source()})))
-    { url == "/run"     }: req = conn.body; autosave(req); reply(conn, JSON, json.toString(run(req)))
-    { url == "/prints"  }: reply(conn, JSON, json.toString(printLog(conn.body)))
-    { url == "/inspect" }: reply(conn, JSON, json.toString(inspect(conn.body)))
-    { url == "/graphics" }: reply(conn, JSON, drawing(conn.body))
-    { url == "/graphics.js" }: reply(conn, "text/javascript; charset=utf-8", io.File("$here/graphics.js").readString)
-    { url == "/edits.js" }: reply(conn, "text/javascript; charset=utf-8", io.File("$here/edits.js").readString)
-    { url == "/copy"    }: reply(conn, JSON, json.toString(copy(conn.body)))
-    { url == "/eval"    }: reply(conn, JSON, json.toString(evalHover(conn.body)))
-    { url == "/value"   }: reply(conn, JSON, json.toString(valueOf(conn.body)))
-    { url == "/complete" }: reply(conn, JSON, json.toString(complete(conn.body)))
-    { url == "/docs"    }: reply(conn, JSON, json.toString(docIndex()))
-    { url == "/save"    }: reply(conn, JSON, json.toString(save(conn.body)))
-    { url == "/saveas"  }: reply(conn, JSON, json.toString(saveAs(conn.body)))
-    { url == "/reload"  }: reply(conn, JSON, json.toString(reload(conn.body)))
-    { url == "/boot"    }: reply(conn, "text/plain; charset=utf-8", BOOT)
-    { url == "/build"   }: reply(conn, JSON, json.toString(buildChanged()))
-    {                   }: conn.status = 404; reply(conn, "text/plain", "not found")
+    { url == "/"        }: return reply(conn, "text/html; charset=utf-8", io.File("$here/index.html").readString)
+    { url == "/graphics.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/graphics.js").readString)
+    { url == "/edits.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/edits.js").readString)
+    res = handle(url, -> conn.body)
+    { res }: reply(conn, res[1], res[2])
+    {     }: conn.status = 404; reply(conn, "text/plain", "not found")

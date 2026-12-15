@@ -21,6 +21,11 @@
 // what it can and what it is in HostInfo (Vm::host.info) before the VM runs; a command it cannot do
 // gets Reply::Unsupported. Natives check the info first, so a script gets a clear error.
 //
+// Requests: a host can ask a script things (the browser editor asks the editor's handlers, see
+// modules/live/server.tl). `request(url, body)` queues one; the script takes them with
+// _host_request() (waiting while there are none) and answers with _host_reply(id, text), which
+// the host gets from `take_replies`.
+//
 // Timers are the VM's own: io.wait sends "wait" to the io loop of io.tl (the protocol of the C VM),
 // whose _io_wait sets a timer here and whose _io_block hands control to the host when it has
 // nothing else to do.
@@ -193,6 +198,12 @@ pub struct HostState {
     pub env: HashMap<String, String>,
     pub cwd: String,
     pub info: HostInfo,
+    /// requests of the host, for _host_request: id, url, body
+    requests: std::collections::VecDeque<(u64, String, String)>,
+    /// the task waiting in _host_request, and whether it counts as an event
+    request_waiter: Option<(Gc<Task>, bool)>,
+    replies: Vec<(u64, String)>,
+    next_request: u64,
 }
 
 impl Vm {
@@ -254,6 +265,49 @@ impl Vm {
             Waiter::Callback(f) => f(self, reply),
         }
         self.wake_io();
+    }
+
+    /// ask the script something (see the top of this file); the id its reply comes with
+    pub fn request(&mut self, url: &str, body: &str) -> u64 {
+        self.host.next_request += 1;
+        let id = self.host.next_request;
+        let req = (id, url.to_string(), body.to_string());
+        match self.host.request_waiter.take() {
+            Some((task, counted)) => {
+                self.event_done(counted);
+                let v = request_value(req);
+                self.ready(&task, Ok(v));
+            }
+            None => self.host.requests.push_back(req),
+        }
+        id
+    }
+
+    /// the replies to requests since the last call: id and text
+    pub fn take_replies(&mut self) -> Vec<(u64, String)> {
+        std::mem::take(&mut self.host.replies)
+    }
+
+    /// _host_request: the next request, [id, url, body]; waits while there is none
+    pub fn host_next_request(&mut self) -> crate::vm::Flow {
+        if let Some(req) = self.host.requests.pop_front() {
+            return request_value(req).into();
+        }
+        if self.nested > 0 {
+            return self.fail("a task cannot wait inside a native call");
+        }
+        if self.host.request_waiter.is_some() {
+            return self.fail("_host_request: another task waits for requests already");
+        }
+        let counted = self.event_wait();
+        self.host.request_waiter = Some((self.task.clone(), counted));
+        let _ = self.wait_for(None);
+        crate::vm::Flow::Wait
+    }
+
+    /// _host_reply(id, text)
+    pub fn host_reply(&mut self, id: u64, text: String) {
+        self.host.replies.push((id, text));
     }
 
     /// the clock time the next timer is due, if any
@@ -419,4 +473,8 @@ impl Vm {
         self.locals = Some(l.clone());
         l
     }
+}
+
+fn request_value((id, url, body): (u64, String, String)) -> Value {
+    Value::list(vec![Value::Int(id as i64), Value::string(url), Value::string(body)])
 }

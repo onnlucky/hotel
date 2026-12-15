@@ -858,12 +858,7 @@ impl Vm {
 
     /// run a module as the main task, until that is done
     pub fn run_module(&mut self, module: &Gc<Module>, args: Gc<Args>) -> Delivery {
-        let closure = gc(Closure { code: module.body.clone(), env: None });
-        let mut a = (*args).clone();
-        a.fn_ = Value::Closure(closure);
-        let main = self.new_task();
-        self.start_task(&main, crate::task::Start::Call(gc(a)));
-        self.main = Some(main);
+        self.start_module(module, args);
         #[cfg(not(target_arch = "wasm32"))]
         return self.run_blocking();
         #[cfg(target_arch = "wasm32")]
@@ -871,6 +866,16 @@ impl Vm {
             self.run(f64::INFINITY);
             self.result().unwrap_or(Ok(Value::Null))
         }
+    }
+
+    /// start a module as the main task; a host then runs it (see host.rs)
+    pub fn start_module(&mut self, module: &Gc<Module>, args: Gc<Args>) {
+        let closure = gc(Closure { code: module.body.clone(), env: None });
+        let mut a = (*args).clone();
+        a.fn_ = Value::Closure(closure);
+        let main = self.new_task();
+        self.start_task(&main, crate::task::Start::Call(gc(a)));
+        self.main = Some(main);
     }
 
     /// link the globals of a module (tlBModuleLink)
@@ -2020,6 +2025,10 @@ impl Vm {
         }
     }
     pub fn flush(&mut self) {
+        // in the browser the host takes the output (take_output): there is no stdout
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
         use std::io::Write;
         let mut o = std::io::stdout();
         let _ = o.write_all(&self.out);

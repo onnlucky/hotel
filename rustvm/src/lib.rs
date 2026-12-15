@@ -15,6 +15,7 @@ pub mod number;
 pub mod ops;
 pub mod parser;
 pub mod journal;
+pub mod memfs;
 pub mod regex;
 pub mod trace;
 pub mod userclass;

@@ -119,7 +119,8 @@ fn random_seed(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let seed = match args.get(0) {
         Some(Value::Int(n)) => *n as u64,
         _ => {
-            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+            // the clock of the host (there is none of std's in a browser)
+            let t = ((vm.wall_clock)() * 1e9) as u64 ^ ((vm.clock)() * 1e9) as u64;
             t ^ (t << 20)
         }
     };

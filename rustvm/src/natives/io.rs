@@ -21,6 +21,8 @@ pub fn install(vm: &mut Vm) {
         ("_bufferFromFile", buffer_from_file),
         ("_stringFromFile", string_from_file),
         ("time", time),
+        ("_host_request", |vm, _| vm.host_next_request()),
+        ("_host_reply", host_reply),
     ]);
     install_modules(vm);
 }
@@ -31,7 +33,7 @@ pub fn system_object(exe: Option<String>, prefix: &str) -> Value {
         (Str::sym("prefix"), Value::str(prefix)),
         (Str::sym("exe"), exe.map(|e| Value::string(e)).unwrap_or(Value::Null)),
         (Str::sym("version"), Value::str(env!("CARGO_PKG_VERSION"))),
-        (Str::sym("platform"), Value::str(std::env::consts::OS)),
+        (Str::sym("platform"), Value::str(if cfg!(target_arch = "wasm32") { "web" } else { std::env::consts::OS })),
         (Str::sym("cpu"), Value::str(std::env::consts::ARCH)),
         (Str::sym("wordsize"), Value::Int(usize::BITS as i64)),
     ];
@@ -136,6 +138,18 @@ fn string_from_file(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             r => Err(reply_error(vm, r)),
         }
     })
+}
+
+/// _host_reply(id, text): the answer to a request of the host (see host.rs)
+fn host_reply(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Int(id)) = args.get(0) else { return vm.fail("expected a request id") };
+    let text = match args.get(1) {
+        Some(Value::Str(s)) => s.to_string(),
+        Some(v) => crate::print::tl_str(v),
+        None => String::new(),
+    };
+    vm.host_reply(*id as u64, text);
+    Value::Null.into()
 }
 
 /// time(): seconds since the epoch, to the microsecond
