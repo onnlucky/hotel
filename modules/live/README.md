@@ -135,8 +135,9 @@ Completion suggests what can be typed at the cursor, from the values the script 
   `.split(..)` gives a list of strings, `Point(1, 2)` a Point). A key that is not there stands
   for any of the values (`counts[k].`).
 - Keys: `m["` lists the keys of `m`.
-- Docs (from the doc comments, as the repl's `/doc`) show next to the list. Tab or Enter takes
-  the selected one, Ctrl-Space opens the list without typing.
+- Docs (from the doc comments, as the repl's `/doc`) show next to the list. Tab takes the
+  selected one; Enter does not (it closes the list and starts a new line, as you meant at the end of
+  a line), Ctrl-Space opens the list without typing.
 
 A block that has not run yet (one you are typing) has no values, so its parameters are not known.
 
@@ -166,6 +167,10 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   when it was kept under `tleditor:<absolute path>:time`. Opening a file whose text differs from
   what the browser kept for it asks to restore that text; Cancel keeps the file and forgets it.
   A minute after the page opens, what was kept more than a month (30 days) ago is removed.
+  The browser build (on the Rust VM in wasm) has no file system to keep the scratch file in: it
+  starts from what the browser kept, or in a browser that kept nothing, from a short demo (`DEMO`
+  in `index.html`: values, runs of a function, and a `Row` of `Rect`s that lays out and draws
+  the fibonacci numbers on a `Canvas`).
 - Typing reruns the statement you are editing and all statements below it, 300ms after the last
   edit. Values that are out of date are dimmed until they are recomputed.
   A run answers after 50ms with what ran so far, and goes on with the rest (with twice the time each
@@ -188,10 +193,19 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   (strings as they are, anything else as hotel code); the ▾ next to it copies it as hotel code
   or as JSON; neither pins it. Any other click in an overlay pins it (`click to pin` in its
   header): it stays attached to its statement while you edit and scroll, follows the value when
-  the statement reruns, and keeps what you expanded. The click still does what it was on (open a
+  the statement reruns, and keeps what you expanded. A new value replaces the old one in one go,
+  once what was expanded and its drawing have loaded (`render`, at most 250ms), and an overlay dims
+  only once its value has been out of date for 300ms (`showStale`), so a rerun does not make it
+  blink or jump. A pinned variable stays while its name is there, also while the text does not
+  parse or the run has not got to it yet, showing its last value. The click still does what it was on (open a
   node, say): pinning keeps the header's buttons where they are. Drag it by its header; close it with ×.
 - Re-run runs the whole script from scratch. Tab indents to the next multiple of 4 spaces (or
   indents the selected lines), Shift-Tab dedents.
+- Enter indents the new line (`hotelIndent`): one step more after a line that ends in `:` or `->`
+  (a comment after it aside) or in an opening bracket, and on the first line break in a bracket
+  opened on that line (`m = [a=1,`); a `(` that is not a call lines up with what follows it
+  (`v = (catch: e -> return 0` then `risky())`). Before a closing bracket the line gets the
+  indentation of the line that opened it; otherwise it keeps the indentation of the line above.
 - Cmd-Up and Cmd-Down (Ctrl on other systems) move the line, or the lines of the selection, up or
   down, as they are (not indented again). Cmd-/ comments them out with `#`, or back in. Cmd-S saves,
   also when an overlay has the focus.

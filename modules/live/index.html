@@ -340,10 +340,10 @@
 import { basicSetup } from "codemirror"
 import { EditorView, ViewPlugin, Decoration, WidgetType, keymap, gutter, GutterMarker } from "@codemirror/view"
 import { StateField, StateEffect, EditorSelection, Prec, RangeSet, ChangeSet } from "@codemirror/state"
-import { StreamLanguage, syntaxHighlighting, HighlightStyle, indentUnit } from "@codemirror/language"
+import { StreamLanguage, syntaxHighlighting, HighlightStyle, indentUnit, indentService } from "@codemirror/language"
 import { indentMore, indentLess, moveLineUp, moveLineDown, toggleComment } from "@codemirror/commands"
 import { openSearchPanel, gotoLine } from "@codemirror/search"
-import { acceptCompletion } from "@codemirror/autocomplete"
+import { acceptCompletion, closeCompletion } from "@codemirror/autocomplete"
 import { tags } from "@lezer/highlight"
 
 // ---- syntax highlighting: a small stream tokenizer for hotel ----
@@ -1853,11 +1853,53 @@ let unreachable = false
 // ---- talking to the server ----
 // the server is `tl --editor` over http, or, in the browser build (rustvm/web/build.sh), the
 // hotel VM in this page: the same server.tl, asked through hotel.js. There the scratch text starts
-// from what this browser kept of it (see keep), and the file system is in memory
+// from what this browser kept of it (see keep), or in a browser that kept nothing, from DEMO; the
+// file system is in memory
 const SCRATCH_PATH = "/home/.tlscratch.tl"
+const DEMO = `# A demo of the hotel language and its live editor.
+# Edit anything, and you'll see the values update live.
+name = "world"
+greeting = "hello $name"
+
+
+# Functions show how often they ran. Inspect the first or last runs.
+# Or use breakpoints by clicking in the margins to inspect any run.
+fib = n ->
+    if n < 2: return n
+    fib(n - 1) + fib(n - 2)
+
+fibs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map: n -> fib n
+
+
+# A rectangle that draws itself.
+class Rect(width, height, color):
+    draw = c, x, y ->
+        c.fillStyle = color
+        c.fillRect(x, y, width, height)
+
+# A row that lays out and draws elements.
+class Row(items, gap(=4)):
+    width = items.map(r -> r.width).sum + gap * (items.size - 1)
+    height = items.map(r -> r.height).max
+    draw = c, x(=0), y(=0) ->
+        var at = x
+        items.each: r ->
+            r.draw(c, at, y + height - r.height)
+            at += r.width + gap
+
+
+# Transform the fibonacci list into a list of rectangles using map.
+bars = Row(fibs.map: f, i -> Rect(20, f, "hsl($(i * 30), 70%, 55%)"))
+
+
+# Create a canvas to render on and draw the bars to it.
+# Hover the "c" variable to show it. Click to pin it.
+c = Canvas.new(bars.width, bars.height)
+bars.draw c
+`
 const wasm = window.HOTEL_WASM ? await Hotel.start({
   args: ["/modules/live/start.tl"],
-  files: { [SCRATCH_PATH]: localStorage.getItem("tleditor:" + SCRATCH_PATH) ?? "" },
+  files: { [SCRATCH_PATH]: localStorage.getItem("tleditor:" + SCRATCH_PATH) ?? DEMO },
 }) : null
 if (wasm) {
   wasm.onoutput = text => console.log(text)
@@ -2033,6 +2075,19 @@ const el = (tag, cls, text) => {
   return e
 }
 
+// how long a new value of an overlay may load before it replaces the one that shows (see render)
+const SWAP_WAIT = 250
+// how long an overlay's value is out of date before it dims (see showStale)
+const STALE_WAIT = 300
+// when all of promises have settled, also those added to it meanwhile (by what settled)
+async function settled(promises) {
+  for (let n = 0; n < promises.length;) {
+    const some = promises.slice(n)
+    n = promises.length
+    await Promise.allSettled(some)
+  }
+}
+
 // the preview of a Graphics or Image (see atomText in server.tl), `~` when it changed since
 const isDrawing = value => typeof value === "string" && /^~?<(Graphics|Image|Canvas) \d+x\d+>$/.test(value)
 
@@ -2100,28 +2155,57 @@ class ValueOverlay {
 
   set(result, stale, title) {
     this.title.textContent = title
-    this.dom.classList.toggle("stale", stale)
-    if (result === this.result) return
-    this.result = result
-    this.render()
+    this.stale = stale
+    if (result !== this.result) { this.result = result; this.render() }
+    this.showStale()
+  }
+
+  // dimmed while stale, but only once it was for STALE_WAIT ms (a rerun that answers soon does not
+  // blink it), and not while a new value is built aside: that changes it when it shows (see render)
+  showStale() {
+    if (this.swapping) return
+    if (!this.stale) { clearTimeout(this.staleTimer); this.staleTimer = null; this.dom.classList.remove("stale") }
+    else if (!this.dom.classList.contains("stale") && !this.staleTimer) {
+      this.staleTimer = setTimeout(() => {
+        this.staleTimer = null
+        if (this.stale && !this.swapping) this.dom.classList.add("stale")
+      }, STALE_WAIT)
+    }
   }
 
   render() {
     const r = this.result, render = ++this.renders
+    this.swapping = false
     this.moreButton.hidden = !r.id || !!r.print // errors and asserts only have their text
     this.copyButton.title = r.print ? "copy all output" : "copy the value"
     if (r.print) return this.renderPrints(r.print, render)
-    this.body.replaceChildren(this.node(null, r.value ?? "", r.open ? r.id : null, "", r.status, render))
-    if (r.id && isDrawing(r.value)) this.renderDrawing(r.id, render)
-    else this.drawing = null
+    // a new value replaces the one that shows in one go: it is built aside, and shows once the nodes
+    // that were open and its drawing have loaded (or after SWAP_WAIT ms), so on a rerun a pinned
+    // overlay does not collapse to its first row and grow back, or show its drawing twice
+    const pending = []
+    const content = this.node(null, r.value ?? "", r.open ? r.id : null, "", r.status, render, pending)
+    const holder = r.id && isDrawing(r.value) ? content.appendChild(el("div")) : null
+    if (holder) pending.push(this.renderDrawing(r.id, render, holder))
+    let shown = false
+    const show = () => {
+      if (shown || render !== this.renders) return
+      shown = true
+      // a drawing that has not come yet: the last one stays in its place (dimmed) until it does
+      if (holder && !holder.firstChild && this.drawing) { this.drawing.style.opacity = "0.5"; holder.append(this.drawing) }
+      if (!holder) this.drawing = null
+      this.body.replaceChildren(content)
+      this.swapping = false
+      this.showStale()
+      this.manager.measure()
+    }
+    if (!this.body.firstChild) return show() // nothing showed yet: at once, what loads comes as it does
+    this.swapping = true
+    setTimeout(show, SWAP_WAIT)
+    settled(pending).then(show)
   }
 
-  // a Graphics or Image: drawn below its value (by graphics.js), a Graphics as it was then; while
-  // the new one loads the last one stays (dimmed), so a pinned one does not flicker on a rerun
-  async renderDrawing(id, render) {
-    const holder = el("div")
-    if (this.drawing) { this.drawing.style.opacity = "0.5"; holder.append(this.drawing) }
-    this.body.append(holder)
+  // a Graphics or Image: drawn below its value (by graphics.js) in holder, a Graphics as it was then
+  async renderDrawing(id, render, holder) {
     const res = await post("/graphics", { id })
     if (render !== this.renders) return // the value changed meanwhile
     if (res.error) {
@@ -2197,8 +2281,9 @@ class ValueOverlay {
     this.flashTimer = setTimeout(() => { this.copyButton.textContent = "copy" }, 1200)
   }
 
-  // one row of the tree; containers open lazily, and reopen after a rerun if they were open
-  node(key, value, id, path, status, render) {
+  // one row of the tree; containers open lazily, and reopen after a rerun if they were open (adding
+  // that to pending, when given)
+  node(key, value, id, path, status, render, pending) {
     const wrap = el("div")
     const row = el("div", `row ${status ?? ""}`)
     const twisty = el("span", "tw", id ? "▸" : "")
@@ -2216,13 +2301,13 @@ class ValueOverlay {
       wrap.append(kids)
       const res = await post("/inspect", { id })
       if (render !== this.renders) return // the value changed meanwhile
-      for (const c of res.children) kids.append(this.node(c.key, c.value, c.id, path + "\u0000" + c.key, null, render))
+      for (const c of res.children) kids.append(this.node(c.key, c.value, c.id, path + "\u0000" + c.key, null, render, pending))
       this.manager.measure()
     }
     const close = () => { twisty.textContent = "▸"; this.expanded.delete(path); kids.hidden = true; this.manager.measure() }
     row.onclick = () => kids && !kids.hidden ? close() : open()
     row.classList.add("open-able")
-    if (this.expanded.has(path)) open()
+    if (this.expanded.has(path)) pending ? pending.push(open()) : open()
     return wrap
   }
 
@@ -2428,9 +2513,22 @@ const overlays = ViewPlugin.fromClass(class {
     for (const o of this.all()) {
       if (o.variable) {
         const v = variableResult(state, o)
-        if (!v) { o.pinned ? this.close(o) : this.hideHover(); continue }
+        if (!v) {
+          // a pinned one stays while its name is still there: the run may not have got to it yet (a
+          // run answers in parts), or the text does not parse halfway through typing; it shows its
+          // last value, dimmed, until a run has it again. Only when the name goes does it close
+          const e = o.pinned && o.result && exprAt(state, o.anchor)
+          if (e && e.at === o.anchor && e.name === o.variable) {
+            o.range = [e.from, e.to]
+            o.set(o.result, true, o.title.textContent)
+            continue
+          }
+          o.pinned ? this.close(o) : this.hideHover(); continue
+        }
         o.range = [v.from, v.to]
-        o.set(v.result, false, v.label ? `${v.title} \u00b7 ${v.label}` : v.title)
+        // while the new value loads, what shows stays as it is, so it does not flicker on a rerun
+        const keep = v.result === LOADING && o.result && o.result !== LOADING
+        o.set(keep ? o.result : v.result, keep && o.dom.classList.contains("stale"), v.label ? `${v.title} \u00b7 ${v.label}` : v.title)
         continue
       }
       const text = state.doc.lineAt(o.anchor).text.trim()
@@ -3554,6 +3652,49 @@ const tabKeys = Prec.high(keymap.of([
   } },
   { key: "Shift-Tab", run: indentLess },
 ]))
+// Enter indents the new line: one step more after a line that ends in `:` or `->` (comments
+// aside) or in an opening bracket, and on the first line break in a bracket opened on that line
+// (`xs = [1, 2,`); a `(` that is no call with something after it lines up with that (`v = (catch:
+// e -> 0` then `risky())`). Before a closing bracket it is the indentation of the line that opened
+// it; otherwise the line keeps the indentation of the one above. Strings and comments do not count
+function hotelIndent(cx, pos) {
+  const doc = cx.state.doc
+  let before, after
+  if (cx.simulatedBreak === pos) { before = doc.sliceString(0, pos); after = cx.textAfterPos(pos) }
+  else { // indenting a line that is there (pos at its start)
+    const line = doc.lineAt(pos)
+    if (line.number === 1) return 0
+    before = doc.sliceString(0, line.from - 1); after = line.text.trimStart()
+  }
+  const lines = before.split("\n"), last = lines.length - 1
+  const indentOf = n => /^ */.exec(lines[n])[0].length
+  const indent = indentOf(last)
+  const toks = nameTokens(before)
+  const open = [] // the brackets left open: their token and its index
+  toks.forEach((t, k) => {
+    if (t.t === "open") open.push(k)
+    else if (t.t === "close") open.pop()
+  })
+  const top = open.length ? toks[open.at(-1)] : null
+  if (top && /^(\)|\]|\}|\|\])/.test(after)) return indentOf(top.line)
+  const t = toks.at(-1)
+  if (!t || t.line !== last) return indent // an empty line, or only a comment
+  if (t.t === ":" || t.t === "arrow" || t.t === "open") return indent + INDENT
+  if (top && top.line === last) {
+    const k = open.at(-1), prev = toks[k - 1], next = toks[k + 1]
+    const call = prev && prev.to === top.from && (prev.t === "name" || prev.t === "close" || prev.t === "str")
+    if (top.v === "(" && !call && next) return next.from - (before.lastIndexOf("\n", next.from - 1) + 1)
+    return indent + INDENT
+  }
+  return indent
+}
+
+// only Tab takes a completion: Enter at the end of a line means a new line, also when the list is
+// open (or just popped open), so it closes the list and goes on as Enter (ahead of the completion
+// keymap of basicSetup, which takes the selected one on Enter)
+const enterKeys = Prec.highest(keymap.of([
+  { key: "Enter", run: view => { closeCompletion(view); return false } },
+]))
 
 // the file being edited; without one this is the scratch file (kept by the server as you
 // type), which "Save as" turns into a real file
@@ -3683,6 +3824,7 @@ const view = new EditorView({
   parent: document.getElementById("editor"),
   doc: loaded.source,
   extensions: [
+    enterKeys,
     basicSetup,
     tabKeys,
     nameKeys,
@@ -3692,6 +3834,7 @@ const view = new EditorView({
     nameLinks,
     scopes,
     indentUnit.of(" ".repeat(INDENT)),
+    indentService.of(hotelIndent),
     hotel,
     syntaxHighlighting(hotelStyle),
     results,
