@@ -1,0 +1,791 @@
+// The runtime of the generated parsers (hotelparser/tlmeta.c of the C VM): the parser state, its
+// memo, error tracking, the primitive rules, and the functions the actions of a grammar call
+// (`m_` and the C name: `process_expr(l, rs)` in hotel.tlg is m_process_expr here).
+//
+// Positions are byte offsets in the text, as in the C VM; a value of `pos` is one too.
+
+#![allow(non_snake_case)]
+
+use std::collections::HashMap;
+
+use num_bigint::BigInt;
+
+use crate::collections::Object;
+use crate::number;
+use crate::value::{Str, Value};
+
+#[derive(Clone)]
+pub struct State {
+    pub ok: bool,
+    pub pos: usize,
+    pub value: Value,
+}
+
+pub fn state_fail(pos: usize) -> State {
+    State { ok: false, pos, value: Value::Null }
+}
+pub fn state_ok(pos: usize, value: Value) -> State {
+    State { ok: true, pos, value }
+}
+
+pub struct Parser {
+    input: Vec<u8>,
+    pub len: usize,
+    pub upto: usize,
+    pub backtracking: bool,
+    pub anchor: Option<&'static str>,
+    pub indent: i64,
+    pub last_rule: Option<&'static str>,
+    pub last_step: usize,
+    cache: HashMap<(usize, u32), State>,
+    pub value: Value,
+    pub error_line: usize,
+    pub error_char: usize,
+    pub error_pos_begin: usize,
+    pub error_pos_end: usize,
+    pub error_line_begin: usize,
+    pub error_line_end: usize,
+    pub error_rule: Option<&'static str>,
+    pub error_msg: Option<String>,
+}
+
+impl Parser {
+    pub fn new(text: &str) -> Parser {
+        let mut input = text.as_bytes().to_vec();
+        input.push(0);
+        Parser {
+            len: text.len(),
+            input,
+            upto: 0,
+            backtracking: false,
+            anchor: None,
+            indent: -1,
+            last_rule: None,
+            last_step: 0,
+            cache: HashMap::new(),
+            value: Value::Null,
+            error_line: 0,
+            error_char: 0,
+            error_pos_begin: 0,
+            error_pos_end: 0,
+            error_line_begin: 0,
+            error_line_end: 0,
+            error_rule: None,
+            error_msg: None,
+        }
+    }
+
+    /// the byte at pos, 0 at (and past) the end, as the C string has it
+    #[inline]
+    pub fn at(&self, pos: usize) -> u8 {
+        *self.input.get(pos).unwrap_or(&0)
+    }
+
+    pub fn text(&self, from: usize, to: usize) -> &[u8] {
+        &self.input[from.min(self.len)..to.min(self.len)]
+    }
+
+    fn line_char(&self, pos: usize) -> (usize, usize) {
+        let (mut l, mut c) = (0, 0);
+        for i in 0..pos.min(self.len) {
+            if self.input[i] == b'\n' {
+                l += 1;
+                c = 0;
+            } else {
+                c += 1;
+            }
+        }
+        (l + 1, c + 1)
+    }
+
+    fn process_error(&mut self) {
+        let (l, c) = self.line_char(self.error_pos_end);
+        self.error_line = l;
+        self.error_char = c;
+        let mut begin = self.error_pos_begin;
+        let mut end = self.error_pos_end;
+        while begin > 0 && self.at(begin) != b'\n' {
+            begin -= 1;
+        }
+        while end < self.len && self.at(end) != b'\n' {
+            end += 1;
+        }
+        if begin != 0 && begin < end {
+            begin += 1;
+        }
+        self.error_line_begin = begin;
+        self.error_line_end = end;
+    }
+
+    /// run the start rule: true when it parsed all of the text, its value in self.value
+    pub fn parse(&mut self, rule: fn(&mut Parser) -> State) -> bool {
+        let s = rule(self);
+        if !s.ok {
+            if self.error_msg.is_none() {
+                self.error_msg = Some(self.last_rule.unwrap_or("(null)").to_string());
+                self.error_rule = self.last_rule;
+                self.error_pos_begin = self.upto;
+                self.error_pos_end = self.upto;
+                self.process_error();
+            }
+            return false;
+        }
+        if self.at(s.pos) != 0 {
+            self.error_msg = Some("incomplete parse".into());
+            return false;
+        }
+        self.value = s.value;
+        true
+    }
+}
+
+pub fn parser_indent(p: &Parser, pos: usize) -> i64 {
+    let mut indent = 0;
+    let mut begin = pos;
+    while begin > 0 && p.at(begin) != b'\n' {
+        begin -= 1;
+    }
+    if begin != 0 && begin < pos {
+        begin += 1;
+    }
+    while begin < pos {
+        indent += if p.at(begin) == b'\t' { 1 << 16 } else { 1 };
+        begin += 1;
+    }
+    indent
+}
+
+pub fn parser_set_anchor(p: &mut Parser, anchor: Option<&'static str>) -> Option<&'static str> {
+    std::mem::replace(&mut p.anchor, anchor)
+}
+
+pub fn parser_error(p: &mut Parser, name: &'static str, begin: usize, end: usize) -> State {
+    let pos = end;
+    if p.error_msg.is_some() {
+        return state_fail(pos);
+    }
+    let end = end.max(begin);
+    p.error_rule = Some(name);
+    p.error_msg = Some(p.anchor.unwrap_or("(null)").to_string());
+    p.error_pos_begin = begin;
+    p.error_pos_end = end;
+    p.process_error();
+    state_fail(pos)
+}
+
+pub fn parser_fail(p: &mut Parser, pos: usize) -> State {
+    p.backtracking = true;
+    state_fail(pos)
+}
+
+pub fn parser_commit(p: &mut Parser, pos: usize, name: &'static str, step: usize) {
+    if pos > p.upto {
+        p.backtracking = false;
+    }
+    if !p.backtracking && pos >= p.upto {
+        p.upto = pos;
+        p.last_rule = Some(name);
+        p.last_step = step;
+    }
+}
+
+pub fn parser_pass(p: &mut Parser, start: usize, state: State, token: u32) -> State {
+    if token == 0 {
+        return state;
+    }
+    p.cache.insert((start, token), state.clone());
+    state
+}
+
+pub fn cached(p: &Parser, pos: usize, token: u32) -> State {
+    match p.cache.get(&(pos, token)) {
+        Some(s) => s.clone(),
+        None => state_fail(pos),
+    }
+}
+
+/// a list of the values of a star or plus, or null when it was ignored
+pub fn list_of(arr: Option<Vec<Value>>) -> Value {
+    match arr {
+        Some(a) => Value::list(a),
+        None => Value::Null,
+    }
+}
+
+/// an object of the named values of a rule
+pub fn object_of(pairs: &[(&str, Value)]) -> Value {
+    Value::Object(Object::from_pairs(pairs.iter().map(|(k, v)| (Str::sym(k), v.clone())).collect()))
+}
+
+// ---- primitive rules ----
+
+/// a byte as the C VM's char: signed
+fn byte_value(c: u8) -> Value {
+    Value::Int(c as i8 as i64)
+}
+
+pub fn prim_pos(_p: &mut Parser, pos: usize, _ignored: bool) -> State {
+    state_ok(pos, Value::Int(pos as i64))
+}
+
+pub fn prim_end(p: &mut Parser, pos: usize, _ignored: bool) -> State {
+    if p.at(pos) != 0 {
+        return state_fail(pos);
+    }
+    state_ok(pos, Value::Null)
+}
+
+pub fn prim_any(p: &mut Parser, pos: usize, _ignored: bool) -> State {
+    let c = p.at(pos);
+    if c == 0 {
+        return state_fail(pos);
+    }
+    state_ok(pos + 1, byte_value(c))
+}
+
+pub fn prim_ws(p: &mut Parser, mut pos: usize, _ignored: bool) -> State {
+    loop {
+        let c = p.at(pos);
+        if c == 0 || (c as i8) > 32 || c == b'\r' || c == b'\n' {
+            break;
+        }
+        pos += 1;
+    }
+    state_ok(pos, Value::Null)
+}
+
+pub fn prim_wsnl(p: &mut Parser, mut pos: usize, _ignored: bool) -> State {
+    loop {
+        let c = p.at(pos);
+        if c == 0 || (c as i8) > 32 {
+            break;
+        }
+        pos += 1;
+    }
+    state_ok(pos, Value::Null)
+}
+
+/// `linestart`: matches nothing, where only spaces and tabs come before pos on its line
+pub fn prim_linestart(p: &mut Parser, pos: usize, _ignored: bool) -> State {
+    let mut i = pos;
+    while i > 0 {
+        let c = p.at(i - 1);
+        if c == b'\n' || c == b'\r' {
+            break;
+        }
+        if c != b' ' && c != b'\t' {
+            return parser_fail(p, pos);
+        }
+        i -= 1;
+    }
+    state_ok(pos, Value::Null)
+}
+
+/// the indentation of the closing delimiter of a text of several lines: of the first line from
+/// pos that starts with it after spaces and tabs, with where that line begins
+fn ml_close_indent(p: &Parser, pos: usize, delim: &[u8]) -> Option<(usize, usize)> {
+    let mut at = pos;
+    while p.at(at) != 0 {
+        let line = at;
+        while p.at(at) == b' ' || p.at(at) == b'\t' {
+            at += 1;
+        }
+        if (0..3).all(|i| p.at(at + i) == delim[i]) {
+            return Some((at - line, line));
+        }
+        while p.at(at) != 0 && p.at(at) != b'\n' && p.at(at) != b'\r' {
+            at += 1;
+        }
+        if p.at(at) == b'\r' && p.at(at + 1) == b'\n' {
+            at += 2;
+        } else if p.at(at) != 0 {
+            at += 1;
+        }
+    }
+    None
+}
+
+fn ml_indent(p: &mut Parser, pos: usize, delim: &[u8], name: &'static str) -> State {
+    let Some((indent, begin)) = ml_close_indent(p, pos, delim) else { return parser_fail(p, pos) };
+    if (0..indent).all(|i| p.at(pos + i) == p.at(begin + i)) {
+        return state_ok(pos + indent, Value::Null);
+    }
+    let mut at = pos;
+    while p.at(at) == b' ' || p.at(at) == b'\t' {
+        at += 1;
+    }
+    let c = p.at(at);
+    if c == b'\n' || c == b'\r' || c == 0 {
+        return state_ok(at, Value::Null);
+    }
+    let prev = parser_set_anchor(
+        p,
+        Some(if delim[0] == b'\'' {
+            "a line indented at least as deep as the closing ''' below"
+        } else {
+            "a line indented at least as deep as the closing \"\"\" below"
+        }),
+    );
+    let s = parser_error(p, name, at, at);
+    parser_set_anchor(p, prev);
+    s
+}
+
+pub fn prim_mlindent(p: &mut Parser, pos: usize, _ignored: bool) -> State {
+    ml_indent(p, pos, b"\"\"\"", "mlindent")
+}
+pub fn prim_rlindent(p: &mut Parser, pos: usize, _ignored: bool) -> State {
+    ml_indent(p, pos, b"'''", "rlindent")
+}
+
+fn hexdigit(c: u8) -> Option<u32> {
+    (c as char).to_digit(16)
+}
+
+fn code_string(c: u32) -> Value {
+    Value::string(char::from_u32(c).unwrap_or('\u{FFFD}').to_string())
+}
+
+/// `ucode`: `\u{1F600}` (1 to 6 hex digits) or `€` (4) as the String of that code point
+pub fn prim_ucode(p: &mut Parser, pos: usize, ignored: bool) -> State {
+    if p.at(pos) != b'\\' || p.at(pos + 1) != b'u' {
+        return parser_fail(p, pos);
+    }
+    let (mut c, mut n): (u32, usize) = (0, 0);
+    let end;
+    if p.at(pos + 2) == b'{' {
+        while n < 7 {
+            let Some(d) = hexdigit(p.at(pos + 3 + n)) else { break };
+            c = c.wrapping_mul(16).wrapping_add(d);
+            n += 1;
+        }
+        if n == 0 || n > 6 || p.at(pos + 3 + n) != b'}' {
+            let prev = parser_set_anchor(p, Some("1 to 6 hex digits and a '}' after '\\u{'"));
+            let s = parser_error(p, "ucode", pos + 3 + n, pos + 3 + n);
+            parser_set_anchor(p, prev);
+            return s;
+        }
+        end = pos + 4 + n;
+    } else {
+        while n < 4 {
+            let Some(d) = hexdigit(p.at(pos + 2 + n)) else { return parser_fail(p, pos) };
+            c = c * 16 + d;
+            n += 1;
+        }
+        end = pos + 6;
+    }
+    if c > 0x10FFFF || (0xD800..=0xDFFF).contains(&c) {
+        let prev = parser_set_anchor(p, Some("a code point: 0 to 10FFFF, but no surrogate (D800 to DFFF)"));
+        let s = parser_error(p, "ucode", pos, end);
+        parser_set_anchor(p, prev);
+        return s;
+    }
+    state_ok(end, if ignored { Value::Null } else { code_string(c) })
+}
+
+fn hex4escape(p: &Parser, at: usize) -> Option<u32> {
+    if p.at(at) != b'\\' || p.at(at + 1) != b'u' {
+        return None;
+    }
+    let mut c = 0;
+    for n in 0..4 {
+        c = c * 16 + hexdigit(p.at(at + 2 + n))?;
+    }
+    Some(c)
+}
+
+/// `jucode`: JSON's `€`, a surrogate pair as one character, a lone surrogate as U+FFFD
+pub fn prim_jucode(p: &mut Parser, pos: usize, ignored: bool) -> State {
+    let Some(mut c) = hex4escape(p, pos) else { return parser_fail(p, pos) };
+    let mut end = pos + 6;
+    if (0xD800..=0xDBFF).contains(&c) {
+        match hex4escape(p, pos + 6) {
+            Some(low) if (0xDC00..=0xDFFF).contains(&low) => {
+                c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00);
+                end += 6;
+            }
+            _ => c = 0xFFFD,
+        }
+    } else if (0xDC00..=0xDFFF).contains(&c) {
+        c = 0xFFFD;
+    }
+    state_ok(end, if ignored { Value::Null } else { code_string(c) })
+}
+
+pub fn prim_char(p: &mut Parser, pos: usize, chars: &str, _ignored: bool) -> State {
+    let c = p.at(pos);
+    if c == 0 {
+        return state_fail(pos);
+    }
+    if chars.as_bytes().contains(&c) {
+        return state_ok(pos + 1, byte_value(c));
+    }
+    state_fail(pos)
+}
+
+pub fn prim_text(p: &mut Parser, pos: usize, text: &str, ignored: bool) -> State {
+    let t = text.as_bytes();
+    for (i, b) in t.iter().enumerate() {
+        let c = p.at(pos + i);
+        if c == 0 || c != *b {
+            return state_fail(pos);
+        }
+    }
+    let end = pos + t.len();
+    if ignored {
+        return state_ok(end, Value::Null);
+    }
+    state_ok(end, Value::str(text))
+}
+
+// ---- the functions of the actions ----
+
+fn sym(s: &str) -> Value {
+    Value::Str(Str::sym(s))
+}
+fn obj(pairs: &[(&str, Value)]) -> Value {
+    object_of(pairs)
+}
+fn items(v: &Value) -> Vec<Value> {
+    match v {
+        Value::List(l) => l.items.clone(),
+        _ => vec![],
+    }
+}
+fn get(o: &Value, key: &str) -> Option<Value> {
+    match o {
+        Value::Object(o) => o.get(&Str::sym(key)),
+        _ => None,
+    }
+}
+fn set(o: &Value, key: &str, v: Value) -> Value {
+    match o {
+        Value::Object(o) => Value::Object(o.set(&Str::sym(key), v)),
+        o => o.clone(),
+    }
+}
+fn int_of(v: &Value) -> i64 {
+    match v {
+        Value::Int(i) => *i,
+        _ => 0,
+    }
+}
+
+pub fn m_tlINT(v: Value) -> Value {
+    v
+}
+pub fn m_tlListEmpty() -> Value {
+    Value::list(vec![])
+}
+pub fn m_tlStringEmpty() -> Value {
+    Value::str("")
+}
+pub fn m_tlListFrom1(v: Value) -> Value {
+    Value::list(vec![v])
+}
+
+/// add an element to the front of a list
+pub fn m_prepend(list: Value, element: Value) -> Value {
+    let mut l = items(&list);
+    l.insert(0, element);
+    Value::list(l)
+}
+
+/// a list of lists as one list
+pub fn m_flatten(list: Value) -> Value {
+    Value::list(items(&list).iter().flat_map(items).collect())
+}
+
+/// a String of a list of bytes and Strings (a `\u{...}` escape)
+pub fn m_String(list: Value) -> Value {
+    let mut buf: Vec<u8> = vec![];
+    for v in items(&list) {
+        match &v {
+            Value::Str(s) => buf.extend_from_slice(s.as_str().as_bytes()),
+            v => buf.push(int_of(v) as u8),
+        }
+    }
+    Value::string(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// an Object of a list of {k, v} objects
+pub fn m_Object(kvlist: Value) -> Value {
+    let mut pairs: Vec<(Str, Value)> = vec![];
+    for kv in items(&kvlist) {
+        let Some(k) = get(&kv, "k") else { continue };
+        let v = get(&kv, "v").unwrap_or(Value::Null);
+        let Value::Str(k) = k else { continue };
+        pairs.retain(|(pk, _)| pk.as_str() != k.as_str());
+        pairs.push((k.intern(), v));
+    }
+    Value::Object(Object::from_pairs(pairs))
+}
+
+fn digits(v: &Value) -> String {
+    items(v).iter().map(|d| int_of(d) as u8 as char).collect()
+}
+fn is_negative(s: &Value) -> bool {
+    matches!(s, Value::Int(i) if *i < 0)
+}
+
+fn decimal_text(s: &Value, whole: &Value, frac: &Value) -> String {
+    let w = digits(whole);
+    format!("{}{}.{}", if is_negative(s) { "-" } else { "" }, if w.is_empty() { "0" } else { &w }, digits(frac))
+}
+
+/// a Decimal of a sign, whole digits and the digits after the point: `0.10` keeps 2
+pub fn m_DecimalLit(s: Value, whole: Value, frac: Value) -> Value {
+    number::parse_decimal(&decimal_text(&s, &whole, &frac)).unwrap_or(Value::Null)
+}
+
+/// a Float of a sign, whole digits and the digits after the point: `1.1f`, `1f`
+pub fn m_FloatLit(s: Value, whole: Value, frac: Value) -> Value {
+    Value::Float(decimal_text(&s, &whole, &frac).parse::<f64>().unwrap_or(0.0))
+}
+
+/// a number of a sign and digits in a radix; as mp_read_radix, it stops at the first digit that is
+/// not one of the radix
+pub fn m_Number(s: Value, whole: Value, radix: Value) -> Value {
+    let radix = int_of(&radix) as u32;
+    let mut n = BigInt::from(0);
+    for c in digits(&whole).chars() {
+        let Some(d) = c.to_digit(radix) else { break };
+        n = n * radix + d;
+    }
+    if is_negative(&s) {
+        n = -n;
+    }
+    number::int_from_big(n)
+}
+
+pub fn m_process_tail(value: Value, tail: Value) -> Value {
+    if tail.is_null() {
+        return value;
+    }
+    let target = get(&tail, "target").unwrap_or(Value::Null);
+    set(&tail, "target", m_process_tail(value, target))
+}
+
+pub fn m_process_assert(args: Value, tail: Value, pos: Value, begin: Value, end: Value, p: &Parser) -> Value {
+    let (b, e) = (int_of(&begin) as usize, int_of(&end) as usize);
+    let data = Value::string(String::from_utf8_lossy(p.text(b, e)).into_owned());
+    let text = obj(&[("n", sym("string")), ("v", obj(&[("type", sym("string")), ("data", data)]))]);
+    let mut args = items(&args);
+    args.push(text);
+    let target = obj(&[("type", sym("ref")), ("name", sym("assert")), ("pos", pos)]);
+    let value = obj(&[("target", target), ("args", Value::list(args)), ("type", sym("call")), ("pos", begin), ("endpos", end)]);
+    m_process_tail(value, tail)
+}
+
+pub fn m_process_if(cond: Value, block: Value, els: Value, pos: Value) -> Value {
+    let target = obj(&[("type", sym("ref")), ("name", sym("if")), ("pos", pos.clone())]);
+    let mut args = vec![obj(&[("v", cond)])];
+    if !els.is_null() {
+        args.push(obj(&[("n", sym("else")), ("v", els)]));
+    }
+    obj(&[("target", target), ("args", Value::list(args)), ("type", sym("call")), ("block", block), ("pos", pos)])
+}
+
+/// does the expression return (or goto) from where it is, not from a function or scope inside it
+fn has_return(h: &Value) -> bool {
+    match h {
+        Value::List(l) => l.items.iter().any(has_return),
+        Value::Object(o) => {
+            let ty = o.get(&Str::sym("type"));
+            let ty = ty.as_ref().and_then(|t| if let Value::Str(s) = t { Some(s.as_str()) } else { None });
+            if ty == Some("function") || ty == Some("scope") {
+                return false;
+            }
+            if ty == Some("ref") {
+                let name = o.get(&Str::sym("name"));
+                return matches!(&name, Some(Value::Str(s)) if s.as_str() == "return" || s.as_str() == "goto");
+            }
+            (0..o.len()).any(|i| has_return(&o.value_at(i)))
+        }
+        _ => false,
+    }
+}
+
+/// `(e)` is e, but a scope when a return is in it: return ends the ( )
+pub fn m_process_paren(e: Value, pos: Value) -> Value {
+    if !has_return(&e) {
+        return e;
+    }
+    obj(&[("pos", pos), ("body", Value::list(vec![e])), ("type", Value::str("scope"))])
+}
+
+/// `else if c: b` is a block holding the if
+pub fn m_process_elif(cond: Value, block: Value, els: Value, pos: Value) -> Value {
+    let elif = m_process_if(cond, block, els, pos.clone());
+    obj(&[("pos", pos), ("body", Value::list(vec![elif])), ("type", Value::str("block"))])
+}
+
+pub fn m_process_postif(cond: Value, expr: Value, pos: Value) -> Value {
+    let target = obj(&[("type", sym("ref")), ("name", sym("if")), ("pos", pos.clone())]);
+    let args = Value::list(vec![obj(&[("v", cond)]), obj(&[("v", expr)])]);
+    obj(&[("target", target), ("args", args), ("type", sym("call")), ("pos", pos)])
+}
+
+pub fn m_process_unless(cond: Value, expr: Value, pos: Value) -> Value {
+    let target = obj(&[("type", sym("ref")), ("name", sym("if")), ("pos", pos.clone())]);
+    let not_target = obj(&[("type", sym("ref")), ("name", sym("not")), ("pos", pos.clone())]);
+    let cond = obj(&[
+        ("target", not_target),
+        ("args", Value::list(vec![obj(&[("v", cond)])])),
+        ("type", sym("call")),
+        ("pos", pos.clone()),
+    ]);
+    let args = Value::list(vec![obj(&[("v", cond)]), obj(&[("v", expr)])]);
+    obj(&[("target", target), ("args", args), ("type", sym("call")), ("pos", pos)])
+}
+
+/// the lines of a `"""` or `'''` text as one node: a "string" without any `$`, else a
+/// "stringlist"
+pub fn m_process_mltext(lines: Value, pos: Value) -> Value {
+    let mut out: Vec<Value> = vec![];
+    let mut cur: Option<String> = None;
+    for (i, line) in items(&lines).iter().enumerate() {
+        if i > 0 {
+            cur.get_or_insert_with(String::new).push('\n');
+        }
+        for v in items(line) {
+            match &v {
+                Value::Str(s) => cur.get_or_insert_with(String::new).push_str(s.as_str()),
+                _ => {
+                    if let Some(c) = cur.take() {
+                        out.push(Value::string(c));
+                    }
+                    out.push(v);
+                }
+            }
+        }
+    }
+    if cur.is_some() || out.is_empty() {
+        out.push(Value::string(cur.unwrap_or_default()));
+    }
+    if out.len() == 1 && matches!(out[0], Value::Str(_)) {
+        return obj(&[("data", out.pop().unwrap()), ("type", Value::str("string"))]);
+    }
+    obj(&[("pos", pos), ("data", Value::list(out)), ("type", Value::str("stringlist"))])
+}
+
+pub fn m_process_call(args: Value, tail: Value, pos: Value) -> Value {
+    let value = obj(&[("target", Value::Null), ("args", args), ("type", sym("call")), ("pos", pos)]);
+    m_process_tail(value, tail)
+}
+
+pub fn m_process_method(ty: Value, method: Value, args: Value, tail: Value, pos: Value) -> Value {
+    let t = match &ty {
+        Value::Str(s) if s.as_str() == "::" => "classmethod",
+        Value::Str(s) if s.as_str() == "?" => "safemethod",
+        Value::Str(s) if s.as_str() == "!" => "asyncmethod",
+        _ => "method",
+    };
+    let value = obj(&[("target", Value::Null), ("args", args), ("method", method), ("type", sym(t)), ("pos", pos)]);
+    m_process_tail(value, tail)
+}
+
+pub fn m_process_set_field(field: Value, value: Value, pos: Value) -> Value {
+    let f = obj(&[("v", obj(&[("type", sym("string")), ("data", field)]))]);
+    obj(&[
+        ("target", Value::Null),
+        ("args", Value::list(vec![f, value])),
+        ("method", sym("_set")),
+        ("type", sym("method")),
+        ("pos", pos),
+    ])
+}
+
+pub fn m_process_setop_field(field: Value, value: Value, pos: Value, op: Value) -> Value {
+    obj(&[("target", Value::Null), ("type", sym("setfieldop")), ("field", field), ("rhs", value), ("pos", pos), ("op", op)])
+}
+
+pub fn m_process_get(key: Value, tail: Value, pos: Value) -> Value {
+    let value = obj(&[
+        ("target", Value::Null),
+        ("args", Value::list(vec![key])),
+        ("method", sym("get")),
+        ("type", sym("method")),
+        ("pos", pos),
+    ]);
+    m_process_tail(value, tail)
+}
+
+/// `x[k] = v` (index=true: not `x.set(k, v)`, see the compiler)
+pub fn m_process_set(key: Value, value: Value, pos: Value) -> Value {
+    obj(&[
+        ("target", Value::Null),
+        ("args", Value::list(vec![key, value])),
+        ("method", sym("set")),
+        ("type", sym("method")),
+        ("pos", pos),
+        ("index", Value::Bool(true)),
+    ])
+}
+
+pub fn m_process_setop(key: Value, value: Value, pos: Value, op: Value) -> Value {
+    obj(&[("target", Value::Null), ("type", sym("setindexop")), ("key", key), ("rhs", value), ("pos", pos), ("op", op)])
+}
+
+pub fn m_process_slice(from: Value, to: Value, tail: Value, pos: Value) -> Value {
+    let value = obj(&[
+        ("target", Value::Null),
+        ("args", Value::list(vec![from, to])),
+        ("method", sym("slice")),
+        ("type", sym("method")),
+        ("pos", pos),
+    ]);
+    m_process_tail(value, tail)
+}
+
+pub fn m_process_expr(lhs: Value, rhs: Value) -> Value {
+    let mut lhs = lhs;
+    for r in items(&rhs) {
+        lhs = obj(&[
+            ("type", sym("op")),
+            ("lhs", lhs),
+            ("rhs", get(&r, "r").unwrap_or(Value::Null)),
+            ("op", get(&r, "op").unwrap_or(Value::Null)),
+            ("pos", get(&r, "pos").unwrap_or(Value::Null)),
+        ]);
+    }
+    lhs
+}
+
+pub fn m_process_mcall(r: Value, arg: Value, pos: Value) -> Value {
+    obj(&[("target", r), ("args", Value::list(vec![arg])), ("type", sym("call")), ("pos", pos)])
+}
+
+pub fn m_process_add_block(call: Value, block: Value, pos: Value) -> Value {
+    if block.is_null() {
+        return call;
+    }
+    let call = if matches!(&call, Value::Object(_)) && get(&call, "target").is_some() {
+        call
+    } else {
+        obj(&[("target", call), ("args", Value::list(vec![])), ("type", sym("call")), ("pos", pos)])
+    };
+    set(&call, "block", block)
+}
+
+/// the block goes to the call right before the `:`: in `a + xs.map` to the right-hand side
+fn add_block_last(e: Value, block: Value, pos: Value) -> Value {
+    if matches!(&e, Value::Object(_)) && get(&e, "target").is_none() {
+        if let Some(rhs) = get(&e, "rhs") {
+            return set(&e, "rhs", add_block_last(rhs, block, pos));
+        }
+    }
+    m_process_add_block(e, block, pos)
+}
+
+/// `f(1, xs.map: x -> x * 2)`: a block after the last argument belongs to that argument
+pub fn m_process_arg_block(args: Value, block: Value, pos: Value) -> Value {
+    if block.is_null() {
+        return args;
+    }
+    let mut list = items(&args);
+    let Some(arg) = list.pop() else { return args };
+    let v = add_block_last(get(&arg, "v").unwrap_or(Value::Null), block, pos);
+    list.push(set(&arg, "v", v));
+    Value::list(list)
+}

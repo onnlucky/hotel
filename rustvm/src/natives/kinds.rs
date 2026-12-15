@@ -105,7 +105,28 @@ fn list_items(v: &Value) -> Option<Vec<Value>> {
     }
 }
 
-fn install_kind(vm: &mut Vm, kind: &'static str, methods: &[(&str, Option<NativeFn>)]) -> Gc<Object> {
+/// a kind of value with a class, as C's tlCLASS: the class is the global (under each name), its
+/// methods those of the values of the kind (init.tl adds more with _install_method)
+pub fn install_class(
+    vm: &mut Vm,
+    kind: &'static str,
+    globals: &[&str],
+    ctor: Option<NativeFn>,
+    methods: &[(&str, Option<NativeFn>)],
+    statics: &[(&str, Option<NativeFn>)],
+) -> Gc<Class> {
+    let ctor = ctor.map(|f| Value::Native(Vm::native_fn(kind, f)));
+    let cls = Vm::class(kind, ctor, Vm::methods(methods), Vm::methods(statics));
+    let k = vm.kind(kind);
+    *k.klass.borrow_mut() = None;
+    *k.cls.borrow_mut() = Some(cls.clone());
+    for g in globals {
+        vm.global(g, Value::Class(cls.clone()));
+    }
+    cls
+}
+
+pub fn install_kind(vm: &mut Vm, kind: &'static str, methods: &[(&str, Option<NativeFn>)]) -> Gc<Object> {
     let klass = Vm::methods(methods);
     let k = vm.kind(kind);
     *k.klass.borrow_mut() = Some(klass.clone());
@@ -113,134 +134,64 @@ fn install_kind(vm: &mut Vm, kind: &'static str, methods: &[(&str, Option<Native
 }
 
 pub fn install(vm: &mut Vm) {
-    // String
-    let string_methods: &[(&str, Option<NativeFn>)] = &[
-        ("size", Some(string_size)),
-        ("get", Some(string_get)),
-        ("slice", Some(string_slice)),
-        ("startsWith", Some(string_starts_with)),
-        ("endsWith", Some(string_ends_with)),
-        ("cat", Some(string_cat)),
-        ("code", Some(string_code)),
-        ("toString", Some(self_)),
-        ("upper", Some(string_upper)),
-        ("lower", Some(string_lower)),
-        ("trim", Some(string_trim)),
-    ];
-    install_kind(vm, "String", string_methods);
-
-    // numbers
-    let number_methods: &[(&str, Option<NativeFn>)] = &[
-        ("round", Some(number_round)),
-        ("floor", Some(number_floor)),
-        ("ceil", Some(number_ceil)),
-        ("trunc", Some(number_trunc)),
-        ("abs", Some(number_abs)),
-        ("toChar", Some(number_to_char)),
-        ("+", Some(number_op_add)),
-        ("-", Some(number_op_sub)),
-        ("*", Some(number_op_mul)),
-        ("/", Some(number_op_div)),
-        ("<", Some(number_lt)),
-        ("<=", Some(number_lte)),
-        (">", Some(number_gt)),
-        (">=", Some(number_gte)),
-    ];
-    let int_klass = install_kind(vm, "Int", number_methods);
-    for k in ["Float", "Num", "Decimal"] {
-        install_kind(vm, k, number_methods);
-    }
-    let int_static = Object::from_pairs(vec![(Str::sym("_methods"), Value::Object(int_klass))]);
-    vm.global("Int", Value::Object(int_static));
-
-    // List
-    install_kind(
-        vm,
-        "List",
-        &[
-            ("size", Some(list_size)),
-            ("get", Some(list_get)),
-            ("slice", Some(list_slice)),
-            ("first", Some(list_first)),
-            ("last", Some(list_last)),
-            ("add", Some(list_add)),
-        ],
-    );
-    for (name, f) in [("add", list_add_inplace as crate::vm::InPlaceFn), ("slice", list_slice_inplace)] {
-        if let Some(Value::Native(n)) = vm.kind("List").klass.borrow().as_ref().and_then(|k| k.get(&Str::sym(name))) {
-            n.inplace.set(Some(f));
+    use super::tables as t;
+    install_class(vm, "String", &["String"], None, t::STRING, t::STRING_STATICS);
+    install_class(vm, "List", &["List"], Some(super::lists::list_new), t::LIST, t::LIST_STATICS);
+    install_class(vm, "MutableList", &["MutableList", "Array"], None, t::MUTABLELIST, t::MUTABLELIST_STATICS);
+    install_class(vm, "Map", &["Map"], Some(super::maps::map_call), t::MAP, t::MAP_STATICS);
+    install_class(vm, "MutableMap", &["MutableMap", "HashMap"], None, t::MUTABLEMAP, t::MUTABLEMAP_STATICS);
+    install_class(vm, "Set", &["Set"], Some(super::sets::set_call), t::SET, t::SET_STATICS);
+    install_class(vm, "MutableSet", &["MutableSet"], None, t::MUTABLESET, &[]);
+    install_class(vm, "Args", &["Args"], Some(args_new), t::ARGS, t::ARGS_STATICS);
+    install_class(vm, "Bytes", &["Bytes", "Bin"], Some(super::buffers::bytes_new), t::BYTES, t::BYTES_STATICS);
+    install_class(vm, "MutableBytes", &["MutableBytes"], None, t::MUTABLEBYTES, &[]);
+    install_class(vm, "IdentitySet", &["IdentitySet"], None, t::IDENTITYSET, t::IDENTITYSET_STATICS);
+    install_class(vm, "WeakMap", &["WeakMap"], None, t::WEAKMAP, t::WEAKMAP_STATICS);
+    install_class(vm, "Graphics", &["Graphics"], None, t::GRAPHICS, t::GRAPHICS_STATICS);
+    install_class(vm, "Image", &["Image"], None, t::IMAGE, t::IMAGE_STATICS);
+    if let Some(Value::Class(list)) = vm.get_global("List") {
+        for (name, f) in [("add", list_add_inplace as crate::vm::InPlaceFn), ("slice", list_slice_inplace)] {
+            if let Some(Value::Native(n)) = list.methods.borrow().get(&Str::sym(name)) {
+                n.inplace.set(Some(f));
+            }
         }
     }
-    // Map
-    install_kind(vm, "Map", &[("size", Some(map_size)), ("get", Some(map_get)), ("has", Some(map_has))]);
-    // Args
-    install_kind(
-        vm,
-        "Args",
-        &[
-            ("size", Some(args_size)),
-            ("get", Some(args_get)),
-            ("slice", Some(args_slice)),
-            ("block", Some(args_block)),
-            ("this", Some(args_this)),
-            ("names", Some(args_names)),
-            ("namesmap", Some(args_namesmap)),
-        ],
-    );
-    // MutableList (Array)
-    install_kind(
-        vm,
-        "MutableList",
-        &[
-            ("size", Some(mlist_size)),
-            ("get", Some(mlist_get)),
-            ("set", Some(mlist_set)),
-            ("add", Some(mlist_add)),
-            ("pop", Some(mlist_pop)),
-            ("toList", Some(mlist_to_list)),
-        ],
-    );
-    // MutableMap (HashMap)
-    install_kind(
-        vm,
-        "MutableMap",
-        &[
-            ("size", Some(mmap_size)),
-            ("get", Some(mmap_get)),
-            ("set", Some(mmap_set)),
-            ("has", Some(mmap_has)),
-            ("del", Some(mmap_del)),
-        ],
-    );
-    // Buffer
-    install_kind(vm, "Buffer", &[("readString", Some(buffer_read_string)), ("size", Some(buffer_size))]);
 
-    // globals that make values
-    let new_array: Gc<Class> =
-        Vm::class("Array", None, Object::empty(), Vm::methods(&[("new", Some(array_new as NativeFn))]));
-    vm.global("Array", Value::Class(new_array));
-    let new_map: Gc<Class> =
-        Vm::class("HashMap", None, Object::empty(), Vm::methods(&[("new", Some(hashmap_new as NativeFn))]));
-    vm.global("HashMap", Value::Class(new_map));
-    let object = Vm::class(
-        "Object",
-        None,
-        Object::empty(),
-        Vm::methods(&[
-            ("get", Some(object_get as NativeFn)),
-            ("set", Some(object_set)),
-            ("inherit", Some(object_inherit)),
-            ("keys", Some(object_keys)),
-            ("has", Some(object_has)),
-            ("size", Some(object_size)),
-        ]),
-    );
-    vm.global("Object", Value::Class(object));
-    let env = Vm::class("Env", None, Object::empty(), Vm::methods(&[("localObject", Some(env_local_object as NativeFn))]));
+    // the numbers: their methods as objects, the globals objects with the static methods
+    let int = install_kind(vm, "Int", t::K_INT);
+    install_kind(vm, "Float", t::K_FLOAT);
+    install_kind(vm, "Num", t::K_NUM);
+    install_kind(vm, "Decimal", t::K_DECIMAL);
+    let statics = |vm: &mut Vm, name: &str, table: &[(&str, Option<NativeFn>)], kind: &'static str| {
+        let o = Vm::methods(table);
+        let methods = vm.kind(kind).klass.borrow().clone().map(Value::Object).unwrap_or(Value::Null);
+        o.set_in_place(&Str::sym("_methods"), methods);
+        vm.global(name, Value::Object(o));
+    };
+    let _ = int;
+    statics(vm, "Int", t::K_INTSTATIC, "Int");
+    statics(vm, "Num", t::K_NCONSTRUCTOR, "Num");
+    statics(vm, "Float", t::K_FCONSTRUCTOR, "Float");
+    statics(vm, "Decimal", t::K_DCONSTRUCTOR, "Decimal");
+    install_kind(vm, "Bool", t::K_BOOL);
+    install_kind(vm, "Function", t::K_BCLOSURE);
+    install_kind(vm, "BLazy", t::K_BLAZY);
+    install_kind(vm, "BLazyData", t::K_BLAZYDATA);
+    install_kind(vm, "Native", t::K_NATIVE);
+    install_kind(vm, "Buffer", t::K_BUFFER);
+    vm.global("Buffer", Value::Object(Vm::methods(t::K_BUFFERSTATIC)));
+    install_kind(vm, "Regex", t::K_REGEX);
+    vm.global("Regex", Value::Object(Vm::methods(t::K_REGEXSTATIC)));
+    install_kind(vm, "Match", t::K_MATCH);
+    install_kind(vm, "StackTrace", t::K_STACKTRACE);
+
+    // as C: an object, init.tl installs each, map and filter
+    vm.global("Object", Value::Object(Vm::methods(t::K_CONSTRUCTOR)));
+    let env = Vm::class("Env", None, Object::empty(), Vm::methods(&[("localObject", Some(env_local_object as NativeFn)), ("current", Some(super::io::env_current as NativeFn))]));
     vm.global("Env", Value::Class(env));
 }
 
-fn self_(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn self_(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     this(args).into()
 }
 
@@ -253,10 +204,10 @@ fn target_str(args: &Args) -> Str {
     }
 }
 
-fn string_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn string_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(target_str(args).len() as i64).into()
 }
-fn string_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn string_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = target_str(args);
     let at = match args.get(0) {
         None | Some(Value::Null) => Some(0),
@@ -267,7 +218,7 @@ fn string_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         _ => Value::undef().into(),
     }
 }
-fn string_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn string_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = target_str(args);
     let first = tl_int_or(args.get(0), 1);
     let last = tl_int_or(args.get(1), -1);
@@ -277,7 +228,7 @@ fn string_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Str(s.sub(offset, len)).into()
 }
-fn string_starts_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn string_starts_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = target_str(args);
     let Some(Value::Str(p)) = args.get(0) else { return vm.fail("startsWith expects a String") };
     let from = tl_int_or(args.get(1), 1);
@@ -288,19 +239,19 @@ fn string_starts_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let rest = &s.as_str()[s.byte_offset(from)..];
     Value::Bool(rest.starts_with(p.as_str())).into()
 }
-fn string_ends_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn string_ends_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = target_str(args);
     let Some(Value::Str(p)) = args.get(0) else { return vm.fail("endsWith expects a String") };
     Value::Bool(s.as_str().ends_with(p.as_str())).into()
 }
-fn string_cat(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn string_cat(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut s = target_str(args).to_string();
     for v in args.positional() {
         s.push_str(crate::print::text_of(&v).as_str());
     }
     Value::string(s).into()
 }
-fn string_code(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn string_code(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = target_str(args);
     let at = match args.get(0) {
         None | Some(Value::Null) => Some(0),
@@ -311,19 +262,19 @@ fn string_code(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => Value::undef().into(),
     }
 }
-fn string_upper(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn string_upper(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(target_str(args).as_str().to_uppercase()).into()
 }
-fn string_lower(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn string_lower(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(target_str(args).as_str().to_lowercase()).into()
 }
-fn string_trim(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn string_trim(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::str(target_str(args).as_str().trim()).into()
 }
 
 // ---- numbers ----
 
-fn number_round(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn number_round(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = this(args);
     let digits = args.get(0).filter(|d| !d.is_null()).map(number::to_i64);
     let mode = match args.named("rounding") {
@@ -335,23 +286,23 @@ fn number_round(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     };
     number::round(&v, digits, mode).into()
 }
-fn number_floor(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn number_floor(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     number::floor_ceil(&this(args), false).into()
 }
-fn number_ceil(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn number_ceil(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     number::floor_ceil(&this(args), true).into()
 }
-fn number_trunc(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn number_trunc(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     number::trunc(&this(args)).into()
 }
-fn number_abs(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn number_abs(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = this(args);
     if value_cmp(&v, &Value::Int(0)) == Some(Ordering::Less) {
         return number::neg(&v).into();
     }
     v.into()
 }
-fn number_to_char(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn number_to_char(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let n = number::to_i64(&this(args));
     match char::from_u32(n as u32) {
         Some(c) if n >= 0 => Value::string(c.to_string()).into(),
@@ -370,28 +321,28 @@ fn binop(vm: &mut Vm, args: &Gc<Args>, name: &str) -> Flow {
     let f = vm.get_global(name).unwrap();
     Flow::Call(gc(Args::new(f, vec![l, r])))
 }
-fn number_op_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn number_op_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     binop(vm, args, "add")
 }
-fn number_op_sub(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn number_op_sub(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     binop(vm, args, "sub")
 }
-fn number_op_mul(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn number_op_mul(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     binop(vm, args, "mul")
 }
-fn number_op_div(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn number_op_div(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     binop(vm, args, "div")
 }
-fn number_lt(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn number_lt(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     binop(vm, args, "lt")
 }
-fn number_lte(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn number_lte(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     binop(vm, args, "lte")
 }
-fn number_gt(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn number_gt(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     binop(vm, args, "gt")
 }
-fn number_gte(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn number_gte(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     binop(vm, args, "gte")
 }
 
@@ -400,13 +351,13 @@ fn number_gte(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 fn target_list(args: &Args) -> Vec<Value> {
     list_items(&this(args)).unwrap_or_default()
 }
-fn list_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn list_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match &this(args) {
         Value::List(l) => Value::Int(l.items.len() as i64).into(),
         _ => Value::Int(0).into(),
     }
 }
-fn list_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn list_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Value::List(l) = this(args) else { return Value::undef().into() };
     match at_offset(args.get(0), l.items.len()) {
         Some(at) => l.items[at].clone().into(),
@@ -419,13 +370,13 @@ fn slice_of(items: &[Value], args: &Args) -> Value {
     let (offset, len) = sub_offset(first, last, items.len());
     Value::list(items[offset..offset + len].to_vec())
 }
-fn list_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn list_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     slice_of(&target_list(args), args).into()
 }
-fn list_first(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn list_first(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     target_list(args).first().cloned().unwrap_or_else(Value::undef).into()
 }
-fn list_last(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn list_last(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     target_list(args).last().cloned().unwrap_or_else(Value::undef).into()
 }
 /// what add adds: its argument, null for none or undefined (as the C VM does)
@@ -439,7 +390,7 @@ fn add_value(args: &Args) -> Value {
 fn grow(n: usize) -> usize {
     (n + n / 2).max(4)
 }
-fn list_add(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn list_add(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Value::List(l) = this(args) else { return Value::list(vec![add_value(args)]).into() };
     let mut items = Vec::with_capacity(grow(l.items.len() + 1));
     items.extend(l.items.iter().cloned());
@@ -472,20 +423,20 @@ fn list_slice_inplace(_vm: &mut Vm, a: &mut Args) -> Option<Value> {
 
 // ---- Map ----
 
-fn map_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn map_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match &this(args) {
         Value::Map(m) => Value::Int(m.table.len() as i64).into(),
         _ => Value::Int(0).into(),
     }
 }
-fn map_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn map_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Value::Map(m) = this(args) else { return Value::undef().into() };
     match m.table.get(&args.arg(0)) {
         Some(v) => v.clone().into(),
         None => args.get(1).cloned().unwrap_or_else(Value::undef).into(),
     }
 }
-fn map_has(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn map_has(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Value::Map(m) = this(args) else { return Value::Bool(false).into() };
     Value::Bool(m.table.has(&args.arg(0))).into()
 }
@@ -504,10 +455,10 @@ fn missing_argument(at: &Value) -> Value {
         v => Value::undef_msg(&format!("missing argument {}", crate::print::tl_str(v))),
     }
 }
-fn args_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn args_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(target_args(args).size() as i64).into()
 }
-fn args_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn args_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let a = target_args(args);
     let v = args.get(0).cloned();
     match &v {
@@ -536,20 +487,84 @@ fn args_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Some(v) => vm.fail(format!("args.get expects a number or a name, not {}", vm.preview(v))),
     }
 }
-fn args_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn args_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     slice_of(&target_args(args).positional(), args).into()
 }
-fn args_block(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn args_block(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     target_args(args).block().cloned().unwrap_or(Value::Null).into()
 }
-fn args_this(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn args_this(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     target_args(args).target.clone().unwrap_or(Value::Null).into()
 }
-fn args_names(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let names: Vec<Value> = target_args(args).named_pairs().into_iter().map(|(k, _)| Value::Str(k)).collect();
-    Value::list(names).into()
+/// names: the named arguments as an object (also toObject)
+pub fn args_names(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Object(Object::from_pairs(target_args(args).named_pairs())).into()
 }
-fn args_namesmap(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn args_msg(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    target_args(args).method.clone().map(Value::Str).unwrap_or(Value::Null).into()
+}
+pub fn args_lhs(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    target_args(args).get_named(&vm.syms.lhs).cloned().unwrap_or(Value::Null).into()
+}
+pub fn args_rhs(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    target_args(args).get_named(&vm.syms.rhs).cloned().unwrap_or(Value::Null).into()
+}
+pub fn args_has(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let a = target_args(args);
+    match args.get(0) {
+        None | Some(Value::Int(_)) | Some(Value::Float(_)) => {
+            let at = at_offset(args.get(0), a.size());
+            Value::Bool(at.and_then(|at| a.get(at)).is_some()).into()
+        }
+        Some(Value::Str(s)) => Value::Bool(a.get_named(&s.intern()).is_some()).into(),
+        Some(_) => vm.fail("Expected an index or name"),
+    }
+}
+pub fn args_first(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let a = target_args(args);
+    a.get(0).cloned().unwrap_or_else(|| missing_argument(&Value::Int(1))).into()
+}
+pub fn args_last(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let a = target_args(args);
+    let n = a.size();
+    (if n > 0 { a.get(n - 1).cloned() } else { None }).unwrap_or_else(|| missing_argument(&Value::Int(-1))).into()
+}
+/// invoke(fn): call fn with these arguments
+pub fn args_invoke(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(f) = args.get(0).cloned() else { return vm.fail("invoke require a function to call") };
+    Flow::Call(gc(Args::from(&target_args(args), f, None, None)))
+}
+/// Args(...): the arguments of this call
+pub fn args_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let mut a = (**args).clone();
+    a.target = None;
+    a.method = None;
+    Value::Args(gc(a)).into()
+}
+/// Args.from(list, object): positional arguments from a list, named ones from an object
+pub fn args_from(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let list = match args.get(0) {
+        None | Some(Value::Null) => vec![],
+        Some(Value::List(l)) => l.items.clone(),
+        Some(v) => return vm.fail(format!("args[1] must be a list, not '{}'", crate::print::tl_str(v))),
+    };
+    let named = match args.get(1) {
+        None | Some(Value::Null) => vec![],
+        Some(Value::Object(o)) => o.pairs(),
+        Some(v) => return vm.fail(format!("args[2] must be an object, not '{}'", crate::print::tl_str(v))),
+    };
+    if named.is_empty() {
+        return Value::Args(gc(Args::new(Value::Null, list))).into();
+    }
+    let mut names = vec![Value::Null; list.len()];
+    let mut data = list;
+    for (k, v) in named {
+        names.push(Value::Str(k));
+        data.push(v);
+    }
+    Value::Args(gc(Args::with_names(Value::Null, data, Some(gc(List::new(names)))))).into()
+}
+pub fn args_namesmap(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut table = Table::new();
     for (k, v) in target_args(args).named_pairs() {
         table.set(Value::Str(k), v);
@@ -565,10 +580,10 @@ fn target_mlist(args: &Args) -> Option<Gc<MList>> {
         _ => None,
     }
 }
-fn mlist_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn mlist_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(target_mlist(args).map_or(0, |l| l.items.borrow().len()) as i64).into()
 }
-fn mlist_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn mlist_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(l) = target_mlist(args) else { return Value::undef().into() };
     let items = l.items.borrow();
     match at_offset(args.get(0), items.len()) {
@@ -576,7 +591,7 @@ fn mlist_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => args.get(1).cloned().unwrap_or_else(Value::undef).into(),
     }
 }
-fn mlist_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn mlist_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(l) = target_mlist(args) else { return vm.fail("set expects a MutableList") };
     let at = tl_int_or(args.get(0), 0);
     let v = args.arg(1);
@@ -594,7 +609,7 @@ fn mlist_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     l.changed();
     v.into()
 }
-fn mlist_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn mlist_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(l) = target_mlist(args) else { return vm.fail("add expects a MutableList") };
     let n = {
         let mut items = l.items.borrow_mut();
@@ -604,17 +619,26 @@ fn mlist_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     l.changed();
     Value::Result(gc(vec![Value::MList(l), Value::Int(n as i64)])).into()
 }
-fn mlist_pop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn mlist_pop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(l) = target_mlist(args) else { return vm.fail("pop expects a MutableList") };
     let v = l.items.borrow_mut().pop();
     l.changed();
     v.unwrap_or_else(Value::undef).into()
 }
-fn mlist_to_list(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn mlist_to_list(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::list(target_mlist(args).map(|l| l.items.borrow().clone()).unwrap_or_default()).into()
 }
-fn array_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    Value::MList(gc(MList::new(args.positional()))).into()
+/// MutableList.new(lists*): deprecated, a new MutableList of the elements of all lists given
+pub fn array_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let mut items = vec![];
+    for v in args.positional() {
+        match &v {
+            Value::List(l) => items.extend(l.items.iter().cloned()),
+            Value::MList(l) => items.extend(l.items.borrow().iter().cloned()),
+            _ => return vm.fail("expect list or array"),
+        }
+    }
+    Value::MList(gc(MList::new(items))).into()
 }
 
 // ---- MutableMap ----
@@ -625,10 +649,10 @@ fn target_mmap(args: &Args) -> Option<Gc<MMap>> {
         _ => None,
     }
 }
-fn mmap_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn mmap_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(target_mmap(args).map_or(0, |m| m.table.borrow().len()) as i64).into()
 }
-fn mmap_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn mmap_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_mmap(args) else { return Value::undef().into() };
     let t = m.table.borrow();
     match t.get(&args.arg(0)) {
@@ -636,46 +660,46 @@ fn mmap_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => args.get(1).cloned().or_else(|| m.default.clone()).unwrap_or_else(Value::undef).into(),
     }
 }
-fn mmap_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn mmap_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_mmap(args) else { return vm.fail("set expects a MutableMap") };
     let v = args.arg(1);
     m.table.borrow_mut().set(args.arg(0), v.clone());
     m.changed();
     v.into()
 }
-fn mmap_has(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn mmap_has(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(target_mmap(args).map_or(false, |m| m.table.borrow().has(&args.arg(0)))).into()
 }
-fn mmap_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn mmap_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_mmap(args) else { return vm.fail("del expects a MutableMap") };
     let v = m.table.borrow_mut().del(&args.arg(0));
     m.changed();
     v.unwrap_or_else(Value::undef).into()
 }
-fn hashmap_new(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+pub fn hashmap_new(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Value::MMap(gc(MMap::new())).into()
 }
 
 // ---- Buffer ----
 
-fn buffer_read_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn buffer_read_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match buffer_of(args) {
         Some(b) => Value::string(b.take_string()).into(),
         None => vm.fail("readString expects a Buffer"),
     }
 }
-fn buffer_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn buffer_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(buffer_of(args).map_or(0, |b| b.bytes().len()) as i64).into()
 }
 
 // ---- Object ----
 
-fn object_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn object_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let Some(Value::Str(k)) = args.get(1) else { return vm.fail("Expected a String") };
     o.get(&k.intern()).unwrap_or_else(Value::undef).into()
 }
-fn object_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn object_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let mut o = o.clone();
     let size = args.size();
@@ -697,7 +721,7 @@ fn object_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Object(o).into()
 }
-fn object_inherit(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn object_inherit(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let class = vm.syms.class.clone();
     let oclass = o.get(&class);
@@ -713,16 +737,20 @@ fn object_inherit(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Object(o).into()
 }
-fn object_keys(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn object_keys(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     Value::list(o.pairs().into_iter().map(|(k, _)| Value::Str(k)).collect()).into()
 }
-fn object_has(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn object_values(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
+    Value::list(o.pairs().into_iter().map(|(_, v)| v).collect()).into()
+}
+pub fn object_has(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let Some(Value::Str(k)) = args.get(1) else { return vm.fail("Expected a String") };
     Value::Bool(o.get(&k.intern()).is_some()).into()
 }
-fn object_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn object_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     Value::Int(o.len() as i64).into()
 }
@@ -737,3 +765,30 @@ fn env_local_object(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
 
 #[allow(dead_code)]
 fn unused(_: List) {}
+
+// ---- StackTrace ----
+
+fn target_trace(args: &Args) -> Option<&crate::vm::StackTrace> {
+    match &args.target {
+        Some(Value::Opaque(o)) => o.as_any().downcast_ref::<crate::vm::StackTrace>(),
+        _ => None,
+    }
+}
+
+pub fn stacktrace_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(t) = target_trace(args) else { return vm.fail("expected a StackTrace") };
+    Value::Int(t.entries.len() as i64).into()
+}
+
+/// get(n): the file, function and line of frame n (1 is where it was thrown) as three values
+pub fn stacktrace_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(t) = target_trace(args) else { return vm.fail("expected a StackTrace") };
+    let Some(at) = at_offset(args.get(0), t.entries.len()) else { return Value::undef().into() };
+    let (file, function, line) = crate::vm::entry_info(&t.entries[at]);
+    Value::Result(gc(vec![Value::Str(file), Value::Str(function), line])).into()
+}
+
+pub fn stacktrace_task(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(t) = target_trace(args) else { return vm.fail("expected a StackTrace") };
+    t.task.clone().into()
+}

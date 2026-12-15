@@ -91,6 +91,14 @@ pub enum Tick {
 
 /// seconds since the start of the program, to measure how long tasks run; in wasm the embedder
 /// sets Vm::clock (there is no clock without one, so no time limits either)
+/// seconds since the epoch; 0 on wasm, where the host sets Vm::wall_clock
+pub fn wall_clock() -> f64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    return crate::native_host::wall_clock();
+    #[cfg(target_arch = "wasm32")]
+    0.0
+}
+
 pub fn default_clock() -> f64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -196,21 +204,8 @@ impl Vm {
     }
 
     /// run tasks until main is done; its result
-    pub fn run_tasks(&mut self, main: &Gc<Task>) -> Delivery {
-        while !main.is_done() {
-            let Some(task) = self.run_q.pop_front() else {
-                return Err(self.error("deadlock: all tasks wait, and nothing can wake them"));
-            };
-            if task.state.get() != TaskState::Ready {
-                continue; // aborted, or queued twice
-            }
-            self.run_task(task);
-        }
-        main.inner.borrow().result.clone().unwrap_or(Ok(Value::Null))
-    }
-
     /// run a task until it waits or is done
-    fn run_task(&mut self, task: Gc<Task>) {
+    pub(crate) fn run_task_now(&mut self, task: Gc<Task>) {
         let outer = std::mem::replace(&mut self.task, task.clone());
         self.switch(&task);
         task.state.set(TaskState::Run);
@@ -331,6 +326,10 @@ impl Vm {
         task.state.set(TaskState::Ready);
         self.run_q.push_back(task);
         self.suspend = true;
+    }
+
+    pub(crate) fn task_done_main(&mut self, task: &Gc<Task>, d: Delivery) {
+        self.task_done(task, d)
     }
 
     fn task_done(&mut self, task: &Gc<Task>, d: Delivery) {

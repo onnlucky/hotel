@@ -1,0 +1,316 @@
+// The methods of Map and MutableMap not in kinds.rs (map.c and hashmap.c of the C VM).
+
+use crate::args::Args;
+use crate::collections::{MMap, Map, Object, Table};
+use crate::heap::{gc, Gc};
+use crate::ops::value_hash;
+use crate::print;
+use crate::value::{Sym, Value};
+use crate::vm::{Flow, NativeFrame, Step, Vm};
+
+use super::core::is_jump;
+use super::lists::set_from;
+
+fn target_map(args: &Args) -> Option<Gc<Map>> {
+    match &args.target {
+        Some(Value::Map(m)) => Some(m.clone()),
+        _ => None,
+    }
+}
+fn target_mmap(args: &Args) -> Option<Gc<MMap>> {
+    match &args.target {
+        Some(Value::MMap(m)) => Some(m.clone()),
+        _ => None,
+    }
+}
+
+/// undefined is stored as null (tlMapSet)
+fn stored(v: Value) -> Value {
+    if v.is_undef() {
+        Value::Null
+    } else {
+        v
+    }
+}
+
+/// a table of the entries of Maps, Objects, MutableMaps and [key, value] Lists (addAllToMap and
+/// _Map_call), the error message naming what it takes when one is something else
+fn add_all(vm: &mut Vm, table: &mut Table, from: &[Value], expected: &str) -> Result<(), Flow> {
+    for v in from {
+        match v {
+            Value::Map(m) => {
+                for (k, v) in &m.table.entries {
+                    table.set(k.clone(), v.clone());
+                }
+            }
+            Value::Object(o) => {
+                for (k, v) in o.pairs() {
+                    table.set(Value::Str(k), v);
+                }
+            }
+            Value::MMap(m) => {
+                let entries = m.table.borrow().entries.clone();
+                for (k, v) in entries {
+                    table.set(k, v);
+                }
+            }
+            Value::List(l) if l.len() == 2 => {
+                table.set(l.items[0].clone(), stored(l.items[1].clone()));
+            }
+            v => return Err(vm.fail(format!("{}, not: {}", expected, print::repr(v)))),
+        }
+    }
+    Ok(())
+}
+
+/// an Object of a table with only String keys (tlObjectFromMap)
+fn object_of(table: &Table) -> Option<Value> {
+    let mut pairs: Vec<(Sym, Value)> = Vec::with_capacity(table.len());
+    for (k, v) in &table.entries {
+        let Value::Str(s) = k else { return None };
+        pairs.push((s.intern(), v.clone()));
+    }
+    Some(Value::Object(Object::from_pairs(pairs)))
+}
+
+fn map_of(table: Table) -> Value {
+    Value::Map(gc(Map { table }))
+}
+
+fn hash_of(v: &Value) -> Value {
+    Value::Int((value_hash(v) & 0xFFFF_FFFF) as i64)
+}
+
+// ---- Map ----
+
+/// Map(*maps, **entries)
+pub fn map_call(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let mut table = Table::new();
+    if let Err(f) = add_all(vm, &mut table, &args.positional(), "Map() expects Maps, Objects, HashMaps or [key, value] Lists") {
+        return f;
+    }
+    for (k, v) in args.named_pairs() {
+        table.set(Value::Str(k), stored(v));
+    }
+    map_of(table).into()
+}
+pub fn map_hash(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    hash_of(&args.target.clone().unwrap_or(Value::Null)).into()
+}
+pub fn map_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(m) = target_map(args) else { return vm.fail("set expects a Map") };
+    let Some(key) = args.get(0).cloned() else { return vm.fail("expected a key") };
+    let mut table = m.table.clone();
+    table.set(key, stored(args.arg(1)));
+    map_of(table).into()
+}
+pub fn map_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(m) = target_map(args) else { return vm.fail("del expects a Map") };
+    let keys = args.positional();
+    if !keys.iter().any(|k| m.table.has(k)) {
+        return Value::Map(m).into();
+    }
+    let mut table = m.table.clone();
+    for k in &keys {
+        table.del(k);
+    }
+    map_of(table).into()
+}
+pub fn map_keys(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let keys = target_map(args).map(|m| m.table.entries.iter().map(|e| e.0.clone()).collect()).unwrap_or_default();
+    set_from(keys).into()
+}
+pub fn map_values(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let vals = target_map(args).map(|m| m.table.entries.iter().map(|e| e.1.clone()).collect()).unwrap_or_default();
+    Value::list(vals).into()
+}
+pub fn map_to_object(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(m) = target_map(args) else { return vm.fail("toObject expects a Map") };
+    match object_of(&m.table) {
+        Some(o) => o.into(),
+        None => vm.fail("only a Map with all String keys can be an Object"),
+    }
+}
+pub fn map_to_map(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    args.target.clone().unwrap_or(Value::Null).into()
+}
+pub fn map_mutable(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let m = MMap::new();
+    if let Some(map) = target_map(args) {
+        *m.table.borrow_mut() = map.table.clone();
+    }
+    Value::MMap(gc(m)).into()
+}
+
+// ---- MutableMap ----
+
+/// Map.mutable(*maps, default=value, **entries) and a block: a new MutableMap
+pub fn map_mutable_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let mut m = MMap::new();
+    let deflt = args.named("default").cloned().filter(|d| !d.is_undef());
+    if let Some(d) = &deflt {
+        let make = match d {
+            Value::MList(_) => Some("List.mutable"),
+            Value::MSet(_) => Some("Set.mutable"),
+            Value::MMap(_) => Some("Map.mutable"),
+            Value::Opaque(o) if crate::vm::downcast_opaque::<super::kinds::Buffer>(o).is_some() => Some("Buffer.new"),
+            _ => None,
+        };
+        if let Some(make) = make {
+            return vm.fail(format!(
+                "default= cannot be a {}, all missing keys would share it; use a block: Map.mutable: k -> {}",
+                d.kind_name(),
+                make
+            ));
+        }
+    }
+    if let Some(b) = args.block() {
+        if deflt.is_some() {
+            return vm.fail("expected a default or a block, not both");
+        }
+        m.factory = Some(b.clone());
+    }
+    m.default = deflt;
+    {
+        let mut table = m.table.borrow_mut();
+        if let Err(f) = add_all(vm, &mut table, &args.positional(), "expected an Object, Map, MutableMap or [key, value] List") {
+            return f;
+        }
+        let block = crate::args::s_block();
+        for (k, v) in args.named_pairs() {
+            if k.as_str() == "default" || k.ptr_eq(&block) {
+                continue;
+            }
+            table.set(Value::Str(k), v);
+        }
+    }
+    Value::MMap(gc(m)).into()
+}
+
+pub fn mmap_mutable(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let mut m = MMap::new();
+    if let Some(from) = target_mmap(args) {
+        m.default = from.default.clone();
+        m.factory = from.factory.clone();
+        *m.table.borrow_mut() = from.table.borrow().clone();
+    }
+    Value::MMap(gc(m)).into()
+}
+pub fn mmap_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(m) = target_mmap(args) else { return vm.fail("clear expects a MutableMap") };
+    m.table.borrow_mut().clear();
+    m.changed();
+    Value::MMap(m).into()
+}
+pub fn mmap_set_all(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(m) = target_mmap(args) else { return vm.fail("setAll expects a MutableMap") };
+    let res = {
+        let mut table = m.table.borrow_mut();
+        add_all(vm, &mut table, &args.positional(), "expected an Object, Map, MutableMap or [key, value] List")
+    };
+    m.changed();
+    match res {
+        Ok(()) => Value::MMap(m).into(),
+        Err(f) => f,
+    }
+}
+pub fn mmap_keys(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let keys = target_mmap(args).map(|m| m.table.borrow().entries.iter().map(|e| e.0.clone()).collect()).unwrap_or_default();
+    set_from(keys).into()
+}
+pub fn mmap_values(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let vals = target_mmap(args).map(|m| m.table.borrow().entries.iter().map(|e| e.1.clone()).collect()).unwrap_or_default();
+    Value::list(vals).into()
+}
+pub fn mmap_to_map(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let table = target_mmap(args).map(|m| m.table.borrow().clone()).unwrap_or_default();
+    map_of(table).into()
+}
+pub fn mmap_to_object(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(m) = target_mmap(args) else { return vm.fail("toObject expects a MutableMap") };
+    let o = object_of(&m.table.borrow());
+    match o {
+        Some(o) => o.into(),
+        None => vm.fail("only a HashMap with all String keys can be an Object"),
+    }
+}
+
+/// get(key, default): a missing key gives default, the map's default, or calls its factory and
+/// stores the result
+pub fn mmap_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(m) = target_mmap(args) else { return Value::undef().into() };
+    let Some(key) = args.get(0).cloned() else { return vm.fail("expected a key") };
+    if let Some(v) = m.table.borrow().get(&key) {
+        return v.clone().into();
+    }
+    if let Some(d) = args.get(1) {
+        return d.clone().into();
+    }
+    if let Some(d) = &m.default {
+        return d.clone().into();
+    }
+    match m.factory.clone() {
+        None => Value::undef().into(),
+        Some(f) => Flow::Push(Box::new(DefaultFrame { map: m, key, factory: Some(f) })),
+    }
+}
+
+struct DefaultFrame {
+    map: Gc<MMap>,
+    key: Value,
+    factory: Option<Value>,
+}
+impl NativeFrame for DefaultFrame {
+    fn name(&self) -> &str {
+        "MutableMap.get"
+    }
+    fn resume(&mut self, _vm: &mut Vm, value: Value) -> Step {
+        if let Some(f) = self.factory.take() {
+            return Step::Call(gc(Args::new(f, vec![self.key.clone()])));
+        }
+        let v = stored(value.first());
+        self.map.table.borrow_mut().set(self.key.clone(), v.clone());
+        self.map.changed();
+        Step::Done(v)
+    }
+}
+
+/// each(block): block(key, value, at) for each entry, as they are when it starts
+pub fn mmap_each(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(m) = target_mmap(args) else { return vm.fail("each expects a MutableMap") };
+    let Some(block) = args.block().cloned().or_else(|| args.get(0).cloned()) else {
+        return vm.fail("each requires block or function");
+    };
+    let entries = m.table.borrow().entries.clone();
+    Flow::Push(Box::new(EachFrame { block, entries, at: 0 }))
+}
+
+struct EachFrame {
+    block: Value,
+    entries: Vec<(Value, Value)>,
+    at: usize,
+}
+impl EachFrame {
+    fn next(&mut self) -> Step {
+        let Some((k, v)) = self.entries.get(self.at).cloned() else { return Step::Done(Value::Null) };
+        self.at += 1;
+        Step::Call(gc(Args::new(self.block.clone(), vec![k, v, Value::Int(self.at as i64)])))
+    }
+}
+impl NativeFrame for EachFrame {
+    fn name(&self) -> &str {
+        "MutableMap.each"
+    }
+    fn resume(&mut self, _vm: &mut Vm, _value: Value) -> Step {
+        self.next()
+    }
+    fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
+        if is_jump(vm, &error, &vm.syms.continue_) {
+            return self.next();
+        }
+        if is_jump(vm, &error, &vm.syms.break_) {
+            return Step::Done(Value::Null);
+        }
+        Step::Pass(error)
+    }
+}

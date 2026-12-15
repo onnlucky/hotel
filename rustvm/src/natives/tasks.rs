@@ -392,6 +392,7 @@ pub fn install(vm: &mut Vm) {
         ("id", Some(task_class_id)),
         ("current", Some(task_current)),
         ("yield", Some(task_yield)),
+        ("stacktrace", Some(task_stacktrace)),
     ]);
     vm.global("Task", Value::Object(class));
     let klass = Vm::methods(&[
@@ -418,4 +419,38 @@ pub fn install(vm: &mut Vm) {
         ("get", Some(message_get)),
     ]);
     *vm.kind("Message").klass.borrow_mut() = Some(klass);
+}
+
+// ---- for the host (host.rs) and io natives ----
+
+/// reply to a message (a Value holding one); nothing when it is no message or was replied to
+pub fn reply_message(vm: &mut Vm, m: &Value, d: crate::vm::Delivery) {
+    if let Some(m) = opaque_of::<Message>(Some(m)) {
+        let _ = deliver(vm, &m, d);
+    }
+}
+
+/// the task that sent a message
+pub fn message_sender(m: &Value) -> Option<Gc<Task>> {
+    opaque_of::<Message>(Some(m)).map(|m| m.sender.clone())
+}
+
+/// whether a MsgQueue has no messages; None when it is no queue
+pub fn queue_is_empty(q: &Value) -> Option<bool> {
+    opaque_of::<MsgQueue>(Some(q)).map(|q| q.state.borrow().messages.is_empty())
+}
+
+/// a new MsgQueue (_io_init)
+pub fn new_queue(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    msg_queue_new(vm, args)
+}
+
+/// Task.stacktrace(skip=0): the stack of the current task, without its first skip frames
+fn task_stacktrace(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let skip = match args.get(0) {
+        Some(Value::Int(i)) if *i > 0 => *i as usize,
+        _ => 0,
+    };
+    let t: Gc<dyn Opaque> = vm.stack_trace(skip);
+    Value::Opaque(t).into()
 }

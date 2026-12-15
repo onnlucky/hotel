@@ -240,11 +240,13 @@ impl MList {
 pub struct MMap {
     pub table: RefCell<Table>,
     pub default: Option<Value>,
+    /// called as factory(key) for a missing key, the result stored (`Map.mutable: List.mutable`)
+    pub factory: Option<Value>,
     pub version: Cell<i64>,
 }
 impl MMap {
     pub fn new() -> MMap {
-        MMap { table: RefCell::new(Table::new()), default: None, version: Cell::new(0) }
+        MMap { table: RefCell::new(Table::new()), default: None, factory: None, version: Cell::new(0) }
     }
     pub fn changed(&self) {
         self.version.set(self.version.get() + 1)
@@ -254,4 +256,9 @@ impl MMap {
 pub struct MSet {
     pub table: RefCell<Table>,
     pub version: Cell<i64>,
+}
+impl MSet {
+    pub fn changed(&self) {
+        self.version.set(self.version.get() + 1)
+    }
 }

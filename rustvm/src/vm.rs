@@ -259,6 +259,8 @@ pub enum TraceEntry {
 
 pub struct StackTrace {
     pub entries: Vec<TraceEntry>,
+    /// the task it was taken in
+    pub task: Value,
 }
 
 impl Opaque for StackTrace {
@@ -318,6 +320,23 @@ pub struct Vm {
     pub goto_native: Option<Gc<Native>>,
     pub exit_code: Option<i32>,
     pub out: Vec<u8>,
+    /// the hotel functions init.tl sets for `"$x"` and `print` of values that are not plain
+    pub text_fallback: Option<Value>,
+    pub print_fallback: Option<Value>,
+    /// the boot module: _install_global also sets its link of that name
+    pub init_module: Option<Gc<Module>>,
+    /// the modules loaded by _Module_new: their code refers to them weakly, and a function of a
+    /// module may outlive any value holding it (as C's garbage collector would keep it); kept until
+    /// the cycle collector can do this
+    pub modules: Vec<Gc<Module>>,
+    /// the compiled compiler (modules/compiler.tlb), for _vm_get_compiler
+    pub compiler: Option<Gc<[u8]>>,
+    /// seconds since the epoch, for time() (the clock above only measures)
+    pub wall_clock: fn() -> f64,
+    /// the main task: the program is done when it is
+    pub main: Option<Gc<crate::task::Task>>,
+    /// timers, commands for the host, and its environment (host.rs)
+    pub host: crate::host::HostState,
     /// the task running now, the tasks ready to run, the last task id
     pub task: Gc<crate::task::Task>,
     pub run_q: std::collections::VecDeque<Gc<crate::task::Task>>,
@@ -335,7 +354,7 @@ pub struct Vm {
     pub clock: fn() -> f64,
     /// how many runs of hotel code natives started inside each other (Vm::call): a task cannot wait
     /// inside one, it would have to leave the native
-    nested: usize,
+    pub(crate) nested: usize,
     pub syms: Syms,
     args_pool: Vec<Gc<Args>>,   // Args of finished native calls, to use again
     vec_pool: Vec<Vec<Value>>,  // the argument lists of those
@@ -420,6 +439,14 @@ impl Vm {
             class_class: None,
             goto_native: None,
             exit_code: None,
+            text_fallback: None,
+            print_fallback: None,
+            init_module: None,
+            main: None,
+            modules: vec![],
+            compiler: None,
+            wall_clock: crate::task::wall_clock,
+            host: Default::default(),
             out: Vec::with_capacity(8192),
             syms,
             args_pool: Vec::with_capacity(POOL_MAX),
@@ -629,7 +656,7 @@ impl Vm {
                 });
             }
         }
-        gc(StackTrace { entries })
+        gc(StackTrace { entries, task: Value::Opaque(self.task.clone()) })
     }
 
     /// where an undefined came from: its steps, then the frames below the newest step when that
@@ -667,7 +694,7 @@ impl Vm {
                 }
             }
         }
-        gc(StackTrace { entries })
+        gc(StackTrace { entries, task: Value::Opaque(self.task.clone()) })
     }
 
     // ---- running ----
@@ -765,7 +792,14 @@ impl Vm {
         a.fn_ = Value::Closure(closure);
         let main = self.new_task();
         self.start_task(&main, crate::task::Start::Call(gc(a)));
-        self.run_tasks(&main)
+        self.main = Some(main);
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.run_blocking();
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.run(f64::INFINITY);
+            self.result().unwrap_or(Ok(Value::Null))
+        }
     }
 
     /// link the globals of a module (tlBModuleLink)
@@ -1161,6 +1195,9 @@ impl Vm {
 
     fn resolve_kind(&self, target: &Value, name: &Sym) -> Option<Value> {
         let kind = self.kind_of(target)?;
+        if let Some(cls) = kind.cls.borrow().as_ref() {
+            return class_resolve(cls, name);
+        }
         if let Some(klass) = kind.klass.borrow().as_ref() {
             return object_resolve(klass, name, &self.syms);
         }

@@ -100,11 +100,18 @@ pub fn install(vm: &mut Vm) {
         }
     }
 
-    // the natives that take an undefined (see vm.c)
+}
+
+/// the natives that take an undefined (tl_allow_undefined in vm.c); assert throws its own error
+pub fn allow_undefineds(vm: &mut Vm) {
     for name in [
         "add", "sub", "mul", "div", "idiv", "fdiv", "mod", "pow", "neg", "bnot", "band", "bor", "bxor", "lsh",
-        "rsh", "rrsh", "eq", "neq", "lt", "lte", "gt", "gte", "isUndefined", "isDefined", "repr", "_String_text",
-        "return", "goto", "out", "not", "xor", "_String_cat", "assert",
+        "rsh", "rrsh", "eq", "neq", "lt", "lte", "gt", "gte", "isUndefined", "isDefined", "repr", "type",
+        "_type_name", "_String_text", "return", "goto", "_same", "isArray", "isBignum", "isBin", "isBool",
+        "isBuffer", "isBytes", "isDecimal", "isFloat", "isFrame", "isFunction", "isHashMap", "isInt", "isList",
+        "isMap", "isMutableBytes", "isMutableList", "isMutableMap", "isMutableSet", "isNull", "isNumber",
+        "isObject", "isRegex", "isSet", "isString", "isVar", "isMutableObject", "_is_user_object",
+        "_String_cat", "_names_of", "_fields_of", "_values_of", "out", "isUserClass", "not", "xor", "assert",
     ] {
         allow_undefined(vm, name, !0);
     }
@@ -114,7 +121,7 @@ pub fn install(vm: &mut Vm) {
     allow_undefined(vm, "or", 0x1);
 }
 
-fn allow_undefined(vm: &mut Vm, name: &str, mask: u32) {
+pub fn allow_undefined(vm: &mut Vm, name: &str, mask: u32) {
     if let Some(Value::Native(n)) = vm.get_global(name) {
         n.undef.set(mask);
     }
@@ -219,7 +226,7 @@ fn continue_(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Flow::Throw(Value::Str(vm.syms.continue_.clone()))
 }
 
-fn is_jump(vm: &Vm, e: &Value, which: &Str) -> bool {
+pub(crate) fn is_jump(vm: &Vm, e: &Value, which: &Str) -> bool {
     let _ = vm;
     matches!(e, Value::Str(s) if s.ptr_eq(which))
 }
@@ -542,6 +549,9 @@ fn sub(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if l.is_number() && r.is_number() {
         return number::add(&l, &r, true).into();
     }
+    if let Some(v) = super::sets::binop('-', &l, &r) {
+        return v.into();
+    }
     not_op(vm, "-", &l, &r)
 }
 
@@ -673,6 +683,9 @@ macro_rules! bit_native {
             if l.is_number() && r.is_number() {
                 return Value::Int($f(number::to_i64(&l), number::to_i64(&r))).into();
             }
+            if let Some(v) = super::sets::binop($op.chars().next().unwrap(), &l, &r) {
+                return v.into();
+            }
             not_op(vm, $op, &l, &r)
         }
     };
@@ -710,7 +723,12 @@ bit_native!(rrsh, ">>>", |a: i64, b: i64| {
 
 // ---- strings ----
 
-pub fn string_text(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn string_text(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(f) = vm.text_fallback.clone() {
+        if !(0..args.size()).all(|i| crate::natives::boot::is_plain(&args.arg(i))) {
+            return crate::natives::boot::fallback_call(&f, args);
+        }
+    }
     let mut s = String::new();
     for i in 0..args.size() {
         s.push_str(print::text_of(&arg(args, i)).as_str());

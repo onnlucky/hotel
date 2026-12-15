@@ -5,9 +5,13 @@ pub mod code;
 pub mod collections;
 pub mod env;
 pub mod heap;
+pub mod host;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_host;
 pub mod natives;
 pub mod number;
 pub mod ops;
+pub mod parser;
 pub mod preview;
 pub mod print;
 pub mod task;
