@@ -64,12 +64,13 @@ pub fn hash(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int((value_hash(&Value::Str(target(args))) & 0xFFFF_FFFF) as i64).into()
 }
 
-/// find(what, from, upto, backward=false): the position of a String or a code point, or null
+/// find(what, from, upto, backward=false): the position of a String or a code point, or null.
+/// Searches the bytes (utf8 is self-synchronizing: a match of valid text starts and ends on
+/// characters), and turns positions into bytes and back through the string's index (Str::index)
 pub fn find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = target(args);
     let backward = args.named("backward").map(|b| b.truthy()).unwrap_or(false);
-    let chars: Vec<char> = s.as_str().chars().collect();
-    let size = chars.len() as i64;
+    let size = s.len() as i64;
     let mut at = 1;
     let afrom = args.named("from").cloned().or_else(|| {
         at += 1;
@@ -88,38 +89,44 @@ pub fn find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         return vm.fail(format!("upto must be Number, not: {}", print::tl_str(aupto.as_ref().unwrap())));
     };
     let what = args.arg(0);
-    let needle: Vec<char> = match &what {
-        Value::Str(f) => f.as_str().chars().collect(),
-        v => match num_of(v).and_then(|c| char::from_u32(c as u32)) {
-            Some(c) => vec![c],
+    let mut buf = [0u8; 4];
+    let needle: &str = match &what {
+        Value::Str(f) => f.as_str(),
+        v => match num_of(v).and_then(|c| u32::try_from(c).ok()).and_then(char::from_u32) {
+            Some(c) => c.encode_utf8(&mut buf),
             None if num_of(v).is_some() => return Value::Null.into(),
             None => return vm.fail("expected a String or a Number (a code point)"),
         },
     };
-    let n = needle.len() as i64;
-    let matches = |at: i64| at >= 0 && at + n <= size && chars[at as usize..(at + n) as usize] == needle[..];
+    let n = needle.chars().count() as i64;
+    let text = s.as_str();
     if backward {
         // the last match that starts before from, not before upto
-        let mut at = from - 1;
-        while at >= upto {
-            if matches(at) {
-                return Value::Int(at + 1).into();
-            }
-            at -= 1;
+        if n == 0 {
+            return if from - 1 >= upto { Value::Int(from).into() } else { Value::Null.into() };
         }
-        return Value::Null.into();
+        if from - 1 < upto {
+            return Value::Null.into();
+        }
+        let lo = s.byte_offset(upto as usize);
+        let hi = s.byte_offset((from - 1 + n).min(size) as usize);
+        return match text[lo..hi].rfind(needle) {
+            Some(i) => Value::Int(s.char_at_byte(lo + i) as i64 + 1).into(),
+            None => Value::Null.into(),
+        };
     }
     if n == 0 {
         return Value::Int(from + 1).into();
     }
-    let mut at = from;
-    while at + n <= upto {
-        if matches(at) {
-            return Value::Int(at + 1).into();
-        }
-        at += 1;
+    if from + n > upto {
+        return Value::Null.into();
     }
-    Value::Null.into()
+    let lo = s.byte_offset(from as usize);
+    let hi = s.byte_offset(upto as usize);
+    match text[lo..hi].find(needle) {
+        Some(i) => Value::Int(s.char_at_byte(lo + i) as i64 + 1).into(),
+        None => Value::Null.into(),
+    }
 }
 
 pub fn escape(_vm: &mut Vm, args: &Gc<Args>) -> Flow {

@@ -480,6 +480,9 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   characters as Strings of one character (the same String each time for ascii); `s.code(i)` (first
   without i) gives a code point, `n.toChar` and `[104, 0x20AC].toChar` the reverse, throwing for a
   number that is no code point (a surrogate, past 0x10FFFF). `"\u{1F600}"` and `"€"` escape one.
+  A position in ascii text is its byte; in a String of 256 bytes or more past ascii, the first lookup
+  makes an index of where every 64th character starts (`stringIndex` in `vm/string.c`, `Str::index`
+  in `rustvm/src/value.rs`), so `find`, slices and `s[i]` cost at most 64 steps there, in any order.
   Bytes become a String (`String(bytes)`, `readString`) with each invalid utf8 part as U+FFFD; a Buffer
   leaves a character cut short at its end for the next read. A String may hold a zero byte. `upper`
   and `lower` map all of unicode (one character to one: `"ß".upper == "ß"`), `trim` takes unicode

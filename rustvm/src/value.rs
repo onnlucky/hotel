@@ -4,7 +4,7 @@
 // others a `Gc` pointer to the heap. Strings and symbols are one type: a symbol is an interned
 // String (one per text), compared by identity where the VM uses names (object keys, methods).
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -26,7 +26,16 @@ pub struct StrData {
     s: Box<str>,
     chars: usize,
     interned: bool,
+    /// a long string past ascii: where every INDEX_STEP'th character starts (see Str::index)
+    index: OnceCell<Box<[u32]>>,
 }
+
+// Positions are characters, the text is utf8: a position is found by walking the characters before
+// it. A long string past ascii (at least INDEX_MIN bytes) keeps where every INDEX_STEP'th character
+// starts, made the first time a position is looked up, so a position takes at most that many steps
+// in any order (a loop over a string, like split, would otherwise walk from its start each time)
+const INDEX_STEP: usize = 64;
+const INDEX_MIN: usize = 256;
 
 #[derive(Clone)]
 pub struct Str(Gc<StrData>);
@@ -40,7 +49,7 @@ thread_local! {
 
 impl Str {
     fn new_plain(s: &str) -> Str {
-        Str(gc(StrData { chars: s.chars().count(), s: s.into(), interned: false }))
+        Str(gc(StrData { chars: s.chars().count(), s: s.into(), interned: false, index: OnceCell::new() }))
     }
     pub fn new(s: &str) -> Str {
         Str::new_plain(s)
@@ -57,7 +66,7 @@ impl Str {
     }
     pub fn from_string(s: String) -> Str {
         let chars = s.chars().count();
-        Str(gc(StrData { s: s.into_boxed_str(), chars, interned: false }))
+        Str(gc(StrData { s: s.into_boxed_str(), chars, interned: false, index: OnceCell::new() }))
     }
     pub fn empty() -> Str {
         EMPTY.with(|e| e.clone())
@@ -69,7 +78,7 @@ impl Str {
             if let Some(v) = syms.get(s) {
                 return v.clone();
             }
-            let v = Str(gc(StrData { chars: s.chars().count(), s: s.into(), interned: true }));
+            let v = Str(gc(StrData { chars: s.chars().count(), s: s.into(), interned: true, index: OnceCell::new() }));
             syms.insert(s.into(), v.clone());
             v
         })
@@ -112,15 +121,60 @@ impl Str {
     pub fn addr(&self) -> usize {
         addr(&self.0)
     }
+    /// the byte offsets of characters 0, INDEX_STEP, 2 * INDEX_STEP, ... up to and with the end
+    fn index(&self) -> &[u32] {
+        self.0.index.get_or_init(|| {
+            let mut index = Vec::with_capacity(self.0.chars / INDEX_STEP + 1);
+            for (c, (i, _)) in self.0.s.char_indices().enumerate() {
+                if c % INDEX_STEP == 0 {
+                    index.push(i as u32);
+                }
+            }
+            if self.0.chars % INDEX_STEP == 0 {
+                index.push(self.0.s.len() as u32);
+            }
+            index.into_boxed_slice()
+        })
+    }
     /// the byte offset of character at (0 based); len() gives the end
     pub fn byte_offset(&self, at: usize) -> usize {
         if self.is_ascii() {
             return at.min(self.0.s.len());
         }
-        match self.0.s.char_indices().nth(at) {
-            Some((i, _)) => i,
+        if at >= self.0.chars {
+            return self.0.s.len();
+        }
+        let (start, skip) = if self.0.s.len() >= INDEX_MIN && at >= INDEX_STEP {
+            (self.index()[at / INDEX_STEP] as usize, at % INDEX_STEP)
+        } else {
+            (0, at)
+        };
+        match self.0.s[start..].char_indices().nth(skip) {
+            Some((i, _)) => start + i,
             None => self.0.s.len(),
         }
+    }
+    /// the character (0 based) that byte offset byte is in; a character it cuts counts whole, the
+    /// end gives len()
+    pub fn char_at_byte(&self, byte: usize) -> usize {
+        if self.is_ascii() {
+            return byte.min(self.0.s.len());
+        }
+        let (mut c, start) = if self.0.s.len() >= INDEX_MIN {
+            let index = self.index();
+            // the last indexed character at or before byte
+            let k = index.partition_point(|&b| b as usize <= byte).max(1) - 1;
+            (k * INDEX_STEP, index[k] as usize)
+        } else {
+            (0, 0)
+        };
+        for (i, _) in self.0.s[start..].char_indices() {
+            if start + i >= byte {
+                break;
+            }
+            c += 1;
+        }
+        c
     }
     /// characters from first, count of them (0 based)
     pub fn sub(&self, first: usize, count: usize) -> Str {
@@ -136,7 +190,10 @@ impl Str {
         if self.is_ascii() {
             return self.0.s.as_bytes().get(at).map(|b| *b as u32);
         }
-        self.0.s.chars().nth(at).map(|c| c as u32)
+        if at >= self.0.chars {
+            return None;
+        }
+        self.0.s[self.byte_offset(at)..].chars().next().map(|c| c as u32)
     }
 }
 

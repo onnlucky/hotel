@@ -241,6 +241,29 @@ static inline int charBytes(tlString* str, int byte) {
     return utf8_char(str->data + byte, str->len - byte, null, null);
 }
 
+// Positions are characters, the data is utf8: a position is found by walking the characters
+// before it. A long string past ascii (at least STRING_INDEX_MIN bytes) keeps where every
+// STRING_INDEX_STEP'th character starts, so a position takes at most that many steps, in any order
+// (a loop over a string, like split, would otherwise walk from its start each time)
+#define STRING_INDEX_STEP 64
+#define STRING_INDEX_MIN 256
+
+// the byte offsets of characters 0, STEP, 2 * STEP, ... up to and with the end (chars / STEP + 1)
+static const unsigned int* stringIndex(tlString* str) {
+    const unsigned int* index = __atomic_load_n(&str->index, __ATOMIC_ACQUIRE);
+    if (index) return index;
+    int chars = tlStringChars(str);
+    unsigned int* build = malloc_atomic((chars / STRING_INDEX_STEP + 1) * sizeof(unsigned int));
+    int byte = 0;
+    for (int c = 0; c <= chars; c++) {
+        if (c % STRING_INDEX_STEP == 0) build[c / STRING_INDEX_STEP] = byte;
+        if (c < chars) byte += charBytes(str, byte);
+    }
+    // (two tasks may both make one: they are the same)
+    __atomic_store_n(&str->index, build, __ATOMIC_RELEASE);
+    return build;
+}
+
 // calculate byte position based on char position
 // is used for lengths as well, so allow one-to-far
 int tlStringByteForChar(tlString* str, int at) {
@@ -250,6 +273,10 @@ int tlStringByteForChar(tlString* str, int at) {
     UNUSED(chars);
 
     int byte = 0;
+    if (str->len >= STRING_INDEX_MIN && at >= STRING_INDEX_STEP) {
+        byte = stringIndex(str)[at / STRING_INDEX_STEP];
+        at %= STRING_INDEX_STEP;
+    }
     while (at > 0 && byte < (int)str->len) {
         byte += charBytes(str, byte);
         at--;
@@ -261,11 +288,21 @@ int tlStringByteForChar(tlString* str, int at) {
 int tlStringCharForByte(tlString* str, int byte) {
     int chars = tlStringChars(str);
     if (str->chars == str->len) return byte;
-    UNUSED(chars);
     assert(byte >= 0 && byte <= (int)str->len);
 
     int b = 0;
     int c = 0;
+    if (str->len >= STRING_INDEX_MIN) {
+        // the last indexed character at or before byte
+        const unsigned int* index = stringIndex(str);
+        int lo = 0, hi = chars / STRING_INDEX_STEP;
+        while (lo < hi) {
+            int mid = (lo + hi + 1) / 2;
+            if ((int)index[mid] <= byte) lo = mid; else hi = mid - 1;
+        }
+        b = index[lo];
+        c = lo * STRING_INDEX_STEP;
+    }
     while (b < byte) {
         b += charBytes(str, b);
         c++;
@@ -499,6 +536,10 @@ static tlHandle _string_find_backward(tlTask* task, tlArgs* args) {
 
     tlString* find = tlStringCast(tlArgsGet(args, 0));
     if (!find) TL_THROW("expected a String or a Number (a code point)");
+
+    // the empty string is everywhere: the last place before from (in characters, the bytes below
+    // would find it inside a character)
+    if (tlStringSize(find) == 0) return from - 1 >= upto? tlINT(from) : tlNull;
 
     const char* data = tlStringData(str);
     const char* needle = tlStringData(find);

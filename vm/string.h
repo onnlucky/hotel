@@ -12,6 +12,9 @@ struct tlString {
     unsigned int len; // byte size of the string
     unsigned int chars; // character size of the string
     const char* data;
+    // a long string with characters past ascii: the byte offset of every STRING_INDEX_STEP'th
+    // character, made when a position is first looked up (see stringIndex in string.c)
+    const unsigned int* index;
 };
 
 int tlStringSize(tlString* str);

@@ -121,6 +121,62 @@ test "split into characters":
 test "split empty":
     assert "".split("\n") == [""]
 
+# a long text past ascii keeps where every so many characters start (vm/string.c, rustvm Str):
+# its positions must be those of the same text in ascii, "é" and "€" (2 and 3 bytes) standing
+# where "e" and "E" are, at any position, also around the steps of that index (64 characters)
+UTF = ("é" + "x".times(70) + "€\n").times(20) + "€"
+ASC = ("e" + "x".times(70) + "E\n").times(20) + "E"
+toAscii = s -> s.replace("é", "e").replace("€", "E")
+AT = [null, 1, 2, 63, 64, 65, 72, 73, 74, 128, 129, 500, 1459, 1460, 1461, 1462, -1, -64, -100]
+
+test "split a long text past ascii":
+    assert UTF.size == ASC.size
+    assert UTF.split("\n").map(toAscii) == ASC.split("\n")
+    assert UTF.split("\n").size == 21
+    assert UTF.split("€").map(toAscii) == ASC.split("E")
+    assert UTF.split("€\né").map(toAscii) == ASC.split("E\ne")
+    assert UTF.split("\n", limit=3).map(toAscii) == ASC.split("\n", limit=3)
+    utf = UTF + "\n\n"
+    asc = ASC + "\n\n"
+    assert utf.split("\n", keepempty=true).map(toAscii) == asc.split("\n", keepempty=true)
+    assert UTF.split("€", trim=true, keepempty=false).map(toAscii) == ASC.split("E", trim=true, keepempty=false)
+    assert UTF[1:200].split("").map(toAscii) == ASC[1:200].split("")
+    assert UTF.split("x").map(toAscii) == ASC.split("x")
+
+test "find in a long text past ascii":
+    [["é", "e"], ["€", "E"], ["€\né", "E\ne"], ["x€", "xE"], ["x", "x"], ["", ""], ["q", "q"]].each: n ->
+        AT.each: from ->
+            assert UTF.find(n[1], from) == ASC.find(n[2], from)
+            assert UTF.find(n[1], from, backward=true) == ASC.find(n[2], from, backward=true)
+            AT.each: upto ->
+                assert UTF.find(n[1], from, upto) == ASC.find(n[2], from, upto)
+                assert UTF.find(n[1], from, upto, backward=true) == ASC.find(n[2], from, upto, backward=true)
+    # code points too
+    AT.each: from ->
+        assert UTF.find(8364, from) == ASC.find('E'.code, from)
+        assert UTF.find(233, from, backward=true) == ASC.find('e'.code, from, backward=true)
+    assert UTF.find("€") == 72
+    assert UTF.find("€", 73) == 145
+    assert UTF.find("€", backward=true) == 1461
+    assert UTF.find("é", from=1461, backward=true) == 1388
+    assert UTF.find("€", from=1460, backward=true) == 1459
+
+test "positions in a long text past ascii":
+    AT.each: a ->
+        if a == null: continue
+        { isUndefined(ASC[a]) }: assert isUndefined(UTF[a])
+        {                     }: assert toAscii(UTF[a]) == ASC[a]
+        if isDefined(ASC.code(a)):
+            code = { ASC[a] == "e" }: 233
+                   { ASC[a] == "E" }: 8364
+                   {               }: ASC.code(a)
+            assert UTF.code(a) == code
+        AT.each: b -> if b != null: assert toAscii(UTF[a:b]) == ASC[a:b]
+        assert UTF.startsWith(UTF[a:], a) == ASC.startsWith(ASC[a:], a)
+    assert UTF[72] == "€"
+    assert UTF[1461] == "€"
+    assert UTF[1388:1389] == "éx"
+
 test "find":
     assert "12345a789a12345".find('a') == 6
     assert "12345a789a12345".find("a") == 6
