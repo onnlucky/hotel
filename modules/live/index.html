@@ -439,6 +439,14 @@ function placement(state, from, to, result, traced) {
 // along with edits; the lines that show them are derived from this below. Traced values (from
 // inside functions and blocks) are marks too, over their own statement
 const valueMark = (result, stale) => Decoration.mark({ result, stale })
+const isErrorMark = v => v.spec.result?.status === "error"
+// the lines an edit touched, as [from, to] in the new document (from the start of the first line to
+// the end of the last)
+function touchedLines(tr) {
+  const doc = tr.state.doc, touched = []
+  tr.changes.iterChangedRanges((fa, ta, from, to) => touched.push([doc.lineAt(from).from, doc.lineAt(to).to]))
+  return touched
+}
 // whether the code at pos (its first non-space from there) is in a line comment: after a # on its
 // line that is not in a string or an inline (# comment #). A statement made into a comment has no
 // value anymore, so it is dropped right away instead of kept as stale. (Text typed at the start of
@@ -469,13 +477,15 @@ const results = StateField.define({
   update(values, tr) {
     values = values.map(tr.changes)
     if (tr.docChanged) {
-      // values from the edited statement down are out of date until the server answers
-      const doc = tr.state.doc
+      // values from the edited statement down are out of date until the server answers; an error
+      // of the statement being edited goes at once (the run after the edit shows it if it stays)
+      const doc = tr.state.doc, touched = touchedLines(tr)
       let edited = doc.length
       tr.changes.iterChangedRanges((a, b, from) => { edited = Math.min(edited, doc.lineAt(from).from) })
       const ranges = []
       values.between(0, doc.length, (from, to, v) => {
         if (to >= edited && commentedAt(doc, from)) return
+        if (isErrorMark(v) && touched.some(([a, b]) => from <= b && to >= a)) return
         ranges.push(valueMark(v.spec.result, v.spec.stale || to >= edited).range(from, to))
       })
       values = Decoration.set(ranges, true)
@@ -930,7 +940,7 @@ function valuesFor(state, res) {
   for (const r of res.results) {
     if (r.from < 1 || r.line < r.from || r.line > doc.lines) continue
     const from = doc.line(r.from).from, to = doc.line(r.line).to
-    // a parse error on the line being typed in waits (see holdParseErrors): what showed stays
+    // an error of what is being typed waits (see holdErrors): what showed stays
     if (r.held) state.field(results).between(from, to, (f, t, v) => { ranges.push(v.range(f, t)) })
     else if (to > from) ranges.push(valueMark(r, false).range(from, to))
   }
@@ -969,7 +979,10 @@ function valuesFor(state, res) {
     const print = { site: p.site, seq: p.first, current: false }
     if (to > from) ranges.push(valueMark({ status: "ok", value, trace: true, unrun: true, label: `printed ${p.count}\u00d7`, print }, false).range(from, to))
   }
-  if (!stopped && !focused && !stopsBelow(res)) state.field(results).between(end + 1, doc.length, (from, to, v) => { if (from > end) ranges.push(v.range(from, to)) })
+  // (out of date while the run goes on, see BUDGET)
+  if (!stopped && !focused && !stopsBelow(res)) state.field(results).between(end + 1, doc.length, (from, to, v) => {
+    if (from > end) ranges.push(res.more && !v.spec.stale ? valueMark(v.spec.result, true).range(from, to) : v.range(from, to))
+  })
   return Decoration.set(ranges, true)
 }
 
@@ -1130,7 +1143,7 @@ const topFrame = stack => Math.max(0, ...stack.filter(f => f.inFile).map(f => f.
 // stop at the error of statement result r, at frame k (where it threw when not given)
 function enterStop(r, k) {
   if (!r?.stack?.length) return
-  clearTimeout(editTimer); clearTimeout(idleTimer)
+  clearTimeout(editTimer)
   k = k ?? topFrame(r.stack)
   stopped = stopAt({ from: r.from, line: r.line, value: r.value, status: r.status, stack: r.stack }, k)
   view.plugin(overlays)?.cancelHover()
@@ -1322,7 +1335,7 @@ function setBreakpointAt(line) {
 }
 
 function runTo(line, fresh) {
-  clearTimeout(editTimer); clearTimeout(idleTimer)
+  clearTimeout(editTimer)
   if (focused) { focused = null }
   stepping = true
   setBreakpointAt(line)
@@ -1336,7 +1349,7 @@ function removeBreakpoint() {
 }
 function step(how) {
   if (!paused || stepping) return
-  clearTimeout(editTimer); clearTimeout(idleTimer)
+  clearTimeout(editTimer)
   stepping = true
   showStopBar()
   run("step", paused.asked, how)
@@ -1469,7 +1482,7 @@ function showQuotaBar(q) {
   more.title = `run it again, and the statements below it, with twice the time and quota (${seconds(q.time * 2)}, ${calls(q.quota * 2)} calls); they stay doubled until the server stops`
   more.onmousedown = e => e.preventDefault()
   more.onclick = () => {
-    clearTimeout(editTimer); clearTimeout(idleTimer)
+    clearTimeout(editTimer)
     more.disabled = true
     more.textContent = `running with ${more2}\u2026`
     run("moreQuota")
@@ -1516,7 +1529,7 @@ function enterFocus(path, body) {
   const b = shown?.res.traced?.bodies.find(x => x.id === body)
   if (!b || !path?.length) return
   const doc = view.state.doc
-  clearTimeout(editTimer); clearTimeout(idleTimer)
+  clearTimeout(editTimer)
   const picks = focusPicks(path)
   stopped = null
   const header = doc.line(b.line).text.trim()
@@ -1597,7 +1610,7 @@ function focusPausedEdit({ frame, body: b }, u) {
   focused = { path: frame.path, body: frame.body, picks, pos: u.changes.mapPos(oldPos),
     name: header.length > 40 ? header.slice(0, 39) + "\u2026" : header, result: null,
     barHeight: stopBar.hidden ? 0 : stopBar.offsetHeight, changes: u.changes }
-  clearTimeout(editTimer); clearTimeout(idleTimer)
+  clearTimeout(editTimer)
   setTimeout(() => {
     view.plugin(overlays)?.cancelHover()
     view.dispatch({ effects: setFocusAt.of(focused.pos) })
@@ -1750,10 +1763,13 @@ const parseErrorMarks = StateField.define({
     if (tr.docChanged) {
       // an edit (typing, a cut, undo or redo) takes those off the lines it touches at once (a mark
       // over text it removed is gone already, a widget would stay); the run after it puts back what
-      // is still wrong
-      const doc = tr.state.doc, touched = []
-      tr.changes.iterChangedRanges((fa, ta, from, to) => touched.push([doc.lineAt(from).from, doc.lineAt(to).to]))
-      marks = marks.update({ filter: (from, to) => !touched.some(([a, b]) => from <= b && to >= a) })
+      // is still wrong. All of the statement the edit is in (its error's value mark spans it): a
+      // bracket never closed may show lines away from where it is typed
+      const touched = touchedLines(tr), lines = [...touched]
+      tr.startState.field(results).map(tr.changes).between(0, tr.state.doc.length, (from, to, v) => {
+        if (isErrorMark(v) && touched.some(([a, b]) => from <= b && to >= a)) lines.push([from, to])
+      })
+      marks = marks.update({ filter: (from, to) => !lines.some(([a, b]) => from <= b && to >= a) })
     }
     for (const e of tr.effects) if (e.is(setParseErrors)) marks = e.value
     return marks
@@ -1761,22 +1777,31 @@ const parseErrorMarks = StateField.define({
   provide: f => EditorView.decorations.from(f),
 })
 function parseErrorsFor(state, res) {
-  const doc = state.doc, ranges = [], end = ranTo(doc, res)
+  const doc = state.doc, ranges = []
+  let end = ranTo(doc, res)
   for (const r of res.results) {
     if (r.held) continue
+    // the parser may stop past the statement, at the comments and blank lines after it, or at the
+    // end of the file (a bracket never closed): that shows at the end of the statement
+    const past = p => p && r.line >= 1 && r.line <= doc.lines && p.line > r.line
     const h = r.hint
     if (h && h.line >= 1 && h.line <= doc.lines) {
+      // (where inserting it makes it parse, also past the statement)
       const line = doc.line(h.line), pos = line.from + Math.min(Math.max(0, h.col - 1), line.length)
       ranges.push(Decoration.widget({ widget: new ParseHint(h.insert), side: 1, hint: true }).range(pos))
+      end = Math.max(end, pos)
       continue
     }
     const at = r.errorAt
-    if (!at || at.line < 1 || at.line > doc.lines) continue
-    const line = doc.line(at.line), pos = Math.min(line.from + Math.max(0, at.col - 1), line.to)
+    if (!at || at.line < 1 || (at.line > doc.lines && !past(at))) continue
+    const line = past(at) ? doc.line(r.line) : doc.line(at.line)
+    const pos = past(at) ? line.to : Math.min(line.from + Math.max(0, at.col - 1), line.to)
     // at a character: that is marked; at the end of the line, also before spaces there: a spot
     if (line.text.slice(pos - line.from).trim() !== "") ranges.push(parseErrorMark.range(pos, pos + 1))
     else ranges.push(parseErrorEnd.range(pos))
+    end = Math.max(end, pos)
   }
+  // those of the statements below the ones that ran stay (not where this run put one)
   if (!stopsBelow(res)) state.field(parseErrorMarks).between(end + 1, doc.length, (from, to, m) => { if (from > end) ranges.push(m.range(from, to)) })
   return Decoration.set(ranges, true)
 }
@@ -1846,9 +1871,15 @@ const ask = (url, body, signal) => wasm
 const post = (url, body) => ask(url, body)
 
 let latest = 0 // only the newest request may update the editor
+// A run of everything ("all", "restart", "moreQuota") answers after a budget of BUDGET ms with what
+// ran so far (more, see run in server.tl): that shows, and the page asks for the rest at once, with
+// twice the budget each time (up to MAX_BUDGET), until all ran or the text changes. So the edited
+// statement shows soon after typing, also with slow statements below it
+const BUDGET = 50, MAX_BUDGET = 1000
 // old {doc, pos}: run on the text as it was (doc), focused on the body starting at pos in it (see
-// focusPausedEdit); its result is not shown, the text has changed since
-async function run(mode, at, how, fresh, old) {
+// focusPausedEdit); its result is not shown, the text has changed since. more {budget, started}:
+// goes on with a run that answered with more
+async function run(mode, at, how, fresh, old, more) {
   const seq = ++latest
   const doc = old?.doc ?? view.state.doc
   const line = at ?? doc.lineAt(view.state.selection.main.head).number
@@ -1868,8 +1899,10 @@ async function run(mode, at, how, fresh, old) {
   }
   if (how) extra.how = how
   if (fresh) extra.fresh = true
-  showStats(mode === "moreQuota" ? "running with twice the quota and time\u2026" : "running\u2026")
-  const started = performance.now()
+  const budget = more?.budget ?? BUDGET
+  if (mode === "all" || mode === "restart" || mode === "moreQuota") extra.budget = budget
+  if (!more) showStats(mode === "moreQuota" ? "running with twice the quota and time\u2026" : "running\u2026")
+  const started = more?.started ?? performance.now()
   let res
   try {
     res = await post("/run", { source: doc.toString(), line, mode, ...extra })
@@ -1881,7 +1914,7 @@ async function run(mode, at, how, fresh, old) {
   if (breaking && (seq !== latest || res.stale)) { stepping = false; if (seq === latest) showStopBar(); return }
   if (seq !== latest || res.stale) return
   if (view.state.doc !== doc) return // edited meanwhile, a newer run is on its way
-  if (!focusing) holdParseErrors(res)
+  if (!focusing) holdErrors(res)
   shown = { doc, res }
   valueCache.clear()
   if (focusing && focused) {
@@ -1918,42 +1951,55 @@ async function run(mode, at, how, fresh, old) {
   showStopBar()
   const ms = Math.round(performance.now() - started)
   if (res.focusError) setStatus(`cannot focus: ${res.focusError}`, { kind: "bad" })
+  if (res.more) {
+    showStats(`running\u2026 ${res.results.length} of ${res.total} statements, ${ms} ms`)
+    // (a turn for the page first: it draws what came, and takes what was typed meanwhile)
+    setTimeout(() => { if (seq === latest && view.state.doc === doc) run("all", at, null, false, null, { budget: Math.min(budget * 2, MAX_BUDGET), started }) })
+    return
+  }
   showStats(focusing && focused || paused ? `${ms} ms`
     : res.returned ? `returned on line ${res.returned.line}, ${res.results.length} of ${res.total} statements, ${ms} ms`
     : `${res.results.length} of ${res.total} statements, ${ms} ms`)
 }
 
-// rerun the edited statement soon after typing, everything below it after a pause
-const EDIT_DELAY = 150, IDLE_DELAY = 1000
-let editTimer = null, idleTimer = null
+// run everything again RUN_DELAY ms after the last edit (a run in the page takes a few ms; the
+// statements above the edit are not run again, their results are kept, see runUpTo in server.tl);
+// a focused run (focusEdit) runs again EDIT_DELAY ms after it
+const RUN_DELAY = 300, EDIT_DELAY = 150
+let editTimer = null
 
-// A parse error on the line being typed in is most likely just not finished yet: it shows only once
-// that line has not been edited for HOLD_PARSE_ERROR ms, or the cursor leaves it. Until then its
-// statement keeps what it showed (stale); the rest of the run shows at once
-const HOLD_PARSE_ERROR = 5000
+// An error that comes from what is being typed is most likely just not finished yet: it shows only
+// once nothing was edited for HOLD_ERROR ms, or the cursor leaves the line. Until then its statement
+// keeps what it showed (stale), and the rest of the run shows at once. An error a statement already
+// showed (and was not edited) shows at once
+const HOLD_ERROR = 1000
 let lastEdit = 0, heldLine = 0, heldTimer = null
-const parseErrorLine = r => r.hint?.line ?? r.errorAt?.line
-function holdParseErrors(res) {
+function holdErrors(res) {
   clearTimeout(heldTimer); heldTimer = null; heldLine = 0
-  const wait = lastEdit + HOLD_PARSE_ERROR - Date.now()
+  const wait = lastEdit + HOLD_ERROR - Date.now()
   if (wait <= 0) return
-  const line = view.state.doc.lineAt(view.state.selection.main.head).number
+  const doc = view.state.doc, shownNow = view.state.field(results)
+  const showing = r => {
+    if (r.from < 1 || r.from > doc.lines) return false
+    let same = false
+    shownNow.between(doc.line(r.from).from, doc.line(r.from).from, (f, t, v) => { if (isErrorMark(v) && v.spec.result.value === r.value) same = true })
+    return same
+  }
   let any = false
-  res.results = res.results.map(r => r.status === "error" && parseErrorLine(r) === line ? (any = true, { ...r, held: true }) : r)
+  res.results = res.results.map(r => r.status === "error" && !showing(r) ? (any = true, { ...r, held: true }) : r)
   if (!any) return
-  heldLine = line
-  heldTimer = setTimeout(releaseParseErrors, wait)
+  heldLine = doc.lineAt(view.state.selection.main.head).number
+  heldTimer = setTimeout(releaseErrors, wait)
 }
-function releaseParseErrors() {
+function releaseErrors() {
   clearTimeout(heldTimer); heldTimer = null; heldLine = 0
   if (!shown || shown.doc !== view.state.doc) return // edited since: the next run decides
   shown.res.results = shown.res.results.map(r => r.held ? { ...r, held: false } : r)
   view.dispatch({ effects: [setResults.of(valuesFor(view.state, shown.res)), setParseErrors.of(parseErrorsFor(view.state, shown.res))] })
 }
 function scheduleRuns() {
-  clearTimeout(editTimer); clearTimeout(idleTimer)
-  editTimer = setTimeout(() => run("edit"), EDIT_DELAY)
-  idleTimer = setTimeout(() => run("all"), IDLE_DELAY)
+  clearTimeout(editTimer)
+  editTimer = setTimeout(() => run("all"), RUN_DELAY)
 }
 
 // ---- value overlays ----
@@ -3652,7 +3698,7 @@ const view = new EditorView({
     stopClicks,
     overlays,
     EditorView.updateListener.of(u => {
-      if (heldLine && !u.docChanged && u.selectionSet && u.state.doc.lineAt(u.state.selection.main.head).number !== heldLine) releaseParseErrors()
+      if (heldLine && !u.docChanged && u.selectionSet && u.state.doc.lineAt(u.state.selection.main.head).number !== heldLine) releaseErrors()
       if (!u.docChanged) return
       if (u.transactions.some(t => t.isUserEvent("input") || t.isUserEvent("delete") || t.isUserEvent("undo") || t.isUserEvent("redo"))) lastEdit = Date.now()
       if (focused) {
@@ -3661,7 +3707,7 @@ const view = new EditorView({
         focused.changes = focused.changes.compose(u.changes)
         if (!dirty) { dirty = true; showFile() }
         keepSoon()
-        clearTimeout(editTimer); clearTimeout(idleTimer)
+        clearTimeout(editTimer)
         editTimer = setTimeout(() => run("focusEdit"), EDIT_DELAY)
         return
       }
@@ -3684,7 +3730,7 @@ const setCodeCh = () => view.dom.style.setProperty("--code-ch", `${view.defaultC
 setCodeCh()
 document.fonts?.ready.then(() => { view.requestMeasure(); setTimeout(setCodeCh, 50) })
 document.getElementById("restart").onclick = () => {
-  clearTimeout(editTimer); clearTimeout(idleTimer); stopped = null; focused = null
+  clearTimeout(editTimer); stopped = null; focused = null
   const line = breakpointLine(view.state)
   if (line) runTo(line, true)
   else run("restart")

@@ -166,8 +166,11 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   when it was kept under `tleditor:<absolute path>:time`. Opening a file whose text differs from
   what the browser kept for it asks to restore that text; Cancel keeps the file and forgets it.
   A minute after the page opens, what was kept more than a month (30 days) ago is removed.
-- Typing reruns the statement you are editing (after 150ms), and after a second of idle all
-  statements below it. Values that are out of date are dimmed until they are recomputed.
+- Typing reruns the statement you are editing and all statements below it, 300ms after the last
+  edit. Values that are out of date are dimmed until they are recomputed.
+  A run answers after 50ms with what ran so far, and goes on with the rest (with twice the time each
+  time, up to a second): what is above a slow statement shows while it runs, the values below it stay
+  dimmed until it is done. A statement is never cut off halfway.
 - Editing a statement above ones that already ran restarts the script and runs up to it.
 - Each statement runs in a Task with a quota and a recursion limit: endless loops and endless
   recursion show `Out of quota` / `Out of recursion` instead of hanging the editor.
@@ -319,8 +322,11 @@ with an indented body gets a dashed `->` at the end of its line and "missing `->
 parser stopped at the `,`. Clicking the dashed text inserts it (with the space before it, if any);
 typing at the end of the line goes before it. A line that stops halfway (`z = 1 +`, or `seed +` in a
 function body) shows "missing a value" at its end, not where that value (or the function) started.
-A parse error on the line being typed in waits until that line has not been edited for 5 seconds,
-or the cursor leaves it; meanwhile the statement keeps what it showed, dimmed.
+An error of the statement being edited goes as soon as it is edited (its parse error marks too). An
+error that a run after an edit brings waits until nothing was edited for a second, or the cursor
+leaves the line; meanwhile the statement keeps what it showed, dimmed. A parse error the parser found
+past the statement (a bracket never closed, at the end of the file) shows at the end of the
+statement.
 
 Inside functions and blocks an error shows where it happened, in red, in the run that shows, like a
 value (`→ too big: 10`):

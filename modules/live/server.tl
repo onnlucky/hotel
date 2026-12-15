@@ -1387,6 +1387,7 @@ cache = Array.new
 var $ranTo = 0   # highest statement that ran on the cached frames
 var $version = 0 # bumped by each request, older requests stop when they see it changed
 var $busy = false
+var $more = false   # the last runUpTo stopped at its deadline, with statements left to run
 
 restart = ->
     # also put back what the script changed outside its own values (in modules, say)
@@ -1408,7 +1409,10 @@ hadLess = res -> outOfQuota(res) and (res.quota < $quota or res.time < $time)
 # the statements below one that ran out of quota or returned from the script (see _trace_returned) do not run
 stopsRun = res -> outOfQuota(res) or (res?returned or false)
 
-runUpTo = statements, target, version ->
+# up to statement target; with a deadline (a time()), it stops after the first statement that ends
+# past it, with $more set when statements were left (the page shows what ran, and asks for the rest)
+runUpTo = statements, target, version, deadline(=null) ->
+    $more = false
     # how many statements at the top are unchanged since they ran (one that ran out of a smaller
     # quota than there is now runs again)
     var $same = 0
@@ -1431,6 +1435,9 @@ runUpTo = statements, target, version ->
             return false
         cache.add(res)
         $ranTo = max($ranTo, cache.size)
+        if deadline and cache.size < target and time() > deadline and not stopsRun(res):
+            $more = true
+            return true
     true
 
 # Stopping at an error (mode "error"): the statements below the one that failed are undone, so the
@@ -2063,12 +2070,15 @@ breakResponse = statements ->
     res = allResults(statements, Object.set(partial, {stack=stack, value=paused}))
     Object.set(res, {brk={line=line, col=col, kind=kind or "statement", returns=returns, statement=n, from=statements[n].from, depth=at[5], asked=$brk.line, atEnd=false}})
 
-# req: {source, line, mode}; mode "break" runs to the line and pauses there (from scratch with
+# req: {source, line, mode, budget}; mode "break" runs to the line and pauses there (from scratch with
 # req.fresh, see breakStart), "step" steps on from there (req.how), "edit" runs up to the statement on line, "all" runs
 # everything, "restart" runs everything from scratch, "moreQuota" doubles the quota and time and
 # runs everything (see outOfQuota), "error" stops at the statement on line (see pauseAll), "focus"
 # focuses on a run (req.path, req.body, req.line, req.col: see focusEnter) and
-# "focusEdit" calls it again as now written (req.line, req.col: where it starts now; focusRerun)
+# "focusEdit" calls it again as now written (req.line, req.col: where it starts now; focusRerun).
+# With req.budget (ms), "all", "restart" and "moreQuota" answer once that much time has passed with
+# what ran so far and more=true; the page then asks again ("all"), which goes on from there (the
+# statements that ran are unchanged, so they are kept)
 run = req ->
     statements = statementsOf(req.source or "")
     if req?mode == "step": return breakStep(req, statements)
@@ -2110,12 +2120,16 @@ run = req ->
             $busy = false
             if not done: return {stale=true}
             return Object.set(allResults(statements), {focusError=why})
-    done = runUpTo(statements, target, version)
+    budgeted = req?budget and (req?mode == "all" or req?mode == "restart" or req?mode == "moreQuota")
+    deadline = { budgeted }: time() + req.budget / 1000
+               {          }: null
+    done = runUpTo(statements, target, version, deadline)
     if done and req?mode == "error":
         while cache.size > target: undo(cache.pop)
         pauseAll()
     $busy = false
     if not done: return {stale=true}
+    if $more: return Object.set(allResults(statements), {more=true})
     allResults(statements)
 
 # what the page gets after a run: the results of the statements that ran, and their runs
@@ -2801,10 +2815,11 @@ autosave = req ->
 # ---- what the page asks ----
 
 # a canvas shows what statements drew, also those undone since; after a run it shows what the
-# statements that ran drew (see rustvm/src/natives/canvas.rs). Not after a run up to an edit: the
-# page runs the rest soon after, and what that draws again is not drawn twice.
+# statements that ran drew (see rustvm/src/natives/canvas.rs). Not after a run up to an edit, or
+# one that stopped at its deadline: the page runs the rest soon after, and what that draws again is
+# not drawn twice.
 settleFn = vmNative("_canvas_settle")
-settleCanvases = req -> if isDefined(settleFn) and req?mode != "edit": settleFn()
+settleCanvases = req, res -> if isDefined(settleFn) and req?mode != "edit" and not res?more: settleFn()
 
 JSON = "application/json; charset=utf-8"
 
@@ -2813,7 +2828,7 @@ JSON = "application/json; charset=utf-8"
 handle = url, body ->
     io.chdir(dirOf())
     { url == "/source"  }: return [JSON, json.toString(Object.set(fileInfo(), {source=source()}))]
-    { url == "/run"     }: req = body(); autosave(req); res = run(req); settleCanvases(req); return [JSON, json.toString(res)]
+    { url == "/run"     }: req = body(); autosave(req); res = run(req); settleCanvases(req, res); return [JSON, json.toString(res)]
     { url == "/prints"  }: return [JSON, json.toString(printLog(body()))]
     { url == "/inspect" }: return [JSON, json.toString(inspect(body()))]
     { url == "/graphics" }: return [JSON, drawing(body())]
