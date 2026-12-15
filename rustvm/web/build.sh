@@ -2,6 +2,8 @@
 # Build the live editor for the browser: the hotel VM in wasm (rustvm/wasm), its JavaScript host
 # (hotel.js), the editor page and the modules, into rustvm/target/web. Serve that directory with any
 # static http server, e.g. python3 -m http.server -d rustvm/target/web 8018
+# It also writes rustvm/target/web/hotel.html: the same page as one file (about 2 MB) that needs no
+# server and nothing from the network (single.py; the first build fetches CodeMirror from esm.sh).
 #
 # Needs the wasm32-unknown-unknown target (rustup target add wasm32-unknown-unknown) and a built tl
 # (to compile the editor ahead, so the page does not compile it every time it loads).
@@ -51,4 +53,10 @@ rm -rf "$tmp"
 cp "$web/hotel.js" "$hotel/modules/live/edits.js" "$hotel/modules/live/graphics.js" "$out/"
 sed 's|<script src="graphics.js"></script>|<script src="hotel.js"></script>\n<script>window.HOTEL_WASM = true</script>\n<script src="graphics.js"></script>|' "$hotel/modules/live/index.html" > "$out/index.html"
 grep -q HOTEL_WASM "$out/index.html"
+
+# the same page as one file, hotel.html, that needs no server and nothing from the network: the
+# scripts inline, CodeMirror's modules as data: urls in the import map (fetched once from esm.sh, the
+# versions the page pins, kept in rustvm/target/web-vendor), and the wasm and the modules gzipped
+# in base64, unpacked by the browser (DecompressionStream)
+python3 "$web/single.py" "$out" "$web/../target/web-vendor"
 ls -la "$out"

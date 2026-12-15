@@ -24,12 +24,13 @@ class Hotel {
   }
 
   // in a page: fetch hotel.wasm and the modules (modules.bin, see build.sh), put files in its file
-  // system (path -> text or bytes), and boot with args
-  static async start({ wasm = "hotel.wasm", modules = "modules.bin", files = {}, args = [] } = {}) {
-    const [code, bundle] = await Promise.all([
-      fetch(wasm).then(r => r.arrayBuffer()),
-      fetch(modules).then(r => r.arrayBuffer()),
-    ])
+  // system (path -> text or bytes), and boot with args. wasm and modules are urls, or the bytes (an
+  // ArrayBuffer or a promise of one); the single file page (hotel.html) sets Hotel.embedded to its
+  // own bytes
+  static async start({ wasm = Hotel.embedded?.wasm ?? "hotel.wasm", modules = Hotel.embedded?.modules ?? "modules.bin",
+                       files = {}, args = [] } = {}) {
+    const bytes = x => typeof x === "string" ? fetch(x).then(r => r.arrayBuffer()) : x
+    const [code, bundle] = await Promise.all([bytes(wasm), bytes(modules)])
     const vm = await Hotel.load(code)
     vm.putBundle(new Uint8Array(bundle))
     for (const [path, data] of Object.entries(files)) vm.putFile(path, data)
