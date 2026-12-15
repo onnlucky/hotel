@@ -137,7 +137,7 @@ Run the editor:
 
 ```
 xcode-select --install
-brew install bdw-gc cairo portaudio
+brew install bdw-gc libatomic_ops cairo portaudio
 make BUILD=release install
 ```
 

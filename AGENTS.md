@@ -33,7 +33,7 @@ make BUILD=debug         # -O0 for stepping in a debugger; the default is -O2, B
 - Module loading prefers `name.tlb` (compiled) if it is not older than `name.tl`, else
   compiles `name.tl`, else `dlopen`s `name.mod`. After editing a module either rebuild
   (`make`) or just rely on the newer `.tl` being picked up.
-- macOS deps: `brew install bdw-gc` (required), `openssl`, `cairo`, `portaudio`
+- macOS deps: `brew install bdw-gc libatomic_ops` (required), `openssl`, `cairo`, `portaudio`
   (optional; `NO_OPENSSL=1 NO_PORTAUDIO=1 NO_CAIRO=1` to skip).
 - `Makefile` and `vm/Makefile` add `/opt/homebrew/include` and `/lib` when that folder
   exists (Apple Silicon Homebrew), so `gc.h` is found without extra flags.

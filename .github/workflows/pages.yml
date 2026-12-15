@@ -25,8 +25,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install the Boehm garbage collector (for the C tl)
-        run: brew install bdw-gc
+      - name: Install the Boehm garbage collector and atomic_ops (for the C tl)
+        run: brew install bdw-gc libatomic_ops
 
       - name: Build tl and the modules
         run: make -j4
