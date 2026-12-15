@@ -494,6 +494,12 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   `Image.fromGrid(lines, ["#"="black"])`, `img.writePNG(file)`; draw one with `g.image(img, x, y, w, h)`.
   Coordinates start at 0. Colors: `r, g, b, a` from 0 to 1, `[r, g, b]`, `"#f80"`, `"tomato"`.
   gtl (`graphics/`) replaces both globals with its cairo versions, which lack `set`/`fromGrid`.
+- `Canvas` (Rust VM in the browser only, `rustvm/src/natives/canvas.rs`): the browser's canvas 2D API in
+  hotel, drawing on a real canvas: `c = Canvas.new(300, 150)`, `c.fillStyle = "red"`, `c.fillRect(0, 0,
+  10, 10)` (returns `c`), `c.beginPath`, `c.measureText("hi").width`, `Path2D`, gradients, patterns, an
+  `Image` as ImageData. A canvas keeps its first 1000 commands so the live editor's re-runs skip what
+  was drawn before and redraw from where a run differs (`_canvas_settle` after a run); past that it
+  just draws. `HOTEL_TEST_CANVAS=1 tlr runspec.tl ../rustvm/tests/canvas` tests it with a recording host.
 - `Regex` is **POSIX ERE** — no `\d`/`\w`; use `[0-9]`, `[a-z]`. `Regex("([0-9]+)").match(s)[1]`, `.find(s)`.
   A regex prints as `<Regex(2) "([a-z]+) (.+)">` (`r.size` groups, `r.pattern`), a match as
   `<Match(2) ["x", "hello"]>` (the main match when there are no groups); `toString(width)` on either

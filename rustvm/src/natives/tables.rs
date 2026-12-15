@@ -11,6 +11,7 @@ use super::lists;
 use super::numbers;
 use super::regex;
 use super::frames;
+use super::image;
 use super::process;
 use super::strings;
 use super::todo;
@@ -318,20 +319,20 @@ pub const GRAPHICS_STATICS: &[(&str, Option<NativeFn>)] = &[
 
 // Image (graphics.c)
 pub const IMAGE: &[(&str, Option<NativeFn>)] = &[
-    ("width", Some(todo)), // _image_width
-    ("height", Some(todo)), // _image_height
-    ("set", Some(todo)), // _image_set
-    ("clear", Some(todo)), // _image_clear
-    ("put", Some(todo)), // _image_put
-    ("data", Some(todo)), // _image_data
-    ("writePNG", Some(todo)), // _image_writePNG
-    ("toJSON", Some(todo)), // _image_toJSON
+    ("width", Some(image::image_width)),
+    ("height", Some(image::image_height)),
+    ("set", Some(image::image_set)),
+    ("clear", Some(image::image_clear)),
+    ("put", Some(image::image_put)),
+    ("data", Some(image::image_data)),
+    ("writePNG", Some(image::image_write_png)),
+    ("toJSON", Some(image::image_to_json)),
 ];
 
 pub const IMAGE_STATICS: &[(&str, Option<NativeFn>)] = &[
-    ("new", Some(todo)), // _Image_new
-    ("fromData", Some(todo)), // _Image_fromData
-    ("fromGrid", Some(todo)), // _Image_fromGrid
+    ("new", Some(image::image_new)),
+    ("fromData", Some(image::image_from_data)),
+    ("fromGrid", Some(image::image_from_grid)),
 ];
 
 // MutableMap (hashmap.c)

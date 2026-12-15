@@ -24,6 +24,58 @@ extern "C" {
     fn hotel_wall() -> f64;
     /// a panic: the VM is broken, its message (utf8) for the console
     fn hotel_panic(ptr: *const u8, len: usize);
+    /// a new canvas of width by height pixels: its handle, or -1 when there are none here
+    fn hotel_canvas_new(width: u32, height: u32) -> i32;
+    /// do canvas commands: per command its canvas (u32), its length (u32), the command (see
+    /// hotel::natives::canvas::enc)
+    fn hotel_canvas_draw(ptr: *const u8, len: usize);
+    /// do a command that reads back: the length of its result, which hotel_canvas_take gives
+    fn hotel_canvas_read(handle: u32, ptr: *const u8, len: usize) -> usize;
+    /// copy the result of the last read to ptr
+    fn hotel_canvas_take(ptr: *mut u8);
+    /// the canvas is no longer used
+    fn hotel_canvas_release(handle: u32);
+}
+
+/// the canvases of the page (hotel.js): commands are batched until something reads back, or the VM
+/// stops running (hotel_run)
+#[derive(Default)]
+struct PageCanvas {
+    batch: Vec<u8>,
+}
+
+impl hotel::natives::canvas::CanvasHost for PageCanvas {
+    fn create(&mut self, width: u32, height: u32) -> Result<u32, String> {
+        match unsafe { hotel_canvas_new(width, height) } {
+            h if h >= 0 => Ok(h as u32),
+            _ => Err("this page has no canvas".into()),
+        }
+    }
+    fn draw(&mut self, handle: u32, cmd: &[u8]) {
+        self.batch.extend_from_slice(&handle.to_le_bytes());
+        self.batch.extend_from_slice(&(cmd.len() as u32).to_le_bytes());
+        self.batch.extend_from_slice(cmd);
+        if self.batch.len() > 1 << 20 {
+            self.flush();
+        }
+    }
+    fn read(&mut self, handle: u32, cmd: &[u8]) -> Vec<u8> {
+        self.flush();
+        let n = unsafe { hotel_canvas_read(handle, cmd.as_ptr(), cmd.len()) };
+        let mut out = vec![0u8; n];
+        unsafe { hotel_canvas_take(out.as_mut_ptr()) };
+        out
+    }
+    fn release(&mut self, handle: u32) {
+        self.flush();
+        unsafe { hotel_canvas_release(handle) };
+    }
+    fn flush(&mut self) {
+        if !self.batch.is_empty() {
+            unsafe { hotel_canvas_draw(self.batch.as_ptr(), self.batch.len()) };
+            self.batch.clear();
+        }
+    }
 }
 
 fn panic_hook(info: &std::panic::PanicHookInfo) {
@@ -125,6 +177,7 @@ pub unsafe extern "C" fn hotel_boot(args: *mut u8, args_len: usize) -> i32 {
         let mut vm = Vm::new();
         vm.clock = clock;
         vm.wall_clock = wall_clock;
+        vm.canvas = Some(Box::new(PageCanvas::default()));
         vm.host.cwd = "/home".into();
         vm.host.env.insert("TL_MODULE_PATH".into(), "/modules".into());
         vm.host.env.insert("HOME".into(), "/home".into());
@@ -149,6 +202,8 @@ pub extern "C" fn hotel_run(budget: f64) -> i32 {
         loop {
             let left = (until - clock()).max(0.0);
             let state = vm.run(left);
+            // what was drawn shows when the page gets its turn
+            hotel::natives::canvas::flush(vm);
             // the file system is in memory: commands are done at once
             let commands = vm.take_commands();
             let any = !commands.is_empty();
@@ -233,5 +288,19 @@ pub extern "C" fn hotel_result() -> usize {
         };
         s.out = text.into_bytes();
         s.out.len()
+    })
+}
+
+/// draw canvas src on canvas dst (one of the page, see hotel.js showCanvas) as it was after its
+/// first upto commands (all when upto < 0), or as it is now when it no longer has them; 0, or -1
+/// when there is no canvas src
+#[no_mangle]
+pub extern "C" fn hotel_canvas_show(src: u32, upto: f64, dst: u32) -> i32 {
+    with(|s| match s.vm.as_mut() {
+        Some(vm) => {
+            let upto = (upto >= 0.0).then_some(upto as usize);
+            if hotel::natives::canvas::show(vm, src, upto, dst) { 0 } else { -1 }
+        }
+        None => -1,
     })
 }

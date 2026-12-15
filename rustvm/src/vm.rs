@@ -385,6 +385,8 @@ pub struct Vm {
     pub run_start: f64,
     /// seconds, to measure the time tasks run (see task::default_clock)
     pub clock: fn() -> f64,
+    /// where a Canvas draws (natives/canvas.rs): a real canvas in the browser, none on its own
+    pub canvas: Option<Box<dyn crate::natives::canvas::CanvasHost>>,
     /// how many runs of hotel code natives started inside each other (Vm::call): a task cannot wait
     /// inside one, it would have to leave the native
     pub(crate) nested: usize,
@@ -475,6 +477,7 @@ impl Vm {
             run_time: 0.0,
             run_start: 0.0,
             clock: crate::task::default_clock,
+            canvas: None,
             nested: 0,
             error_class,
             undefined_error_class,

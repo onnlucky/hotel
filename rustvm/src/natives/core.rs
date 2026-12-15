@@ -1037,6 +1037,11 @@ fn bytes_of(v: &Value) -> Option<Vec<u8>> {
 
 fn base64encode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(data) = bytes_of(&arg(args, 0)) else { return vm.fail("base64encode expects a String or Buffer") };
+    Value::string(base64(&data)).into()
+}
+
+/// data in base64, with padding
+pub fn base64(data: &[u8]) -> String {
     let mut out = String::new();
     for chunk in data.chunks(3) {
         let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
@@ -1046,7 +1051,7 @@ fn base64encode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         out.push(if chunk.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
         out.push(if chunk.len() > 2 { B64[n as usize & 63] as char } else { '=' });
     }
-    Value::string(out).into()
+    out
 }
 
 /// the value of a base64 character: 64 for none, 128 for the padding (`=` or `.`)

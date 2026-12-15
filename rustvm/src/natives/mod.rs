@@ -13,6 +13,8 @@ pub mod classes;
 pub mod frames;
 pub mod journals;
 pub mod process;
+pub mod canvas;
+pub mod image;
 pub mod math;
 pub mod mutable;
 pub mod numbers;
@@ -36,6 +38,7 @@ pub fn install(vm: &mut Vm) {
     io::install(vm);
     time::install(vm);
     mutable::install(vm);
+    canvas::install(vm);
     files::install(vm);
     math::install(vm);
     objects::install(vm);

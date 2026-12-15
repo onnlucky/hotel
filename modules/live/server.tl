@@ -100,7 +100,7 @@ readOnlyFn = vmNative("_journal_readonly")
 readOnlyNow = -> isDefined(readOnlyFn) and readOnlyFn()
 READ_ONLY = isDefined(readOnlyFn)
 
-isMutable = v(=undefined) -> isMutableList(v) or isMutableMap(v) or isMutableSet(v) or _type_name(v) == "Image"
+isMutable = v(=undefined) -> isMutableList(v) or isMutableMap(v) or isMutableSet(v) or _type_name(v) == "Image" or _type_name(v) == "Canvas"
                               or _type_name(v) == "MutableBytes"
 isBytesValue = v(=undefined) -> _type_name(v) == "Bytes" or _type_name(v) == "MutableBytes"
 # an object of a class with var fields shows with a *, like a mutable collection: *Counter(count=1)
@@ -282,8 +282,10 @@ preview = v(=undefined), max(=null), changed(=null) ->
            {             }: ""
     size + mark + out.join + "..."
 
-# a Graphics or Image, the page draws it (graphics.js); how many operations a Graphics had, by id
-isDrawing = v(=undefined) -> isDefined(v) and v != null and (_type_name(v) == "Graphics" or _type_name(v) == "Image")
+# a Graphics, Image or Canvas, the page draws it (graphics.js, or the canvas itself in the browser);
+# how many operations a Graphics or Canvas had, by id
+DRAWINGS = [|"Graphics", "Image", "Canvas"|]
+isDrawing = v(=undefined) -> isDefined(v) and v != null and DRAWINGS.has(_type_name(v))
 drawnUpto = HashMap.new
 MAX_DRAWN = 300_000 # operations of a drawing the page gets
 
@@ -306,11 +308,14 @@ keep = v(=undefined), version ->
     $nextId
 
 # the drawing of the value with req.id as json ({width, height, ops, images}, see Graphics.toJSON), a
-# Graphics as it was when it was kept (see keep)
+# Graphics as it was when it was kept (see keep); a Canvas the page draws itself, as it was after
+# upto commands ({canvas, upto, width, height}, see hotel.js showCanvas)
 drawing = req ->
     v = unkept(handles.get(req?id))
     if not isDrawing(v): return json.toString({error="not a drawing"})
     if _type_name(v) == "Image": return v.toJSON
+    if _type_name(v) == "Canvas":
+        return json.toString({canvas=_canvas_handle(v), upto=drawnUpto.get(req.id, null), width=v.width, height=v.height})
     upto = drawnUpto.get(req.id, null)
     if isNumber(upto) and upto > MAX_DRAWN: return json.toString({error="$upto operations, too many to show"})
     v.toJSON(upto)
@@ -2795,6 +2800,12 @@ autosave = req ->
 
 # ---- what the page asks ----
 
+# a canvas shows what statements drew, also those undone since; after a run it shows what the
+# statements that ran drew (see rustvm/src/natives/canvas.rs). Not after a run up to an edit: the
+# page runs the rest soon after, and what that draws again is not drawn twice.
+settleFn = vmNative("_canvas_settle")
+settleCanvases = req -> if isDefined(settleFn) and req?mode != "edit": settleFn()
+
 JSON = "application/json; charset=utf-8"
 
 # the answer to url as [content type, text], or null when there is none; body gives what the page
@@ -2802,7 +2813,7 @@ JSON = "application/json; charset=utf-8"
 handle = url, body ->
     io.chdir(dirOf())
     { url == "/source"  }: return [JSON, json.toString(Object.set(fileInfo(), {source=source()}))]
-    { url == "/run"     }: req = body(); autosave(req); return [JSON, json.toString(run(req))]
+    { url == "/run"     }: req = body(); autosave(req); res = run(req); settleCanvases(req); return [JSON, json.toString(res)]
     { url == "/prints"  }: return [JSON, json.toString(printLog(body()))]
     { url == "/inspect" }: return [JSON, json.toString(inspect(body()))]
     { url == "/graphics" }: return [JSON, drawing(body())]

@@ -103,6 +103,10 @@ fn run(init: &[u8], name: &str, compiler: Vec<u8>, module_path: Option<String>, 
     vm.global("system", hotel::natives::io::system_object(exe, env!("TL_PREFIX")));
     vm.init_module = Some(module.clone());
     vm.compiler = Some(compiler.into());
+    // a canvas that draws nothing and keeps what it was given as text, to test Canvas (tests/canvas.tl)
+    if std::env::var_os("HOTEL_TEST_CANVAS").is_some() {
+        vm.canvas = Some(Box::new(hotel::natives::canvas::Recorder::default()));
+    }
     vm.link(&module);
     let script_args: Vec<Value> = script_args.iter().map(|a| Value::str(a)).collect();
     let args = gc(Args::new(Value::Null, script_args));

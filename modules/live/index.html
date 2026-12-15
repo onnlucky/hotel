@@ -1988,7 +1988,7 @@ const el = (tag, cls, text) => {
 }
 
 // the preview of a Graphics or Image (see atomText in server.tl), `~` when it changed since
-const isDrawing = value => typeof value === "string" && /^~?<(Graphics|Image) \d+x\d+>$/.test(value)
+const isDrawing = value => typeof value === "string" && /^~?<(Graphics|Image|Canvas) \d+x\d+>$/.test(value)
 
 class ValueOverlay {
   constructor(manager, pinned) {
@@ -2083,7 +2083,15 @@ class ValueOverlay {
       holder.replaceChildren(el("div", "row unrun", res.error))
     } else {
       const canvas = el("canvas", "drawing")
-      try { hotelGraphics.draw(canvas, res, hotelGraphics.fit(res, 440, 120)) }
+      try {
+        // a Canvas of the script (the browser build): drawn by the VM as it was then
+        if (res.canvas !== undefined) {
+          if (!wasm || !wasm.showCanvas(res.canvas, res.upto, canvas)) throw new Error("the canvas is gone")
+          const scale = hotelGraphics.fit(res, 440, 120)
+          canvas.style.width = res.width * scale + "px"
+          canvas.style.height = res.height * scale + "px"
+        } else hotelGraphics.draw(canvas, res, hotelGraphics.fit(res, 440, 120))
+      }
       catch (e) { holder.replaceChildren(el("div", "row error", "cannot draw: " + e.message)); return }
       this.drawing = canvas
       holder.replaceChildren(canvas)

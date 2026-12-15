@@ -208,10 +208,17 @@ fn mutable_version(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Some(Value::MList(l)) => l.version.get(),
         Some(Value::MMap(m)) => m.version.get(),
         Some(Value::MSet(s)) => s.version.get(),
-        Some(Value::Opaque(o)) => match downcast_opaque::<super::buffers::MutableBytes>(o) {
-            Some(b) => b.version.get(),
-            None => return Value::Null.into(),
-        },
+        Some(Value::Opaque(o)) => {
+            if let Some(b) = downcast_opaque::<super::buffers::MutableBytes>(o) {
+                b.version.get()
+            } else if let Some(i) = downcast_opaque::<super::image::Image>(o) {
+                i.pixels.version.get()
+            } else if let Some(c) = downcast_opaque::<super::canvas::Canvas>(o) {
+                c.version()
+            } else {
+                return Value::Null.into();
+            }
+        }
         _ => return Value::Null.into(),
     };
     Value::Int(v).into()
