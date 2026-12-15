@@ -1,0 +1,67 @@
+# The live editor on GitHub Pages: the hotel VM in wasm (rustvm/) with the editor page, as
+# rustvm/web/build.sh writes it to rustvm/target/web (index.html with its files, and hotel.html, the
+# same page as one file). Needs Settings > Pages > Source: GitHub Actions.
+#
+# It builds on macOS, where the C tl (which build.sh uses to compile the editor ahead) is developed.
+name: Pages
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the Boehm garbage collector (for the C tl)
+        run: brew install bdw-gc
+
+      - name: Build tl and the modules
+        run: make -j4
+
+      - name: Add the wasm target
+        run: rustup target add wasm32-unknown-unknown
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rustvm/wasm/target
+          key: wasm-${{ runner.os }}-${{ hashFiles('rustvm/Cargo.lock', 'rustvm/wasm/Cargo.lock') }}
+
+      - uses: actions/cache@v4
+        with:
+          path: rustvm/target/web-vendor
+          key: web-vendor-${{ hashFiles('modules/live/index.html') }}
+
+      - name: Build the editor for the browser
+        run: sh rustvm/web/build.sh
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: rustvm/target/web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
