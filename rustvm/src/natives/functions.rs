@@ -51,6 +51,21 @@ pub fn closure_line(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => Value::Null.into(),
     }
 }
+/// postable: the source positions of its calls and globals (debuginfo->pos)
+pub fn closure_postable(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match code_of(args) {
+        Some(c) => Value::List(c.debug.pos.clone()).into(),
+        None => Value::Null.into(),
+    }
+}
+
+/// bytecode: the names of its ops, in order (_bclosure_bytecode)
+pub fn closure_bytecode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(c) = code_of(args) else { return vm.fail("expected a function") };
+    let ops = c.ops.iter().filter(|&&op| op & 0xC0 == 0xC0).map(|&op| Value::sym(crate::code::op_name(op))).collect();
+    Value::list(ops).into()
+}
+
 pub fn closure_args(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match code_of(args) {
         Some(c) => Value::List(c.argspec.clone()).into(),

@@ -73,6 +73,32 @@ fn object_of(table: &Table) -> Option<Value> {
     Some(Value::Object(Object::from_pairs(pairs)))
 }
 
+/// Object(x): an Object of a Map or MutableMap with only String keys, or the Object itself
+pub fn object_from(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match args.get(0) {
+        Some(Value::Object(o)) => Value::Object(o.clone()).into(),
+        Some(Value::Map(m)) => match object_of(&m.table) {
+            Some(o) => o.into(),
+            None => vm.fail("only a Map with all String keys can be an Object"),
+        },
+        Some(Value::MMap(m)) => match object_of(&m.table.borrow()) {
+            Some(o) => o.into(),
+            None => vm.fail("only a HashMap with all String keys can be an Object"),
+        },
+        _ => vm.fail("expect a Map, Object, or HashMap"),
+    }
+}
+
+/// Object.toMap(object): a Map of its fields, by name
+pub fn object_to_map(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
+    let mut table = Table::new();
+    for (k, v) in o.pairs() {
+        table.set(Value::Str(k), v);
+    }
+    map_of(table).into()
+}
+
 fn map_of(table: Table) -> Value {
     Value::Map(gc(Map { table }))
 }

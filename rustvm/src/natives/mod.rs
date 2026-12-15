@@ -14,6 +14,7 @@ pub mod frames;
 pub mod journals;
 pub mod process;
 pub mod math;
+pub mod mutable;
 pub mod numbers;
 pub mod objects;
 pub mod regex;
@@ -21,6 +22,7 @@ pub mod sets;
 pub mod strings;
 pub mod tables;
 pub mod tasks;
+pub mod time;
 
 use crate::heap::Gc;
 use crate::value::{Sym, Value};
@@ -32,6 +34,8 @@ pub fn install(vm: &mut Vm) {
     tasks::install(vm);
     boot::install(vm);
     io::install(vm);
+    time::install(vm);
+    mutable::install(vm);
     files::install(vm);
     math::install(vm);
     objects::install(vm);
@@ -39,6 +43,7 @@ pub fn install(vm: &mut Vm) {
     frames::install(vm);
     journals::install(vm);
     process::install(vm);
+    process::install_system(vm);
     crate::trace::install(vm);
     vm.native("parse", crate::parser::parse);
     vm.native("_json_parse", crate::parser::json_parse);
@@ -59,8 +64,8 @@ pub fn install(vm: &mut Vm) {
 }
 
 /// the members of opaque values that are not methods of their kind
-pub fn opaque_resolve(_vm: &Vm, o: &Gc<dyn Opaque>, _v: &Value, _name: &Sym) -> Option<Value> {
-    tasks::msg_queue_input_resolve(o)
+pub fn opaque_resolve(_vm: &Vm, o: &Gc<dyn Opaque>, _v: &Value, name: &Sym) -> Option<Value> {
+    tasks::msg_queue_input_resolve(o).or_else(|| mutable::resolve(o, name))
 }
 
 /// a native the Rust VM does not have yet (see tables.rs)

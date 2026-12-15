@@ -120,8 +120,8 @@ pub const K_BCLOSURE: &[(&str, Option<NativeFn>)] = &[
     ("name", Some(functions::closure_name)),
     ("line", Some(functions::closure_line)),
     ("args", Some(functions::closure_args)),
-    ("postable", Some(todo)), // _bclosure_postable
-    ("bytecode", Some(todo)), // _bclosure_bytecode
+    ("postable", Some(functions::closure_postable)),
+    ("bytecode", Some(functions::closure_bytecode)),
 ];
 
 // klass:Frame (bcode.c)
@@ -175,8 +175,8 @@ pub const K_BUFFER: &[(&str, Option<NativeFn>)] = &[
     ("find", Some(buffers::find)),
     ("write", Some(buffers::write)),
     ("startsWith", Some(buffers::starts_with)),
-    ("dump", Some(todo)), // _buffer_dump
-    ("hexdump", Some(todo)), // _buffer_hexdump
+    ("dump", Some(kinds::buffer_dump)),
+    ("hexdump", Some(kinds::buffer_hexdump)),
 ];
 
 // klass:BufferStatic (buffer.c)
@@ -204,7 +204,7 @@ pub const K_DEBUGGER: &[(&str, Option<NativeFn>)] = &[
 
 // klass:constructor (object.c)
 pub const K_CONSTRUCTOR: &[(&str, Option<NativeFn>)] = &[
-    ("call", Some(todo)), // _Object_from
+    ("call", Some(maps::object_from)),
     ("hash", Some(kinds::object_hash)),
     ("size", Some(kinds::object_size)),
     ("has", Some(kinds::object_has)),
@@ -213,7 +213,7 @@ pub const K_CONSTRUCTOR: &[(&str, Option<NativeFn>)] = &[
     ("del", Some(kinds::object_del)),
     ("keys", Some(kinds::object_keys)),
     ("values", Some(kinds::object_values)),
-    ("toMap", Some(todo)), // _Object_toMap
+    ("toMap", Some(maps::object_to_map)),
     ("merge", Some(kinds::object_merge)),
     ("inherit", Some(kinds::object_inherit)),
     ("each", None),

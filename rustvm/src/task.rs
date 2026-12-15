@@ -84,6 +84,10 @@ pub struct TaskInner {
     pub error_traced: bool,
     pub swap: Option<Gc<Vec<(Gc<crate::code::Code>, Value)>>>,
     pub locals: Option<Gc<crate::collections::Object>>,
+    /// what _with_lock holds for it (by identity): with one worker a lock only marks ownership
+    pub locks: Vec<Value>,
+    /// what Task.add posts to it and task.get takes (_task_add), made when first used
+    pub yields: Option<Gc<crate::natives::tasks::Queue>>,
 }
 
 /// how many calls a task makes before it lets the other tasks run (as C)
@@ -152,6 +156,8 @@ impl Task {
                 error_traced: false,
                 swap: None,
                 locals: None,
+                locks: Vec::new(),
+                yields: None,
             }),
         }
     }
@@ -433,6 +439,8 @@ impl crate::heap::Trace for Task {
         t.opt(&i.trace);
         t.opt(&i.swap);
         t.opt(&i.locals);
+        t.values(i.locks.iter());
+        t.opt(&i.yields);
     }
     fn clear_cells(&self) {
         let Ok(mut i) = self.inner.try_borrow_mut() else { return };
@@ -450,6 +458,8 @@ impl crate::heap::Trace for Task {
         i.trace = None;
         i.swap = None;
         i.locals = None;
+        i.locks.clear();
+        i.yields = None;
     }
 }
 

@@ -198,3 +198,103 @@ impl crate::heap::Trace for Child {
         }
     }
 }
+
+// ---- what the process is: host and domain name, resource use, exec (evio.c) ----
+
+pub fn install_system(vm: &mut Vm) {
+    vm.natives(&[
+        ("_io_gethostname", io_gethostname),
+        ("_io_getdomainname", io_getdomainname),
+        ("_io_getrusage", io_getrusage),
+        ("_io_exec", io_exec),
+    ]);
+}
+
+#[cfg(unix)]
+fn name_of(what: &str, f: unsafe extern "C" fn(*mut libc::c_char, libc::size_t) -> libc::c_int) -> Result<String, String> {
+    let mut buf = [0u8; 256];
+    if unsafe { f(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) } != 0 {
+        return Err(format!("{} '{}'", what, std::io::Error::last_os_error()));
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    Ok(String::from_utf8_lossy(&buf[..end]).into_owned())
+}
+
+fn io_gethostname(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    #[cfg(unix)]
+    return match name_of("gethostname", libc::gethostname) {
+        Ok(n) => Value::string(n).into(),
+        Err(e) => vm.fail(e),
+    };
+    #[cfg(not(unix))]
+    return vm.fail("gethostname: not on this platform");
+}
+
+#[cfg(unix)]
+extern "C" {
+    // in the C library on macOS and Linux, not declared by the libc crate for all of them
+    fn getdomainname(name: *mut libc::c_char, len: libc::c_int) -> libc::c_int;
+}
+
+fn io_getdomainname(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        if unsafe { getdomainname(buf.as_mut_ptr() as *mut libc::c_char, buf.len() as libc::c_int) } != 0 {
+            return vm.fail(format!("getdomainname '{}'", std::io::Error::last_os_error()));
+        }
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        return Value::string(String::from_utf8_lossy(&buf[..end]).into_owned()).into();
+    }
+    #[cfg(not(unix))]
+    return vm.fail("getdomainname: not on this platform");
+}
+
+/// _io_getrusage: {cpu, mem, pid, gcs, gcmem}: cpu seconds, the most memory used (as getrusage
+/// counts it), the process id, and the cycle collections; gcmem is 0, there is no collected heap
+fn io_getrusage(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    use crate::collections::Object;
+    use crate::value::sym;
+    #[cfg(unix)]
+    let (cpu, mem, pid) = {
+        let mut use_: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut use_) };
+        (use_.ru_utime.tv_sec as i64 + use_.ru_stime.tv_sec as i64, use_.ru_maxrss as i64, std::process::id() as i64)
+    };
+    #[cfg(not(unix))]
+    let (cpu, mem, pid) = (0, 0, 0);
+    let gcs = crate::heap::stats().collections as i64;
+    Value::Object(Object::from_pairs(vec![
+        (sym("cpu"), Value::Int(cpu)),
+        (sym("mem"), Value::Int(mem)),
+        (sym("pid"), Value::Int(pid)),
+        (sym("gcs"), Value::Int(gcs)),
+        (sym("gcmem"), Value::Int(0)),
+    ]))
+    .into()
+}
+
+/// _io_exec(argv...): replace this process with argv[1] (found on PATH), in the current directory
+fn io_exec(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let mut argv = vec![];
+    for v in args.positional() {
+        match v {
+            Value::Str(s) => argv.push(s.as_str().to_string()),
+            _ => return vm.fail("expected a String"),
+        }
+    }
+    let cwd = vm.cwd();
+    if !cwd.starts_with('/') {
+        return vm.fail("exec: invalid cwd");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let Some((cmd, rest)) = argv.split_first() else { return vm.fail("expected a String") };
+        vm.flush();
+        let e = std::process::Command::new(cmd).args(rest).current_dir(&cwd).exec();
+        return vm.fail(format!("oeps: {}", e));
+    }
+    #[cfg(not(unix))]
+    return vm.fail("exec: not on this platform");
+}

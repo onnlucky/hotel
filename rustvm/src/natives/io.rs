@@ -32,7 +32,7 @@ pub fn system_object(exe: Option<String>, prefix: &str) -> Value {
     let pairs = vec![
         (Str::sym("prefix"), Value::str(prefix)),
         (Str::sym("exe"), exe.map(|e| Value::string(e)).unwrap_or(Value::Null)),
-        (Str::sym("version"), Value::str(env!("CARGO_PKG_VERSION"))),
+        (Str::sym("version"), Value::str(env!("TL_VERSION"))),
         (Str::sym("platform"), Value::str(if cfg!(target_arch = "wasm32") { "web" } else { std::env::consts::OS })),
         (Str::sym("cpu"), Value::str(std::env::consts::ARCH)),
         (Str::sym("wordsize"), Value::Int(usize::BITS as i64)),
@@ -154,16 +154,20 @@ fn host_reply(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 /// time(): seconds since the epoch, to the microsecond
 fn time(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    if args.size() > 0 {
-        return vm.fail("time(object) is not in the Rust VM yet");
+    if let Some(v) = args.get(0) {
+        return super::time::time_of(vm, &v.clone());
     }
-    // an outside effect: recorded and replayed when the task has a tape
+    match now(vm) {
+        Ok(t) => number::from_f64_rounded(t, 6, vm.num.rounding).unwrap_or(Value::Float(t)).into(),
+        Err(f) => f,
+    }
+}
+
+/// the current time in seconds; an outside effect, so recorded and replayed when the task has a tape
+pub fn now(vm: &mut Vm) -> Result<f64, Flow> {
     let key = Value::sym("time");
-    let hit = match super::journals::tape_lookup(vm, &key) {
-        Ok(h) => h,
-        Err(f) => return f,
-    };
-    let t = match hit {
+    let hit = super::journals::tape_lookup(vm, &key)?;
+    Ok(match hit {
         super::journals::Hit::Replay(Value::List(l)) if !l.items.is_empty() => number::to_f64(&l.items[0]),
         hit => {
             let t = (vm.wall_clock)();
@@ -172,8 +176,7 @@ fn time(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             }
             t
         }
-    };
-    number::from_f64_rounded(t, 6, vm.num.rounding).unwrap_or(Value::Float(t)).into()
+    })
 }
 
 // ---- modules: compiled code, loaded, linked and run (bcode.c) ----

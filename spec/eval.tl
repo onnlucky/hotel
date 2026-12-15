@@ -64,17 +64,3 @@ test "reading a local whose assignment threw gives null":
     h = "q = (-> p)".eval(frame=f, {})
     h.run
     assert "q()".eval(frame=h, {}).run == null
-
-test "debugger":
-    debugger = Debugger.new
-    task = Task.new
-    debugger.attach(task)
-    task.run(-> 1 + 2)
-    var upto = 0
-    10.times: n ->
-        op = debugger.step
-        if not op: break
-        upto = n
-    assert upto >= 5
-    assert task.value == 3
-

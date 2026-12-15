@@ -75,6 +75,8 @@ pub enum Op {
     Rmdir { path: String },
     /// remove a file: Reply::Done
     Unlink { path: String },
+    /// rename a file or directory (both paths absolute): Reply::Done
+    Rename { from: String, to: String },
     /// where a symbolic link points: Reply::Link, None when path is no link
     Readlink { path: String },
     /// start a process: argv[0] is found on PATH, in directory cwd; env is added to the

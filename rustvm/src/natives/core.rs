@@ -67,6 +67,8 @@ pub fn install(vm: &mut Vm) {
         ("_String_text", string_text),
         ("_String_cat", string_cat),
         ("_with_lock", with_lock),
+        ("_has_lock", has_lock),
+        ("identity", identity),
         ("_identity", identity),
         ("_undefined", undefined),
         ("assert", assert),
@@ -113,7 +115,7 @@ pub fn allow_undefineds(vm: &mut Vm) {
         "isBuffer", "isBytes", "isDecimal", "isFloat", "isFrame", "isFunction", "isHashMap", "isInt", "isList",
         "isMap", "isMutableBytes", "isMutableList", "isMutableMap", "isMutableSet", "isNull", "isNumber",
         "isObject", "isRegex", "isSet", "isString", "isVar", "isMutableObject", "_is_user_object",
-        "_String_cat", "_names_of", "_fields_of", "_values_of", "out", "isUserClass", "not", "xor", "assert",
+        "_String_cat", "_names_of", "_fields_of", "_values_of", "out", "isUserClass", "not", "xor", "assert", "print",
     ] {
         allow_undefined(vm, name, !0);
     }
@@ -377,12 +379,67 @@ fn goto(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
+/// _with_lock(values...): block: run the block holding the locks of values (lock.c). With one
+/// worker nothing waits for a lock, but _has_lock and Task.holdsLock tell who holds one
 fn with_lock(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    match args.block() {
-        Some(b) => Flow::Call(gc(Args::new(b.clone(), vec![]))),
-        None => vm.fail("_with_lock expects a block"),
+    let Some(block) = args.block().cloned() else { return vm.fail("with expects a block") };
+    let mut taken = 0;
+    for v in args.positional() {
+        if !holds_lock(vm, &v) {
+            vm.task.inner.borrow_mut().locks.push(v);
+            taken += 1;
+        }
+    }
+    Flow::Push(Box::new(WithLockFrame { block: Some(block), taken }))
+}
+
+struct WithLockFrame {
+    block: Option<Value>,
+    taken: usize,
+}
+impl WithLockFrame {
+    fn release(&mut self, vm: &mut Vm) {
+        let mut i = vm.task.inner.borrow_mut();
+        let keep = i.locks.len().saturating_sub(self.taken);
+        i.locks.truncate(keep);
+        self.taken = 0;
     }
 }
+impl NativeFrame for WithLockFrame {
+    fn name(&self) -> &str {
+        "with"
+    }
+    fn resume(&mut self, vm: &mut Vm, value: Value) -> Step {
+        match self.block.take() {
+            Some(b) => Step::Call(gc(Args::new(b, vec![]))),
+            None => {
+                self.release(vm);
+                Step::Done(value)
+            }
+        }
+    }
+    fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
+        self.release(vm);
+        Step::Pass(error)
+    }
+    fn unwound(&mut self, vm: &mut Vm) {
+        self.release(vm);
+    }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.values(self.block.iter());
+    }
+}
+
+/// whether the current task holds the lock of v (tlLockIsOwner)
+pub fn holds_lock(vm: &Vm, v: &Value) -> bool {
+    vm.task.inner.borrow().locks.iter().any(|l| l.same(v))
+}
+
+/// _has_lock(values...): whether the current task holds the locks of all values
+fn has_lock(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Bool(args.positional().iter().all(|v| holds_lock(vm, v))).into()
+}
+
 
 // ---- literals ----
 
@@ -787,16 +844,21 @@ fn to_repr(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 
 fn from_repr(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let text = match &arg(args, 0) {
+    // a Buffer gives up only what the value took (tlBuffer reads as it parses), the rest stays
+    let (bytes, buffer) = match &arg(args, 0) {
         Value::Opaque(o) => match crate::vm::downcast_opaque::<crate::natives::kinds::Buffer>(o) {
-            Some(b) => b.take_string(),
+            Some(b) => (b.bytes(), Some(b)),
             None => return vm.fail("from_repr requires a Buffer"),
         },
-        Value::Str(s) => s.to_string(),
+        Value::Str(s) => (s.as_str().as_bytes().to_vec(), None),
         _ => return vm.fail("from_repr requires a Buffer"),
     };
-    let mut p = ReprParser { s: text.as_bytes(), at: 0 };
-    match p.parse() {
+    let mut p = ReprParser { s: &bytes, at: 0 };
+    let res = p.parse();
+    if let Some(b) = buffer {
+        *b.read.borrow_mut() += p.at.min(bytes.len());
+    }
+    match res {
         Some(v) => v.into(),
         None => vm.fail("from_repr input malformed"),
     }

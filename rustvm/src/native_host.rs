@@ -100,6 +100,7 @@ pub fn execute_path(op: &Op) -> Reply {
         Op::Mkdir { path } => done(std::fs::create_dir(path)),
         Op::Rmdir { path } => done(std::fs::remove_dir(path)),
         Op::Unlink { path } => done(std::fs::remove_file(path)),
+        Op::Rename { from, to } => done(std::fs::rename(from, to)),
         Op::Readlink { path } => match std::fs::read_link(path) {
             Ok(l) => Reply::Link(Some(l.to_string_lossy().into_owned())),
             Err(e) if e.raw_os_error() == Some(22) => Reply::Link(None), // EINVAL: no link

@@ -729,6 +729,38 @@ pub fn buffer_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(buffer_of(args).map_or(0, |b| b.bytes().len()) as i64).into()
 }
 
+/// dump: print the buffer as text, 64 characters a line, a dot for what is not printable
+pub fn buffer_dump(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let bytes = buffer_of(args).map_or(vec![], |b| b.bytes());
+    let mut out = String::new();
+    for (i, &c) in bytes.iter().enumerate() {
+        if i > 0 && i % 64 == 0 {
+            out.push('\n');
+        }
+        out.push(if (32..127).contains(&c) { c as char } else { '.' });
+    }
+    out.push('\n');
+    vm.write_out(&out);
+    Value::Null.into()
+}
+
+/// hexdump: print the buffer in hex, 16 bytes a line in pairs
+pub fn buffer_hexdump(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let bytes = buffer_of(args).map_or(vec![], |b| b.bytes());
+    let mut out = String::new();
+    for (i, c) in bytes.iter().enumerate() {
+        if i > 0 && i % 16 == 0 {
+            out.push('\n');
+        } else if i > 0 && i % 2 == 0 {
+            out.push(' ');
+        }
+        out.push_str(&format!("{:02x}", c));
+    }
+    out.push('\n');
+    vm.write_out(&out);
+    Value::Null.into()
+}
+
 // ---- Object ----
 
 pub fn object_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {

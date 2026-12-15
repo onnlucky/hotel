@@ -116,6 +116,31 @@ impl MemFs {
                 self.dirs.remove(&path);
                 Reply::Done
             }
+            Op::Rename { from, to } => {
+                let (from, to) = (clean(from), clean(to));
+                if let Some(data) = self.files.remove(&from) {
+                    self.files.insert(to, data);
+                    return Reply::Done;
+                }
+                if self.dirs.remove(&from) {
+                    // the directory and everything under it
+                    let prefix = format!("{}/", from.trim_end_matches('/'));
+                    let moved = |p: &String| format!("{}/{}", to.trim_end_matches('/'), &p[prefix.len()..]);
+                    let files: Vec<String> = self.files.keys().filter(|p| p.starts_with(&prefix)).cloned().collect();
+                    for p in files {
+                        let data = self.files.remove(&p).unwrap();
+                        self.files.insert(moved(&p), data);
+                    }
+                    let dirs: Vec<String> = self.dirs.iter().filter(|p| p.starts_with(&prefix)).cloned().collect();
+                    for p in dirs {
+                        self.dirs.remove(&p);
+                        self.dirs.insert(moved(&p));
+                    }
+                    self.dirs.insert(to);
+                    return Reply::Done;
+                }
+                Reply::Error("No such file or directory".into())
+            }
             Op::Unlink { path } => match self.files.remove(&clean(path)) {
                 Some(_) => Reply::Done,
                 None => Reply::Error("No such file or directory".into()),

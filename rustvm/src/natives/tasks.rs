@@ -218,6 +218,175 @@ fn task_background(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(b).into()
 }
 
+// ---- Queue: add waits for a get to take its values (queue.c) ----
+
+pub struct Queue {
+    state: RefCell<RendezvousState>,
+}
+
+#[derive(Default)]
+struct RendezvousState {
+    adders: VecDeque<(Gc<Task>, Value)>, // a task waiting in add, and what it adds
+    getters: VecDeque<Gc<Task>>,
+}
+
+impl Opaque for Queue {
+    fn kind_name(&self) -> &'static str {
+        "Queue"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl Queue {
+    pub fn new() -> Gc<Queue> {
+        Gc::new(Queue { state: RefCell::new(RendezvousState::default()) })
+    }
+
+    /// the values of an add, as a get gives them (tlResultFromArgs)
+    fn values(args: &Args) -> Value {
+        let mut vs = args.positional();
+        match vs.len() {
+            0 => Value::Null,
+            1 => vs.pop().unwrap(),
+            _ => Value::Result(crate::heap::gc(vs)),
+        }
+    }
+
+    /// add: hand the values to a waiting getter, or wait for one (tlQueueAdd)
+    fn add(&self, vm: &mut Vm, args: &Args) -> Flow {
+        let values = Queue::values(args);
+        let getter = {
+            let mut s = self.state.borrow_mut();
+            if s.adders.is_empty() { s.getters.pop_front() } else { None }
+        };
+        if let Some(g) = getter {
+            vm.ready(&g, Ok(values));
+            return Value::Null.into();
+        }
+        let _ = vm.wait_for(None);
+        self.state.borrow_mut().adders.push_back((vm.task.clone(), values));
+        Flow::Wait
+    }
+
+    /// get: take the values of a waiting adder, or wait for one (tlQueueGet)
+    fn get(&self, vm: &mut Vm) -> Flow {
+        let adder = {
+            let mut s = self.state.borrow_mut();
+            if s.getters.is_empty() { s.adders.pop_front() } else { None }
+        };
+        if let Some((a, values)) = adder {
+            vm.ready(&a, Ok(Value::Null));
+            return values.into();
+        }
+        let _ = vm.wait_for(None);
+        self.state.borrow_mut().getters.push_back(vm.task.clone());
+        Flow::Wait
+    }
+
+    /// poll: as get, but null when no adder waits (tlQueuePoll)
+    fn poll(&self, vm: &mut Vm) -> Flow {
+        let adder = {
+            let mut s = self.state.borrow_mut();
+            if s.getters.is_empty() { s.adders.pop_front() } else { None }
+        };
+        match adder {
+            Some((a, values)) => {
+                vm.ready(&a, Ok(Value::Null));
+                values.into()
+            }
+            None => Value::Null.into(),
+        }
+    }
+}
+
+fn queue_new(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    let q: Gc<dyn Opaque> = Queue::new().into_opaque();
+    Value::Opaque(q).into()
+}
+
+fn queue_target(vm: &Vm, args: &Args) -> Result<Gc<Queue>, Flow> {
+    opaque_of::<Queue>(args.target.as_ref()).ok_or_else(|| vm.fail("expected a Queue"))
+}
+
+fn queue_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match queue_target(vm, args) {
+        Ok(q) => q.add(vm, args),
+        Err(f) => f,
+    }
+}
+
+fn queue_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match queue_target(vm, args) {
+        Ok(q) => q.get(vm),
+        Err(f) => f,
+    }
+}
+
+fn queue_poll(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match queue_target(vm, args) {
+        Ok(q) => q.poll(vm),
+        Err(f) => f,
+    }
+}
+
+/// the queue of what a task yields (Task.add), made when first used
+fn yields_of(t: &Gc<Task>) -> Gc<Queue> {
+    let mut i = t.inner.borrow_mut();
+    i.yields.get_or_insert_with(Queue::new).clone()
+}
+
+/// the task a method is called on, or a Flow when it is done (undefined) or no task
+fn other_task(vm: &mut Vm, args: &Args) -> Result<Gc<Task>, Flow> {
+    let Some(t) = opaque_of::<Task>(args.target.as_ref()) else { return Err(vm.fail("expected a Task")) };
+    if t.is_done() {
+        return Err(Value::undef().into());
+    }
+    Ok(t)
+}
+
+/// task.add(values): post values to the task, waiting until its get takes them
+fn task_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match other_task(vm, args) {
+        Ok(t) => yields_of(&t).add(vm, args),
+        Err(f) => f,
+    }
+}
+
+/// Task.add(values): post values from the current task, for a task.get on it
+fn task_class_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let t = vm.task.clone();
+    yields_of(&t).add(vm, args)
+}
+
+/// task.get: the values the task posts with Task.add, waiting for them
+fn task_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match other_task(vm, args) {
+        Ok(t) => yields_of(&t).get(vm),
+        Err(f) => f,
+    }
+}
+
+/// task.poll: as get, null when the task waits in no Task.add
+fn task_poll(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match other_task(vm, args) {
+        Ok(t) => yields_of(&t).poll(vm),
+        Err(f) => f,
+    }
+}
+
+/// Task.bindToThread: gives a task its own thread in C; with one worker there is nothing to do
+fn task_bind_to_thread(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    Value::Null.into()
+}
+
+/// Task.holdsLock(value): whether the current task holds the lock of value (_with_lock)
+fn task_holds_lock(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let v = args.get(0).cloned().unwrap_or(Value::Null);
+    Value::Bool(super::core::holds_lock(vm, &v)).into()
+}
+
 // ---- MsgQueue ----
 
 /// a queue of messages: what its input receives as method calls, for a task to `get`
@@ -424,6 +593,9 @@ pub fn install(vm: &mut Vm) {
         ("stacktrace", Some(task_stacktrace)),
         ("locals", Some(task_locals)),
         ("setLocals", Some(task_set_locals)),
+        ("add", Some(task_class_add)),
+        ("bindToThread", Some(task_bind_to_thread)),
+        ("holdsLock", Some(task_holds_lock)),
     ]);
     vm.global("Task", Value::Object(class));
     let klass = Vm::methods(&[
@@ -435,9 +607,17 @@ pub fn install(vm: &mut Vm) {
         ("value", Some(task_wait)),
         ("errorStack", Some(task_error_stack)),
         ("toString", Some(task_to_string)),
+        ("add", Some(task_add)),
+        ("get", Some(task_get)),
+        ("poll", Some(task_poll)),
         ("background", Some(task_background)),
     ]);
     *vm.kind("Task").klass.borrow_mut() = Some(klass);
+
+    let class = Vm::methods(&[("new", Some(queue_new))]);
+    vm.global("Queue", Value::Object(class));
+    let klass = Vm::methods(&[("add", Some(queue_add)), ("get", Some(queue_get)), ("poll", Some(queue_poll))]);
+    *vm.kind("Queue").klass.borrow_mut() = Some(klass);
 
     let class = Vm::methods(&[("new", Some(msg_queue_new))]);
     vm.global("MsgQueue", Value::Object(class));
@@ -512,6 +692,23 @@ fn swap_list(v: &Value) -> Result<Vec<(Gc<crate::code::Code>, Value)>, String> {
 }
 
 // ---- what the collector sees (heap.rs) ----
+
+impl crate::heap::Trace for Queue {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        if let Ok(s) = self.state.try_borrow() {
+            s.adders.iter().for_each(|(a, v)| {
+                t.gc(a);
+                t.value(v);
+            });
+            s.getters.iter().for_each(|g| t.gc(g));
+        }
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut s) = self.state.try_borrow_mut() {
+            *s = RendezvousState::default();
+        }
+    }
+}
 
 impl crate::heap::Trace for RefCell<QueueState> {
     fn trace(&self, t: &mut crate::heap::Tracer) {

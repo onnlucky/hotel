@@ -412,6 +412,18 @@ fn io_rmdir(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 fn io_unlink(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     fs_op(vm, args, "unlink", |path| Op::Unlink { path })
 }
+/// _io_rename(from, to): rename a file or directory
+fn io_rename(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let (Some(from), Some(to)) = (str_arg(args, 0), str_arg(args, 1)) else { return vm.fail("expected a String") };
+    let (from, to) = (vm.host_path(&from), vm.host_path(&to));
+    vm.host_request(Op::Rename { from, to }, |vm, reply| -> Delivery {
+        match reply {
+            Reply::Done => Ok(Value::Null),
+            r => Err(reply_fail(vm, "rename", r)),
+        }
+    })
+}
+
 fn io_readlink(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(name) = str_arg(args, 0) else { return vm.fail("expected a String") };
     let otherwise = args.get(1).cloned().filter(|v| !v.is_undef()).unwrap_or(Value::Null);
@@ -514,6 +526,7 @@ pub fn install(vm: &mut Vm) {
         ("_io_mkdir", io_mkdir),
         ("_io_rmdir", io_rmdir),
         ("_io_unlink", io_unlink),
+        ("_io_rename", io_rename),
         ("_io_readlink", io_readlink),
         ("_io_chdir", io_chdir),
         ("_Var_new", var_new),
