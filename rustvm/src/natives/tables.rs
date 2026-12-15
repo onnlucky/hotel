@@ -9,6 +9,7 @@ use super::sets;
 use super::kinds;
 use super::lists;
 use super::numbers;
+use super::regex;
 use super::strings;
 use super::todo;
 use crate::vm::NativeFn;
@@ -135,15 +136,15 @@ pub const BYTES: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(buffers::bytes_size)),
     ("get", Some(buffers::bytes_get)),
     ("call", Some(buffers::bytes_get)),
-    ("slice", Some(todo)), // _bytes_slice
-    ("find", Some(todo)), // _bytes_find
-    ("startsWith", Some(todo)), // _bytes_startsWith
-    ("endsWith", Some(todo)), // _bytes_endsWith
-    ("reverse", Some(todo)), // _bytes_reverse
+    ("slice", Some(buffers::bytes_slice)),
+    ("find", Some(buffers::bytes_find)),
+    ("startsWith", Some(buffers::bytes_starts_with)),
+    ("endsWith", Some(buffers::bytes_ends_with)),
+    ("reverse", Some(buffers::bytes_reverse)),
     ("toList", Some(buffers::bytes_to_list)),
-    ("toBytes", Some(sets::set_to_set)),
-    ("mutable", Some(todo)), // _bytes_mutable
-    ("toHex", Some(todo)), // _bytes_toHex
+    ("toBytes", Some(buffers::bytes_to_bytes)),
+    ("mutable", Some(buffers::bytes_mutable)),
+    ("toHex", Some(buffers::bytes_to_hex)),
     ("toString", Some(buffers::bytes_to_string)),
     ("each", None),
     ("map", None),
@@ -157,7 +158,7 @@ pub const BYTES: &[(&str, Option<NativeFn>)] = &[
 ];
 
 pub const BYTES_STATICS: &[(&str, Option<NativeFn>)] = &[
-    ("mutable", Some(todo)), // _Bytes_mutable
+    ("mutable", Some(buffers::bytes_mutable_new)),
 ];
 
 // klass:Buffer (buffer.c)
@@ -202,7 +203,7 @@ pub const K_DEBUGGER: &[(&str, Option<NativeFn>)] = &[
 // klass:constructor (object.c)
 pub const K_CONSTRUCTOR: &[(&str, Option<NativeFn>)] = &[
     ("call", Some(todo)), // _Object_from
-    ("hash", Some(todo)), // _Object_hash
+    ("hash", Some(kinds::object_hash)),
     ("size", Some(kinds::object_size)),
     ("has", Some(kinds::object_has)),
     ("get", Some(kinds::object_get)),
@@ -222,7 +223,7 @@ pub const K_CONSTRUCTOR: &[(&str, Option<NativeFn>)] = &[
 pub const K_STACKTRACE: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(kinds::stacktrace_size)),
     ("get", Some(kinds::stacktrace_get)),
-    ("frame", Some(todo)), // _stackTrace_frame
+    ("frame", Some(kinds::stacktrace_frame)),
     ("task", Some(kinds::stacktrace_task)),
 ];
 
@@ -369,20 +370,20 @@ pub const MUTABLEMAP_STATICS: &[(&str, Option<NativeFn>)] = &[
 
 // IdentitySet (idset.c)
 pub const IDENTITYSET: &[(&str, Option<NativeFn>)] = &[
-    ("size", Some(todo)), // _idset_size
-    ("has", Some(todo)), // _idset_has
-    ("get", Some(todo)), // _idset_get
-    ("call", Some(todo)), // _idset_get
-    ("add", Some(todo)), // _idset_add
-    ("del", Some(todo)), // _idset_del
-    ("clear", Some(todo)), // _idset_clear
+    ("size", Some(sets::idset_size)),
+    ("has", Some(sets::idset_has)),
+    ("get", Some(sets::idset_get)),
+    ("call", Some(sets::idset_get)),
+    ("add", Some(sets::idset_add)),
+    ("del", Some(sets::idset_del)),
+    ("clear", Some(sets::idset_clear)),
     ("each", None),
     ("map", None),
     ("reduce", None),
 ];
 
 pub const IDENTITYSET_STATICS: &[(&str, Option<NativeFn>)] = &[
-    ("new", Some(todo)), // _IdSet_new
+    ("new", Some(sets::idset_new)),
 ];
 
 // List (list.c), constructor _List_call
@@ -476,15 +477,15 @@ pub const MUTABLEBYTES: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(buffers::bytes_size)),
     ("get", Some(buffers::bytes_get)),
     ("call", Some(buffers::bytes_get)),
-    ("slice", Some(todo)), // _bytes_slice
-    ("find", Some(todo)), // _bytes_find
-    ("startsWith", Some(todo)), // _bytes_startsWith
-    ("endsWith", Some(todo)), // _bytes_endsWith
-    ("reverse", Some(todo)), // _bytes_reverse
+    ("slice", Some(buffers::bytes_slice)),
+    ("find", Some(buffers::bytes_find)),
+    ("startsWith", Some(buffers::bytes_starts_with)),
+    ("endsWith", Some(buffers::bytes_ends_with)),
+    ("reverse", Some(buffers::bytes_reverse)),
     ("toList", Some(buffers::bytes_to_list)),
-    ("toBytes", Some(sets::set_to_set)),
-    ("mutable", Some(todo)), // _bytes_mutable
-    ("toHex", Some(todo)), // _bytes_toHex
+    ("toBytes", Some(buffers::bytes_to_bytes)),
+    ("mutable", Some(buffers::bytes_mutable)),
+    ("toHex", Some(buffers::bytes_to_hex)),
     ("toString", Some(buffers::bytes_to_string)),
     ("each", None),
     ("map", None),
@@ -495,14 +496,14 @@ pub const MUTABLEBYTES: &[(&str, Option<NativeFn>)] = &[
     ("count", None),
     ("isEmpty", None),
     ("indexOf", None),
-    ("set", Some(todo)), // _mb_set
-    ("add", Some(todo)), // _mb_add
-    ("insert", Some(todo)), // _mb_insert
-    ("remove", Some(todo)), // _mb_remove
-    ("splice", Some(todo)), // _mb_splice
-    ("pop", Some(todo)), // _mb_pop
-    ("clear", Some(todo)), // _mb_clear
-    ("reverseInPlace", Some(todo)), // _mb_reverseInPlace
+    ("set", Some(buffers::mb_set)),
+    ("add", Some(buffers::mb_add)),
+    ("insert", Some(buffers::mb_insert)),
+    ("remove", Some(buffers::mb_remove)),
+    ("splice", Some(buffers::mb_splice)),
+    ("pop", Some(buffers::mb_pop)),
+    ("clear", Some(buffers::mb_clear)),
+    ("reverseInPlace", Some(buffers::mb_reverse_in_place)),
 ];
 
 // MutableSet (mutableset.c)
@@ -589,7 +590,7 @@ pub const K_INTSTATIC: &[(&str, Option<NativeFn>)] = &[
 // klass:Float (number.c)
 pub const K_FLOAT: &[(&str, Option<NativeFn>)] = &[
     ("hash", Some(numbers::hash)),
-    ("bytes", Some(todo)), // _float_bytes
+    ("bytes", Some(numbers::float_bytes)),
     ("abs", Some(kinds::number_abs)),
     ("floor", Some(kinds::number_floor)),
     ("round", Some(kinds::number_round)),
@@ -721,25 +722,25 @@ pub const K_MESSAGE: &[(&str, Option<NativeFn>)] = &[
 
 // klass:Regex (regex.c)
 pub const K_REGEX: &[(&str, Option<NativeFn>)] = &[
-    ("find", Some(todo)), // _regex_find
-    ("match", Some(todo)), // _regex_match
-    ("pattern", Some(todo)), // _regex_pattern
-    ("size", Some(todo)), // _regex_size
-    ("toString", Some(todo)), // _regex_toString
+    ("find", Some(regex::regex_find)),
+    ("match", Some(regex::regex_match)),
+    ("pattern", Some(regex::regex_pattern)),
+    ("size", Some(regex::regex_size)),
+    ("toString", Some(regex::regex_to_string)),
 ];
 
 // klass:RegexStatic (regex.c)
 pub const K_REGEXSTATIC: &[(&str, Option<NativeFn>)] = &[
-    ("call", Some(todo)), // _Regex_new
+    ("call", Some(regex::regex_new)),
 ];
 
 // klass:Match (regex.c)
 pub const K_MATCH: &[(&str, Option<NativeFn>)] = &[
-    ("main", Some(todo)), // _match_main
-    ("size", Some(todo)), // _match_size
-    ("get", Some(todo)), // _match_get
-    ("group", Some(todo)), // _match_group
-    ("toString", Some(todo)), // _match_toString
+    ("main", Some(regex::match_main)),
+    ("size", Some(regex::match_size)),
+    ("get", Some(regex::match_get)),
+    ("group", Some(regex::match_group)),
+    ("toString", Some(regex::match_to_string)),
 ];
 
 // Set (set.c), constructor _Set_from
@@ -796,7 +797,7 @@ pub const STRING: &[(&str, Option<NativeFn>)] = &[
     ("isInterned", Some(strings::is_interned)),
     ("size", Some(kinds::string_size)),
     ("byteSize", Some(strings::byte_size)),
-    ("bytes", Some(todo)), // _string_toBytes
+    ("bytes", Some(strings::to_bytes)),
     ("hash", Some(strings::hash)),
     ("startsWith", Some(kinds::string_starts_with)),
     ("endsWith", Some(kinds::string_ends_with)),

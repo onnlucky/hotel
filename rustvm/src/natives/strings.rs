@@ -181,3 +181,12 @@ pub fn cat(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::string(s).into()
 }
+
+/// String.bytes: the utf8 of the text as Bytes
+pub fn to_bytes(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let b = match &args.target {
+        Some(Value::Str(s)) => s.as_str().as_bytes().to_vec(),
+        _ => vec![],
+    };
+    super::buffers::bytes_value(b).into()
+}

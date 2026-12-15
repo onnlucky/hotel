@@ -60,6 +60,8 @@ pub fn install(vm: &mut Vm) {
         ("_from_repr", from_repr),
         ("_base64encode", base64encode),
         ("_base64decode", base64decode),
+        ("_urlencode", urlencode),
+        ("_urldecode", urldecode),
         ("isUndefined", is_undefined),
         ("isDefined", is_defined),
         ("_String_text", string_text),
@@ -459,12 +461,17 @@ fn compare(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match value_cmp(&l, &r) {
         Some(o) => Value::Int(o as i64).into(),
         None => {
-            // a total order: by kind when the values do not compare
+            // a total order (as the C VM): by kind index, the higher first, then kind name; values
+            // of one kind that do not compare give 1
+            let _ = vm;
             let (a, b) = (crate::ops::kind_index(&l), crate::ops::kind_index(&r));
             if a != b {
-                return Value::Int(if a < b { -1 } else { 1 }).into();
+                return Value::Int(if b < a { -1 } else { 1 }).into();
             }
-            vm.fail(format!("cannot compare {} and {}", vm.preview(&l), vm.preview(&r)))
+            match l.kind_name().cmp(r.kind_name()) {
+                std::cmp::Ordering::Less => Value::Int(-1).into(),
+                _ => Value::Int(1).into(),
+            }
         }
     }
 }
@@ -533,6 +540,9 @@ fn add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if let (Some(mut a), Some(b)) = (ll, rl) {
         a.extend(b);
         return Value::list(a).into();
+    }
+    if let (Some(a), Some(b)) = (super::buffers::bytes_data(&l), super::buffers::bytes_data(&r)) {
+        return super::buffers::bytes_value([a, b].concat()).into();
     }
     not_op(vm, "+", &l, &r)
 }
@@ -699,14 +709,14 @@ bit_native!(lsh, "<<", |a: i64, b: i64| {
     } else if b >= 0 {
         ((a as u64) << b) as i64
     } else {
-        ((a as u64) >> -b) as i64
+        a >> -b
     }
 });
 bit_native!(rsh, ">>", |a: i64, b: i64| {
     if b <= -64 || b >= 64 {
         0
     } else if b >= 0 {
-        ((a as u64) >> b) as i64
+        a >> b
     } else {
         ((a as u64) << -b) as i64
     }
@@ -953,26 +963,99 @@ fn base64encode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(out).into()
 }
 
+/// the value of a base64 character: 64 for none, 128 for the padding (`=` or `.`)
+fn b64_value(c: u8) -> u8 {
+    match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' | b'-' => 62,
+        b'/' | b'_' => 63,
+        b'=' | b'.' => 128,
+        _ => 64,
+    }
+}
+
+/// _base64decode(text): as the C VM, groups of 4, padding only at the end
 fn base64decode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let Some(data) = bytes_of(&arg(args, 0)) else { return vm.fail("base64decode expects a String or Buffer") };
-    let mut out = vec![];
-    let mut acc = 0u32;
-    let mut bits = 0;
-    for c in data {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => continue,
-        };
-        acc = acc << 6 | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
+    let Some(data) = bytes_of(&arg(args, 0)) else { return vm.fail("expect a String") };
+    let len = data.len();
+    if len == 0 {
+        return Value::str("").into();
+    }
+    if len % 4 != 0 {
+        return vm.fail("invalid base64");
+    }
+    let padding = (b64_value(data[len - 1]) == 128) as usize + (b64_value(data[len - 2]) == 128) as usize;
+    if padding == 2 && data[len - 1] != data[len - 2] {
+        return vm.fail("invalid base64");
+    }
+    let outlen = len * 3 / 4 - padding;
+    let mut out = Vec::with_capacity(outlen + 3);
+    for (k, group) in data.chunks(4).enumerate() {
+        let d: Vec<u8> = group.iter().map(|c| b64_value(*c)).collect();
+        let or = d[0] | d[1] | d[2] | d[3];
+        // the last group may have the padding
+        let bad = if (k + 1) * 4 < len { or & 0xC0 != 0 } else { or & 0x40 != 0 };
+        if bad {
+            return vm.fail("invalid base64");
         }
+        out.push(d[0] << 2 | d[1] >> 4);
+        out.push(d[1] << 4 | d[2] >> 2);
+        out.push(d[2] << 6 | d[3]);
+    }
+    out.truncate(outlen);
+    Value::string(String::from_utf8_lossy(&out).into_owned()).into()
+}
+
+fn url_unreserved(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'~')
+}
+
+/// _urlencode(text): all but letters, digits and `-_.~` as %XX
+fn urlencode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Value::Str(s) = arg(args, 0) else { return vm.fail("expect a String") };
+    let mut out = String::new();
+    for &c in s.as_str().as_bytes() {
+        if url_unreserved(c) {
+            out.push(c as char);
+        } else {
+            out.push_str(&format!("%{:02X}", c));
+        }
+    }
+    Value::string(out).into()
+}
+
+/// _urldecode(text): %XX as the character, leaving out control characters and non ascii ones
+fn urldecode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Value::Str(s) = arg(args, 0) else { return vm.fail("expect a String") };
+    let d = s.as_str().as_bytes();
+    if !d.contains(&b'%') {
+        return Value::Str(s).into();
+    }
+    let hex = |c: u8| (c as char).to_digit(16).map(|v| v as u8);
+    let mut out = vec![];
+    let mut i = 0;
+    while i < d.len() {
+        if d[i] != b'%' {
+            out.push(d[i]);
+            i += 1;
+            continue;
+        }
+        if i + 2 >= d.len() {
+            break;
+        }
+        let (Some(h), Some(l)) = (hex(d[i + 1]), hex(d[i + 2])) else {
+            // as the C VM: the % is dropped, what follows is read as is
+            i += 1;
+            continue;
+        };
+        i += 3;
+        let c = h * 16 + l;
+        if (c < 32 && c != b'\n' && c != b'\r' && c != b'\t') || c > 127 {
+            continue;
+        }
+        out.push(c);
     }
     Value::string(String::from_utf8_lossy(&out).into_owned()).into()
 }

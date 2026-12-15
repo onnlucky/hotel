@@ -2,6 +2,7 @@
 // rustabstract.tl (as the C VM's are with abstract.tl): `make` in rustvm/ regenerates hotel.rs.
 
 pub mod hotel;
+pub mod json;
 pub mod meta;
 
 use crate::args::Args;
@@ -17,6 +18,24 @@ pub fn parse_hotel(code: &str) -> Result<Value, String> {
         return Ok(std::mem::replace(&mut p.value, Value::Null));
     }
     Err(format!("parse error: {} at: {}:{}", p.error_msg.as_deref().unwrap_or("(null)"), p.error_line, p.error_char))
+}
+
+/// the value of a JSON text (a bit more lenient than JSON: see hotelparser/json.tlg)
+pub fn parse_json(text: &str) -> Result<Value, String> {
+    let mut p = meta::Parser::new(text);
+    if p.parse(json::parse_start) {
+        return Ok(std::mem::replace(&mut p.value, Value::Null));
+    }
+    Err(format!("parse error: {} at: {}:{}", p.error_msg.as_deref().unwrap_or("(null)"), p.error_line, p.error_char))
+}
+
+/// _json_parse(text)
+pub fn json_parse(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Str(text)) = args.get(0) else { return vm.fail("expected a String") };
+    match parse_json(text.as_str()) {
+        Ok(v) => v.into(),
+        Err(e) => vm.fail(e),
+    }
 }
 
 /// parse(code): the global the compiler calls

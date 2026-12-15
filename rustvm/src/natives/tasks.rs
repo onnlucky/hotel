@@ -144,10 +144,7 @@ fn task_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             Ok(v) => v.into(),
             Err(e) => {
                 // thrown again here, with the stack of the task it was thrown in
-                if stack.is_some() {
-                    vm.error_stack = stack;
-                    vm.error_value = Some(e.clone());
-                }
+                vm.rethrow_stack = stack;
                 Flow::Throw(e)
             }
         };

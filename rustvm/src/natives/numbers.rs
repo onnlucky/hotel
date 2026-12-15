@@ -72,6 +72,10 @@ pub fn hash(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 pub fn int_bytes(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let n = number::to_i64(&this(args));
+    // past the C VM's small ints (62 bits) a number is a bignum there, with the bytes of one
+    if !(-0x4000_0000_0000_0000..=0x3FFF_FFFF_FFFF_FFFF).contains(&n) {
+        return num_bytes(vm, args);
+    }
     let bytes: Vec<u8> = (0..4).rev().map(|i| (n >> (8 * i)) as u8).collect();
     let _ = vm;
     super::buffers::bytes_value(bytes).into()
@@ -165,6 +169,16 @@ fn rounding_arg(vm: &mut Vm, args: &Args) -> Result<Rounding, Flow> {
 struct SettingFrame {
     old: number::NumCtx,
     block: Option<Value>,
+    rounding: bool, // which setting the block puts back: the rounding, or the precision
+}
+impl SettingFrame {
+    fn restore(&self, vm: &mut Vm) {
+        if self.rounding {
+            vm.num.rounding = self.old.rounding;
+        } else {
+            vm.num.precision = self.old.precision;
+        }
+    }
 }
 impl NativeFrame for SettingFrame {
     fn name(&self) -> &str {
@@ -174,17 +188,20 @@ impl NativeFrame for SettingFrame {
         if let Some(b) = self.block.take() {
             return Step::Call(gc(Args::new(b, vec![])));
         }
-        vm.num = self.old;
+        self.restore(vm);
         Step::Done(value)
     }
     fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
-        vm.num = self.old;
+        self.restore(vm);
         Step::Pass(error)
+    }
+    fn unwound(&mut self, vm: &mut Vm) {
+        self.restore(vm);
     }
 }
 
-fn setting_run(block: Value, old: number::NumCtx) -> Flow {
-    Flow::Push(Box::new(SettingFrame { old, block: Some(block) }))
+fn setting_run(block: Value, old: number::NumCtx, rounding: bool) -> Flow {
+    Flow::Push(Box::new(SettingFrame { old, block: Some(block), rounding }))
 }
 
 pub fn decimal_precision(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -203,7 +220,7 @@ pub fn decimal_precision(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     vm.num.precision = p;
     match args.block() {
         None => Value::Int(old.precision).into(),
-        Some(b) => setting_run(b.clone(), old),
+        Some(b) => setting_run(b.clone(), old, false),
     }
 }
 
@@ -226,7 +243,7 @@ pub fn decimal_rounding(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     vm.num.rounding = mode;
     match args.block() {
         None => Value::str(old.rounding.name()).into(),
-        Some(b) => setting_run(b.clone(), old),
+        Some(b) => setting_run(b.clone(), old, true),
     }
 }
 
@@ -249,4 +266,10 @@ pub fn num_bytes(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         m >>= 8;
     }
     super::buffers::bytes_value(out).into()
+}
+
+/// Float.bytes: the 8 bytes of the double, the highest first
+pub fn float_bytes(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let f = number::to_f64(&this(args));
+    super::buffers::bytes_value(f.to_bits().to_be_bytes().to_vec()).into()
 }

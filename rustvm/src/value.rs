@@ -45,6 +45,16 @@ impl Str {
     pub fn new(s: &str) -> Str {
         Str::new_plain(s)
     }
+    /// the String of one character; for ascii always the same one (tlStringFromCode)
+    pub fn of_char(c: char) -> Str {
+        thread_local! {
+            static ASCII: Vec<Str> = (0..128u8).map(|b| Str::new(std::str::from_utf8(&[b]).unwrap())).collect();
+        }
+        if c.is_ascii() {
+            return ASCII.with(|a| a[c as usize].clone());
+        }
+        Str::new(c.encode_utf8(&mut [0; 4]))
+    }
     pub fn from_string(s: String) -> Str {
         let chars = s.chars().count();
         Str(gc(StrData { s: s.into_boxed_str(), chars, interned: false }))

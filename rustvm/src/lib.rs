@@ -12,6 +12,7 @@ pub mod natives;
 pub mod number;
 pub mod ops;
 pub mod parser;
+pub mod regex;
 pub mod preview;
 pub mod print;
 pub mod task;

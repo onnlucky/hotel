@@ -9,8 +9,10 @@ pub mod io;
 pub mod kinds;
 pub mod lists;
 pub mod maps;
+pub mod math;
 pub mod numbers;
 pub mod objects;
+pub mod regex;
 pub mod sets;
 pub mod strings;
 pub mod tables;
@@ -27,12 +29,16 @@ pub fn install(vm: &mut Vm) {
     boot::install(vm);
     io::install(vm);
     files::install(vm);
+    math::install(vm);
     objects::install(vm);
     vm.native("parse", crate::parser::parse);
+    vm.native("_json_parse", crate::parser::json_parse);
+    vm.native("_bytes_text", buffers::bytes_text);
+    vm.native("_names_of", maps::names_of);
     // globals of the C VM that are not here yet: calling one throws
     for name in [
-        "_class_members", "_module_frame", "random", "_json_parse", "_bytes_text", "_names_of",
-        "_fields_of", "_map_from_pairs", "dlopen",
+        "_class_members", "_module_frame",
+        "_fields_of", "dlopen",
     ] {
         if vm.get_global(name).is_none() {
             vm.native(name, todo);

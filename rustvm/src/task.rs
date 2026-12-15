@@ -61,6 +61,7 @@ pub struct TaskInner {
     pub max_depth: usize,
     pub num: NumCtx,
     pub error_value: Option<Value>,
+    pub caught_handler: Option<Value>,
     pub error_stack: Option<Gc<StackTrace>>,
     /// its result, once done (an Err: it threw)
     pub result: Option<Delivery>,
@@ -125,6 +126,7 @@ impl Task {
                 max_depth,
                 num,
                 error_value: None,
+                caught_handler: None,
                 error_stack: None,
                 result: None,
                 waiters: vec![],
@@ -241,6 +243,7 @@ impl Vm {
         std::mem::swap(&mut self.num, &mut t.num);
         std::mem::swap(&mut self.error_value, &mut t.error_value);
         std::mem::swap(&mut self.error_stack, &mut t.error_stack);
+        std::mem::swap(&mut self.caught_handler, &mut t.caught_handler);
         std::mem::swap(&mut self.ticks, &mut t.ticks);
         std::mem::swap(&mut self.limit, &mut t.limit);
         std::mem::swap(&mut self.time_limit, &mut t.time_limit);
@@ -335,12 +338,18 @@ impl Vm {
     fn task_done(&mut self, task: &Gc<Task>, d: Delivery) {
         let d = d.map(Value::first);
         task.state.set(if d.is_err() { TaskState::Error } else { TaskState::Done });
-        let waiters = {
+        let (waiters, stack) = {
             let mut t = task.inner.borrow_mut();
             t.result = Some(d.clone());
-            std::mem::take(&mut t.waiters)
+            (std::mem::take(&mut t.waiters), t.error_stack.clone())
         };
         for w in waiters {
+            // the error goes on in the tasks that wait, with the stack of where it was thrown
+            if let (Err(e), Some(stack)) = (&d, &stack) {
+                let mut wt = w.inner.borrow_mut();
+                wt.error_value = Some(e.clone());
+                wt.error_stack = Some(stack.clone());
+            }
             self.ready(&w, d.clone());
         }
     }

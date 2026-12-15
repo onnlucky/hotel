@@ -314,3 +314,36 @@ impl NativeFrame for EachFrame {
         Step::Pass(error)
     }
 }
+
+/// _map_from_pairs(pairs): a Map of a List or MutableList of [key, value] lists
+pub fn map_from_pairs(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let items = match args.get(0) {
+        Some(Value::List(l)) => l.items.clone(),
+        Some(Value::MList(l)) => l.items.borrow().clone(),
+        _ => return vm.fail("expected a List of [key, value] Lists"),
+    };
+    let mut table = Table::new();
+    for e in items {
+        match e {
+            Value::List(l) if l.len() == 2 => {
+                table.set(l.items[0].clone(), stored(l.items[1].clone()));
+            }
+            _ => return vm.fail("expected a List of [key, value] Lists, keys that can be hashed"),
+        }
+    }
+    map_of(table).into()
+}
+
+/// _names_of(value): a MutableMap of what can follow `value.`: name -> "field", "method" or
+/// "static", without calling anything
+pub fn names_of(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let v = args.get(0).cloned().unwrap_or(Value::Null);
+    let m = MMap::new();
+    {
+        let mut t = m.table.borrow_mut();
+        for (k, kind) in crate::preview::names_of(vm, &v) {
+            t.set(Value::Str(k), Value::str(kind));
+        }
+    }
+    Value::MMap(gc(m)).into()
+}

@@ -214,7 +214,10 @@ pub fn string_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         v => at_offset(v, s.len()),
     };
     match at {
-        Some(at) if at < s.len() => Value::Str(s.sub(at, 1)).into(),
+        Some(at) if at < s.len() => match s.as_str().get(s.byte_offset(at)..).and_then(|t| t.chars().next()) {
+            Some(c) => Value::Str(Str::of_char(c)).into(),
+            None => Value::undef().into(),
+        },
         _ => Value::undef().into(),
     }
 }
@@ -268,8 +271,28 @@ pub fn string_upper(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn string_lower(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(target_str(args).as_str().to_lowercase()).into()
 }
+/// whitespace as trim takes it: ascii spaces and control characters, and unicode's other spaces
+fn is_space_code(c: char) -> bool {
+    let c = c as u32;
+    c <= 32 || c == 127 || matches!(c, 0x85 | 0xA0 | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF) || (0x2000..=0x200A).contains(&c)
+}
+
+/// trim(chars): without whitespace (or the characters of chars) at its start and end
 pub fn string_trim(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    Value::str(target_str(args).as_str().trim()).into()
+    let Some(Value::Str(s)) = args.target.clone() else { return Value::Null.into() };
+    let chars: Option<Vec<char>> = match args.get(0) {
+        Some(Value::Str(c)) => Some(c.as_str().chars().collect()),
+        _ => None,
+    };
+    let trimmed = |c: char| match &chars {
+        Some(cs) => cs.contains(&c),
+        None => is_space_code(c),
+    };
+    let t = s.as_str().trim_matches(trimmed);
+    if t.len() == s.as_str().len() {
+        return Value::Str(s).into();
+    }
+    Value::str(t).into()
 }
 
 // ---- numbers ----
@@ -305,8 +328,8 @@ pub fn number_abs(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn number_to_char(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let n = number::to_i64(&this(args));
     match char::from_u32(n as u32) {
-        Some(c) if n >= 0 => Value::string(c.to_string()).into(),
-        _ => vm.fail(format!("{} is not a code point", n)),
+        Some(c) if n >= 0 => Value::Str(Str::of_char(c)).into(),
+        _ => vm.fail(format!("toChar: {} is no code point", n)),
     }
 }
 
@@ -741,6 +764,11 @@ pub fn object_keys(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     Value::list(o.pairs().into_iter().map(|(k, _)| Value::Str(k)).collect()).into()
 }
+/// Object.hash(object): the hash of an object, of its fields
+pub fn object_hash(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(o @ Value::Object(_)) = args.get(0) else { return vm.fail("Expected an Object") };
+    Value::Int((crate::ops::value_hash(o) & 0xFFFF_FFFF) as i64).into()
+}
 pub fn object_values(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     Value::list(o.pairs().into_iter().map(|(_, v)| v).collect()).into()
@@ -786,6 +814,52 @@ pub fn stacktrace_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(at) = at_offset(args.get(0), t.entries.len()) else { return Value::undef().into() };
     let (file, function, line) = crate::vm::entry_info(&t.entries[at]);
     Value::Result(gc(vec![Value::Str(file), Value::Str(function), line])).into()
+}
+
+/// frame(n): frame n (1 is where it was thrown) as {file, function, line, offset, locals, lazy, fn,
+/// args, run}; locals a MutableMap of the locals of its function or block as they are now
+pub fn stacktrace_frame(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(t) = target_trace(args) else { return vm.fail("expected a StackTrace") };
+    let Some(at) = at_offset(args.get(0), t.entries.len()) else { return Value::undef().into() };
+    let e = &t.entries[at];
+    let (file, function, line) = crate::vm::entry_info(e);
+    let (mut offset, mut locals, mut lazy, mut fn_, mut call, mut run) =
+        (Value::Null, Value::Null, Value::Bool(false), Value::Null, Value::Null, Value::Null);
+    if let crate::vm::TraceEntry::Code { code, env, args: fargs, pc, lazy: l } = e {
+        run = env.run.borrow().clone().unwrap_or(Value::Null);
+        lazy = Value::Bool(*l);
+        fn_ = fargs.fn_.clone();
+        call = env.args.borrow().clone().map(Value::Args).unwrap_or(Value::Null);
+        if let Some(o) = code.offset_at(*pc) {
+            offset = Value::Int(o);
+        }
+        let m = crate::collections::MMap::new();
+        {
+            let mut tbl = m.table.borrow_mut();
+            for (i, name) in code.localnames.items.iter().enumerate() {
+                if !name.is_str() {
+                    continue;
+                }
+                if let Some(v) = env.get_var(i) {
+                    tbl.set(name.clone(), v);
+                }
+            }
+        }
+        locals = Value::MMap(gc(m));
+    }
+    let s = crate::value::sym;
+    Value::Object(Object::from_pairs(vec![
+        (s("file"), Value::Str(file)),
+        (s("function"), Value::Str(function)),
+        (s("line"), line),
+        (s("offset"), offset),
+        (s("locals"), locals),
+        (s("lazy"), lazy),
+        (s("fn"), fn_),
+        (s("args"), call),
+        (s("run"), run),
+    ]))
+    .into()
 }
 
 pub fn stacktrace_task(vm: &mut Vm, args: &Gc<Args>) -> Flow {

@@ -1,7 +1,10 @@
 // Previews: a value written short, as hotel code, for error messages (tl_preview); and "did you
 // mean" suggestions for names that are not known (tlSuggest*). Both as in vm/object.c.
 
+use crate::collections::Object;
+use crate::heap::Gc;
 use crate::value::{Str, Sym, Value};
+use crate::vm::Class;
 use crate::vm::Vm;
 
 const PREVIEW_MAX: usize = 40;
@@ -259,36 +262,71 @@ impl Suggest {
     }
 }
 
-/// "; did you mean 'x'?" for a member name of a value that is not there
-pub fn suggest_member(vm: &Vm, target: &Value, name: &Sym) -> String {
-    let mut s = Suggest::new(name.as_str());
-    match target {
+fn names_add_object(res: &mut Vec<(Str, &'static str)>, o: &Object, kind: &'static str) {
+    for (k, _) in o.pairs() {
+        if !res.iter().any(|(n, _)| n.as_str() == k.as_str()) {
+            res.push((k, kind));
+        }
+    }
+}
+
+fn names_add_class(res: &mut Vec<(Str, &'static str)>, cls: &Gc<Class>, kind: &'static str, depth: usize) {
+    let mut c = Some(cls.clone());
+    let mut depth = depth;
+    while let Some(k) = c {
+        if depth >= 32 {
+            break;
+        }
+        for m in k.mixins.borrow().iter() {
+            match m {
+                Value::Class(mc) => names_add_class(res, mc, kind, depth + 1),
+                Value::Object(o) => names_add_object(res, o, kind),
+                _ => {}
+            }
+        }
+        names_add_object(res, &k.methods.borrow(), kind);
+        c = k.superclass.clone();
+        depth += 1;
+    }
+}
+
+/// what can follow `v.`: name and "field", "method" or "static", without calling anything
+/// (tl_names_of)
+pub fn names_of(vm: &Vm, v: &Value) -> Vec<(Str, &'static str)> {
+    let mut res = vec![];
+    match v {
         Value::Object(o) => {
-            let mut c = Some(o.clone());
-            while let Some(obj) = c {
-                for (k, _) in obj.pairs() {
-                    s.add(k.as_str());
-                }
-                c = match obj.get(&vm.syms.class) {
-                    Some(Value::Object(o)) => Some(o),
-                    _ => None,
-                };
+            names_add_object(&mut res, o, "field");
+            if let Some(Value::Object(m)) = o.get(&vm.syms.class) {
+                names_add_object(&mut res, &m, "method");
             }
         }
         Value::Class(c) => {
-            for (k, _) in c.statics.borrow().pairs() {
-                s.add(k.as_str());
-            }
+            names_add_object(&mut res, &c.statics.borrow(), "static");
+            names_add_class(&mut res, c, "method", 0);
         }
         v => {
             if let Some(k) = vm.kind_of(v) {
                 if let Some(m) = k.klass.borrow().as_ref() {
-                    for (k, _) in m.pairs() {
-                        s.add(k.as_str());
+                    names_add_object(&mut res, m, "method");
+                    if let Some(Value::Object(mm)) = m.get(&vm.syms.class) {
+                        names_add_object(&mut res, &mm, "method");
                     }
+                }
+                if let Some(c) = k.cls.borrow().as_ref() {
+                    names_add_class(&mut res, c, "method", 0);
                 }
             }
         }
+    }
+    res
+}
+
+/// "; did you mean 'x'?" for a member name of a value that is not there
+pub fn suggest_member(vm: &Vm, target: &Value, name: &Sym) -> String {
+    let mut s = Suggest::new(name.as_str());
+    for (k, _) in names_of(vm, target) {
+        s.add(k.as_str());
     }
     s.text()
 }

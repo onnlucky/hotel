@@ -185,13 +185,19 @@ translate = act ->
             # C's null is no value at all: a field set to it reads as undefined
             { id == "null" }: out.add("Value::undef()")
             { id == "tlNull" }: out.add("Value::Null")
+            { id == "tlTrue" }: out.add("Value::Bool(true)")
+            { id == "tlFalse" }: out.add("Value::Bool(false)")
             { }: out.add("v_" + id + ".clone()")
             continue
         if c == "'":
             var j = i + 1
             if act[j] == "\\": j += 1
             j += 1
-            out.add("Value::Int(" + act[i:j] + " as i64)")
+            # C's '\b' and '\f' are no escapes in Rust
+            lit = { act[i:j] == "'\\b'" }: "'\\u{8}'"
+                  { act[i:j] == "'\\f'" }: "'\\u{c}'"
+                  {                      }: act[i:j]
+            out.add("Value::Int(" + lit + " as i64)")
             i = j + 1
             continue
         if DIGITS.find(c) or (c == "-" and i < n and DIGITS.find(act[i + 1])):

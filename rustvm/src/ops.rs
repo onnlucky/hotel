@@ -164,12 +164,14 @@ pub fn value_cmp(a: &Value, b: &Value) -> Option<Ordering> {
 
 /// the sort index of a kind, for compare() of values that do not compare (C kind->index)
 pub fn kind_index(v: &Value) -> i32 {
+    // the .index of the C VM's kinds
     match v {
-        Value::Float(_) => -4,
+        Value::Null => -1,
+        Value::Bool(_) => -2,
         Value::Int(_) => -3,
-        Value::Big(_) | Value::Dec(_) => -3,
-        Value::Null => -10,
-        Value::Bool(_) => -9,
+        Value::Float(_) => -4,
+        Value::Big(_) => -5,
+        Value::Str(_) => -11,
         _ => 0,
     }
 }

@@ -327,3 +327,120 @@ pub fn binop(op: char, l: &Value, r: &Value) -> Option<Value> {
     let (l, r) = (table_of(l)?, table_of(r)?);
     Some(operation(op, &l, &r))
 }
+
+// ---- IdentitySet (idset.c): a set of values by identity, not numbers, booleans or null ----
+
+pub struct IdentitySet {
+    items: std::cell::RefCell<Vec<Value>>,
+    index: std::cell::RefCell<std::collections::HashMap<usize, usize>>,
+}
+impl crate::vm::Opaque for IdentitySet {
+    fn kind_name(&self) -> &'static str {
+        "IdentitySet"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+impl IdentitySet {
+    fn add(&self, v: Value) -> bool {
+        let a = v.heap_addr().unwrap();
+        if self.index.borrow().contains_key(&a) {
+            return false;
+        }
+        let mut items = self.items.borrow_mut();
+        self.index.borrow_mut().insert(a, items.len());
+        items.push(v);
+        true
+    }
+    fn del(&self, v: &Value) -> bool {
+        let a = v.heap_addr().unwrap();
+        let Some(at) = self.index.borrow_mut().remove(&a) else { return false };
+        let mut items = self.items.borrow_mut();
+        items.remove(at);
+        let mut index = self.index.borrow_mut();
+        for (k, v) in items.iter().enumerate().skip(at) {
+            index.insert(v.heap_addr().unwrap(), k);
+        }
+        true
+    }
+}
+
+fn idset(vm: &mut Vm, args: &Args) -> Result<Gc<IdentitySet>, Flow> {
+    match &args.target {
+        Some(Value::Opaque(o)) => crate::vm::downcast_opaque::<IdentitySet>(o).ok_or_else(|| vm.fail("expected an IdentitySet")),
+        _ => Err(vm.fail("expected an IdentitySet")),
+    }
+}
+
+pub fn idset_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let set = IdentitySet { items: Default::default(), index: Default::default() };
+    for v in args.positional() {
+        if v.heap_addr().is_none() {
+            return vm.fail(format!("expect non primive values: {}", crate::print::tl_str(&v)));
+        }
+        set.add(v);
+    }
+    Value::Opaque(crate::heap::gc(set)).into()
+}
+pub fn idset_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match idset(vm, args) {
+        Ok(s) => Value::Int(s.items.borrow().len() as i64).into(),
+        Err(f) => f,
+    }
+}
+pub fn idset_has(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let s = match idset(vm, args) {
+        Ok(s) => s,
+        Err(f) => return f,
+    };
+    let v = args.get(0).cloned().unwrap_or(Value::Null);
+    Value::Bool(v.heap_addr().is_some_and(|a| s.index.borrow().contains_key(&a))).into()
+}
+pub fn idset_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let s = match idset(vm, args) {
+        Ok(s) => s,
+        Err(f) => return f,
+    };
+    let v = args.get(0).cloned().unwrap_or(Value::Null);
+    if !v.is_number() {
+        return vm.fail("expected a number");
+    }
+    let items = s.items.borrow();
+    match super::kinds::at_offset(Some(&v), items.len()) {
+        Some(at) => items[at].clone().into(),
+        None => Value::undef().into(),
+    }
+}
+pub fn idset_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let s = match idset(vm, args) {
+        Ok(s) => s,
+        Err(f) => return f,
+    };
+    let v = args.get(0).cloned().unwrap_or(Value::Null);
+    if v.heap_addr().is_none() {
+        return vm.fail(format!("expect non primive values: {}", crate::print::tl_str(&v)));
+    }
+    Value::Bool(s.add(v)).into()
+}
+pub fn idset_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let s = match idset(vm, args) {
+        Ok(s) => s,
+        Err(f) => return f,
+    };
+    let v = args.get(0).cloned().unwrap_or(Value::Null);
+    if v.heap_addr().is_none() {
+        return Value::Bool(false).into();
+    }
+    Value::Bool(s.del(&v)).into()
+}
+pub fn idset_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match idset(vm, args) {
+        Ok(s) => {
+            s.items.borrow_mut().clear();
+            s.index.borrow_mut().clear();
+            Value::Null.into()
+        }
+        Err(f) => f,
+    }
+}

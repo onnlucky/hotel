@@ -163,6 +163,8 @@ pub trait NativeFrame {
     fn error(&mut self, _vm: &mut Vm, error: Value) -> Step {
         Step::Pass(error)
     }
+    /// a `return` or `goto` removes this frame (it is no longer on the stack)
+    fn unwound(&mut self, _vm: &mut Vm) {}
 }
 
 // ---- frames ----
@@ -311,6 +313,11 @@ pub struct Vm {
     pub next_frame_id: u64,
     pub max_depth: usize,
     pub error_value: Option<Value>,
+    /// the handler of the last error caught (a value thrown again in it keeps its stack)
+    pub caught_handler: Option<Value>,
+    /// the stack the next throw of a plain value gets (a task's error, thrown again where it is
+    /// waited for)
+    pub rethrow_stack: Option<Gc<StackTrace>>,
     pub error_stack: Option<Gc<StackTrace>>,
     pub error_class: Gc<Object>,
     pub undefined_error_class: Gc<Object>,
@@ -319,6 +326,8 @@ pub struct Vm {
     pub class_class: Option<Gc<Class>>,
     pub goto_native: Option<Gc<Native>>,
     pub exit_code: Option<i32>,
+    /// the state of random numbers (xorshift64*, as the C VM)
+    pub rng: u64,
     pub out: Vec<u8>,
     /// the hotel functions init.tl sets for `"$x"` and `print` of values that are not plain
     pub text_fallback: Option<Value>,
@@ -420,6 +429,8 @@ impl Vm {
             next_frame_id: 1,
             max_depth: 1_000_000,
             error_value: None,
+            caught_handler: None,
+            rethrow_stack: None,
             error_stack: None,
             task: Gc::new(crate::task::Task::new(0, 1_000_000, NumCtx::default())),
             run_q: Default::default(),
@@ -439,6 +450,7 @@ impl Vm {
             class_class: None,
             goto_native: None,
             exit_code: None,
+            rng: 88172645463325252,
             text_fallback: None,
             print_fallback: None,
             init_module: None,
@@ -608,14 +620,30 @@ impl Vm {
             }
         }
         let is_jump = matches!(&error, Value::Str(s) if s.ptr_eq(&self.syms.break_) || s.ptr_eq(&self.syms.continue_));
+        let rethrow = self.rethrow_stack.take();
         if stack.is_none() && !is_jump {
-            stack = Some(self.stack_trace(0));
+            let again = self.error_stack.is_some()
+                && self.error_value.as_ref().is_some_and(|v| v.same(&error))
+                && self.in_handler();
+            stack = if let Some(s) = rethrow {
+                Some(s)
+            } else if again {
+                self.error_stack.clone()
+            } else {
+                Some(self.stack_trace(0))
+            };
         }
         if let Some(stack) = stack {
             self.error_value = Some(error.clone());
             self.error_stack = Some(stack);
         }
         Err(error)
+    }
+
+    /// is the task running the handler of the last error it caught (or something it called)
+    fn in_handler(&self) -> bool {
+        let Some(h) = &self.caught_handler else { return false };
+        self.stack.iter().any(|f| matches!(f, Frame::Code(c) if c.args.fn_.same(h)))
     }
 
     /// the stack as it is now, from the top code frame, skipping `skip` code frames
@@ -911,8 +939,10 @@ impl Vm {
     /// remove the frames above len, as `return` and `goto` do, keeping what they leave for use again
     pub fn unwind_to(&mut self, len: usize) {
         while self.stack.len() > len {
-            let f = self.stack.pop().unwrap();
-            self.free_frame(f);
+            match self.stack.pop().unwrap() {
+                Frame::Native(mut n) => n.unwound(self),
+                f => self.free_frame(f),
+            }
         }
     }
 
@@ -1049,7 +1079,9 @@ impl Vm {
                 fn_ => {
                     let fn_ = fn_.clone();
                     // a field already resolved that is not callable: its value
-                    if call.target.is_some() && !self.is_callable(&fn_) && !matches!(fn_, Value::Class(_)) {
+                    // (a class is called, `o.Inner(1)`, but `o.class` is the class)
+                    let is_class = call.method.as_ref() == Some(&self.syms.class);
+                    if call.target.is_some() && !self.is_callable(&fn_) && (is_class || !matches!(fn_, Value::Class(_))) {
                         return Ok(fn_);
                     }
                     match &fn_ {
@@ -1211,6 +1243,7 @@ impl Vm {
 
     fn code_error(&mut self, f: &mut CodeFrame, error: Value) -> Step {
         let Some(handler) = f.handler.clone() else { return Step::Pass(error) };
+        self.caught_handler = Some(handler.clone());
         match &handler {
             Value::Closure(_) | Value::Native(_) => Step::TailCall(gc(Args::new(handler, vec![error]))),
             h if self.is_callable(h) => Step::TailCall(gc(Args::new(handler, vec![error]))),

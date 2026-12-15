@@ -538,6 +538,15 @@ pub fn m_DecimalLit(s: Value, whole: Value, frac: Value) -> Value {
     number::parse_decimal(&decimal_text(&s, &whole, &frac)).unwrap_or(Value::Null)
 }
 
+/// a Decimal of a sign, whole digits, the digits after the point and an exponent (JSON)
+pub fn m_FloatExp(s: Value, whole: Value, frac: Value, exp: Value) -> Value {
+    let mut t = decimal_text(&s, &whole, &frac);
+    if let Value::Int(e) = exp {
+        t.push_str(&format!("e{}", e));
+    }
+    number::parse_decimal(&t).unwrap_or(Value::Null)
+}
+
 /// a Float of a sign, whole digits and the digits after the point: `1.1f`, `1f`
 pub fn m_FloatLit(s: Value, whole: Value, frac: Value) -> Value {
     Value::Float(decimal_text(&s, &whole, &frac).parse::<f64>().unwrap_or(0.0))
