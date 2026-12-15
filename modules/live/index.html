@@ -3646,6 +3646,24 @@ if (!wasm) setInterval(async () => {
   upgradeEl.hidden = !n
   upgradeEl.title = n ? `tl or the editor changed (${res.changed.slice(0, 3).join(", ")}${n > 3 ? ` and ${n - 3} more` : ""}): save and reload the editor to upgrade` : ""
 }, 1000)
+// the browser build served by rustvm/web/dev.tl, which builds it again when a source changes: the
+// page knows its build (HOTEL_BUILD), dev.json says the newest, what changed in each build since,
+// and whether one is building or failed
+if (wasm && window.HOTEL_BUILD) {
+  let failed = null
+  const watchBuild = setInterval(async () => {
+    const res = await fetch("dev.json", { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null)
+    if (!res) return // dev.tl stopped, or restarting
+    const files = [...new Set(res.changes.filter(([id]) => +id > +window.HOTEL_BUILD).flatMap(([, f]) => f))]
+    const n = files.length
+    upgradeEl.hidden = !res.build || res.build === window.HOTEL_BUILD
+    upgradeEl.title = `a new build${n ? ` (${files.slice(0, 3).join(", ")}${n > 3 ? ` and ${n - 3} more` : ""})` : ""}: keep the text in this browser and reload`
+    if (res.state === "failed" && res.error !== failed) setStatus(`the build failed (dev.tl says more): ${res.summary}`, { sticky: true, kind: "bad" })
+    else if (res.state !== "failed" && failed) setStatus("")
+    failed = res.state === "failed" ? res.error : null
+  }, 1000)
+  window.addEventListener("pagehide", () => clearInterval(watchBuild))
+}
 async function saveAndReload() {
   if (wasm) { keep(); location.reload(); return }
   const boot = await fetch("/boot").then(r => r.text()).catch(() => null)

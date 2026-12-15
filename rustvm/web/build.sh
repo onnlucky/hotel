@@ -5,6 +5,9 @@
 # It also writes rustvm/target/web/hotel.html: the same page as one file (about 2 MB) that needs no
 # server and nothing from the network (single.py; the first build fetches CodeMirror from esm.sh).
 #
+# For working on it, ./tl rustvm/web/dev.tl serves the build and builds again when a source
+# changes; the page then offers to reload (the green button).
+#
 # Needs the wasm32-unknown-unknown target (rustup target add wasm32-unknown-unknown) and a built tl
 # (to compile the editor ahead, so the page does not compile it every time it loads).
 set -e
@@ -23,7 +26,11 @@ cp ../wasm/target/wasm32-unknown-unknown/release/hotel_wasm.wasm "$out/hotel.was
 # the editor, compiled ahead
 tmp=$(mktemp -d)
 cp "$hotel/modules/live/server.tl" "$tmp/server.tl"
-(cd "$tmp" && TL_MODULE_PATH="$hotel/modules" "$hotel/tl" "$hotel/tlcompiler" server.tl > /dev/null)
+# (what it says only when it fails: tlcompiler writes its errors to stdout)
+if ! said=$(cd "$tmp" && TL_MODULE_PATH="$hotel/modules" "$hotel/tl" "$hotel/tlcompiler" server.tl 2>&1); then
+    echo "modules/live/server.tl: $said" >&2
+    exit 1
+fi
 
 # the modules, in one file: per file the length of its path, the path, the length of its data,
 # the data (lengths as 4 bytes, little endian); see hotel.js
@@ -58,5 +65,8 @@ grep -q HOTEL_WASM "$out/index.html"
 # scripts inline, CodeMirror's modules as data: urls in the import map (fetched once from esm.sh, the
 # versions the page pins, kept in rustvm/target/web-vendor), and the wasm and the modules gzipped
 # in base64, unpacked by the browser (DecompressionStream)
-python3 "$web/single.py" "$out" "$web/../target/web-vendor"
-ls -la "$out"
+# (not for dev.tl: HOTEL_WEB_QUICK=1)
+if [ -z "$HOTEL_WEB_QUICK" ]; then
+    python3 "$web/single.py" "$out" "$web/../target/web-vendor"
+    ls -la "$out"
+fi

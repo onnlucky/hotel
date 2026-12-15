@@ -24,6 +24,9 @@ make BUILD=debug         # -O0 for stepping in a debugger; the default is -O2, B
 - `tl` with no arguments starts the interactive REPL (`modules/commandline.tl`).
 - `tl --editor [file.tl] [port]` starts the live browser editor (`modules/live/`) and prints
   its url; without a file it edits a scratch file (`~/.tlscratch.tl`).
+- The same editor in the browser, on the Rust VM in wasm: `rustvm/web/build.sh` builds it into
+  `rustvm/target/web`; `./tl rustvm/web/dev.tl [port]` (8018) serves that and builds again when the
+  Rust VM, a module or the editor changes, and the open page's green ↻ button reloads into the new build.
 - `tl file.tl a b` runs a script; `args` holds `["a","b"]`. An uncaught error prints its message and
   the script's frames with their line of code (`_uncaughtText` in `modules/init.tl`), a parse error
   the line with a caret and the fix the live editor would offer (`parsehint.explain`, in

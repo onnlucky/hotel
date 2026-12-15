@@ -158,9 +158,14 @@ HttpConnection = conn ->
 
         status = 200
         contentType = "text/plain"
+        _headers = []
         setContentType = type ->
             if this._didhead: throw "Already send headers"
             this.contentType = type
+        # another header to send, `conn.setHeader("Cache-Control", "no-store")`
+        setHeader = name, value ->
+            if this._didhead: throw "Already send headers"
+            this._headers = this._headers + [[name, value]]
 
         req = ->
             if this._req: return this._req
@@ -213,6 +218,7 @@ HttpConnection = conn ->
             conn.buffer
             conn.write("HTTP/1.0 $(this.status) Ok\r\n")
             if this.contentType: conn.write("Content-Type: $(this.contentType)\r\n")
+            this._headers.each: h -> conn.write("$(h[1]): $(h[2])\r\n")
             if ending: conn.write("Content-Length: $(this._body.size)\r\n")
             conn.write("\r\n")
     }
