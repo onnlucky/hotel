@@ -141,3 +141,12 @@ impl Args {
         res
     }
 }
+
+impl crate::heap::Trace for Args {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.value(&self.fn_);
+        t.values(self.target.iter());
+        t.opt(&self.names);
+        t.values(&self.data);
+    }
+}

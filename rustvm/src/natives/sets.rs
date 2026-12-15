@@ -391,7 +391,7 @@ pub fn idset_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         }
         set.add(v);
     }
-    Value::Opaque(crate::heap::gc(set)).into()
+    Value::Opaque(crate::heap::gc_opaque(set)).into()
 }
 pub fn idset_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match idset(vm, args) {
@@ -452,5 +452,19 @@ pub fn idset_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             Value::Null.into()
         }
         Err(f) => f,
+    }
+}
+
+impl crate::heap::Trace for IdentitySet {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        if let Ok(items) = self.items.try_borrow() {
+            t.values(items.iter())
+        }
+    }
+    fn clear_cells(&self) {
+        if let (Ok(mut items), Ok(mut index)) = (self.items.try_borrow_mut(), self.index.try_borrow_mut()) {
+            items.clear();
+            index.clear();
+        }
     }
 }

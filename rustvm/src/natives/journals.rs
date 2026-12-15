@@ -2,7 +2,7 @@
 
 use crate::args::Args;
 use crate::collections::Key;
-use crate::heap::{gc, Gc};
+use crate::heap::Gc;
 use crate::journal::{Journal, Tape, EXEMPT};
 use crate::value::{sym, Value};
 use crate::vm::{downcast_opaque, Flow, Vm};
@@ -42,7 +42,7 @@ pub fn tape_of(v: Option<&Value>) -> Option<Gc<Tape>> {
 /// _journal_new(readonly=false): a new undo journal, for Task.new(journal=j)
 fn journal_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let readonly = args.named("readonly").is_some_and(|v| v.truthy());
-    Value::Opaque(gc(Journal::new(readonly))).into()
+    Value::Opaque(crate::heap::gc_opaque(Journal::new(readonly))).into()
 }
 
 fn journal_readonly(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
@@ -118,7 +118,7 @@ fn journal_exempt(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 
 fn tape_new(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
-    Value::Opaque(gc(Tape::new())).into()
+    Value::Opaque(crate::heap::gc_opaque(Tape::new())).into()
 }
 
 /// what to do for an outside effect (tlTapeGet)

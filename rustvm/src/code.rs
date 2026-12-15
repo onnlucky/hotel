@@ -10,7 +10,7 @@ use num_bigint::{BigInt, Sign};
 
 use crate::collections::{empty_list, List, Object};
 use crate::env::Env;
-use crate::heap::{gc, Gc, WeakGc};
+use crate::heap::{gc, Gc};
 use crate::number;
 use crate::value::{Str, Sym, Value};
 
@@ -181,7 +181,8 @@ pub struct DebugInfo {
 }
 
 pub struct Code {
-    pub module: RefCell<WeakGc<Module>>,
+    /// set once the module is made; a module holds its code, and its code it (both kept for good)
+    pub module: RefCell<Option<Gc<Module>>>,
     pub debug: DebugInfo,
     pub argspec: Gc<List>,
     pub args: Vec<ArgSpec>,
@@ -197,13 +198,10 @@ pub struct Code {
 
 impl Code {
     pub fn module(&self) -> Gc<Module> {
-        self.module.borrow().upgrade().expect("code without module")
+        self.module.borrow().clone().expect("code without module")
     }
     pub fn name(&self) -> Option<&Str> {
         self.debug.name.as_ref()
-    }
-    pub fn is_module_body(self: &Gc<Code>) -> bool {
-        self.module.borrow().upgrade().map_or(false, |m| Gc::ptr_eq(&m.body, self))
     }
     pub fn nstmts(&self) -> usize {
         self.stmts.borrow().len()
@@ -236,7 +234,7 @@ impl Code {
     }
     /// file, function and line at pc
     pub fn info_at(&self, pc: usize) -> (Str, Str, Value) {
-        let module = self.module.borrow().upgrade();
+        let module = self.module.borrow().clone();
         let file = module.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| Str::new("<unknown>"));
         let function = self.debug.name.clone().unwrap_or_else(|| Str::new("<anon>"));
         let mut line = self.debug.line.clone();
@@ -368,7 +366,7 @@ impl<'a> Reader<'a> {
         let s = std::str::from_utf8(b).map_err(|_| "bad decimal")?;
         number::parse_decimal(s).ok_or_else(|| "bad decimal".to_string())
     }
-    fn bytecode(&mut self, size: usize, data: &[Value], module: &WeakGc<Module>) -> LoadResult<Value> {
+    fn bytecode(&mut self, size: usize, data: &[Value], codes: &Codes) -> LoadResult<Value> {
         if self.left() < size {
             return Err("not enough data".into());
         }
@@ -438,8 +436,8 @@ impl<'a> Reader<'a> {
         }
         let (calldepth, stmts) = scan(&ops)?;
         let locals = localnames.items.len();
-        Ok(Value::Code(gc(Code {
-            module: RefCell::new(module.clone()),
+        let code = gc(Code {
+            module: RefCell::new(None),
             debug,
             argspec,
             args,
@@ -451,10 +449,12 @@ impl<'a> Reader<'a> {
             ops,
             stmts: RefCell::new(stmts),
             trace: RefCell::new(None),
-        })))
+        });
+        codes.borrow_mut().push(code.clone());
+        Ok(Value::Code(code))
     }
 
-    fn sized(&mut self, b1: u8, data: &[Value], module: &WeakGc<Module>) -> LoadResult<Value> {
+    fn sized(&mut self, b1: u8, data: &[Value], codes: &Codes) -> LoadResult<Value> {
         let size = self.size()?;
         if size > 100000 {
             return Err("value too large".into());
@@ -465,14 +465,14 @@ impl<'a> Reader<'a> {
             0xE2 => Err("unimplemented: set".into()),
             0xE3 => self.map(size, data),
             0xE4 => Err("unimplemented: raw".into()),
-            0xE5 => self.bytecode(size, data, module),
+            0xE5 => self.bytecode(size, data, codes),
             0xE6 => self.bignum(size),
             0xE7 => self.decimal(size),
             _ => Err("not a sized value".into()),
         }
     }
 
-    fn value(&mut self, data: &[Value], module: &WeakGc<Module>) -> LoadResult<Value> {
+    fn value(&mut self, data: &[Value], codes: &Codes) -> LoadResult<Value> {
         let b1 = self.byte()?;
         let size = (b1 & 0x1F) as usize;
         match b1 & 0xE0 {
@@ -481,7 +481,7 @@ impl<'a> Reader<'a> {
             0x40 => Err("not implemented: set".into()),
             0x60 => self.map(size, data),
             0x80 => Err("not implemented: raw".into()),
-            0xA0 => self.bytecode(size, data, module),
+            0xA0 => self.bytecode(size, data, codes),
             0xC0 => {
                 if size == 8 {
                     let b = self.bytes(4)?;
@@ -508,7 +508,7 @@ impl<'a> Reader<'a> {
                 }
                 Ok(Value::Int(val))
             }
-            0xE0 => self.sized(b1, data, module),
+            0xE0 => self.sized(b1, data, codes),
             _ => Err("unable to read value".into()),
         }
     }
@@ -571,13 +571,18 @@ fn scan(ops: &[u8]) -> LoadResult<(usize, Vec<usize>)> {
     Ok((maxdepth, stmts))
 }
 
+/// the code a module's loader made, to point at the module once it is made
+type Codes = RefCell<Vec<Gc<Code>>>;
+
 /// load a module from the bytes of a .tlb file; its globals are linked to Unknown
 pub fn load_module(buf: &[u8], name: Str) -> LoadResult<Gc<Module>> {
     if buf.len() < 4 || &buf[..4] != b"tl01" {
         return Err("not a module".into());
     }
     let mut err: Option<String> = None;
-    let module = Gc::new_cyclic(|weak: &WeakGc<Module>| {
+    let codes: Codes = RefCell::new(vec![]);
+    let module = {
+        let weak = &codes;
         let mut r = Reader { buf, at: 4 };
         let mut data: Vec<Value> = vec![];
         let res: LoadResult<()> = (|| {
@@ -612,17 +617,20 @@ pub fn load_module(buf: &[u8], name: Str) -> LoadResult<Gc<Module>> {
         }
         let body = body.unwrap_or_else(|| empty_code(weak));
         let linked = RefCell::new(vec![Value::Unknown; links.len()]);
-        Module { name, data, links, linked, body }
-    });
+        gc(Module { name, data, links, linked, body })
+    };
+    for c in codes.into_inner() {
+        *c.module.borrow_mut() = Some(module.clone());
+    }
     match err {
         Some(e) => Err(e),
         None => Ok(module),
     }
 }
 
-fn empty_code(module: &WeakGc<Module>) -> Gc<Code> {
-    gc(Code {
-        module: RefCell::new(module.clone()),
+fn empty_code(codes: &Codes) -> Gc<Code> {
+    let code = gc(Code {
+        module: RefCell::new(None),
         debug: DebugInfo {
             name: None,
             line: Value::Int(0),
@@ -641,7 +649,9 @@ fn empty_code(module: &WeakGc<Module>) -> Gc<Code> {
         ops: Box::new([OP_END]),
         stmts: RefCell::new(vec![]),
         trace: RefCell::new(None),
-    })
+    });
+    codes.borrow_mut().push(code.clone());
+    code
 }
 
 /// a listing of code, as _disasm prints it
@@ -718,4 +728,31 @@ pub fn disasm(code: &Code) -> String {
     }
     let _ = writeln!(out, "</code>");
     out
+}
+
+impl Gc<Code> {
+    pub fn is_module_body(&self) -> bool {
+        self.module.borrow().as_ref().map_or(false, |m| Gc::ptr_eq(&m.body, self))
+    }
+}
+
+// ---- what the collector sees (heap.rs) ----
+
+impl crate::heap::Trace for Closure {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.opt(&self.env)
+    }
+}
+impl crate::heap::Trace for Lazy {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.env)
+    }
+}
+/// a module and its code refer to each other, and the VM keeps modules for good: neither is ever
+/// part of a cycle that can become garbage
+impl crate::heap::Trace for Code {
+    const MAY_CYCLE: bool = false;
+}
+impl crate::heap::Trace for Module {
+    const MAY_CYCLE: bool = false;
 }

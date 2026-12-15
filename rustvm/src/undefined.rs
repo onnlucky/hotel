@@ -55,3 +55,10 @@ impl Undef {
         }))
     }
 }
+
+impl crate::heap::Trace for UndefData {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.opt(&self.prev);
+        t.opt(&self.origin);
+    }
+}

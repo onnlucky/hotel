@@ -122,15 +122,17 @@ impl Journal {
 pub trait Journaled {
     fn epoch(&self) -> &Cell<i64>;
     fn bump(&self) {}
-    fn save(self: &Gc<Self>) -> Entry;
+    fn save(this: &Gc<Self>) -> Entry
+    where
+        Self: Sized;
 }
 
 impl Journaled for Env {
     fn epoch(&self) -> &Cell<i64> {
         &self.epoch
     }
-    fn save(self: &Gc<Self>) -> Entry {
-        Entry::Env(self.clone(), self.data.borrow().clone())
+    fn save(this: &Gc<Self>) -> Entry {
+        Entry::Env(this.clone(), this.data.borrow().clone())
     }
 }
 impl Journaled for MList {
@@ -140,8 +142,8 @@ impl Journaled for MList {
     fn bump(&self) {
         self.changed()
     }
-    fn save(self: &Gc<Self>) -> Entry {
-        Entry::MList(self.clone(), self.items.borrow().clone())
+    fn save(this: &Gc<Self>) -> Entry {
+        Entry::MList(this.clone(), this.items.borrow().clone())
     }
 }
 impl Journaled for MMap {
@@ -151,8 +153,8 @@ impl Journaled for MMap {
     fn bump(&self) {
         self.changed()
     }
-    fn save(self: &Gc<Self>) -> Entry {
-        Entry::MMap(self.clone(), self.table.borrow().clone())
+    fn save(this: &Gc<Self>) -> Entry {
+        Entry::MMap(this.clone(), this.table.borrow().clone())
     }
 }
 impl Journaled for MSet {
@@ -162,8 +164,8 @@ impl Journaled for MSet {
     fn bump(&self) {
         self.changed()
     }
-    fn save(self: &Gc<Self>) -> Entry {
-        Entry::MSet(self.clone(), self.table.borrow().clone())
+    fn save(this: &Gc<Self>) -> Entry {
+        Entry::MSet(this.clone(), this.table.borrow().clone())
     }
 }
 impl Journaled for crate::natives::buffers::MutableBytes {
@@ -173,8 +175,8 @@ impl Journaled for crate::natives::buffers::MutableBytes {
     fn bump(&self) {
         self.version.set(self.version.get() + 1)
     }
-    fn save(self: &Gc<Self>) -> Entry {
-        Entry::MBytes(self.clone(), self.data.borrow().clone())
+    fn save(this: &Gc<Self>) -> Entry {
+        Entry::MBytes(this.clone(), this.data.borrow().clone())
     }
 }
 
@@ -188,7 +190,7 @@ pub fn record<T: Journaled>(j: &Journal, v: &Gc<T>) -> Result<(), ()> {
     if j.readonly {
         return Err(());
     }
-    j.entries.borrow_mut().push((v.save(), epoch));
+    j.entries.borrow_mut().push((T::save(v), epoch));
     v.epoch().set(j.epoch);
     Ok(())
 }
@@ -219,5 +221,68 @@ impl Opaque for Tape {
 impl Tape {
     pub fn new() -> Tape {
         Tape { recorded: RefCell::new(HashMap::new()), used: Gc::new(MMap::new()) }
+    }
+}
+
+// ---- what the collector sees (heap.rs) ----
+
+impl crate::heap::Trace for Journal {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        if let Ok(entries) = self.entries.try_borrow() {
+            for (e, _) in entries.iter() {
+                match e {
+                    Entry::Env(env, data) => {
+                        t.gc(env);
+                        t.values(data.iter().flatten());
+                    }
+                    Entry::MList(l, items) => {
+                        t.gc(l);
+                        t.values(items);
+                    }
+                    Entry::MMap(m, table) => {
+                        t.gc(m);
+                        table.entries.iter().for_each(|(k, v)| {
+                            t.value(k);
+                            t.value(v)
+                        });
+                    }
+                    Entry::MSet(s, table) => {
+                        t.gc(s);
+                        table.entries.iter().for_each(|(k, v)| {
+                            t.value(k);
+                            t.value(v)
+                        });
+                    }
+                    Entry::MBytes(..) | Entry::Rng(_) => {}
+                }
+            }
+        }
+        if let Ok(p) = self.parked.try_borrow() {
+            p.iter().for_each(|task| t.gc(task));
+        }
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut e) = self.entries.try_borrow_mut() {
+            e.clear();
+        }
+        if let Ok(mut p) = self.parked.try_borrow_mut() {
+            p.clear();
+        }
+    }
+}
+impl crate::heap::Trace for Tape {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        if let Ok(r) = self.recorded.try_borrow() {
+            for (k, vs) in r.iter() {
+                t.value(&k.0);
+                t.values(vs);
+            }
+        }
+        t.gc(&self.used);
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut r) = self.recorded.try_borrow_mut() {
+            r.clear();
+        }
     }
 }

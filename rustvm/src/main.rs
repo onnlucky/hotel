@@ -41,6 +41,7 @@ fn main() {
         usage();
     }
     let mode = argv[1].as_str();
+    hotel::heap::set_log(std::env::var_os("HOTEL_GC_LOG").is_some());
     let file = &argv[2];
     if mode == "--parse" {
         // the parse tree of a hotel source, to compare with the C VM's `parse`
@@ -114,6 +115,9 @@ fn main() {
             let args = gc(Args::new(Value::Null, script_args));
             let res = vm.run_module(&module, args);
             vm.flush();
+            if std::env::var_os("HOTEL_GC_STATS").is_some() {
+                eprintln!("gc: {:?}", hotel::heap::stats());
+            }
             match res {
                 Err(e) => match &e {
                     Value::Str(s) => println!("Error: {}", s),

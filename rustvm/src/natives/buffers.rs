@@ -4,7 +4,7 @@ use std::any::Any;
 use std::cmp::Ordering;
 
 use crate::args::Args;
-use crate::heap::{gc, Gc};
+use crate::heap::Gc;
 use crate::number;
 use crate::print;
 use crate::value::Value;
@@ -42,7 +42,7 @@ impl Opaque for Bytes {
 }
 
 pub fn bytes_value(b: Vec<u8>) -> Value {
-    Value::Opaque(gc(Bytes(b.into_boxed_slice())))
+    Value::Opaque(crate::heap::gc_opaque(Bytes(b.into_boxed_slice())))
 }
 
 pub fn bytes_of(v: &Value) -> Option<Gc<Bytes>> {
@@ -132,7 +132,7 @@ impl Opaque for MutableBytes {
     }
 }
 pub fn mutable_bytes_value(b: Vec<u8>) -> Value {
-    Value::Opaque(gc(MutableBytes::new(b)))
+    Value::Opaque(crate::heap::gc_opaque(MutableBytes::new(b)))
 }
 pub fn mutable_bytes_of(v: &Value) -> Option<Gc<MutableBytes>> {
     match v {
@@ -498,7 +498,7 @@ impl Buffer {
 }
 
 pub fn buffer_value(b: Buffer) -> Value {
-    Value::Opaque(gc(b))
+    Value::Opaque(crate::heap::gc_opaque(b))
 }
 
 fn target(vm: &mut Vm, args: &Args) -> Result<Gc<Buffer>, Flow> {
@@ -682,4 +682,11 @@ pub fn starts_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn bytes_to_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let d = target_data!(vm, args);
     Value::string(bytes_code(&d)).into()
+}
+
+impl crate::heap::Trace for Bytes {
+    const MAY_CYCLE: bool = false;
+}
+impl crate::heap::Trace for MutableBytes {
+    const MAY_CYCLE: bool = false;
 }

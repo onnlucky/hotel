@@ -783,7 +783,7 @@ fn is_defined(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 // ---- serializing ----
 
 fn to_repr(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    Value::Opaque(gc(crate::natives::kinds::Buffer::from_bytes(print::to_repr(&arg(args, 0)).into_bytes()))).into()
+    Value::Opaque(crate::heap::gc_opaque(crate::natives::kinds::Buffer::from_bytes(print::to_repr(&arg(args, 0)).into_bytes()))).into()
 }
 
 fn from_repr(vm: &mut Vm, args: &Gc<Args>) -> Flow {

@@ -61,13 +61,6 @@ impl UserClass {
         }
         list_method(&self.extends, name)
     }
-    /// is cls this class, or one it extends
-    pub fn isa(self: &Gc<UserClass>, base: &Gc<UserClass>) -> bool {
-        if Gc::ptr_eq(self, base) {
-            return true;
-        }
-        self.extends.iter().any(|c| c.isa(base))
-    }
 }
 
 pub fn list_method(extends: &[Gc<UserClass>], name: &Sym) -> Option<Value> {
@@ -141,4 +134,42 @@ pub fn equals(a: &Gc<UserObject>, b: &Gc<UserObject>, eq: &dyn Fn(&Value, &Value
         }
     }
     true
+}
+
+impl Gc<UserClass> {
+    /// is cls this class, or one it extends
+    pub fn isa(&self, base: &Gc<UserClass>) -> bool {
+        if Gc::ptr_eq(self, base) {
+            return true;
+        }
+        self.extends.iter().any(|c| c.isa(base))
+    }
+}
+
+impl crate::heap::Trace for UserClass {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.value(&self.constructor);
+        self.extends.iter().for_each(|c| t.gc(c));
+        t.gc(&self.methods);
+        t.gc(&self.classfields);
+    }
+}
+impl crate::heap::Trace for UserObject {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.cls);
+        if let Ok(b) = self.building.try_borrow() {
+            b.iter().flatten().for_each(|c| t.gc(c));
+        }
+        if let Ok(f) = self.fields.try_borrow() {
+            t.values(f.iter().flatten())
+        }
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut f) = self.fields.try_borrow_mut() {
+            f.iter_mut().for_each(|v| *v = None);
+        }
+        if let Ok(mut b) = self.building.try_borrow_mut() {
+            *b = None;
+        }
+    }
 }

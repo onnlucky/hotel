@@ -115,16 +115,6 @@ impl Object {
     pub fn get_str(&self, key: &str) -> Option<Value> {
         self.get(&Sym::sym(key))
     }
-    /// set in place, only for a key it has (see the note above)
-    pub fn set_in_place(&self, key: &Sym, v: Value) -> bool {
-        match self.index(key) {
-            Some(i) => {
-                self.vals.borrow_mut()[i] = v;
-                true
-            }
-            None => false,
-        }
-    }
     /// a new object with key set to v
     pub fn set(&self, key: &Sym, v: Value) -> Gc<Object> {
         if let Some(i) = self.index(key) {
@@ -272,5 +262,111 @@ impl MSet {
     }
     pub fn changed(&self) {
         self.version.set(self.version.get() + 1)
+    }
+}
+
+// ---- what the collector sees (heap.rs) ----
+
+use crate::heap::{Trace, Tracer};
+
+fn trace_table(t: &mut Tracer, table: &Table) {
+    for (k, v) in &table.entries {
+        t.value(k);
+        t.value(v);
+    }
+}
+impl Trace for List {
+    fn trace(&self, t: &mut Tracer) {
+        t.values(&self.items)
+    }
+    fn acyclic(&self) -> bool {
+        self.items.iter().all(|v| v.acyclic())
+    }
+}
+impl Trace for Object {
+    fn trace(&self, t: &mut Tracer) {
+        if let Ok(vals) = self.vals.try_borrow() {
+            t.values(vals.iter())
+        }
+    }
+    fn acyclic(&self) -> bool {
+        self.vals.try_borrow().is_ok_and(|vals| vals.iter().all(|v| v.acyclic()))
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut vals) = self.vals.try_borrow_mut() {
+            vals.iter_mut().for_each(|v| *v = Value::Null);
+        }
+    }
+}
+fn table_acyclic(table: &Table) -> bool {
+    table.entries.iter().all(|(k, v)| k.acyclic() && v.acyclic())
+}
+impl Trace for Map {
+    fn trace(&self, t: &mut Tracer) {
+        trace_table(t, &self.table)
+    }
+    fn acyclic(&self) -> bool {
+        table_acyclic(&self.table)
+    }
+}
+impl Trace for Set {
+    fn trace(&self, t: &mut Tracer) {
+        trace_table(t, &self.table)
+    }
+    fn acyclic(&self) -> bool {
+        table_acyclic(&self.table)
+    }
+}
+impl Trace for MList {
+    fn trace(&self, t: &mut Tracer) {
+        if let Ok(items) = self.items.try_borrow() {
+            t.values(items.iter())
+        }
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut items) = self.items.try_borrow_mut() {
+            items.clear();
+        }
+    }
+}
+impl Trace for MMap {
+    fn trace(&self, t: &mut Tracer) {
+        if let Ok(table) = self.table.try_borrow() {
+            trace_table(t, &table)
+        }
+        t.values(self.default.iter().chain(self.factory.iter()))
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut table) = self.table.try_borrow_mut() {
+            *table = Table::new();
+        }
+    }
+}
+impl Trace for MSet {
+    fn trace(&self, t: &mut Tracer) {
+        if let Ok(table) = self.table.try_borrow() {
+            trace_table(t, &table)
+        }
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut table) = self.table.try_borrow_mut() {
+            *table = Table::new();
+        }
+    }
+}
+
+impl Gc<Object> {
+    /// set in place, only for a key it has (see the note above)
+    pub fn set_in_place(&self, key: &Sym, v: Value) -> bool {
+        match self.index(key) {
+            Some(i) => {
+                if !v.acyclic() {
+                    Gc::note_change(self);
+                }
+                self.vals.borrow_mut()[i] = v;
+                true
+            }
+            None => false,
+        }
     }
 }

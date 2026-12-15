@@ -658,3 +658,7 @@ pub fn to_i64(v: &Value) -> i64 {
 pub fn big_one() -> BigInt {
     BigInt::one()
 }
+
+impl crate::heap::Trace for Decimal {
+    const MAY_CYCLE: bool = false;
+}

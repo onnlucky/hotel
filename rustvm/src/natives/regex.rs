@@ -72,7 +72,7 @@ pub fn regex_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         _ => 0,
     };
     match regex::Regex::new(pattern.as_str().as_bytes(), flags) {
-        Ok(re) => Value::Opaque(gc(RegexValue { pattern: pattern.clone(), re })).into(),
+        Ok(re) => Value::Opaque(crate::heap::gc_opaque(RegexValue { pattern: pattern.clone(), re })).into(),
         Err(e) => vm.fail(format!("Regex: {}", e)),
     }
 }
@@ -115,7 +115,7 @@ pub fn regex_match(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     };
     let Some(m) = r.re.exec(s.as_str().as_bytes(), from, true) else { return Value::Null.into() };
     let groups = m.into_iter().map_while(|g| g).collect();
-    Value::Opaque(gc(Match { string: s, groups })).into()
+    Value::Opaque(crate::heap::gc_opaque(Match { string: s, groups })).into()
 }
 
 pub fn regex_pattern(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -207,4 +207,11 @@ pub fn match_to_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     let parts: Vec<String> = m.groups[1..].iter().map(|g| text_of(*g)).collect();
     cut_text("Match", size, format!("[{}]", parts.join(", ")), width_arg(args)).into()
+}
+
+impl crate::heap::Trace for RegexValue {
+    const MAY_CYCLE: bool = false;
+}
+impl crate::heap::Trace for Match {
+    const MAY_CYCLE: bool = false;
 }

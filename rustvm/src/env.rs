@@ -51,38 +51,7 @@ impl Env {
         }
     }
 
-    /// a mutable variable, following links (tlEnvGetVar)
-    pub fn get_var(self: &Gc<Env>, at: usize) -> Option<Value> {
-        let mut env = self.clone();
-        loop {
-            if let Some(v) = env.get(at) {
-                return Some(v);
-            }
-            let link = env.link.borrow().clone();
-            match link {
-                Some(l) if at < l.size() => env = l,
-                _ => return None,
-            }
-        }
-    }
 
-    /// the env that holds mutable variable at, following links (envVarTarget)
-    pub fn var_target(self: &Gc<Env>, at: usize) -> Gc<Env> {
-        let link = self.link.borrow().clone();
-        let Some(mut env) = link else { return self.clone() };
-        let mut prev = self.clone();
-        loop {
-            if at >= env.size() {
-                return prev;
-            }
-            let next = env.link.borrow().clone();
-            prev = env;
-            match next {
-                Some(n) => env = n,
-                None => return prev,
-            }
-        }
-    }
 
     /// the env depth scopes up, without counting it
     #[inline]
@@ -94,13 +63,6 @@ impl Env {
         Some(env)
     }
 
-    pub fn parent_at(self: &Gc<Env>, depth: usize) -> Option<Gc<Env>> {
-        let mut env = self.clone();
-        for _ in 0..depth {
-            env = env.parent.clone()?;
-        }
-        Some(env)
-    }
 
     /// link this env to an earlier one, taking its values (tlEnvLink_)
     pub fn link_to(&self, link: &Gc<Env>, localvars: Option<&Gc<List>>) {
@@ -120,5 +82,96 @@ impl Env {
             }
         }
         *self.link.borrow_mut() = if mustlink { Some(link.clone()) } else { link.link.borrow().clone() };
+    }
+}
+
+impl Env {
+    /// a mutable variable, following links (tlEnvGetVar); borrows, so a read counts nothing
+    #[inline]
+    pub fn get_var(&self, at: usize) -> Option<Value> {
+        if let Some(v) = self.get(at) {
+            return Some(v);
+        }
+        let mut link = self.link.borrow().clone();
+        while let Some(l) = link {
+            if at >= l.size() {
+                return None;
+            }
+            if let Some(v) = l.get(at) {
+                return Some(v);
+            }
+            link = l.link.borrow().clone();
+        }
+        None
+    }
+}
+
+impl Gc<Env> {
+    /// the env that holds mutable variable at, following links (envVarTarget)
+    pub fn var_target(&self, at: usize) -> Gc<Env> {
+        self.var_target_link(at).unwrap_or_else(|| self.clone())
+    }
+
+    /// as var_target, but None when it is this env (the common case: no links)
+    #[inline]
+    pub fn var_target_link(&self, at: usize) -> Option<Gc<Env>> {
+        let mut env = self.link.borrow().clone()?;
+        let mut prev: Option<Gc<Env>> = None;
+        loop {
+            if at >= env.size() {
+                return prev;
+            }
+            let next = env.link.borrow().clone();
+            prev = Some(env);
+            match next {
+                Some(n) => env = n,
+                None => return prev,
+            }
+        }
+    }
+
+    /// the env depth scopes up, borrowed
+    #[inline]
+    pub fn parent_at(&self, depth: usize) -> Option<&Gc<Env>> {
+        let mut env = self;
+        for _ in 0..depth {
+            env = env.parent.as_ref()?;
+        }
+        Some(env)
+    }
+}
+
+impl crate::heap::Trace for Env {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.opt(&self.parent);
+        t.gc(&self.names);
+        if let Ok(a) = self.args.try_borrow() {
+            t.opt(&a)
+        }
+        if let Ok(l) = self.link.try_borrow() {
+            t.opt(&l)
+        }
+        if let Ok(data) = self.data.try_borrow() {
+            t.values(data.iter().flatten())
+        }
+        if let Ok(r) = self.run.try_borrow() {
+            t.values(r.iter())
+        }
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut data) = self.data.try_borrow_mut() {
+            data.iter_mut().for_each(|v| *v = None);
+        }
+        for cell in [&self.args] {
+            if let Ok(mut c) = cell.try_borrow_mut() {
+                *c = None;
+            }
+        }
+        if let Ok(mut c) = self.link.try_borrow_mut() {
+            *c = None;
+        }
+        if let Ok(mut c) = self.run.try_borrow_mut() {
+            *c = None;
+        }
     }
 }

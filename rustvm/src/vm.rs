@@ -169,6 +169,8 @@ pub trait NativeFrame {
     }
     /// a `return` or `goto` removes this frame (it is no longer on the stack)
     fn unwound(&mut self, _vm: &mut Vm) {}
+    /// the values it holds, for the cycle collector (heap.rs): one left out only leaks
+    fn trace(&self, _t: &mut crate::heap::Tracer) {}
 }
 
 // ---- frames ----
@@ -619,7 +621,7 @@ impl Vm {
         let err = self.error_object(&self.undefined_error_class.clone(), Value::string(msg));
         if let (Value::Object(o), Value::Undef(u)) = (&err, u) {
             let origin = self.undefined_origin(u);
-            o.set_in_place(&self.syms.origin.clone(), Value::Opaque(origin));
+            o.set_in_place(&self.syms.origin.clone(), Value::Opaque(origin.into_opaque()));
         }
         err
     }
@@ -639,13 +641,13 @@ impl Vm {
         if let Some(o) = self.is_error_object(&error) {
             match o.get(&self.syms.stack) {
                 Some(Value::Opaque(t)) => {
-                    if let Ok(t) = Gc::downcast::<StackTrace>(as_any_rc(&t)) {
+                    if let Some(t) = downcast_opaque::<StackTrace>(&t) {
                         stack = Some(t)
                     }
                 }
                 _ => {
                     let t = self.stack_trace(0);
-                    o.set_in_place(&self.syms.stack.clone(), Value::Opaque(t.clone()));
+                    o.set_in_place(&self.syms.stack.clone(), Value::Opaque(t.clone().into_opaque()));
                     stack = Some(t);
                 }
             }
@@ -722,7 +724,7 @@ impl Vm {
 
     /// the stack as it is now, from the top code frame, skipping `skip` code frames
     pub fn stack_trace(&self, skip: usize) -> Gc<StackTrace> {
-        stack_trace_of(&self.stack, skip, Value::Opaque(self.task.clone()))
+        stack_trace_of(&self.stack, skip, Value::Opaque(self.task.clone().into_opaque()))
     }
 
     /// where an undefined came from: its steps, then the frames below the newest step when that
@@ -760,7 +762,7 @@ impl Vm {
                 }
             }
         }
-        gc(StackTrace { entries, task: Value::Opaque(self.task.clone()) })
+        gc(StackTrace { entries, task: Value::Opaque(self.task.clone().into_opaque()) })
     }
 
     // ---- running ----
@@ -978,7 +980,9 @@ impl Vm {
                 *e.run.get_mut() = None;
                 e.epoch.set(0);
                 e.data.get_mut().clear();
-                drop(a);
+                if let Some(a) = a {
+                    Gc::drop_untrapped(a); // args is dropped or recycled below
+                }
                 self.env_pool.push(env);
             }
         }
@@ -1276,7 +1280,7 @@ impl Vm {
     pub fn scope_frame(&self, deep: usize) -> Option<usize> {
         let top = self.stack.iter().rposition(|f| f.as_code().is_some())?;
         let cur = self.stack[top].as_code().unwrap();
-        let target = cur.env.parent_at(deep);
+        let target = cur.env.parent_at(deep).cloned();
         let mut scope = top;
         let mut scope_env = cur.env.clone();
         for i in (0..=top).rev() {
@@ -1684,9 +1688,9 @@ impl Vm {
                     }
                     OP_THIS => {
                         let mut t = f.args.target.clone();
-                        let mut env = Some(f.env.clone());
+                        let mut env = Some(&f.env);
                         while t.is_none() {
-                            env = env.and_then(|e| e.parent.clone());
+                            env = env.and_then(|e| e.parent.as_ref());
                             match &env {
                                 Some(e) => t = e.args().and_then(|a| a.target.clone()),
                                 None => break,
@@ -1697,9 +1701,9 @@ impl Vm {
                     OP_ENVTHIS => {
                         let depth = read_size(ops, &mut pc);
                         let mut env = f.closure_env.as_ref().and_then(|e| e.parent_at(depth));
-                        let mut t = env.as_ref().and_then(|e| e.args()).and_then(|a| a.target.clone());
+                        let mut t = env.and_then(|e| e.args()).and_then(|a| a.target.clone());
                         while t.is_none() {
-                            env = env.and_then(|e| e.parent.clone());
+                            env = env.and_then(|e| e.parent.as_ref());
                             match &env {
                                 Some(e) => t = e.args().and_then(|a| a.target.clone()),
                                 None => break,
@@ -1727,8 +1731,9 @@ impl Vm {
                     }
                     OP_VSTORE => {
                         let at = read_size(ops, &mut pc);
-                        let env = f.env.var_target(at);
-                        if let Some(e) = self.record_env(&env) {
+                        let linked = f.env.var_target_link(at);
+                        let env = linked.as_ref().unwrap_or(&f.env);
+                        if let Some(e) = self.record_env(env) {
                             return Step::Throw(e);
                         }
                         env.set(at, v.clone().first());
@@ -1736,8 +1741,9 @@ impl Vm {
                     OP_VRSTORE => {
                         let rat = read_size(ops, &mut pc);
                         let at = read_size(ops, &mut pc);
-                        let env = f.env.var_target(at);
-                        if let Some(e) = self.record_env(&env) {
+                        let linked = f.env.var_target_link(at);
+                        let env = linked.as_ref().unwrap_or(&f.env);
+                        if let Some(e) = self.record_env(env) {
                             return Step::Throw(e);
                         }
                         env.set(at, v.result(rat));
@@ -1762,8 +1768,9 @@ impl Vm {
                                 return Step::Throw(e);
                             }
                         }
-                        let env = parent.var_target(at);
-                        if let Some(e) = self.record_env(&env) {
+                        let linked = parent.var_target_link(at);
+                        let env = linked.as_ref().unwrap_or(parent);
+                        if let Some(e) = self.record_env(env) {
                             return Step::Throw(e);
                         }
                         env.set(at, val);
@@ -2037,20 +2044,12 @@ impl Vm {
     }
 }
 
-fn as_any_rc(o: &Gc<dyn Opaque>) -> Gc<dyn Any> {
-    // a Gc<dyn Opaque> as a Gc<dyn Any>, to downcast it
-    let o = o.clone();
-    let raw = Gc::into_raw(o);
-    let any: *const dyn Any = unsafe { (*raw).as_any() as *const dyn Any };
-    // the Any is the same allocation as the Opaque (as_any returns self)
-    unsafe { Gc::from_raw(any) }
-}
-
 pub fn downcast_opaque<T: 'static>(o: &Gc<dyn Opaque>) -> Option<Gc<T>> {
     if o.as_any().downcast_ref::<T>().is_none() {
         return None;
     }
-    Gc::downcast::<T>(as_any_rc(o)).ok()
+    // the same allocation: the Opaque is a T
+    Some(unsafe { o.cast::<T>() })
 }
 
 /// the parameter (index into argspec) argument `arg` of a call with these names goes to
@@ -2297,4 +2296,49 @@ pub fn stack_trace_of(stack: &[Frame], skip: usize, task: Value) -> Gc<StackTrac
             }
         }
         gc(StackTrace { entries, task })
+}
+
+// ---- what the collector sees (heap.rs) ----
+
+/// the values a frame of a task that does not run holds
+pub fn trace_frame(f: &Frame, t: &mut crate::heap::Tracer) {
+    match f {
+        Frame::Code(c) => {
+            t.opt(&c.closure_env);
+            t.gc(&c.env);
+            t.gc(&c.args);
+            t.values(c.handler.iter());
+            for e in &c.calls {
+                t.value(&e.fn_);
+                t.values(e.target.iter());
+                t.opt(&e.names);
+                t.values(&e.data);
+            }
+            t.opt(&c.invoke);
+        }
+        Frame::Native(n) => n.trace(t),
+    }
+}
+
+/// natives, the built-in classes and kinds: the VM keeps them for good
+impl crate::heap::Trace for Native {
+    const MAY_CYCLE: bool = false;
+}
+impl crate::heap::Trace for Class {
+    const MAY_CYCLE: bool = false;
+}
+impl crate::heap::Trace for Kind {
+    const MAY_CYCLE: bool = false;
+}
+
+impl crate::heap::Trace for StackTrace {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        for e in &self.entries {
+            if let TraceEntry::Code { env, args, .. } = e {
+                t.gc(env);
+                t.gc(args);
+            }
+        }
+        t.value(&self.task);
+    }
 }

@@ -427,7 +427,10 @@ fn list_add_inplace(_vm: &mut Vm, a: &mut Args) -> Option<Value> {
     }
     let v = add_value(a);
     let Some(Value::List(l)) = &mut a.target else { return None };
-    let list = Gc::get_mut(l)?;
+    if !v.acyclic() {
+        Gc::note_change(l);
+    }
+    let list = Gc::get_mut_acyclic(l)?;
     list.items.push(v);
     a.target.take()
 }
@@ -438,7 +441,7 @@ fn list_slice_inplace(_vm: &mut Vm, a: &mut Args) -> Option<Value> {
     let first = tl_int_or(a.get(0), 0);
     let last = tl_int_or(a.get(1), -1);
     let Some(Value::List(l)) = &mut a.target else { return None };
-    let list = Gc::get_mut(l)?;
+    let list = Gc::get_mut_acyclic(l)?;
     let (offset, len) = sub_offset(first, last, list.items.len());
     list.items.truncate(offset + len);
     list.items.drain(..offset);
@@ -919,4 +922,8 @@ pub fn stacktrace_frame(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn stacktrace_task(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(t) = target_trace(args) else { return vm.fail("expected a StackTrace") };
     t.task.clone().into()
+}
+
+impl crate::heap::Trace for Buffer {
+    const MAY_CYCLE: bool = false;
 }

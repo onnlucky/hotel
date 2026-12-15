@@ -81,7 +81,7 @@ fn module_frame(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         env.link_to(&link.env, m.body.localvars.as_ref());
     }
     let f = FrameValue { closure, args: call, env, ran: Cell::new(false) };
-    Value::Opaque(gc(f)).into()
+    Value::Opaque(crate::heap::gc_opaque(f)).into()
 }
 
 /// run(task): run the frame, here or in task (once)
@@ -189,4 +189,12 @@ fn closure_with_code(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Closure(f)) = args.get(0) else { return vm.fail("expect a function as args[1]") };
     let Some(code) = code_of(args.get(1)) else { return vm.fail("expect code as args[2]") };
     Value::Closure(gc(Closure { code, env: f.env.clone() })).into()
+}
+
+impl crate::heap::Trace for FrameValue {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.closure);
+        t.gc(&self.args);
+        t.gc(&self.env);
+    }
 }

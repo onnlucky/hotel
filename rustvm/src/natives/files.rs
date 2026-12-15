@@ -88,9 +88,9 @@ pub fn file_value(handle: u64) -> Value {
         write_error: RefCell::new(None),
         close_after_write: Cell::new(false),
     });
-    let reader = Value::Opaque(gc(Reader(stream.clone())));
-    let writer = Value::Opaque(gc(Writer(stream.clone())));
-    Value::Opaque(gc(File { stream, reader, writer }))
+    let reader = Value::Opaque(crate::heap::gc_opaque(Reader(stream.clone())));
+    let writer = Value::Opaque(crate::heap::gc_opaque(Writer(stream.clone())));
+    Value::Opaque(crate::heap::gc_opaque(File { stream, reader, writer }))
 }
 
 fn of<T: 'static>(v: Option<&Value>) -> Option<Gc<T>> {
@@ -339,7 +339,7 @@ fn dir_open(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             Reply::Names(mut names) => {
                 names.insert(0, "..".into());
                 names.insert(0, ".".into());
-                Ok(Value::Opaque(gc(Dir { names: RefCell::new(names.into()) })))
+                Ok(Value::Opaque(crate::heap::gc_opaque(Dir { names: RefCell::new(names.into()) })))
             }
             Reply::Error(e) => Err(vm.error(format!("opendir: failed: {} for: '{}'", e, name))),
             r => Err(reply_fail(vm, "opendir", r)),
@@ -471,7 +471,7 @@ opaque_kind!(Var, "Var");
 
 fn var_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = args.get(0).cloned().unwrap_or(Value::Null);
-    Value::Opaque(gc(Var(RefCell::new(v)))).into()
+    Value::Opaque(crate::heap::gc_opaque(Var(RefCell::new(v)))).into()
 }
 /// _var_get(var) and var.get
 fn var_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -571,5 +571,56 @@ pub fn install(vm: &mut Vm) {
         "_tty_restore", "_tty_size", "_tty_echoOff", "_tty_echoOn",
     ] {
         vm.native(name, super::todo);
+    }
+}
+
+// ---- what the collector sees (heap.rs) ----
+
+impl crate::heap::Trace for Dir {
+    const MAY_CYCLE: bool = false;
+}
+impl crate::heap::Trace for Stream {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        for c in [&self.read_msg, &self.write_msg] {
+            if let Ok(v) = c.try_borrow() {
+                t.values(v.iter())
+            }
+        }
+    }
+    fn clear_cells(&self) {
+        for c in [&self.read_msg, &self.write_msg] {
+            if let Ok(mut v) = c.try_borrow_mut() {
+                *v = None;
+            }
+        }
+    }
+}
+impl crate::heap::Trace for File {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.stream);
+        t.value(&self.reader);
+        t.value(&self.writer);
+    }
+}
+impl crate::heap::Trace for Reader {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.0)
+    }
+}
+impl crate::heap::Trace for Writer {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.0)
+    }
+}
+impl crate::heap::Trace for Var {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        if let Ok(v) = self.0.try_borrow() {
+            t.value(&v)
+        }
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut v) = self.0.try_borrow_mut() {
+            *v = Value::Null;
+        }
     }
 }

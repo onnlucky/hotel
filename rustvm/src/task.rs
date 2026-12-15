@@ -402,3 +402,59 @@ impl Vm {
         }
     }
 }
+
+// ---- what the collector sees (heap.rs) ----
+
+fn trace_delivery(t: &mut crate::heap::Tracer, d: &Option<Delivery>) {
+    match d {
+        Some(Ok(v)) | Some(Err(v)) => t.value(v),
+        None => {}
+    }
+}
+
+impl crate::heap::Trace for Task {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        let Ok(i) = self.inner.try_borrow() else { return };
+        match &i.start {
+            Some(Start::Call(a)) => t.gc(a),
+            Some(Start::Frame(f)) => t.gc(f),
+            Some(Start::Value(v)) => t.value(v),
+            None => {}
+        }
+        trace_delivery(t, &i.resume);
+        i.stack.iter().for_each(|f| crate::vm::trace_frame(f, t));
+        t.values(i.error_value.iter().chain(i.caught_handler.iter()));
+        t.opt(&i.error_stack);
+        trace_delivery(t, &i.result);
+        i.waiters.iter().for_each(|w| t.gc(w));
+        t.opt(&i.wait_for);
+        t.opt(&i.journal);
+        t.opt(&i.tape);
+        t.opt(&i.trace);
+        t.opt(&i.swap);
+        t.opt(&i.locals);
+    }
+    fn clear_cells(&self) {
+        let Ok(mut i) = self.inner.try_borrow_mut() else { return };
+        i.start = None;
+        i.resume = None;
+        i.stack.clear();
+        i.error_value = None;
+        i.caught_handler = None;
+        i.error_stack = None;
+        i.result = None;
+        i.waiters.clear();
+        i.wait_for = None;
+        i.journal = None;
+        i.tape = None;
+        i.trace = None;
+        i.swap = None;
+        i.locals = None;
+    }
+}
+
+impl crate::heap::Trace for Vec<(Gc<crate::code::Code>, Value)> {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        self.iter().for_each(|(_, v)| t.value(v));
+    }
+}

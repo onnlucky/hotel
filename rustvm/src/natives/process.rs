@@ -140,7 +140,7 @@ pub fn io_launch(vm: &mut Vm, args: &Gc<Args>) -> Flow {
                     vm.ready(&t, Ok(Value::Int(code)));
                 }
             });
-            Ok(Value::Opaque(child))
+            Ok(Value::Opaque(child.into_opaque()))
         }
         Reply::Unsupported => Err(vm.error("cannot run processes here: this platform has none")),
         Reply::Error(e) => Err(vm.error(format!("child exec: failed: {}", e))),
@@ -181,4 +181,20 @@ pub fn child_out(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn child_err(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(c) = child_of(args) else { return vm.fail("expected a Child") };
     c.stderr.clone().into()
+}
+
+impl crate::heap::Trace for Child {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.value(&self.stdin);
+        t.value(&self.stdout);
+        t.value(&self.stderr);
+        if let Ok(w) = self.waiters.try_borrow() {
+            w.iter().for_each(|(task, _)| t.gc(task));
+        }
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut w) = self.waiters.try_borrow_mut() {
+            w.clear();
+        }
+    }
 }

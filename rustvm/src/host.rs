@@ -228,6 +228,8 @@ impl Vm {
                 continue; // aborted, or queued twice
             }
             self.run_task_now(task);
+            // between tasks no Rust code holds a borrow of a value's cells: free garbage cycles
+            crate::heap::collect_if_due();
             if (self.clock)() - start >= budget {
                 return RunState::Ready;
             }

@@ -121,7 +121,7 @@ fn buffer_from_file(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     vm.host_request(Op::ReadFile { path }, |vm, reply| -> Delivery {
         match reply {
             Reply::Bytes(b) => {
-                let buf: Gc<dyn Opaque> = gc(Buffer::from_bytes(b));
+                let buf: Gc<dyn Opaque> = crate::heap::gc_opaque(Buffer::from_bytes(b));
                 Ok(Value::Opaque(buf))
             }
             r => Err(reply_error(vm, r)),
@@ -218,7 +218,7 @@ pub fn env_current(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
 /// _vm_get_compiler(): the compiled compiler, as a Buffer
 fn vm_get_compiler(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     let Some(c) = vm.compiler.clone() else { return vm.fail("this VM has no compiler") };
-    let buf: Gc<dyn Opaque> = gc(Buffer::from_bytes(c.to_vec()));
+    let buf: Gc<dyn Opaque> = crate::heap::gc_opaque(Buffer::from_bytes(c.to_vec()));
     Value::Opaque(buf).into()
 }
 

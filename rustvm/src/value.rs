@@ -204,6 +204,65 @@ pub enum Value {
     Unknown,
 }
 
+impl Value {
+    /// can this value never be part of a cycle (see heap.rs)
+    #[inline]
+    pub fn acyclic(&self) -> bool {
+        use crate::heap::Gc as G;
+        match self {
+            Value::Undef(u) => !G::may_cycle(&u.0),
+            Value::List(g) => !G::may_cycle(g),
+            Value::Object(g) => !G::may_cycle(g),
+            Value::Map(g) => !G::may_cycle(g),
+            Value::Set(g) => !G::may_cycle(g),
+            Value::MList(g) => !G::may_cycle(g),
+            Value::MMap(g) => !G::may_cycle(g),
+            Value::MSet(g) => !G::may_cycle(g),
+            Value::Args(g) => !G::may_cycle(g),
+            Value::Result(g) => !G::may_cycle(g),
+            Value::Closure(g) => !G::may_cycle(g),
+            Value::Lazy(g) => !G::may_cycle(g),
+            Value::LazyData(g) => !G::may_cycle(g),
+            Value::Env(g) => !G::may_cycle(g),
+            Value::UClass(g) => !G::may_cycle(g),
+            Value::UObject(g) => !G::may_cycle(g),
+            Value::Opaque(g) => !G::may_cycle(g),
+            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Big(_)
+            | Value::Dec(_) | Value::Native(_) | Value::Class(_) | Value::Code(_) | Value::Module(_)
+            | Value::Unknown => true,
+        }
+    }
+}
+
+impl crate::heap::Trace for Value {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        match self {
+            Value::Undef(u) => t.gc(&u.0),
+            Value::List(g) => t.gc(g),
+            Value::Object(g) => t.gc(g),
+            Value::Map(g) => t.gc(g),
+            Value::Set(g) => t.gc(g),
+            Value::MList(g) => t.gc(g),
+            Value::MMap(g) => t.gc(g),
+            Value::MSet(g) => t.gc(g),
+            Value::Args(g) => t.gc(g),
+            Value::Result(g) => t.gc(g),
+            Value::Closure(g) => t.gc(g),
+            Value::Lazy(g) => t.gc(g),
+            Value::LazyData(g) => t.gc(g),
+            Value::Env(g) => t.gc(g),
+            Value::UClass(g) => t.gc(g),
+            Value::UObject(g) => t.gc(g),
+            Value::Opaque(g) => t.gc(g),
+            // never part of a cycle: plain values, and what the VM keeps for good (natives, the
+            // built-in classes, code and modules)
+            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Big(_)
+            | Value::Dec(_) | Value::Native(_) | Value::Class(_) | Value::Code(_) | Value::Module(_)
+            | Value::Unknown => {}
+        }
+    }
+}
+
 /// the names of the kinds in kind_slot order (a String and a symbol are one kind: "String")
 pub const KIND_SLOTS: [&str; 28] = [
     "Null", "Bool", "Int", "Float", "Undefined", "String", "Num", "Decimal", "List", "Object", "Map", "Set",
@@ -473,4 +532,8 @@ impl fmt::Debug for Value {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(&crate::print::repr(self))
     }
+}
+
+impl crate::heap::Trace for StrData {
+    const MAY_CYCLE: bool = false;
 }

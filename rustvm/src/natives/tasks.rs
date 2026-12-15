@@ -11,7 +11,7 @@ use crate::value::Value;
 use crate::vm::{downcast_opaque, Flow, Opaque, Vm};
 
 fn task_value(t: &Gc<Task>) -> Value {
-    let o: Gc<dyn Opaque> = t.clone();
+    let o: Gc<dyn Opaque> = t.clone().into_opaque();
     Value::Opaque(o)
 }
 
@@ -186,7 +186,7 @@ fn task_error_stack(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let stack = if Gc::ptr_eq(&task, &vm.task) { vm.error_stack.clone() } else { task.inner.borrow().error_stack.clone() };
     match stack {
         Some(s) => {
-            let o: Gc<dyn Opaque> = s;
+            let o: Gc<dyn Opaque> = s.into_opaque();
             Value::Opaque(o).into()
         }
         None => Value::Null.into(),
@@ -278,8 +278,8 @@ fn opaque_of<T: 'static>(v: Option<&Value>) -> Option<Gc<T>> {
 fn msg_queue_new(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     let state = Gc::new(RefCell::new(QueueState { messages: VecDeque::new(), getters: VecDeque::new() }));
     let send = Value::Native(Vm::native_fn("send", msg_queue_send));
-    let input: Gc<dyn Opaque> = Gc::new(MsgQueueInput { state: state.clone(), send });
-    let queue: Gc<dyn Opaque> = Gc::new(MsgQueue { state, input: Value::Opaque(input) });
+    let input: Gc<dyn Opaque> = crate::heap::gc_opaque(MsgQueueInput { state: state.clone(), send });
+    let queue: Gc<dyn Opaque> = crate::heap::gc_opaque(MsgQueue { state, input: Value::Opaque(input) });
     Value::Opaque(queue).into()
 }
 
@@ -291,7 +291,7 @@ fn msg_queue_input(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 
 fn message_value(m: Gc<Message>) -> Value {
-    let o: Gc<dyn Opaque> = m;
+    let o: Gc<dyn Opaque> = m.into_opaque();
     Value::Opaque(o)
 }
 
@@ -482,7 +482,7 @@ fn task_stacktrace(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Some(Value::Int(i)) if *i > 0 => *i as usize,
         _ => 0,
     };
-    let t: Gc<dyn Opaque> = vm.stack_trace(skip);
+    let t: Gc<dyn Opaque> = vm.stack_trace(skip).into_opaque();
     Value::Opaque(t).into()
 }
 
@@ -509,4 +509,39 @@ fn swap_list(v: &Value) -> Result<Vec<(Gc<crate::code::Code>, Value)>, String> {
         res.push((from, to));
     }
     Ok(res)
+}
+
+// ---- what the collector sees (heap.rs) ----
+
+impl crate::heap::Trace for RefCell<QueueState> {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        if let Ok(q) = self.try_borrow() {
+            q.messages.iter().for_each(|m| t.gc(m));
+            q.getters.iter().for_each(|g| t.gc(g));
+        }
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut q) = self.try_borrow_mut() {
+            q.messages.clear();
+            q.getters.clear();
+        }
+    }
+}
+impl crate::heap::Trace for MsgQueue {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.state);
+        t.value(&self.input);
+    }
+}
+impl crate::heap::Trace for MsgQueueInput {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.state);
+        t.value(&self.send);
+    }
+}
+impl crate::heap::Trace for Message {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.sender);
+        t.gc(&self.args);
+    }
 }

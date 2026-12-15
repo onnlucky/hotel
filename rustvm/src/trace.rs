@@ -509,7 +509,7 @@ impl Vm {
         self.tr.stopped = Some(self.task.clone());
         self.tr.value = v;
         self.tr.at = Some(Value::list(vec![
-            Value::Opaque(self.task.clone() as Gc<dyn Opaque>),
+            Value::Opaque(self.task.clone().into_opaque()),
             run.unwrap_or(Value::Null),
             info.body.clone().unwrap_or(Value::Null),
             Value::Int(at),
@@ -662,7 +662,7 @@ fn trace_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         returned: Cell::new(false),
         breaks: args.get(0).is_some_and(|v| v.truthy()),
     };
-    Value::Opaque(gc(t)).into()
+    Value::Opaque(crate::heap::gc_opaque(t)).into()
 }
 
 fn trace_runs(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -869,9 +869,9 @@ fn break_signal(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
 /// _break_stack(): the StackTrace of the stopped task, its frames as they are now
 fn break_stack(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     let Some(t) = vm.tr.stopped.clone() else { return Value::Null.into() };
-    let task: Gc<dyn Opaque> = t.clone();
+    let task: Gc<dyn Opaque> = t.clone().into_opaque();
     let trace = crate::vm::stack_trace_of(&t.inner.borrow().stack, 0, Value::Opaque(task));
-    Value::Opaque(trace).into()
+    Value::Opaque(trace.into_opaque()).into()
 }
 
 /// _values_of(&value): all values value has, a List (`f()` returning `1, 2`: [1, 2])
@@ -894,5 +894,11 @@ impl NativeFrame for ValuesOfFrame {
             };
         }
         Step::Done(values_list(&value))
+    }
+}
+
+impl crate::heap::Trace for Trace {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.top)
     }
 }
