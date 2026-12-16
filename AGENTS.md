@@ -434,6 +434,12 @@ queued on the lock (a hotel-level lock: it queues tasks, the worker goes on). Th
 lock calls the value freely; tasks waiting for each other's locks get a DeadlockError.
 `_with_lock(a, b): ...` holds several locks for several steps (`vm/lock.c`; Rust VM: `Lock` in
 `rustvm/src/task.rs`, which also locks MutableMap and MutableSet, as C does not). Spec: `spec/lock.tl`.
+An op-assign is one message too: its value is evaluated first, then the target is read, combined and
+written with no other task's write in between. `o.f op= v` and `x[k] op= v` hold the lock of o or x
+(`_with_lock`; `_setindexop` in `modules/init.tl`, the Rust VM does a MutableList or MutableMap in a
+native of that name); `x op= v` on a var is `_opassign(env, at, op, v)`, the env from `OP_VENV` /
+`OP_EVENV` (an Int op is done inline in the Rust VM; an operator of hotel code there compares and sets).
+Several steps on a var (`$n = $n + 1`, or reading it, yielding, writing it) are not one message.
 
 ### Modules
 Referencing an unknown global name `foo` loads module `foo` from the module path.

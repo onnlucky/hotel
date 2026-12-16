@@ -10,13 +10,18 @@ catch: e -> print "init exception: $(e.toString)"
 
 # the compiler turns `x[k] op= v` into `_setindexop(x, k, <op>, v)`: x and k are evaluated once,
 # a missing slot (undefined) counts as null like an unset var; null and a number throws, so a
-# counter needs a default: `counts = Map.mutable(default=0)` then `counts[k] += 1`
-_setindexop = target, key, op, value ->
-    old = target.get(key)
-    new = op(bool(isUndefined(old), null, old), value)
-    target.set(key, new)
-    new
-_install_global("_setindexop", _setindexop)
+# counter needs a default: `counts = Map.mutable(default=0)` then `counts[k] += 1`; it is one
+# message to x: it holds the lock of x, so no other task's call on x comes between
+_setindexop_locked = target, key, op, value ->
+    _with_lock(target):
+        old = target.get(key)
+        new = op(bool(isUndefined(old), null, old), value)
+        target.set(key, new)
+        new
+# a VM may have a native that does the same faster (the Rust VM, see natives/core.rs): it stays, and
+# calls this one for what it does not do itself
+_install_global("_setindexop_locked", _setindexop_locked)
+_install_global("_setindexop", _setindexop_locked, keep=true)
 
 # TODO otherwise syntax is useful in object?(else=42)test
 #. try(expr, otherwise): evaluate #expr, if it throws, evaluate and return #otherwise (or null)

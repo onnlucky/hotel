@@ -154,6 +154,8 @@ writeCode = mod, c, scope ->
         { op == "invoke" }: buf.write(0b1100_0000 + 19); calls.add(c.code[($pc += 1)])
         { op == "cerr"   }: buf.write(0b1100_0000 + 20)
         { op == "stmt"   }: buf.write(0b1100_0000 + 27)
+        { op == "venv"   }: buf.write(0b1100_0000 + 28); buf.write(encodeInt(c.code[($pc += 1)]))
+        { op == "evenv"  }: buf.write(0b1100_0000 + 29); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(encodeInt(c.code[($pc += 1)]))
 
         { op == "vget"    }: buf.write(0b1100_0000 + 21); buf.write(encodeInt(c.code[($pc += 1)]))
         { op == "vstore"  }: buf.write(0b1100_0000 + 22); buf.write(encodeInt(c.code[($pc += 1)]))
@@ -849,18 +851,19 @@ compile = (text, ast(=null) ->
         { term.type == "setfieldop" }:
             postif = conditionalOpAssign(term, term.rhs.v, v -> {rhs={v=v}})
             if postif: return lex(scope, postif)
-            # o.f op= v -> o._set("f", o.f op v), but evaluate o only once: unless it is a
-            # plain name, it goes into a hidden local of an inline block: (.opassign = o; .opassign._set(...))
+            # o.f op= v is one message to o: v first, then o.f read, changed and written holding the
+            # lock of o, so no other task's call on o comes between (a scope of its own, for the hidden
+            # locals): (.opvalue = v; .opassign = o; _with_lock(.opassign): .opassign._set("f", .opassign.f op .opvalue))
             pos = term.pos
-            fieldop = target ->
-                lhs = {type="method",method=term.field,{target,pos}}
-                op = {type="op",op=term.op,lhs=lhs,rhs=term.rhs.v,{pos}}
-                {type="method",method="_set",args=[{v={type="string",data=term.field}},{v=op}],{target,pos}}
-            { term.target?type == "ref" }: lex(scope, fieldop(term.target))
-            {                            }:
-                tmp = {type="ref",name=".opassign",{pos}}
-                init = {type="assign",to={type="local",name=".opassign",{pos}},value=term.target}
-                lex(scope, {type="scope",body=[init, fieldop(tmp)],{pos},synthetic=true})
+            target = {type="ref",name=".opassign",{pos}}
+            value = {type="ref",name=".opvalue",{pos}}
+            lhs = {type="method",method=term.field,{target,pos}}
+            op = {type="op",op=term.op,{lhs},rhs=value,{pos}}
+            set = {type="method",method="_set",args=[{v={type="string",data=term.field}},{v=op}],{target,pos}}
+            locked = {type="call",target={type="ref",name="_with_lock",{pos}},args=[{v=target}],block={type="block",body=[set],{pos}},{pos}}
+            initv = {type="assign",to={type="local",name=".opvalue",{pos}},value=term.rhs.v}
+            inito = {type="assign",to={type="local",name=".opassign",{pos}},value=term.target}
+            lex(scope, {type="scope",body=[initv, inito, locked],{pos},synthetic=true})
         { term.type == "setindexop" }:
             postif = conditionalOpAssign(term, term.rhs.v, v -> {rhs={v=v}})
             if postif: return lex(scope, postif)
@@ -889,9 +892,13 @@ compile = (text, ast(=null) ->
             if ref?stype != "var":
                 line, char = lineFromPos(term.pos)
                 throw "cannot change '$(term.to)' on line $line: it is not a var; define it with 'var $(term.to) = ...' to change it later"
-            rhs = lex(scope, term.value)
-            value = {type="op",op=term.op,lhs=ref,{rhs}}
-            {type="vset",target=ref,{value}}
+            # `x op= v` on a var is one message: v first, then one call reads x, applies the operator
+            # and writes the result, so no other task's write comes between (see _opassign); it gets
+            # the env that holds the var ("slotenv") and the slot in it
+            value = lex(scope, term.value)
+            slot = {type="slotenv",target=ref}
+            fn = {type="global",name=opname(term.op),pos=term.pos}
+            {type="call",target={type="global",name="_opassign",pos=term.pos},args=[slot,ref.at - 1,fn,value],pos=term.pos}
         { term.type == "list" or term.type == "set" }:
             data = (term?data or []).map(term -> lex(scope, term))
             {type=term.type,{data}, pos=term?pos}
@@ -1001,6 +1008,9 @@ compile = (text, ast(=null) ->
             { term?var }: ["evget", term.up - 1, term.at - 1]
             {          }: ["env", term.up - 1, term.at - 1]
         { term.type == "envarg" }: ["envarg", term.up - 1, term.at - 1]
+        { term.type == "slotenv" }:
+            { term.target.type == "env" }: ["evenv", term.target.up - 1, term.target.at - 1]
+            {                           }: ["venv", term.target.at - 1]
         { term.type == "global" }: ["global", term?pos, term.name]
         { term.type == "args"   }: ["args"]
         { term.type == "envargs"}: ["envargs", term.up - 1]

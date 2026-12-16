@@ -119,3 +119,42 @@ test "a native that goes on, like each, holds the lock while its block runs":
     a.value
     assert seen.toList == [1, 2, 3]
     assert xs.toList == [1, 2, 3, 4]
+
+# op-assign is one message: the value first, then the target read, changed and written, with no
+# other task's write in between (a var: _opassign; x[k] and o.f: holding the lock of x and o)
+
+slow = x ->
+    var $i = 0
+    30_000.times: $i += 1
+    x
+
+test "x op= v on a var evaluates v first, then reads x":
+    var $n = 1
+    $n += ($n = 10; 1)
+    assert $n == 11
+
+test "x op= v as a value gives the new value":
+    var $n = 1
+    assert [$n += 1, $n] == [2, 2]
+    f = x -> x * 10
+    assert f($n += 1) == 30
+
+test "x op= v on a captured var loses no update when v lets other tasks run":
+    var $n = 0
+    runAll(10, -> $n += slow(1))
+    assert $n == 10
+
+test "x op= v on a captured var loses no update when tasks are preempted":
+    var $n = 0
+    runAll(10, -> 20_000.times: $n += 1)
+    assert $n == 200_000
+
+test "x[k] op= v on a MutableList loses no update when tasks are preempted":
+    xs = List.mutable(0)
+    runAll(10, -> 20_000.times: xs[1] += 1)
+    assert xs[1] == 200_000
+
+test "o.f op= v from another task is one message to o":
+    c = Counter()
+    runAll(10, -> c.count += slow(1))
+    assert c.count == 10

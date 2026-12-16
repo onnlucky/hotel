@@ -237,13 +237,17 @@ tlHandle _with_lock(tlTask* task, tlArgs* args) {
     tlArray* locks = tlArrayNew();
 
     for (int i = 0, l = tlArgsSize(args); i < l; i++) {
+        // a value without a lock (a value object, a MutableMap here) is not locked: with it,
+        // `x[k] op= v` and `o.f op= v` (which lock x and o) work on any value
         tlLock* lock = tlLockCast(tlArgsGet(args, i));
-        if (!lock) TL_THROW("expect lock values");
+        if (!lock) continue;
         if (tlLockIsOwner(lock, task)) continue;
         tlArrayAdd(locks, lock);
     }
 
     trace("with: %d", tlArraySize(locks));
+    // nothing to lock (all held already, or values without a lock): just the block
+    if (tlArraySize(locks) == 0) return tlEval(task, tlCallFrom(block, null));
     WithFrame* frame = tlFrameAlloc(resumeWithLock, sizeof(WithFrame));
     frame->locked = 0;
     frame->locks = locks;

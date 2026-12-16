@@ -45,6 +45,9 @@ pub const OP_EVGET: u8 = 0xD8;
 pub const OP_EVSTORE: u8 = 0xD9;
 pub const OP_EVRSTORE: u8 = 0xDA;
 pub const OP_STMT: u8 = 0xDB;
+/// the env that holds a var, local or in a parent (for _opassign, `x op= v`)
+pub const OP_VENV: u8 = 0xDC;
+pub const OP_EVENV: u8 = 0xDD;
 
 pub const OP_MCALL: u8 = 0xE0;
 pub const OP_FCALL: u8 = 0xE1;
@@ -86,6 +89,8 @@ pub fn op_name(op: u8) -> &'static str {
         OP_VRSTORE => "VRSTORE",
         OP_EVGET => "EVGET",
         OP_EVSTORE => "EVSTORE",
+        OP_VENV => "VENV",
+        OP_EVENV => "EVENV",
         OP_EVRSTORE => "EVRSTORE",
         OP_STMT => "STMT",
         OP_MCALL => "MCALL",
@@ -530,13 +535,13 @@ fn scan(ops: &[u8]) -> LoadResult<(usize, Vec<usize>)> {
             OP_STMT => stmts.push(pc - 1),
             OP_TRUE | OP_FALSE | OP_NULL | OP_UNDEF | OP_ARGS | OP_THIS => {}
             OP_INT | OP_SYSTEM | OP_GLOBAL | OP_LOCAL | OP_VGET | OP_ARG | OP_STORE | OP_VSTORE | OP_ENVARGS
-            | OP_ENVTHIS => {
+            | OP_ENVTHIS | OP_VENV => {
                 read_size(ops, &mut pc);
             }
             OP_MODULE | OP_BIND => {
                 read_ref(ops, &mut pc);
             }
-            OP_ENV | OP_EVGET | OP_ENVARG | OP_EVSTORE | OP_RSTORE | OP_VRSTORE => {
+            OP_ENV | OP_EVGET | OP_ENVARG | OP_EVSTORE | OP_RSTORE | OP_VRSTORE | OP_EVENV => {
                 read_size(ops, &mut pc);
                 read_size(ops, &mut pc);
             }
@@ -697,7 +702,7 @@ pub fn disasm(code: &Code) -> String {
                 let _ = writeln!(out, " {:3} 0x{:X} {}", opc, op, name);
             }
             OP_INT | OP_ENVTHIS | OP_ENVARGS | OP_MCALL | OP_FCALL | OP_BCALL | OP_MCALLS | OP_CCALL | OP_SCALL
-            | OP_SYSTEM | OP_GLOBAL | OP_LOCAL | OP_VGET | OP_ARG | OP_STORE | OP_VSTORE => {
+            | OP_SYSTEM | OP_GLOBAL | OP_LOCAL | OP_VGET | OP_ARG | OP_STORE | OP_VSTORE | OP_VENV => {
                 let r = read_size(ops, &mut pc);
                 let _ = writeln!(out, " {:3} 0x{:X} {}: {}", opc, op, name, r);
             }
@@ -710,7 +715,7 @@ pub fn disasm(code: &Code) -> String {
                 let o = refv(read_ref(ops, &mut pc));
                 let _ = writeln!(out, " {:3} 0x{:X} {}: {}", opc, op, name, p(&o));
             }
-            OP_RSTORE | OP_VRSTORE | OP_ENV | OP_ENVARG | OP_EVGET | OP_EVSTORE => {
+            OP_RSTORE | OP_VRSTORE | OP_ENV | OP_ENVARG | OP_EVGET | OP_EVSTORE | OP_EVENV => {
                 let r = read_size(ops, &mut pc);
                 let r2 = read_size(ops, &mut pc);
                 let _ = writeln!(out, " {:3} 0x{:X} {}: {} {}", opc, op, name, r, r2);

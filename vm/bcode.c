@@ -59,6 +59,8 @@ const char* op_name(uint8_t op) {
         case OP_EVSTORE: return "EVSTORE";
         case OP_EVRSTORE: return "EVRSTORE";
         case OP_STMT: return "STMT";
+        case OP_VENV: return "VENV";
+        case OP_EVENV: return "EVENV";
         case OP_MCALL: return "MCALL";
         case OP_FCALL: return "FCALL";
         case OP_BCALL: return "BCALL";
@@ -866,7 +868,7 @@ static void disasm(tlBCode* bcode) {
                 print(" %3d 0x%X %s: %s", opc, op, op_name(op), tl_str(o));
                 //if (tlBCodeIs(o)) disasm(tlBCodeAs(o));
                 break;
-            case OP_LOCAL: case OP_VGET: // slot
+            case OP_LOCAL: case OP_VGET: case OP_VENV: // slot
                 r = pcreadsize(ops, &pc);
                 print(" %3d 0x%X %s: %d(%s)", opc, op, op_name(op), r, tl_str(tlListGet(bcode->localnames, r)));
                 break;
@@ -882,7 +884,7 @@ static void disasm(tlBCode* bcode) {
                 r = pcreadsize(ops, &pc); r2 = pcreadsize(ops, &pc);
                 print(" %3d 0x%X %s: %d(%s) <- %d", opc, op, op_name(op), r2, tl_str(tlListGet(bcode->localnames, r2)), r);
                 break;
-            case OP_ENV: case OP_ENVARG: case OP_EVGET: // parent, slot
+            case OP_ENV: case OP_ENVARG: case OP_EVGET: case OP_EVENV: // parent, slot
                 r = pcreadsize(ops, &pc); r2 = pcreadsize(ops, &pc);
                 print(" %3d 0x%X %s: %d %d", opc, op, op_name(op), r, r2);
                 break;
@@ -1010,6 +1012,7 @@ tlHandle tlBCodeVerify(tlBCode* bcode, const char** error) {
             case OP_GLOBAL: dreadsize(&code); break;
             case OP_ENV:
             case OP_EVGET:
+            case OP_EVENV:
                 parent = dreadsize(&code);
                 at = dreadsize(&code);
                 UNUSED(at);
@@ -1036,6 +1039,7 @@ tlHandle tlBCodeVerify(tlBCode* bcode, const char** error) {
                 break;
             case OP_LOCAL:
             case OP_VGET:
+            case OP_VENV:
                 at = dreadsize(&code);
                 assert(at >= 0);
                 if (at >= locals) FAIL("local out of range");
@@ -1275,6 +1279,31 @@ tlHandle tlEval(tlTask* task, tlHandle v) {
     trace("%s", tl_str(v));
     if (tlArgsIs(v)) return tlInvoke(task, tlArgsAs(v));
     return v;
+}
+
+// _opassign(env, at, op, value): `x op= value` on the var x in slot at of env (the compiler gets the
+// env with OP_VENV or OP_EVENV): reads x, applies the operator, writes the result, all in this one
+// call, so no other task's write comes between; value was evaluated before
+static tlHandle _opassign(tlTask* task, tlArgs* args) {
+    tlEnv* env = tlEnvCast(tlArgsGet(args, 0));
+    if (!env) TL_THROW("_opassign: expected an env");
+    int at = tl_int(tlArgsGet(args, 1));
+    tlHandle op = tlArgsGet(args, 2);
+    tlHandle old = tlEnvGetVar(env, at);
+    if (!old) old = tlNull;
+    tlArgs* call = tlArgsNew(2);
+    tlArgsSetFn_(call, op);
+    tlArgsSet_(call, 0, old);
+    tlArgsSet_(call, 1, tlArgsGet(args, 3));
+    // an operator native runs to its end, other tasks do not run before the write below
+    tlHandle res = tlNativeIs(op)? tlNativeAs(op)->native(task, call) : tlInvoke(task, call);
+    if (!res) return null;
+    if (tlArgsIs(res)) TL_THROW("_opassign: an operator of hotel code is not supported yet");
+    res = tlFirst(res);
+    // as OP_EVSTORE: an undefined only into a var of a function that is running (natives push no frame)
+    if (isUndef(res) && !(res = undefinedToOuterVar(task, (tlCodeFrame*)tlTaskCurrentFrame(task), env, res))) return null;
+    if (!tlEnvStoreVar(task, env, at, res)) return null;
+    return res;
 }
 
 static bool is_store_op(uint8_t op) {
@@ -1935,6 +1964,19 @@ again:;
             at = pcreadsize(ops, &pc);
             if (!tlEnvStoreVar(task, frame->locals, at, res)) return null;
             trace("rvstore %d <- %s (%d %s)", at, tl_str(res), rat, tl_str(v));
+            break;
+        }
+        case OP_VENV: {
+            // the env holding a var, for _opassign (`x op= v`)
+            at = pcreadsize(ops, &pc);
+            v = frame->locals;
+            break;
+        }
+        case OP_EVENV: {
+            depth = pcreadsize(ops, &pc);
+            at = pcreadsize(ops, &pc);
+            v = tlEnvGetParentAt(closure->env, depth);
+            assert(v);
             break;
         }
         case OP_EVGET: {
@@ -2908,6 +2950,7 @@ static const tlNativeCbs __bcode_natives[] = {
     { "_call_with_args", _call_with_args },
     { "_Module_new", _Module_new },
     { "_module_run", _module_run },
+    { "_opassign", _opassign },
     { "_module_links", _module_links },
     { "_module_link", _module_link },
     { "_module_frame", _module_frame },

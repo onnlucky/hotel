@@ -934,6 +934,7 @@ void tl_init() {
     // a condition takes undefined as false, as it does null: `if m[k]:`, `while row[y]`, guards
     // (OP_CCALL), `not`, `xor`, `bool(cond, a, b)`; comparisons still throw (`compareOrThrow`)
     tl_allow_undefined("if", 0x1);
+    tl_allow_undefined("_opassign", 0x8); // the value of `x op= value`, as the operator would take it
     tl_allow_undefined("not", ~0u);
     tl_allow_undefined("xor", ~0u);
     tl_allow_undefined("bool", 0x7);

@@ -359,6 +359,8 @@ pub struct Vm {
     pub deadlock_error_class: Gc<Object>,
     pub class_class: Option<Gc<Class>>,
     pub goto_native: Option<Gc<Native>>,
+    /// `_opassign`, that the interpreter does itself for an operator on two Ints
+    pub opassign_native: Option<Gc<Native>>,
     pub exit_code: Option<i32>,
     /// the state of random numbers (xorshift64*, as the C VM)
     pub rng: u64,
@@ -414,6 +416,9 @@ pub struct Syms {
     pub call: Sym,
     pub get: Sym,
     pub set: Sym,
+    /// the methods `get` and `set` (x[k] and x[k] = v)
+    pub get_m: Sym,
+    pub set_m: Sym,
     pub this: Sym,
     pub block: Sym,
     pub lhs: Sym,
@@ -440,6 +445,8 @@ impl Vm {
             call: s("call"),
             get: s("_get"),
             set: s("_set"),
+            get_m: s("get"),
+            set_m: s("set"),
             this: s("this"),
             block: s("block"),
             lhs: s("lhs"),
@@ -497,6 +504,7 @@ impl Vm {
             deadlock_error_class,
             class_class: None,
             goto_native: None,
+            opassign_native: None,
             exit_code: None,
             rng: 88172645463325252,
             text_fallback: None,
@@ -1630,11 +1638,39 @@ impl Vm {
 
                 match op {
                     OP_INVOKE => {
-                        let entry = f.calls.pop().expect("invoke without call");
+                        let mut entry = f.calls.pop().expect("invoke without call");
                         if entry.ccall {
                             pc = skip_pcalls(ops, len, pc);
                         }
                         f.pc = pc;
+                        // `x op= v` on a var (_opassign: env, slot, operator, v) with an operator on two
+                        // Ints: read, operator and write here, without a call (nothing runs between)
+                        if let (Value::Native(n), Some(oa)) = (&entry.fn_, &self.opassign_native) {
+                            if Gc::ptr_eq(n, oa) && entry.names.is_none() && entry.data.len() == 4 && !self.under_goto(f) {
+                                if let (Value::Env(env), Value::Int(at), Value::Native(opn)) =
+                                    (&entry.data[0], &entry.data[1], &entry.data[2])
+                                {
+                                    let (op, at) = (opn.op.get(), *at as usize);
+                                    if op != 0 {
+                                        if let Some(r) = env.get(at).and_then(|old| fast_op(op, &old, &entry.data[3])) {
+                                            if self.tick_quick() {
+                                                if let Some(e) = self.record_env(env) {
+                                                    return Step::Throw(e);
+                                                }
+                                                env.set(at, r.clone());
+                                                // the frame still holds the env: no possible cycle root
+                                                if let Value::Env(e) = std::mem::replace(&mut entry.data[0], Value::Null) {
+                                                    Gc::drop_untrapped(e);
+                                                }
+                                                v = r;
+                                                resuming = true;
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         // an operator on two Ints: its result as its native gives it, without a call
                         // (not under a goto, which makes the call after unwinding)
                         if let Value::Native(n) = &entry.fn_ {
@@ -1829,6 +1865,18 @@ impl Vm {
                         }
                         env.set(at, v.result(rat));
                     }
+                    OP_VENV => {
+                        let at = read_size(ops, &mut pc);
+                        v = Value::Env(f.env.var_target(at));
+                    }
+                    OP_EVENV => {
+                        let depth = read_size(ops, &mut pc);
+                        let at = read_size(ops, &mut pc);
+                        let Some(parent) = f.closure_env.as_ref().and_then(|e| e.parent_at(depth)) else {
+                            return Step::Throw(self.error("no scope to store into"));
+                        };
+                        v = Value::Env(parent.var_target(at));
+                    }
                     OP_EVGET => {
                         let depth = read_size(ops, &mut pc);
                         let at = read_size(ops, &mut pc);
@@ -1845,7 +1893,7 @@ impl Vm {
                         };
                         let val = v.clone().first();
                         if val.is_undef() {
-                            if let Err(e) = self.undefined_to_outer_var(f, &parent) {
+                            if let Err(e) = self.undefined_to_outer_var(&parent) {
                                 return Step::Throw(e);
                             }
                         }
@@ -1865,7 +1913,7 @@ impl Vm {
                             return Step::Throw(self.error("no scope to store into"));
                         };
                         if res.is_undef() {
-                            if let Err(e) = self.undefined_to_outer_var(f, &parent) {
+                            if let Err(e) = self.undefined_to_outer_var(&parent) {
                                 return Step::Throw(e);
                             }
                         }
@@ -2019,8 +2067,20 @@ impl Vm {
         Some(gc(a))
     }
 
+    /// store v in var at of env (that holds it: see Env::var_target), as OP_EVSTORE does
+    pub fn store_var(&mut self, env: &Gc<Env>, at: usize, v: Value) -> Result<(), Value> {
+        if v.is_undef() {
+            self.undefined_to_outer_var(env)?;
+        }
+        if let Some(e) = self.record_env(env) {
+            return Err(e);
+        }
+        env.set(at, v);
+        Ok(())
+    }
+
     /// a block may store an undefined in a var of the function it is part of, while it runs
-    fn undefined_to_outer_var(&mut self, _f: &CodeFrame, env: &Gc<Env>) -> Result<(), Value> {
+    fn undefined_to_outer_var(&mut self, env: &Gc<Env>) -> Result<(), Value> {
         let running = self.stack.iter().any(|fr| fr.as_code().map_or(false, |c| !c.lazy && Gc::ptr_eq(&c.env, env)));
         if !running {
             return Err(self.undefined_error("cannot store undefined in a var of a function that is not running", &Value::undef()));

@@ -67,6 +67,7 @@ pub fn install(vm: &mut Vm) {
         ("_String_text", string_text),
         ("_String_cat", string_cat),
         ("_with_lock", with_lock),
+        ("_setindexop", setindexop),
         ("_has_lock", has_lock),
         ("identity", identity),
         ("_identity", identity),
@@ -75,6 +76,8 @@ pub fn install(vm: &mut Vm) {
     ]);
     let goto = vm.native("goto", goto);
     vm.goto_native = Some(goto);
+    let opassign = vm.native("_opassign", opassign);
+    vm.opassign_native = Some(opassign);
 
     let lazy = |vm: &mut Vm, name: &str, f, mask| {
         let n = vm.native(name, f);
@@ -120,6 +123,7 @@ pub fn allow_undefineds(vm: &mut Vm) {
         allow_undefined(vm, name, !0);
     }
     allow_undefined(vm, "if", 0x1);
+    allow_undefined(vm, "_opassign", 0x8); // the value of `x op= value`, as the operator would take it
     allow_undefined(vm, "bool", 0x7);
     allow_undefined(vm, "and", 0x1);
     allow_undefined(vm, "or", 0x1);
@@ -452,6 +456,120 @@ impl NativeFrame for WithLockFrame {
     }
     fn trace(&self, t: &mut crate::heap::Tracer) {
         t.values(self.block.iter().chain(self.values.iter()).chain(self.locked.iter()));
+    }
+}
+
+/// _opassign(env, at, op, value): `x op= value` on the var x in slot at of env (the compiler gets the
+/// env with OP_VENV or OP_EVENV). It reads x, applies the operator and writes the result in this one
+/// call, so no other task's write comes between; value was evaluated before. An operator that is
+/// hotel code may let other tasks run: then x is written only if it still holds what was read, else
+/// the operator is applied again to what it holds now (compare and set)
+fn opassign(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Env(env)) = args.get(0).cloned() else { return vm.fail("_opassign: expected an env") };
+    let at = number::to_i64(&arg(args, 1)).max(0) as usize;
+    let op = arg(args, 2);
+    let value = arg(args, 3);
+    let old = env.get_var(at).unwrap_or(Value::Null);
+    let call = gc(Args::new(op.clone(), vec![old.clone(), value.clone()]));
+    let flow = match &op {
+        Value::Native(n) => (n.f)(vm, &call),
+        _ => Flow::Call(call),
+    };
+    match flow {
+        Flow::Value(v) => {
+            let v = v.first();
+            match vm.store_var(&env, at, v.clone()) {
+                Ok(()) => Flow::Value(v),
+                Err(e) => Flow::Throw(e),
+            }
+        }
+        Flow::Throw(e) => Flow::Throw(e),
+        _ => Flow::Push(Box::new(OpAssignFrame { env, at, op, value, old, called: false })),
+    }
+}
+
+/// _setindexop(target, key, op, value): `x[k] op= v` (the version in init.tl, _setindexop_locked,
+/// holds the lock of x). A MutableList or MutableMap whose lock is free or held by this task, with
+/// get, op and set natives that end at once, is done here: one call, so one message. Anything else
+/// goes to the version in hotel, before anything changed
+fn setindexop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let target = arg(args, 0);
+    let fallback = |vm: &mut Vm| match vm.get_global("_setindexop_locked") {
+        Some(f) => Flow::Call(gc(Args::new(f, args.positional()))),
+        None => vm.fail("_setindexop: no _setindexop_locked"),
+    };
+    if !matches!(target, Value::MList(_) | Value::MMap(_)) {
+        return fallback(vm);
+    }
+    if let Some(l) = crate::task::lock_of(&target) {
+        if !l.is_free() && !l.owned_by(&vm.task) {
+            return fallback(vm);
+        }
+    }
+    let (key, op, value) = (arg(args, 1), arg(args, 2), arg(args, 3));
+    let method = |vm: &mut Vm, name: &crate::value::Sym, vals: Vec<Value>| -> Option<Flow> {
+        let Some(Value::Native(n)) = vm.resolve(&target, name) else { return None };
+        let mut a = Args::new(Value::Native(n.clone()), vals);
+        a.target = Some(target.clone());
+        a.method = Some(name.clone());
+        Some((n.f)(vm, &gc(a)))
+    };
+    let get = vm.syms.get_m.clone();
+    let old = match method(vm, &get, vec![key.clone()]) {
+        Some(Flow::Value(v)) => v.first(),
+        Some(Flow::Throw(e)) => return Flow::Throw(e),
+        _ => return fallback(vm),
+    };
+    let old = if old.is_undef() { Value::Null } else { old };
+    let Value::Native(opn) = &op else { return fallback(vm) };
+    let new = match (opn.f)(vm, &gc(Args::new(op.clone(), vec![old, value]))) {
+        Flow::Value(v) => v.first(),
+        Flow::Throw(e) => return Flow::Throw(e),
+        _ => return fallback(vm),
+    };
+    let set = vm.syms.set_m.clone();
+    match method(vm, &set, vec![key, new.clone()]) {
+        Some(Flow::Value(_)) => Flow::Value(new),
+        Some(Flow::Throw(e)) => Flow::Throw(e),
+        _ => vm.fail("_setindexop: set did not end at once"),
+    }
+}
+
+/// `x op= value` with an operator that is hotel code: call it, then compare and set
+struct OpAssignFrame {
+    env: Gc<crate::env::Env>,
+    at: usize,
+    op: Value,
+    value: Value,
+    old: Value,
+    called: bool,
+}
+impl NativeFrame for OpAssignFrame {
+    fn name(&self) -> &str {
+        "opassign"
+    }
+    fn hidden(&self) -> bool {
+        true
+    }
+    fn resume(&mut self, vm: &mut Vm, result: Value) -> Step {
+        if self.called {
+            let now = self.env.get_var(self.at).unwrap_or(Value::Null);
+            if now.same(&self.old) {
+                let v = result.first();
+                return match vm.store_var(&self.env, self.at, v.clone()) {
+                    Ok(()) => Step::Done(v),
+                    Err(e) => Step::Throw(e),
+                };
+            }
+            // another task wrote x meanwhile: apply the operator to what it holds now
+            self.old = now;
+        }
+        self.called = true;
+        Step::Call(gc(Args::new(self.op.clone(), vec![self.old.clone(), self.value.clone()])))
+    }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.env);
+        t.values([&self.op, &self.value, &self.old]);
     }
 }
 

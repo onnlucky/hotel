@@ -71,10 +71,14 @@ fn install_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
-/// _install_global(name, value): a global from now on, also for the boot module itself
+/// _install_global(name, value, keep=false): a global from now on, also for the boot module itself;
+/// with keep, a global the VM has already (a native that does the same, faster) stays
 fn install_global(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Str(name)) = args.get(0) else { return vm.fail("expected a String") };
     let Some(v) = args.get(1) else { return vm.fail("expected a Value") };
+    if args.named("keep").map_or(false, |k| k.truthy()) && vm.get_global(name.as_str()).is_some() {
+        return Value::Null.into();
+    }
     let sym = Str::sym(name.as_str());
     vm.global(sym.as_str(), v.clone());
     if let Some(m) = vm.init_module.clone() {

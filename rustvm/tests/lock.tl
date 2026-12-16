@@ -44,3 +44,21 @@ test "a task holds the lock of what _with_lock took, and lets go after":
     assert not _has_lock(m)
     _with_lock(m): assert _has_lock(m)
     assert not _has_lock(m)
+
+test "x[k] op= v on a MutableMap loses no update when tasks are preempted":
+    m = Map.mutable(default=0)
+    runAll(10, -> 20_000.times: m["k"] += 1)
+    assert m["k"] == 200_000
+
+test "x[k] op= v on a MutableMap waits while another task holds its lock":
+    m = Map.mutable(default=0)
+    hold = ->
+        _with_lock(m):
+            c = m["k"]
+            Task.yield
+            m["k"] = c + 10
+    h = !hold()
+    a = !(m["k"] += 1)
+    h.value
+    a.value
+    assert m["k"] == 11

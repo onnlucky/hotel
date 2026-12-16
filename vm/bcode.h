@@ -18,6 +18,7 @@ enum {
     OP_VGET, OP_VSTORE, OP_VRSTORE,                           // 21-23, get and set mutables in local env
     OP_EVGET, OP_EVSTORE, OP_EVRSTORE,                        // 24-26, get and set mutables in parent env
     OP_STMT,                                                  // 27, a statement of the source starts here (tracing, breakpoints)
+    OP_VENV, OP_EVENV,                                        // 28-29, the env holding a mutable, local or parent (for _opassign)
     // upto 31 instructions possible
 
     // 0b1110_0000
