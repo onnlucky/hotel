@@ -146,3 +146,14 @@ test "break and continue do not make a stack":
     t.run(-> [1, 2, 3].each: x -> if x == 2: break)
     t.value
     assert t.errorStack == null
+
+test "Task.waitAll":
+    assert Task.waitAll(List.fill(3): i -> !(i * 2)) == [2, 4, 6]
+    assert Task.waitAll(!1, !2) == [1, 2]
+    assert Task.waitAll([!1].mutable) == [1]
+    assert Task.waitAll([]) == [] and Task.waitAll() == []
+    var $done = 0
+    tasks = List.fill(5): !(Task.yield; $done += 1)
+    Task.waitAll(tasks)
+    assert $done == 5
+    assert try(Task.waitAll(!1, !(throw "boom")), "threw") == "threw"

@@ -417,6 +417,8 @@ Anon = { x -> ... }                    # the same as an expression, `class Anon(
 ```hotel
 t = !slowCompute()        # run in a new task, returns a Task
 t.value                   # wait for its result
+ts = List.fill(10): !work()   # ten tasks
+Task.waitAll(ts)          # wait for all: a List of their values (also Task.waitAll(!a(), !b()))
 bg = !( ...block... )     # background block
 Task.yield
 t = Task.new(100_000, depth=1000)   # sandbox: throws Error "Out of quota" after 100k calls,
@@ -483,6 +485,8 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
 - `gcd(a, b, ...)` and `lcm(a, b, ...)` on whole numbers of any size, never negative (`gcd() == 0`,
   `lcm() == 1`); `xs.reduce(1): a, b -> lcm(a, b)` for a list.
 - Lists: `size each map filter reduce(initial=…) find indexOf any all count isEmpty sum min max mean median sort sort((a,b -> a > b)) join flatten random randomize slice`. `xs.reduce(0): acc, x -> acc + x` (or `initial=0`).
+  `List.fill(3, 0)`, `List.fill(n): i -> f(i)` (a block runs for each index from 1, a mutable value
+  throws: it would be shared), `1.to(5) == [1, 2, 3, 4, 5]` (with a block it loops instead).
   `any all count` take a predicate (`block(e, at)`), without one they test truthiness; empty
   collections are truthy, so use `isEmpty`. `find(x)` gives `position, element`, `indexOf(x)` the position.
 - Set/MutableSet: `has union intersect difference subsetOf disjoint` plus the list methods; MutableSet

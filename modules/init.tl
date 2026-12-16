@@ -390,15 +390,23 @@ _times = fn ->
         $at += 1
         block($at)
 
-#. Number.to(to, [fn]): call a block or #fn by counting upto #to
-#. > 10.to(15): print "hello" #. wil print hello 5 times
+#. Number.to(to, [fn]): call a block or #fn by counting upto #to; without either, a #List of
+#. those numbers
+#. > 10.to(15): print "hello" #. will print hello 6 times
+#. > 1.to(4) == [1, 2, 3, 4]
+#. > 1.to(10).map(i -> i * i).sum == 385
 _to = to, fn ->
     if not isNumber(to): throw "to expects a number"
     block = args.block or fn
-    if not block: throw "to expects a block or fn"
 
     from, to = { this <= to }: multi(this - 1, to)
                {            }: multi(to - 1, this)
+
+    if not block:
+        list = List.mutable
+        var $n = from
+        while $n < to: list.add($n += 1)
+        return list.toList
 
     var $at = from
     loop:
@@ -836,6 +844,50 @@ _install_method(List, "all", _all)
 _install_method(List, "count", _count)
 _install_method(List, "isEmpty", _isEmpty)
 _install_method(List, "indexOf", _indexOf)
+
+#. List.fill(n, [value or fn]): a new #List of #n elements: what a block or #fn gives for each
+#. index, 1 to #n, or #value for each; a mutable #value throws, as all elements would share it
+#. > List.fill(3, 0) == [0, 0, 0]
+#. > List.fill(3): i -> i * i #. [1, 4, 9]
+#. > readers = List.fill(10): !countWords() #. ten tasks
+_list_fill = n, value(=undefined) ->
+    if not isInt(n) or n < 0: throw "List.fill expects a count of 0 or more, not $(repr(n))"
+    var $block = args.block
+    if isDefined(value):
+        if $block: throw "List.fill expects a value or a block, not both"
+        { isFunction(value) }: $block = value
+        {                   }:
+            make = { isMutableList(value) }: "List.mutable"
+                   { isMutableSet(value) }: "Set.mutable"
+                   { isMutableMap(value) }: "Map.mutable"
+                   { isMutableBytes(value) }: "Bytes.mutable"
+                   { isBuffer(value) }: "Buffer.new"
+                   { isMutableObject(value) }: _type_name(value) + "(...)"
+            if make:
+                throw "List.fill cannot fill with one $(_type_name(value)), all elements would share it; use a block: List.fill(n): $make"
+            $block = (-> value)
+    if not $block: throw "List.fill expects a value or a block"
+    list = List.mutable
+    var $at = 0
+    while $at < n:
+        $at += 1
+        list.add($block($at))
+    list.toList
+_install_static(List, "fill", _list_fill)
+
+#. Task.waitAll(tasks): wait for each of #tasks (a list, or the tasks as arguments) and give a
+#. #List of their values in that order; when one failed, throw its error, after waiting for the
+#. tasks before it
+#. > Task.waitAll(List.fill(3): i -> !(i * 2)) == [2, 4, 6]
+#. > Task.waitAll(!f(), !g()) #. f and g run at the same time
+_task_waitAll = ->
+    one = args.size == 1 and args[1]
+    tasks = { isList(one) or isMutableList(one) or isSet(one) or isMutableSet(one) }: one
+            {                                                                     }: args
+    values = List.mutable
+    tasks.each: t -> values.add(t.value)
+    values.toList
+_install(Task, "waitAll", _task_waitAll)
 
 _install_method(Map, "each", (each = (fn ->
     block = args.block or fn

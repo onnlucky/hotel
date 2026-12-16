@@ -13,6 +13,7 @@ pub fn install(vm: &mut Vm) {
         ("_install_global", install_global),
         ("_install_constructor", install_constructor),
         ("_install_method", install_method),
+        ("_install_static", install_static),
         ("_set_text_fallback", set_text_fallback),
         ("_set_print_fallback", set_print_fallback),
         ("_set_exitcode", set_exitcode),
@@ -103,6 +104,18 @@ fn install_method(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let methods = cls.methods.borrow().clone();
     if !methods.set_in_place(&sym, v.clone()) {
         *cls.methods.borrow_mut() = methods.set(&sym, v.clone());
+    }
+    Value::Null.into()
+}
+
+/// _install_static(class, name, value): a static method of a native class (List.fill)
+fn install_static(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Class(cls)) = args.get(0) else { return vm.fail("expected a Class") };
+    let Some(sym) = sym_arg(args.get(1)) else { return vm.fail("expected a Sym") };
+    let Some(v) = args.get(2) else { return vm.fail("expected a Value") };
+    let statics = cls.statics.borrow().clone();
+    if !statics.set_in_place(&sym, v.clone()) {
+        *cls.statics.borrow_mut() = statics.set(&sym, v.clone());
     }
     Value::Null.into()
 }

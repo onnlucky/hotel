@@ -1,57 +1,36 @@
-# Concurrency in hotel: tasks, and mutable values that work like actors.
-# `!f()` runs f in a task of its own. A call on a mutable value (a MutableMap, a MutableList, an
-# object with var fields) is a message: it runs to its end before another task's call on it
-# starts, also when it waits halfway. There are no locks to write, and nothing to race.
+# A demo of concurrency in hotel.
+#
+# Its easy to create a new task that will run together with all other tasks
+# using the `!` syntax. All mutable structures behave like an actor, processing
+# one method call at the time, letting all other method calls queue behind.
 
-
-# 1. It just works: ten tasks count the words of a book into one map, at the same time.
+# Imagine a large book, split up in sections, and counting word frequencies concurrently.
 book = "the cat sat on the mat and the dog sat on the log".split(" ")
 counts = Map.mutable(default=0)
-countWords = ->
-    100.times: book.each: w -> counts[w] += 1
+countWords = -> 100.times: book.each: w -> counts[w] += 1
 
-readers = List.mutable
-10.times: readers.add(!countWords())
-readers.each: t -> t.value
+readers = List.fill(10): !countWords()
+Task.waitAll(readers)
 assert counts["the"] == 10 * 100 * 4
 
-# `counts[w] += 1` is one message to counts. Written as a read and then a write it is two, and
-# another task can come between them: here every task lets the others run in between.
-lost = Map.mutable(default=0)
-countBadly = ->
-    100.times:
-        book.each: w ->
-            n = lost[w]
-            Task.yield
-            lost[w] = n + 1
 
-careless = List.mutable
-10.times: careless.add(!countBadly())
-careless.each: t -> t.value
-lostUpdates = 10 * 100 * 4 - lost["the"]
-
-
-# 2. A deadlock is an error, not a hang. Five philosophers, five forks: each takes the fork on
-# the left, then the one on the right. Holding a fork is a message to it that lasts while the
-# philosopher eats.
+# Five philosophors, five forks, they need two forks to eat.
 class Fork(n):
     var holder = null
     use = who ->
         holder = who
-        Task.yield                      # let the others reach for theirs
+        Task.yield
         eaten = args.block.call
         holder = null
         eaten
 
 table = order ->
-    forks = List.mutable
-    5.times: i -> forks.add(Fork(i))
+    forks = List.fill(5): i -> Fork(i)
     meals = Map.mutable(default=0)
     dine = i ->
         first, second = order(forks[i], forks[i % 5 + 1])
         first.use i: second.use i: meals[i] += 1
-    philosophers = List.mutable
-    5.times: i -> philosophers.add(!dine(i))
+    philosophers = List.fill(5): i -> !dine(i)
     outcome = t ->
         catch: e -> return e.msg
         t.value
@@ -163,19 +142,16 @@ traffic = n ->
     arrived = List.mutable
     crossed = List.mutable
     bridge = Bridge(crossed)
-    cars = List.mutable
-    n.times: i ->
+    cars = List.fill(n): i ->
         from = { i % 3 == 0 }: "right"
                {            }: "left"
-        cars.add(Car(i, from))
-    # a List, not the MutableList: `each` on that would be one long message to it, holding it
-    # while the cars drive
-    drivers = cars.toList.map: car -> !drive(car, bridge, lines, arrived, car.n * 0.4)
+        Car(i, from)
+    drivers = cars.map: car -> !drive(car, bridge, lines, arrived, car.n * 0.4)
     painter = !(loop:
         paint(c, cars, lines, arrived, crossed)
         if cars.all(car -> car.state == "done"): break
         io.wait(0.025))
-    drivers.each: t -> t.value
+    Task.waitAll(drivers)
     painter.value
     {arrived=arrived, crossed=crossed}
 

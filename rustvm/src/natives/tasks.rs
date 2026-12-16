@@ -595,6 +595,7 @@ pub fn install(vm: &mut Vm) {
         ("add", Some(task_class_add)),
         ("bindToThread", Some(task_bind_to_thread)),
         ("holdsLock", Some(task_holds_lock)),
+        ("waitAll", None),
     ]);
     vm.global("Task", Value::Object(class));
     let klass = Vm::methods(&[

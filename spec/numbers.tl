@@ -65,6 +65,13 @@ test "upto":
     assert res[-1] == "buzz" # 50
     assert res.size < 20
 
+test "to without a block is a List":
+    assert 1.to(4) == [1, 2, 3, 4]
+    assert 3.to(3) == [3]
+    assert 5.to(3) == [3, 4, 5]     # counts up, as with a block
+    assert 1.to(10).map(i -> i * i).sum == 385
+    assert try(1.to("a"), "threw") == "threw"
+
 test "math functions take numbers only (null and undefined: spec/null.tl)":
     assert try(sin("a"), "threw") == "threw"
     assert try(cos(null), "threw") == "threw"

@@ -226,3 +226,20 @@ test "toString":
     assert xs.toString == "[1, 2]"
     xs.add(xs)
     assert xs.toString == "[1, 2, <circular>]"
+
+test "List.fill":
+    assert List.fill(3, 0) == [0, 0, 0]
+    assert List.fill(2, null) == [null, null]
+    assert List.fill(0, 1) == []
+    assert (List.fill(3): i -> i * i) == [1, 4, 9]
+    assert List.fill(2, (i -> i + 1)) == [2, 3]
+    assert isList(List.fill(2): 1)
+    xs = List.fill(2): List.mutable
+    xs[1].add(1)
+    assert xs[1].toList == [1] and xs[2].isEmpty    # a block makes one for each
+    assert try(List.fill(2, [1].mutable), "threw") == "threw"
+    assert try(List.fill(2, Map.mutable), "threw") == "threw"
+    assert try(List.fill(-1, 0), "threw") == "threw"
+    assert try(List.fill("a", 0), "threw") == "threw"
+    assert try(List.fill(2), "threw") == "threw"
+    assert try((List.fill(2, 0): 1), "threw") == "threw"

@@ -941,6 +941,7 @@ void task_init() {
         "holdsLock", _Task_holdsLock,
         "bindToThread", _Task_bindToThread,
         "add", _Task_add,
+        "waitAll", null,
         null
     );
 

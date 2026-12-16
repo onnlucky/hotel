@@ -254,6 +254,19 @@ static tlHandle _install_method(tlTask* task, tlArgs* args) {
     return tlNull;
 }
 
+// _install_static(class, name, value): a static method of a native class (List.fill)
+static tlHandle _install_static(tlTask* task, tlArgs* args) {
+    tlClass* cls = tlClassCast(tlArgsGet(args, 0));
+    if (!cls) TL_THROW("expected a Class");
+    tlSym sym = tlSymCast(tlArgsGet(args, 1));
+    if (!sym) TL_THROW("expected a Sym");
+    tlHandle val = tlArgsGet(args, 2);
+    if (!val) TL_THROW("expected a Value");
+    if (tlObjectGet(cls->statics, sym)) tlObjectSet_(cls->statics, sym, val);
+    else cls->statics = tlObjectSet(cls->statics, sym, val);
+    return tlNull;
+}
+
 tlHandle _with_lock(tlTask* task, tlArgs* args);
 tlHandle _locked_by_other(tlTask* task, tlArgs* args);
 tlHandle _has_lock(tlTask* task, tlArgs* args);
@@ -276,6 +289,7 @@ static const tlNativeCbs __eval_natives[] = {
     { "_install_global", _install_global },
     { "_install_constructor", _install_constructor },
     { "_install_method", _install_method },
+    { "_install_static", _install_static },
 
     { "catch", _catch },
 
