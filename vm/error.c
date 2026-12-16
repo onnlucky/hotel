@@ -9,12 +9,14 @@
 #include "frame.h"
 #include "object.h"
 #include "bcode.h"
+#include "task.h"
 
 static tlKeySet* _errorKeys;
 static tlKeySet* _deadlockKeys;
 static tlSym _s_msg;
 static tlSym _s_stack;
 static tlSym _s_stacks;
+static tlSym _s_cycle;
 static tlSym _s_origin;
 
 static tlKind _tlStackTraceKind;
@@ -310,11 +312,12 @@ void error_init() {
     tlKeySetAdd_(_errorKeys, s_class);
     _s_origin = tlSYM("origin"); tlKeySetAdd_(_errorKeys, _s_origin);
 
-    _deadlockKeys = tlKeySetNew(4);
+    _deadlockKeys = tlKeySetNew(5);
     tlKeySetAdd_(_deadlockKeys, _s_msg);
     tlKeySetAdd_(_deadlockKeys, _s_stack);
     tlKeySetAdd_(_deadlockKeys, s_class);
     _s_stacks = tlSYM("stacks"); tlKeySetAdd_(_deadlockKeys, _s_stacks);
+    _s_cycle = tlSYM("cycle"); tlKeySetAdd_(_deadlockKeys, _s_cycle);
 
     INIT_KIND(tlStackTraceKind);
 }
@@ -358,14 +361,52 @@ tlHandle tlArgumentErrorThrow(tlTask* task, tlHandle msg) {
     tlObjectSet_(err, s_class, argumentErrorClass);
     return tlTaskError(task, err);
 }
+// tasks wait for each other in a circle, task first: each waits for what the next one has (its
+// waitFor: a value whose lock the next one holds, or the next task's result). They are named
+// "task 1" to "task n" around the circle, from the one started first. The error's `cycle` has for
+// each {name, text, task, waitsFor, stack, threw}: text what it waits for in words, threw for task
+// (it throws); the message has the texts in one line; `stacks` are the stacks alone (Rust VM: Vm::deadlock_error)
 tlHandle tlDeadlockErrorThrow(tlTask* task, tlArray* tasks) {
-    tlList* stacks = tlListNew(tlArraySize(tasks));
-    for (int i = 0; i < tlArraySize(tasks); i++) {
-        tlListSet_(stacks, i, tlStackTraceNew(tlArrayGet(tasks, i), null, 0));
+    int n = tlArraySize(tasks);
+    int first = 0;
+    for (int i = 1; i < n; i++) {
+        if (((tlTask*)tlArrayGet(tasks, i))->id < ((tlTask*)tlArrayGet(tasks, first))->id) first = i;
+    }
+    tlList* stacks = tlListNew(n);
+    tlList* cycle = tlListNew(n);
+    int cap = 256, len = 0;
+    char* msg = malloc_atomic(cap);
+    len = snprintf(msg, cap, "deadlock: ");
+    for (int j = 0; j < n; j++) {
+        int i = (first + j) % n;
+        tlTask* t = tlArrayGet(tasks, i);
+        tlTask* next = tlArrayGet(tasks, (i + 1) % n);
+        tlHandle on = t->waitFor;
+        tlStackTrace* stack = tlStackTraceNew(t, null, 0);
+        tlListSet_(stacks, j, stack);
+        char name[32];
+        snprintf(name, sizeof(name), "task %d", j + 1);
+        int other = (j + 1) % n + 1;
+        char part[512];
+        if (on == next && n == 1) snprintf(part, sizeof(part), "task 1 waits for its own result");
+        else if (on == next) snprintf(part, sizeof(part), "%s waits for the result of task %d", name, other);
+        else if (on) snprintf(part, sizeof(part), "%s waits for %s, held by task %d", name, tl_preview(on), other);
+        else snprintf(part, sizeof(part), "%s waits for task %d", name, other);
+        tlListSet_(cycle, j, tlObjectFrom("name", tlStringFromCopy(name, 0), "text", tlStringFromCopy(part, 0),
+                "task", t, "waitsFor", on? on : tlNull, "stack", stack, "threw", tlBOOL(i == 0), null));
+        int need = len + (int)strlen(part) + 3;
+        if (need > cap) {
+            while (need > cap) cap *= 2;
+            char* more = malloc_atomic(cap);
+            memcpy(more, msg, len + 1);
+            msg = more;
+        }
+        len += snprintf(msg + len, cap - len, "%s%s", j? "; " : "", part);
     }
     tlObject* err = tlObjectNew(_deadlockKeys);
-    tlObjectSet_(err, _s_msg, tlSTR("deadlock"));
+    tlObjectSet_(err, _s_msg, tlStringFromTake(msg, len));
     tlObjectSet_(err, _s_stacks, stacks);
+    tlObjectSet_(err, _s_cycle, cycle);
     tlObjectSet_(err, s_class, deadlockErrorClass);
     return tlTaskError(task, err);
 }

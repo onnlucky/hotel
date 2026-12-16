@@ -591,7 +591,10 @@ const valueLines = EditorView.decorations.compute([results, "doc", room], state 
     // an error inside a function or block: it stops at it (or picks its frame when stopped there),
     // or focuses on the run that threw it when it was caught
     const jump = r.jump && !v.spec.stale && !focused && (r.jump.stop ? !stopped || stopped.from === r.jump.stop : !stopped) ? r.jump : null
-    const value = r.values && p.kind === "end" ? fitValues(r.values, roomAfter(state.field(room), doc.lineAt(p.at))) : r.value ?? ""
+    // an error of several lines (a deadlock: a line for each task) shows its first line here, all
+    // of them when hovered
+    const text = r.status === "error" && !r.print && (r.value ?? "").includes("\n") ? r.value.split("\n")[0] + " \u2026" : r.value
+    const value = r.values && p.kind === "end" ? fitValues(r.values, roomAfter(state.field(room), doc.lineAt(p.at))) : text ?? ""
     // several values: the ones after the first are dimmed (the `→  ` or `↳  ` before it is 3 wide)
     const multi = r.values?.length > 1 && !r.print && (p.kind === "end" || p.kind === "below") &&
       value.startsWith(r.values[0] + ", ")
@@ -2279,8 +2282,15 @@ class ValueOverlay {
     const twisty = el("span", "tw", id ? "▸" : "")
     row.append(twisty)
     if (key !== null) row.append(el("span", "key", key + ": "))
-    row.append(el("span", "val", value))
+    // an error of several lines: a row for each (a deadlock: a line for each task)
+    const lines = status === "error" && !id && typeof value === "string" ? value.split("\n") : [value]
+    row.append(el("span", "val", lines[0]))
     wrap.append(row)
+    for (const line of lines.slice(1)) {
+      const more = el("div", `row ${status}`)
+      more.append(el("span", "tw", ""), el("span", "val", line))
+      wrap.append(more)
+    }
     if (!id) return wrap
     let kids = null
     const open = async () => {
@@ -2338,7 +2348,9 @@ function closing(text, i) {
 // member}. A name is a variable (text is the name); a name after . or ? is a member of what is
 // before it (`l.size`, `m["x"].keys`, with the arguments of a call: `xs.filter(x -> x > 1)`), text
 // the whole expression from..to. at..end is the hovered name, root the name the expression starts
-// with (or null for `"abc".size`). A member followed by a block (`xs.each: ...`) is not one.
+// with (or null for `"abc".size`). A member called with what the hover cannot give it, a block
+// (`xs.each: ...`) or arguments without parens (`fork.grab id: ...`), is not run: it shows the value
+// it is called on instead (from..to and text are that receiver, owner the member's name).
 function exprAt(state, pos) {
   const line = state.doc.lineAt(pos), text = line.text
   let a = pos - line.from, b = a
@@ -2355,11 +2367,16 @@ function exprAt(state, pos) {
   if (!receiver) return null
   let stop = b
   if (text[b] === "(" || text[b] === "[") { stop = closing(text, b); if (stop < 0) return null }
-  if (/^\s*:/.test(text.slice(stop))) return null
   const start = a - 1 - receiver.length
-  return { from: line.from + start, to: line.from + stop, at, end, name, text: text.slice(start, stop),
-    root: /^[$A-Za-z_][\w$]*/.exec(receiver)?.[0] ?? null, member: true }
+  const root = /^[$A-Za-z_][\w$]*/.exec(receiver)?.[0] ?? null
+  const rest = text.slice(stop)
+  if (/^\s*:/.test(rest) || (stop === b && ARGUMENT.test(rest)))
+    return { from: line.from + start, to: line.from + a - 1, at, end, name, text: receiver, root, member: true, owner: name }
+  return { from: line.from + start, to: line.from + stop, at, end, name, text: text.slice(start, stop), root, member: true }
 }
+// what follows a member called with arguments without parens: a space, then something that starts
+// an argument (a name that is no operator, a literal, a bracket, `!`)
+const ARGUMENT = /^[ \t]+(?!(?:and|or|xor|isa|if|unless|else)\b)[\w$"'([{!]/
 
 // what the mouse at pos can show the value of: an exprAt with {local} (the root is a local of the
 // functions and blocks around it) or {top} (a name the script defines at the top); a member also has
@@ -2407,7 +2424,8 @@ function variableResult(state, o) {
   const v = variableAt(state, o.anchor)
   if (!v || v.at !== o.anchor || v.name !== o.variable) return null
   const label = v.local?.label ?? ""
-  const title = v.text.length > 48 ? v.text.slice(0, 45) + "..." : v.text
+  const text = v.text.length > 48 ? v.text.slice(0, 45) + "..." : v.text
+  const title = v.owner ? `${text}, the owner of .${v.owner}` : text
   const found = result => ({ result, label, from: v.from, to: v.to, title })
   if (v.local && !v.local.id) return found(NOT_IN_RUN)
   const line = state.doc.lineAt(v.from).number

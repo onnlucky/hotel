@@ -1088,16 +1088,27 @@ _install(Error, "class", {
         if origin: return text + "undefined from:\n" + _stackText(origin)
         text
 })
+# what a DeadlockError says first: how many tasks wait for each other (each in its cycle)
+_deadlockSummary = e ->
+    n = e.cycle.size
+    { n == 1 }: "deadlock: a task waits for its own result"
+    {        }: "deadlock: $n tasks wait for each other"
+
+# a line of a task in a deadlock: what it waits for, held by whom, and whether it got the error
+_deadlockLine = c ->
+    { c.threw }: "$(c.text) (it got this error)"
+    {         }: c.text
+
 _install(DeadlockError, "class", {
     throw = -> throw this
     toString = ->
         ls = Array.new
-        ls.add("Error: ", this.msg, "\n")
-        this.stacks.each: stack, n ->
-            ls.add("stack: ", n, " ", stack.task, "\n")
+        ls.add("Error: ", _deadlockSummary(this), "\n")
+        this.cycle.each: c ->
+            ls.add(_deadlockLine(c), "\n")
             var $x = 1
             loop:
-                file, fn, line = stack.get($x)
+                file, fn, line = c.stack.get($x)
                 if not file: break
                 ls.add("  at ", file, ":", line, " ", fn, "\n")
                 $x += 1
@@ -1328,11 +1339,18 @@ test "eval":
 #     error: [1, 2, 3] has no 'sizee'; did you mean 'size'?
 #       script.tl:2: print xs.sizee
 _uncaughtText = e, stack ->
+    cycle = isObject(e) and isList(e?cycle) and e.cycle
     msg = { isString(e)                         }: e
+          { cycle                               }: _deadlockSummary(e)
           { isObject(e) and isDefined(e?msg)    }: toString(e.msg)
           {                                     }: toString(e)
     ls = Array.new
     ls.add("error: ", msg)
+    # a deadlock: each task in it, what it waits for and where (the stack is that of the one that
+    # threw, as in its cycle)
+    if cycle:
+        cycle.each: c -> ls.add("\n", _deadlockLine(c), _framesText(c.stack))
+        return ls.join
     if not stack: return ls.join
     ls.add(_framesText(stack))
     # an undefined caused it: where it came from, the place to handle it

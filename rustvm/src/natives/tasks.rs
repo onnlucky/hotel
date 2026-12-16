@@ -170,9 +170,11 @@ fn task_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             }
         };
     }
+    let on = Value::Opaque(task.clone().into_opaque());
     if let Err(tasks) = vm.wait_for(Some(&task)) {
-        return Flow::Throw(vm.deadlock_error(&tasks));
+        return Flow::Throw(vm.deadlock_error(&tasks, &on));
     }
+    vm.task.inner.borrow_mut().waits_on = Some(on);
     task.inner.borrow_mut().waiters.push(vm.task.clone());
     Flow::Wait
 }

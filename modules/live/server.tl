@@ -1068,6 +1068,8 @@ summarize = all ->
 
 # the text of an error, as a statement that failed shows it: its message, on one line
 errorText = e ->
+    # a deadlock: a line for each task (the page shows the first, all of them when hovered)
+    if isObject(e) and isList(e?cycle): return try(deadlockLines(e), e.msg)
     text = { isString(e)                        }: e
            { isObject(e) and isString(e?msg)    }: e.msg
            {                                    }: preview(e)
@@ -1186,6 +1188,54 @@ framesOf = statements, n, frames, entries ->
         $k += 1
         Object.set(f, {n=$k})
     ).toList.reverse
+
+# a DeadlockError (it has a cycle, see tlDeadlockErrorThrow): its first line, how many tasks wait
+deadlockSummary = e ->
+    n = e.cycle.size
+    { n == 1 }: "deadlock: a task waits for its own result"
+    {        }: "deadlock: $n tasks wait for each other"
+
+# the tasks of a DeadlockError, or null: [{text, threw, at}], text what it waits for, threw whether
+# it got the error, at {file, offset} of where it waits in the script (its innermost frame there)
+deadlockOf = e ->
+    if not isObject(e) or not isList(e?cycle): return null
+    e.cycle.map(c ->
+        stack = c.stack
+        var $at = null
+        var $i = 0
+        while $i < stack.size and not $at:
+            $i += 1
+            f = stack.frame($i)
+            if isLive(f.file) and isNumber(f.offset): $at = {file=f.file, offset=f.offset}
+        {text=c.text, threw=c.threw, at=$at}
+    ).toList
+
+# a line of a task in a deadlock (see deadlockOf): `task 2 waits at line 15 for ...`
+deadlockLine = t, line(=null) ->
+    text = { line }: (
+                 at = t.text.find(" waits ")
+                 { at }: "$(t.text[:at + 5]) at line $line$(t.text[at + 6:])"
+                 {    }: t.text)
+           {      }: t.text
+    { t.threw }: "$text (it got this error)"
+    {         }: text
+
+# a DeadlockError as the page shows it: the summary, then a line for each task in it (see deadlockOf)
+deadlockLines = e -> ([deadlockSummary(e)] + deadlockOf(e).map(t -> deadlockLine(t)).toList).join(NEWLINE)
+
+# the lines the page shows for a deadlock of a statement: as deadlockLines, each task with the line
+# it waits at, entries the results of the statements (to find the line of a frame, see framesOf)
+deadlockText = summary, tasks, statements, entries ->
+    modules = HashMap.new
+    entries.each: r, i -> if r?module: modules[r.module] = i
+    lines = tasks.map(t ->
+        at = t.at and modules.get(t.at.file, null)
+        if not at: return deadlockLine(t)
+        st = statements[at]
+        line, col = lineCol(st.text, t.at.offset)
+        deadlockLine(t, st.from + line - 1)
+    )
+    ([summary] + lines.toList).join(NEWLINE)
 
 messageOf = e ->
     if isString(e): return e
@@ -1330,7 +1380,10 @@ evalStatement = statement, prev, trace, shape, journal, prepare ->
             return {source=statement.text, frame=prev, status="error", value=shown, id=null, errorAt=at, hint=hint}
         task = shape.get("task", null)
         crash = task and try(errorFrames(task.errorStack), null)
-        return {source=statement.text, frame=prev, status=status, value=msg, id=null, crash=crash, task=task}
+        deadlock = try(deadlockOf(e), null)
+        shown = { deadlock }: deadlockSummary(e)
+                {          }: msg
+        return {source=statement.text, frame=prev, status=status, value=shown, id=null, crash=crash, task=task, deadlock=deadlock}
     frame, bodies, points, site, passive, module, mod, all, codes, tops = compileStatement(statement.text, prev)
     shape["tops"] = tops
     shape["mod"] = mod
@@ -2157,7 +2210,10 @@ allResults = statements, extra(=null) ->
         errorAt = at and {line=statements[n].from + at.line - 1, col=at.col}
         h = res?hint
         hint = h and {line=statements[n].from + h.line - 1, col=h.col, insert=h.insert}
-        results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
+        # a deadlock: the summary, then a line for each task in it
+        value = { res?deadlock }: try(deadlockText(res.value, res.deadlock, statements, entries), res.value)
+                {              }: res.value
+        results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
     # stopped at a statement that ran out of quota: where, and the quota it had
     what = { cache.size > 0 and cache[-1].value == "Out of time" }: "time"
            {                                                    }: "quota"

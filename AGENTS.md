@@ -436,6 +436,11 @@ object with var fields, a native of a MutableList, ...) is a message that runs t
 also when it yields, waits or is preempted, before another task's call on it starts; that task is
 queued on the lock (a hotel-level lock: it queues tasks, the worker goes on). The task holding the
 lock calls the value freely; tasks waiting for each other's locks get a DeadlockError.
+It names the circle, numbered from the task started first: `deadlock: task 1 waits for *Fork(n=2),
+held by task 2; task 2 waits for the result of task 1`; its `cycle` has `{name, text, task, waitsFor,
+stack, threw}` for each (one task threw it, the others go on once it lets go of its locks), and the
+live editor shows the summary with a line per task, where it waits (`deadlockOf` in
+`modules/live/server.tl`). Built by `tlDeadlockErrorThrow` (`vm/error.c`) and `Vm::deadlock_error`.
 A field read waits too, and gives the field as it is once the lock is free (C `resumeInvoke`, Rust
 `resolve_again`: the member is looked up again after the wait); `_locked_by_other(v)` tells, without
 waiting, that another task holds v (the live editor shows it as `🔒<MutableList>`).

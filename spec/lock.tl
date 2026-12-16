@@ -190,11 +190,51 @@ test "a deadlock error has the stack of each task, and prints them":
         tb.value
         null
     e = f()
-    assert e.msg == "deadlock"
+    assert e.msg.startsWith("deadlock: task 1 waits for *Cell(") and e.msg.endsWith("held by task 1")
     assert e.stacks.size == 2
     text = "$e"
-    assert text.startsWith("Error: deadlock")
+    assert text.startsWith("Error: deadlock: 2 tasks wait for each other")
     assert text.find("hold")
+
+test "a deadlock error names each task in the circle, what it waits for and who holds that":
+    class Cell(var other(=null)):
+        poke = -> 1
+        hold = ->
+            Task.yield
+            other.poke
+    a = Cell()
+    b = Cell()
+    a.other = b
+    b.other = a
+    ta = !a.hold
+    tb = !b.hold
+    f = ->
+        catch: e -> return e
+        ta.value
+        tb.value
+    e = f()
+    # numbered from the task started first; each waits for what the next one holds
+    assert e.cycle.map(c -> c.name) == ["task 1", "task 2"]
+    assert _same(e.cycle[1].task, ta) and _same(e.cycle[2].task, tb)
+    assert _same(e.cycle[1].waitsFor, b) and _same(e.cycle[2].waitsFor, a)
+    assert e.cycle.count(c -> c.threw) == 1
+    assert e.cycle[1].text.startsWith("task 1 waits for *Cell(") and e.cycle[1].text.endsWith("held by task 2")
+    assert e.msg == "deadlock: " + e.cycle.map(c -> c.text).join("; ")
+    assert e.cycle[1].stack.task == ta
+
+test "a deadlock of tasks waiting for each other's result, or for its own":
+    var $t2 = null
+    t1 = !(Task.yield; $t2.value)
+    $t2 = !(t1.value)
+    e = (catch: e -> return e
+         t1.value)
+    assert e.msg == "deadlock: task 1 waits for the result of task 2; task 2 waits for the result of task 1"
+    assert _same(e.cycle[1].waitsFor, $t2)
+    me = !(Task.current.value)
+    e2 = (catch: e -> return e
+          me.value)
+    assert e2.msg == "deadlock: task 1 waits for its own result"
+    assert "$e2".startsWith("Error: deadlock: a task waits for its own result")
 
 test "reading a field waits while another task holds the object, then reads it as it is now":
     class Slow():

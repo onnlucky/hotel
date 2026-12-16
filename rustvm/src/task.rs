@@ -77,6 +77,9 @@ pub struct TaskInner {
     pub waiters: Vec<Gc<Task>>,
     /// the task it waits for (to find a deadlock)
     pub wait_for: Option<Gc<Task>>,
+    /// what it waits for from that task: the value whose lock it holds, or the task itself (its
+    /// result); a DeadlockError says so
+    pub waits_on: Option<Value>,
     pub background: bool,
     /// see the fields of the same name on Vm, swapped in while it runs
     pub ticks: i64,
@@ -402,8 +405,9 @@ impl Vm {
         }
         let l = lock_of(v).expect("a value with a lock");
         if let Err(tasks) = self.wait_for(l.owner().as_ref()) {
-            return Err(self.deadlock_error(&tasks));
+            return Err(self.deadlock_error(&tasks, v));
         }
+        self.task.inner.borrow_mut().waits_on = Some(v.clone());
         let me = self.task.clone();
         if l.join(&me) {
             // free after all: it holds the lock, and runs again right away
@@ -500,6 +504,7 @@ impl Task {
                 result: None,
                 waiters: vec![],
                 wait_for: None,
+                waits_on: None,
                 background: false,
                 ticks: START_TICKS,
                 limit: 0,
@@ -597,7 +602,11 @@ impl Vm {
                 at = t.inner.borrow().wait_for.clone();
             }
         }
-        me.inner.borrow_mut().wait_for = other.cloned();
+        {
+            let mut inner = me.inner.borrow_mut();
+            inner.wait_for = other.cloned();
+            inner.waits_on = None;
+        }
         me.state.set(TaskState::Wait);
         Ok(())
     }

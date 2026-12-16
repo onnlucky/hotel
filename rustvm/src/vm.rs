@@ -625,25 +625,59 @@ impl Vm {
     pub fn fail(&self, msg: impl Into<String>) -> Flow {
         Flow::Throw(self.error(msg))
     }
-    /// a DeadlockError: tasks that wait for each other, with the stack of each (`stacks`, each
-    /// StackTrace's `task` the task it is of: tlDeadlockErrorThrow)
-    pub fn deadlock_error(&self, tasks: &[Gc<crate::task::Task>]) -> Value {
-        let stacks = tasks
-            .iter()
-            .map(|t| {
-                let stack = if Gc::ptr_eq(t, &self.task) {
-                    self.stack_trace(0)
-                } else {
-                    stack_trace_of(&t.inner.borrow().stack, 0, Value::Opaque(t.clone().into_opaque()))
-                };
-                let o: Gc<dyn Opaque> = stack.into_opaque();
-                Value::Opaque(o)
-            })
-            .collect();
+    /// a DeadlockError: tasks that wait for each other in a circle, the current one first, waiting
+    /// for `on` (a value whose lock the next one holds, or the next task's result). They are named
+    /// "task 1" to "task n" around the circle, from the one started first. Its `cycle` has for each
+    /// {name, text, task, waitsFor, stack, threw}: what it waits for in words, the value or task it
+    /// waits for, its StackTrace, and whether it is the current one, that throws; the message has
+    /// the texts in one line
+    /// (tlDeadlockErrorThrow). `stacks` are the stacks alone, each StackTrace's `task` the task of it
+    pub fn deadlock_error(&self, tasks: &[Gc<crate::task::Task>], on: &Value) -> Value {
         let s = &self.syms;
+        let sym = crate::value::Str::sym;
+        let n = tasks.len();
+        let first = (0..n).min_by_key(|&i| tasks[i].id).unwrap_or(0);
+        let name = |j: usize| format!("task {}", j % n + 1);
+        let mut parts = Vec::new();
+        let mut stacks = Vec::new();
+        let mut cycle = Vec::new();
+        for j in 0..n {
+            let i = (first + j) % n;
+            let t = &tasks[i];
+            let stack = if Gc::ptr_eq(t, &self.task) {
+                self.stack_trace(0)
+            } else {
+                stack_trace_of(&t.inner.borrow().stack, 0, Value::Opaque(t.clone().into_opaque()))
+            };
+            let o: Gc<dyn Opaque> = stack.into_opaque();
+            let stack = Value::Opaque(o);
+            let waits = if i == 0 { Some(on.clone()) } else { t.inner.borrow().waits_on.clone() };
+            let next = &tasks[(i + 1) % n];
+            let waits_task = matches!(&waits, Some(Value::Opaque(o))
+                if downcast_opaque::<crate::task::Task>(o).is_some_and(|w| Gc::ptr_eq(&w, next)));
+            let text = match &waits {
+                _ if waits_task && n == 1 => "task 1 waits for its own result".to_string(),
+                _ if waits_task => format!("{} waits for the result of {}", name(j), name(j + 1)),
+                // the lock of the vars closures share, held by an op-assign (see Env.lock)
+                Some(Value::Env(_)) => format!("{} waits for a var, held by {}", name(j), name(j + 1)),
+                Some(v) => format!("{} waits for {}, held by {}", name(j), self.preview(v), name(j + 1)),
+                None => format!("{} waits for {}", name(j), name(j + 1)),
+            };
+            parts.push(text.clone());
+            cycle.push(Value::Object(Object::from_pairs(vec![
+                (sym("name"), Value::string(name(j))),
+                (sym("text"), Value::string(text)),
+                (sym("task"), Value::Opaque(t.clone().into_opaque())),
+                (sym("waitsFor"), waits.unwrap_or(Value::Null)),
+                (sym("stack"), stack.clone()),
+                (sym("threw"), Value::Bool(i == 0)),
+            ])));
+            stacks.push(stack);
+        }
         Value::Object(Object::from_pairs(vec![
-            (s.msg.clone(), Value::string("deadlock".to_string())),
-            (crate::value::Str::sym("stacks"), Value::list(stacks)),
+            (s.msg.clone(), Value::string(format!("deadlock: {}", parts.join("; ")))),
+            (sym("stacks"), Value::list(stacks)),
+            (sym("cycle"), Value::list(cycle)),
             (s.class.clone(), Value::Object(self.deadlock_error_class.clone())),
         ]))
     }
