@@ -1235,7 +1235,7 @@ impl Vm {
                 if let Some(l) = crate::task::lock_of(t) {
                     if l.is_free() {
                         lock_free = true;
-                    } else if !l.owned_by(&self.task) {
+                    } else if !l.owned_by(&self.task) && !self.task.peeks.get() {
                         let t = t.clone();
                         return self.lock_and_call(call, t);
                     }

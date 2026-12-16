@@ -51,6 +51,8 @@ pub struct Task {
     pub id: u64,
     pub state: Cell<TaskState>,
     pub inner: RefCell<TaskInner>,
+    /// calls values other tasks hold the lock of without waiting (_peek_locks)
+    pub peeks: Cell<bool>,
     /// its places in the lines of locks, one per lock it holds or waits for (see LockOwner); the
     /// first ones in the task, more boxed in a list that only grows, so none of them ever moves
     owners: [LockOwner; INLINE_OWNERS],
@@ -432,6 +434,12 @@ impl Vm {
 
     pub(crate) fn lock_and_call(&mut self, call: Gc<Args>, v: Value) -> Delivery {
         if let Err(e) = self.wait_lock(&v) {
+            // a deadlock stops as at a breakpoint, when it may (it throws e when it continues)
+            if self.deadlock_stop(&e) {
+                drop(call);
+                self.suspend = true;
+                return Ok(Value::Null);
+            }
             return self.throw(e);
         }
         self.task.inner.borrow_mut().start = Some(Start::Call(call));
@@ -492,6 +500,7 @@ impl Task {
         Task {
             id,
             state: Cell::new(TaskState::Init),
+            peeks: Cell::new(false),
             inner: RefCell::new(TaskInner {
                 start: None,
                 resume: None,

@@ -593,7 +593,7 @@ const valueLines = EditorView.decorations.compute([results, "doc", room], state 
     const jump = r.jump && !v.spec.stale && !focused && (r.jump.stop ? !stopped || stopped.from === r.jump.stop : !stopped) ? r.jump : null
     // an error of several lines (a deadlock: a line for each task) shows its first line here, all
     // of them when hovered
-    const text = r.status === "error" && !r.print && (r.value ?? "").includes("\n") ? r.value.split("\n")[0] + " \u2026" : r.value
+    const text = (r.status === "error" || r.status === "paused") && !r.print && (r.value ?? "").includes("\n") ? r.value.split("\n")[0] + " \u2026" : r.value
     const value = r.values && p.kind === "end" ? fitValues(r.values, roomAfter(state.field(room), doc.lineAt(p.at))) : text ?? ""
     // several values: the ones after the first are dimmed (the `→  ` or `↳  ` before it is 3 wide)
     const multi = r.values?.length > 1 && !r.print && (p.kind === "end" || p.kind === "below") &&
@@ -1151,6 +1151,16 @@ const topFrame = stack => Math.max(0, ...stack.filter(f => f.inFile).map(f => f.
 function enterStop(r, k) {
   if (!r?.stack?.length) return
   clearTimeout(editTimer)
+  // a deadlock: the state after it is not what it was (the task that got the error let go of its
+  // locks, the others went on), so its statement runs again up to where it happens, and stops
+  // there as at a breakpoint, all its tasks paused
+  if (r.deadlock) {
+    if (focused) focused = null
+    stepping = true
+    view.plugin(overlays)?.cancelHover()
+    run("break", r.from, null, false, null, null, true)
+    return
+  }
   k = k ?? topFrame(r.stack)
   stopped = stopAt({ from: r.from, line: r.line, value: r.value, status: r.status, stack: r.stack }, k)
   view.plugin(overlays)?.cancelHover()
@@ -1373,7 +1383,9 @@ function showBreakBar() {
   // at the end of a function, or a return: what it is about to return
   const ret = p.kind === "end" || p.kind === "return"
   const fn = ret ? focusFrame() : null, name = fn?.function && fn.function !== "<main>" ? fn.function : "\u03bb"
-  const msg = p.atEnd ? "paused at the end" : ret ? `\u21b5 ${name} returns ${p.returns}` : `paused before line ${p.line}`
+  const deadlock = p.kind === "deadlock"
+  const msg = p.atEnd ? "paused at the end" : ret ? `\u21b5 ${name} returns ${p.returns}` :
+    deadlock ? `deadlock at line ${p.line}: all tasks as they were then` : `paused before line ${p.line}`
   // the buttons first, so they stay where they are as the message changes
   const steps = el("span", "steps")
   steps.append(el("span", "stop-msg", "\u23f8"))
@@ -1388,9 +1400,10 @@ function showBreakBar() {
   button("\u21b7 over", "over", "to the next line of this run, its end (what it returns), or where it returns to (F10)")
   button("\u2193 into", "in", "to the next call that starts, or the next line, or the end of this run (F11)")
   button("\u2191 out", "out", "on until this run returns (Shift-F11)")
-  button("\u25b6 continue", "continue", `on to line ${p.asked} again, or the end (F8)`)
+  button("\u25b6 continue", "continue", deadlock ? "on: this task gets the DeadlockError (F8)" : `on to line ${p.asked} again, or the end (F8)`)
   const text = el("span", "stop-msg", msg)
   text.title = ret ? `${p.kind === "end" ? `its last line (${p.line})` : `the return on line ${p.line}`} ran: this call of ${name} returns ${p.returns} when stepping on`
+    : deadlock ? "the statement ran again up to where its tasks wait for each other: this task would wait for itself. The tasks are paused as they were then; values another task holds show with a lock. Stepping on throws the DeadlockError in this task"
     : "what ran so far shows as always; step on from here, or focus on a function to run it to its end as you edit it"
   const parts = [steps, text]
   const f = focusButton()
@@ -1893,7 +1906,7 @@ const BUDGET = 50, MAX_BUDGET = 1000
 // old {doc, pos}: run on the text as it was (doc), focused on the body starting at pos in it (see
 // focusPausedEdit); its result is not shown, the text has changed since. more {budget, started}:
 // goes on with a run that answered with more
-async function run(mode, at, how, fresh, old, more) {
+async function run(mode, at, how, fresh, old, more, deadlock) {
   const seq = ++latest
   const doc = old?.doc ?? view.state.doc
   const line = at ?? doc.lineAt(view.state.selection.main.head).number
@@ -1913,6 +1926,7 @@ async function run(mode, at, how, fresh, old, more) {
   }
   if (how) extra.how = how
   if (fresh) extra.fresh = true
+  if (deadlock) extra.deadlock = true
   const budget = more?.budget ?? BUDGET
   if (mode === "all" || mode === "restart" || mode === "moreQuota") extra.budget = budget
   if (!more) showStats(mode === "moreQuota" ? "running with twice the quota and time\u2026" : "running\u2026")
@@ -1951,7 +1965,9 @@ async function run(mode, at, how, fresh, old, more) {
     stopped = r ? stopAt({ from: r.from, line: r.line, value: r.value, status: r.status, stack: r.stack }, topFrame(r.stack)) : null
     document.body.classList.toggle("paused", !!paused)
     const keep = "; the breakpoint stays: Re-run stops there again (click its dot or Escape to remove it)"
-    if (!paused) setStatus((mode === "break" ? `line ${line} did not run` : "ran to the end") + keep, { kind: mode === "break" ? "bad" : undefined, ms: 12000 })
+    if (!paused && deadlock) setStatus("run again, it did not get to the deadlock", { kind: "bad", ms: 12000 })
+    else if (!paused && was?.kind === "deadlock") setStatus("went on: the task got the DeadlockError", { ms: 8000 })
+    else if (!paused) setStatus((mode === "break" ? `line ${line} did not run` : "ran to the end") + keep, { kind: mode === "break" ? "bad" : undefined, ms: 12000 })
     else setStatus("")
     if (paused && paused.line >= 1 && paused.line <= doc.lines) {
       const l = doc.line(paused.line), c = view.coordsAtPos(l.from), box = view.scrollDOM.getBoundingClientRect()
@@ -2283,7 +2299,7 @@ class ValueOverlay {
     row.append(twisty)
     if (key !== null) row.append(el("span", "key", key + ": "))
     // an error of several lines: a row for each (a deadlock: a line for each task)
-    const lines = status === "error" && !id && typeof value === "string" ? value.split("\n") : [value]
+    const lines = (status === "error" || status === "paused") && !id && typeof value === "string" ? value.split("\n") : [value]
     row.append(el("span", "val", lines[0]))
     wrap.append(row)
     for (const line of lines.slice(1)) {
@@ -2923,11 +2939,31 @@ function scopesFor(state, res) {
     for (const v of [...run.values].sort((x, y) => x.line - y.line || x.col - y.col)) if (v.name) named.set(v.name, v.id)
     values.set(b.id, named)
   })
-  // stopped at an error: the locals of a frame are what they were when it threw
+  // stopped at an error: the locals of a frame are what they were when it threw; in a method, the
+  // names of the class around it are the fields of the object it runs on (its this), whatever run
+  // of the class shows
   if (stopped) {
+    const bodies = new Map((res.traced?.bodies ?? []).map(b => [b.id, b]))
     for (const f of [...stopped.stack].filter(f => f.inFile && f.body !== null && f.n <= stopped.frame).sort((a, b) => a.n - b.n)) {
       const named = values.get(f.body)
       if (named) for (const l of f.locals ?? []) named.set(l.name, l.id)
+      if (!f.this?.length) continue
+      // a method is a body of the scope around its class (parent 0 at the top), so its class is the
+      // innermost class body around where it starts
+      let fn = bodies.get(f.body)
+      while (fn && bodies.has(fn.parent)) fn = bodies.get(fn.parent)
+      if (!fn || fn.line < 1 || fn.line > doc.lines) continue
+      const fnAt = Math.min(doc.line(fn.line).from + fn.col, doc.line(fn.line).to)
+      let cls = null
+      for (const b of bodies.values()) {
+        if (!b.cls || b.line < 1 || b.line > doc.lines || b.line >= fn.line) continue
+        const bAt = Math.min(doc.line(b.line).from + b.col, doc.line(b.line).to)
+        if (encloses(doc, bAt, fnAt) && (!cls || b.line > cls.line)) cls = b
+      }
+      if (!cls) continue
+      if (!values.has(cls.id)) values.set(cls.id, new Map())
+      for (const l of f.this) values.get(cls.id).set(l.name, l.id)
+      labels.set(cls.id, "this")
     }
   }
   const at = (line, col) => {

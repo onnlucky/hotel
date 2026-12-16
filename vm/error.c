@@ -10,6 +10,7 @@
 #include "object.h"
 #include "bcode.h"
 #include "task.h"
+#include "trace.h"
 
 static tlKeySet* _errorKeys;
 static tlKeySet* _deadlockKeys;
@@ -366,7 +367,7 @@ tlHandle tlArgumentErrorThrow(tlTask* task, tlHandle msg) {
 // "task 1" to "task n" around the circle, from the one started first. The error's `cycle` has for
 // each {name, text, task, waitsFor, stack, threw}: text what it waits for in words, threw for task
 // (it throws); the message has the texts in one line; `stacks` are the stacks alone (Rust VM: Vm::deadlock_error)
-tlHandle tlDeadlockErrorThrow(tlTask* task, tlArray* tasks) {
+static tlHandle deadlockErrorNew(tlTask* task, tlArray* tasks) {
     int n = tlArraySize(tasks);
     int first = 0;
     for (int i = 1; i < n; i++) {
@@ -408,6 +409,14 @@ tlHandle tlDeadlockErrorThrow(tlTask* task, tlArray* tasks) {
     tlObjectSet_(err, _s_stacks, stacks);
     tlObjectSet_(err, _s_cycle, cycle);
     tlObjectSet_(err, s_class, deadlockErrorClass);
+    return err;
+}
+
+// throws the DeadlockError of tasks (see deadlockErrorNew); a task that stops at breakpoints stops
+// there first (see tlBreakAtDeadlock): returns null then, it waits
+tlHandle tlDeadlockErrorThrow(tlTask* task, tlArray* tasks) {
+    tlHandle err = deadlockErrorNew(task, tasks);
+    if (tlBreakAtDeadlock(task, err)) return null;
     return tlTaskError(task, err);
 }
 // attach a stack to an error made by a native (keeping the one it has), returns its stack, or null

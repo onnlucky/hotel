@@ -36,6 +36,7 @@
 #include "env.h"
 #include "eval.h"
 #include "task.h"
+#include "journal.h"
 #include "frame.h"
 #include "native.h"
 #include "error.h"
@@ -600,6 +601,9 @@ static void breakStop(tlTask* task, tlCodeFrame* frame, tlTraceInfo* info, int a
     breakTask = task;
     breakAt = tlListFrom(task, tlOR_NULL(frame->locals->run), tlOR_NULL(info->body), tlINT(at), tlINT(depth),
             kind? (tlHandle)tlSTR(kind) : tlNull, values? values : tlNull, null);
+    // the other tasks of its journal stop now too, where they next run (see tlJournalParks), so
+    // all is as it was when it stopped; _journal_resume lets them go on
+    if (task->journal) task->journal->paused = 1;
     tlTaskWaitFor(task, null);
     breakSignal();
 }
@@ -652,6 +656,34 @@ bool tlBreakAtReturn(tlTask* task, tlCodeFrame* from, tlCodeFrame* to, tlHandle 
     return true;
 }
 
+// a stopped deadlock runs on (see tlBreakAtDeadlock): it throws its error
+static tlHandle resumeDeadlock(tlTask* task, tlFrame* frame, tlHandle value, tlHandle error) {
+    if (!value) return null;
+    tlTaskPopFrame(task, frame);
+    return tlTaskError(task, value);
+}
+
+// task finds it would wait for itself, through tasks waiting for each other (err the DeadlockError
+// it is about to throw): when it may stop at breakpoints it stops here instead, as at one (kind
+// "deadlock", values [err]), in its innermost frame of traced code, so all tasks are as they were
+// when the circle closed; it throws err when it runs on (_break_resume). False when it does not
+// stop. Breakpoints need only be armed: no statement has to be marked
+bool tlBreakAtDeadlock(tlTask* task, tlHandle err) {
+    if (!tlBreakArmed || breakTask || !task->trace || !task->trace->active || !task->trace->breaks) return false;
+    tlCodeFrame* frame = null;
+    for (tlFrame* f = tlTaskCurrentFrame(task); f; f = f->caller) {
+        if (!tlCodeFrameIs(f) || tlCodeFrameIsLazy(f)) continue;
+        if (frameCode(tlCodeFrameAs(f))->trace) { frame = tlCodeFrameAs(f); break; }
+    }
+    if (!frame || !frame->locals->run) return false;
+    tlTraceInfo* info = frameCode(frame)->trace;
+    int at = tlBCodeStmtAt(frameCode(frame), frame->pc - 1);
+    int depth = breakDepthFrom((tlFrame*)frame);
+    tlTaskPushResume(task, resumeDeadlock, err);
+    breakStop(task, frame, info, at, depth, "deadlock", tlListFrom1(err));
+    return true;
+}
+
 //. _code_break(code, statements): stop in front of these statements of code (registered with
 //. _code_trace; a #List of their numbers, from 1; one more than it has: at its end, after the last
 //. ran, before it returns), when a task with a trace runs them and breakpoints are armed
@@ -695,7 +727,8 @@ static tlHandle _break_set(tlTask* task, tlArgs* args) {
 //. statement the one it stopped in front of (from 1), depth how deep it is (see _break_set); kind
 //. null there, `end` at the end of a body (statement one more than it has), `return` at a return
 //. (the statement returning; depth that of the function it returns from), values a #List of what
-//. it returns
+//. it returns; `deadlock` where it found it would wait for itself (values [the DeadlockError], it
+//. throws that when it runs on; see tlBreakAtDeadlock)
 static tlHandle _break_stopped(tlTask* task, tlArgs* args) {
     return tlOR_NULL(breakAt);
 }

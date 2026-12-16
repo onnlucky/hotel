@@ -215,6 +215,31 @@ test "a breakpoint stops a traced task in front of a statement, and it steps in,
     assert t.value == 5 and _break_stopped() == null
     _break_set()
 
+test "a deadlock stops a traced task as at a breakpoint, where it waits; it throws when it goes on":
+    f = withBreaks("f = box ->\n    Task.yield\n    box[1].value\nf", [4=[7, [11, 12], [1, 1], [11, 12]]], [=])
+    _break_set(0)
+    b1 = List.mutable()
+    b2 = List.mutable()
+    t1 = Task.new(trace=_trace_new(true))
+    t2 = Task.new(trace=_trace_new(true))
+    t1.run(-> f(b2))
+    t2.run(-> f(b1))
+    b1.add(t1)
+    b2.add(t2)
+    _break_wait()
+    at = _break_stopped()
+    # t1 waits for t2, then t2 would wait for t1: it stops in front of its second statement
+    assert _same(at[1], t2) and at[6] == "deadlock" and at[3] == 7 and at[4] == 2
+    e = at[7][1]
+    assert e.msg == "deadlock: task 1 waits for the result of task 2; task 2 waits for the result of task 1"
+    assert _break_stack().frame(1).function == "f"
+    assert not t1.isDone and not t2.isDone
+    _break_set()
+    _break_resume()
+    thrown = t -> (catch: e -> return e
+                   t.value)
+    assert thrown(t2).msg == e.msg and thrown(t1).msg == e.msg
+
 test "continue stops at the breakpoint again, in its next run":
     f = withBreaks("f = n ->\n    a = n * 2\n    a\nf", [4=[7, [11, 12], [1, 1], [11, 12]]], [4=[2]])
     _break_set(0)

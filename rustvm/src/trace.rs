@@ -129,6 +129,8 @@ pub struct TraceGlobals {
     at: Option<Value>,
     /// what the stopped task continues with
     value: Value,
+    /// what the stopped task throws when it continues (it stopped at a deadlock)
+    throw: Option<Value>,
     waiter: Option<Gc<Task>>,
     signaled: bool,
     /// the frame that stopped at its end: when it continues it ends again, and goes on
@@ -151,6 +153,7 @@ impl TraceGlobals {
             stopped: None,
             at: None,
             value: Value::Null,
+            throw: None,
             waiter: None,
             signaled: false,
             ended: None,
@@ -517,8 +520,37 @@ impl Vm {
             kind.map(Value::str).unwrap_or(Value::Null),
             values,
         ]));
+        // the other tasks of its journal stop now too, where they next run, so all is as it was
+        // when it stopped; _journal_resume lets them go on (the running task's journal is the vm's)
+        if let Some(j) = self.journal.as_ref() {
+            j.paused.set(true);
+        }
         let _ = self.wait_for(None);
         self.break_signal();
+    }
+
+    /// the current task finds it would wait for itself, through tasks waiting for each other (e
+    /// the DeadlockError it is about to throw): when it may stop at breakpoints it stops here
+    /// instead, as at one (kind "deadlock", values [e]), in its innermost frame of traced code, so
+    /// all tasks are as they were when the circle closed; it throws e when it continues
+    /// (_break_resume). False when it does not stop: the caller throws e. Breakpoints need only be
+    /// armed, no statement marked (tlBreakAtDeadlock)
+    pub fn deadlock_stop(&mut self, e: &Value) -> bool {
+        if !self.tr.armed || !self.may_break() {
+            return false;
+        }
+        let found = self.stack.iter().enumerate().rev().find_map(|(i, f)| match f {
+            Frame::Code(c) if !c.lazy => c.code.trace.borrow().clone().map(|info| (i, c.env.run.borrow().clone(), info, c.code.stmt_at(c.pc.saturating_sub(1)))),
+            _ => None,
+        });
+        let Some((i, run, info, at)) = found else { return false };
+        if run.is_none() {
+            return false;
+        }
+        let depth = self.break_depth_from(i);
+        self.break_stop(run, &info, at as i64, depth, Some("deadlock"), Value::list(vec![e.clone()]), Value::Null);
+        self.tr.throw = Some(e.clone());
+        true
     }
 
     fn break_signal(&mut self) {
@@ -846,7 +878,10 @@ fn break_resume(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     vm.tr.at = None;
     vm.tr.signaled = false;
     let v = std::mem::replace(&mut vm.tr.value, Value::Null);
-    vm.ready(&stopped, Ok(v));
+    match vm.tr.throw.take() {
+        Some(e) => vm.ready(&stopped, Err(e)),
+        None => vm.ready(&stopped, Ok(v)),
+    }
     Value::Bool(true).into()
 }
 

@@ -68,6 +68,7 @@ pub fn install(vm: &mut Vm) {
         ("_String_cat", string_cat),
         ("_with_lock", with_lock),
         ("_locked_by_other", locked_by_other),
+        ("_peek_locks", peek_locks),
         ("_setindexop", setindexop),
         ("_has_lock", has_lock),
         ("identity", identity),
@@ -390,6 +391,14 @@ fn goto(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 /// _with_lock(values...): block: run the block holding the locks of values (lock.c), taken in
 /// order, waiting while another task holds one; so several steps on a mutable value are one
 /// message. A value without a lock is only marked as held, for _has_lock and Task.holdsLock
+/// _peek_locks(on): while on, this task calls values (reads fields, runs methods) that another task
+/// holds the lock of without waiting for it, and without taking it; for the live editor, to show
+/// values as they are while the tasks holding them are paused (at a breakpoint); whether it was on
+fn peek_locks(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let was = vm.task.peeks.replace(args.get(0).is_some_and(|v| v.truthy()));
+    Value::Bool(was).into()
+}
+
 /// _locked_by_other(v): true when another task holds the lock of v (it is in a call on v, which
 /// this task would wait for), so the live editor shows v without calling it
 fn locked_by_other(vm: &mut Vm, args: &Gc<Args>) -> Flow {

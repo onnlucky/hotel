@@ -47,6 +47,7 @@ struct tlTask {
     double runtime; // seconds the task ran in the slices before this one (only counted with a timelimit)
     double runstart; // when the slice it is running now started
     long id; // task id
+    bool peeks; // calls values other tasks hold the lock of without waiting (_peek_locks)
     struct tlJournal* journal; // if set, changes to mutable values are recorded here (journal.h)
     struct tlTape* tape; // if set, outside effects are recorded here, and replayed (journal.h)
     int taping; // inside a recorded effect, effects inside it are not recorded themselves

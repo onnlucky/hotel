@@ -1199,7 +1199,9 @@ tlHandle tlInvoke(tlTask* task, tlArgs* call) {
     tlHandle target = tlArgsTargetInline(call);
     trace(" %s invoke %s.%s", tl_str(call), tl_str(target), tl_str(fn));
     if (target && tl_kind(target)->locked) {
-        if (!tlLockIsOwner(tlLockAs(target), task)) return tlLockAndInvoke(task, call);
+        // a task that peeks (_peek_locks) goes ahead when another task holds it; a free lock it takes
+        tlLock* lock = tlLockAs(target);
+        if (!tlLockIsOwner(lock, task) && !(task->peeks && tlLockOwner(lock))) return tlLockAndInvoke(task, call);
     }
 
     if (tlBSendTokenIs(fn) || tlNativeIs(fn)) {

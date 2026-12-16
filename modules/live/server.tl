@@ -113,6 +113,16 @@ mutableMark = v(=undefined) -> { isDefined(isMutableObjectFn) and isMutableObjec
 # its contents and without calling it (a field read is a call too)
 lockedFn = vmNative("_locked_by_other")
 isLocked = v(=undefined) -> isDefined(lockedFn) and isDefined(v) and lockedFn(v)
+# the editor's own tasks (answering the page, previews, inspecting, hovers) read a locked value
+# without waiting (see _peek_locks): the tasks of the script holding it may be paused (at a
+# breakpoint); it shows as 🔒*Fork(n=1, holder=1). A task that does not peek (a script's print)
+# shows it as 🔒<*Fork>, without calling it
+peekFn = vmNative("_peek_locks")
+peek = -> if isDefined(peekFn): peekFn(true)
+peeking = -> isDefined(peekFn) and (was = peekFn(true)
+                                    peekFn(was)
+                                    was)
+blocked = v(=undefined) -> isLocked(v) and not peeking()
 LOCK = "\u{1F512}\u{FE0E}"
 lockedText = v -> "$LOCK<$(mutableMark(v) + _type_name(v))>"
 
@@ -124,7 +134,7 @@ keyText = k ->
 children = v(=undefined), most ->
     max = most or CHILDREN
     res = List.mutable
-    if isLocked(v): return res
+    if blocked(v): return res
     { isList(v) or isMutableList(v) or isSet(v) or isMutableSet(v) }:
         v.each: x, n ->
             if n > max: break
@@ -153,11 +163,11 @@ shapeOf = v(=undefined) ->
     { _fields_of(v).size > 0 }: return mutableMark(v) + _type_name(v) + "(", ")", true
     { }: return null
 
-isContainer = v(=undefined) -> isDefined(v) and v != null and not same(v, NOVALUE) and not isLocked(v) and shapeOf(v) != null
+isContainer = v(=undefined) -> isDefined(v) and v != null and not same(v, NOVALUE) and not blocked(v) and shapeOf(v) != null
 
 # the size a cut preview starts with: of strings and collections
 sizeOf = v(=undefined) ->
-    if isLocked(v): return null
+    if blocked(v): return null
     if isString(v) or isList(v) or isMutableList(v) or isSet(v) or isMutableSet(v): return v.size
     if isMap(v) or isMutableMap(v): return v.size
     if isBytesValue(v): return v.size
@@ -168,11 +178,11 @@ sizeOf = v(=undefined) ->
 # or do other effects, and gets TOSTRING_QUOTA calls; when it fails the preview shows the fields.
 # Only its first line shows (Error has the stack after it)
 customText = v(=undefined) ->
-    if not READ_ONLY or isLocked(v): return null
+    if not READ_ONLY or blocked(v): return null
     if not try(_names_of(v).has("toString"), false): return null
     # not traced: its runs are not of the statement
     t = Task.new(TOSTRING_QUOTA, depth=200, journal=_env["_journal_new"](readonly=true), trace=null)
-    t.run(-> v.toString)
+    t.run(-> peek(); v.toString)
     s = try(t.value, null)
     if not isString(s): return null
     at = s.find("\n")
@@ -255,7 +265,9 @@ preview = v(=undefined), max(=null), changed(=null) ->
         false
     walk = x(=undefined) ->
         if $cut: return
-        if isLocked(x): return put(lockedText(x), false)
+        if isLocked(x):
+            if not peeking(): return put(lockedText(x), false)
+            if not put(LOCK, false): return
         if mayHaveToString(x):
             custom = customText(x)
             if custom: return put(custom, true)
@@ -337,7 +349,7 @@ inspect = req ->
     # previews only call code of the script read-only (see customText), and can be many, so they get
     # a quota like any statement
     t = Task.new(QUOTA)
-    t.run(-> children(v).map(kv -> {key=keyText(kv[1]), value=preview(kv[2]), id=register(kv[2])}))
+    t.run(-> peek(); children(v).map(kv -> {key=keyText(kv[1]), value=preview(kv[2]), id=register(kv[2])}))
     {children=t.value}
 
 # ---- copying values: as text, as hotel code, or as json ----
@@ -405,6 +417,7 @@ copy = req ->
     v = unkept(handles[req.id])
     t = Task.new(QUOTA, depth=DEPTH)
     t.run(->
+        peek()
         text = { req?format == "json"  }: json.toString(jsonable(v, 0))
                { req?format == "hotel" }: hotelCode(v, 0)
                { isString(v)           }: v
@@ -1095,6 +1108,14 @@ isLimit = msg -> msg == "Out of quota" or msg == "Out of time" or msg == "Out of
 # until (see _trace_seq), the run of the frame above it; for the frame that threw, all runs so far.
 isLive = file -> isString(file) and file.startsWith("<live:")
 NEWLINE = "\n"[1]
+# the object a frame of a method runs on (its implicit this), when it is of a class of the script
+thisOf = f ->
+    catch: e -> return null
+    a = f.args
+    t = a and a.this
+    { _is_user_object(t) }: t
+    {                    }: null
+
 errorFrames = stack ->
     if not stack: return null
     frames = Array.new
@@ -1119,7 +1140,7 @@ errorFrames = stack ->
         if run2 and before and before?run == run2: continue
         path = { run2 }: keepRuns(run2, true)
                {      }: []
-        frames.add({file=f.file, function=f.function, line=f.line, offset=f.offset, locals=locals, run=run2, path=path})
+        frames.add({file=f.file, function=f.function, line=f.line, offset=f.offset, locals=locals, run=run2, path=path, this=thisOf(f)})
         if isLive(f.file): $last = frames.size
     if $last == 0: return null
     var $deeper = traceSeqFn() + 1
@@ -1180,7 +1201,11 @@ framesOf = statements, n, frames, entries ->
                {       }: null
         seq = { f.run }: f.run.get(7, null)
               {       }: null
-        out.add({line=st.from + line - 1, col=col, function=f.function, body=body, path=path, locals=locals.toList, inFile=true, seq=seq, until=f.until})
+        # the fields of its this: a name of the class around the method is that field of this
+        fields = Array.new
+        (f?this and _fields_of(f.this) or []).each: kv ->
+            if isDefined(kv[2]): fields.add({name=kv[1], value=preview(kv[2]), id=keep(kv[2]), open=isContainer(kv[2])})
+        out.add({line=st.from + line - 1, col=col, function=f.function, body=body, path=path, locals=locals.toList, this=fields.toList, inFile=true, seq=seq, until=f.until})
     # number the frames in the script from the outermost
     var $k = 0
     out.toList.reverse.map(f ->
@@ -1421,6 +1446,7 @@ runStatement = statement, prev, rerun, prepare(=null) ->
     LIVE[3] = shape
     log = newPrintLog()
     journal = newJournal()
+    shape["journal"] = journal
     PRINTING[1] = log
     res = evalStatement(statement, prev, trace, shape, journal, prepare)
     PRINTING[1] = null
@@ -1430,7 +1456,7 @@ runStatement = statement, prev, rerun, prepare(=null) ->
     # to handles, which undoing must not put back (previews never call code of the script)
     t = Task.new(QUOTA, depth=DEPTH)
     $current = t
-    t.run(-> summarize(runs))
+    t.run(-> peek(); summarize(runs))
     traces = try(t.value, [])
     res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun), prints=log, passive=shape.get("passive", false), module=shape.get("module", null), mod=shape.get("mod", null), quota=$quota, time=$time})
     # a statement that ends in a print shows what that printed last; one that has no value (null)
@@ -1851,7 +1877,7 @@ focusRerun = statements, line, col, source, changes ->
     others = HashMap.new
     runs.each: b, r -> if b != id and b != f.body: others[b] = r
     s = Task.new(QUOTA, depth=DEPTH)
-    s.run(-> [summarize(mine), summarize(others)])
+    s.run(-> peek(); [summarize(mine), summarize(others)])
     sums = try(s.value, [[], []])
     if JOURNALS: _env["_journal_undo"](journal)
     # a changed function shows as written now when it ran in this call, else as it ran before
@@ -1946,7 +1972,9 @@ endLineOf = st, line, source ->
              {                    }: null
     [last, indent]
 
-breakStart = statements, line, version, source ->
+# deadlock: no breakpoint, the statement on line runs until a task in it finds a deadlock, and
+# stops there as at a breakpoint (see tlBreakAtDeadlock), so all is as it was when it happened
+breakStart = statements, line, version, source, deadlock(=false) ->
     var $S = statementAt(statements, line)
     var $target = line
     var $end = null
@@ -1966,7 +1994,7 @@ breakStart = statements, line, version, source ->
         # a statement above stopped the run (out of quota, returned): not there
         $busy = false
         return allResults(statements)
-    $brk = {line=line, target=$target, S=S, at=null, end=$end}
+    $brk = {line=line, target=$target, S=S, at=null, end=$end, deadlock=deadlock}
     resumeAll()
     _break_set(0)
     $runner = Task.new
@@ -1978,6 +2006,7 @@ breakStart = statements, line, version, source ->
 # when the break ends (the statement stays in the cache)
 BREAK_CODES = List.mutable()
 breakArm = bodies, points, codes, tops ->
+    if $brk.deadlock: return
     if $brk.end: return breakArmEnd(bodies, codes)
     rel = $brk.target - statements0().from + 1
     at = breakLine(bodies, tops, rel)
@@ -2058,12 +2087,30 @@ breakCancel = ->
     if not r: return
     _break_set()
     at = _break_stopped()
+    breakUnpause()
     if at and not _same(at[1], r): at[1].abort
     if LIVE[2]: _trace_stop(LIVE[2])
     _break_resume()
     try(r.value, null)
     breakDisarm()
     $brk = null
+
+# while a task is stopped at a breakpoint, the other tasks of its statement are paused too (parked
+# where they would next run, see _journal_pause), so what shows does not change while it is looked
+# at; they run on with the stopped one, when stepping
+var $brkPaused = null
+# a task that stops pauses the tasks of its journal (the statement's), where they next run (see
+# breakStop in vm/trace.c); they go on when it does
+breakPause = ->
+    j = LIVE[3] and LIVE[3].get("journal", null)
+    if not j or not JOURNALS or not isDefined(_env.get("_journal_pause")): return
+    _env["_journal_pause"](j)
+    $brkPaused = j
+breakUnpause = ->
+    j = $brkPaused or (LIVE[3] and LIVE[3].get("journal", null))
+    $brkPaused = null
+    if not j or not JOURNALS or not isDefined(_env.get("_journal_resume")): return
+    _env["_journal_resume"](j)
 
 breakStep = req, statements ->
     at = _break_stopped()
@@ -2074,6 +2121,7 @@ breakStep = req, statements ->
     { how == "over" }: _break_set(2, at[5])
     { how == "out"  }: _break_set(3, at[5])
     {               }: _break_set(0)
+    breakUnpause()
     _break_resume()
     _break_wait()
     $stepping = false
@@ -2088,10 +2136,11 @@ breakResponse = statements ->
     if not at or not n:
         $brk = null
         return Object.set(allResults(statements), {brk=null})
+    breakPause()
     trace = LIVE[2]
     shape = LIVE[3]
     t = Task.new(QUOTA, depth=DEPTH)
-    t.run(-> summarize(_trace_runs(trace)))
+    t.run(-> peek(); summarize(_trace_runs(trace)))
     traces = try(t.value, [])
     partial = {source=statements[n].text, frame=null, status="paused", value="paused", id=null, bodies=shape.get("bodies", HashMap.new),
                points=shape.get("points", HashMap.new), traces=traces, module=shape.get("module", null)}
@@ -2126,10 +2175,14 @@ breakResponse = statements ->
     frames2 = { $where and frames.size > 0 and not frames[1]?gap }: [Object.set(frames[1], {offset=$where[3]})] + frames[2:]
               {                                                  }: frames
     stack = framesOf(statements, n, frames2, entries)
+    # stopped where a deadlock happens: the error, a line for each task (see deadlockText)
+    dl = { kind == "deadlock" }: (at.get(7, null) or [null])[1]
+         {                    }: null
     # at the end of a function or a return: what it returns
-    returns = { kind }: (at.get(7, null) or []).map(v -> preview(v)).join(", ")
-              {      }: null
-    paused = { kind }: "paused at line $line, returning $returns"
+    returns = { kind and not dl }: (at.get(7, null) or []).map(v -> preview(v)).join(", ")
+              {                 }: null
+    paused = { dl   }: try(deadlockText(deadlockSummary(dl), deadlockOf(dl), statements, entries), dl.msg)
+             { kind }: "paused at line $line, returning $returns"
              {      }: "paused before line $line"
     res = allResults(statements, Object.set(partial, {stack=stack, value=paused}))
     Object.set(res, {brk={line=line, col=col, kind=kind or "statement", returns=returns, statement=n, from=statements[n].from, depth=at[5], asked=$brk.line, atEnd=false}})
@@ -2170,7 +2223,7 @@ run = req ->
         $quota *= 2
         $time *= 2
     if req?mode == "break":
-        return breakStart(statements, req.line, version, req.source or "")
+        return breakStart(statements, req.line, version, req.source or "", req?deadlock or false)
     if req?mode == "focus":
         if runUpTo(statements, statements.size, version):
             why = focusEnter(req, statements)
@@ -2213,7 +2266,7 @@ allResults = statements, extra(=null) ->
         # a deadlock: the summary, then a line for each task in it
         value = { res?deadlock }: try(deadlockText(res.value, res.deadlock, statements, entries), res.value)
                 {              }: res.value
-        results.add({from=statements[n].from, line=statements[n].line, status=res.status, value=value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
+        results.add({deadlock=(res?deadlock and true) or false, from=statements[n].from, line=statements[n].line, status=res.status, value=value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
     # stopped at a statement that ran out of quota: where, and the quota it had
     what = { cache.size > 0 and cache[-1].value == "Out of time" }: "time"
            {                                                    }: "quota"
@@ -2704,6 +2757,7 @@ keyOptions = r ->
 complete = req ->
     t = Task.new(COMPLETE_QUOTA, depth=DEPTH)
     t.run(->
+        peek()
         locals = HashMap.new
         order = Array.new
         (req?locals or []).each: l ->
@@ -2728,6 +2782,7 @@ complete = req ->
 valueOf = req ->
     t = Task.new(COMPLETE_QUOTA, depth=DEPTH)
     t.run(->
+        peek()
         names = { req?id }: null
                 {       }: frameNames(req.source or "", req.line or 1)
         if names and not names.has(req?name or ""): return {found=false}
@@ -2762,6 +2817,7 @@ evalHover = req ->
     journal = newJournal()
     t = Task.new(COMPLETE_QUOTA, depth=DEPTH, journal=journal, tape=$tape)
     t.run(->
+        peek()
         v = (req.text or "").eval(env)
         [storable(v), preview(v)]
     )
@@ -2893,6 +2949,7 @@ JSON = "application/json; charset=utf-8"
 # the answer to url as [content type, text], or null when there is none; body gives what the page
 # sent with it (parsed json), the same for http and the browser (below)
 handle = url, body ->
+    peek()
     io.chdir(dirOf())
     { url == "/source"  }: return [JSON, json.toString(Object.set(fileInfo(), {source=source()}))]
     { url == "/run"     }: req = body(); autosave(req); res = run(req); settleCanvases(req, res); return [JSON, json.toString(res)]

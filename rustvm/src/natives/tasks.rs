@@ -172,7 +172,12 @@ fn task_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     let on = Value::Opaque(task.clone().into_opaque());
     if let Err(tasks) = vm.wait_for(Some(&task)) {
-        return Flow::Throw(vm.deadlock_error(&tasks, &on));
+        let e = vm.deadlock_error(&tasks, &on);
+        // a deadlock stops as at a breakpoint, when it may (it throws e when it continues)
+        if vm.deadlock_stop(&e) {
+            return Flow::Wait;
+        }
+        return Flow::Throw(e);
     }
     vm.task.inner.borrow_mut().waits_on = Some(on);
     task.inner.borrow_mut().waiters.push(vm.task.clone());

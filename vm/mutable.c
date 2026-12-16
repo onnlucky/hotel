@@ -3,6 +3,7 @@
 // mutable type, a fully mutable map accessed like an mutable
 
 #include "platform.h"
+#include "task.h"
 #include "mutable.h"
 
 #include "value.h"
@@ -45,7 +46,7 @@ static tlHandle _Mutable_new_shareLock(tlTask* task, tlArgs* args) {
 */
 static tlHandle mutableSend(tlTask* task, tlArgs* args, bool safe) {
     tlMutable* mut = tlMutableAs(tlArgsTarget(args));
-    assert(tlLockOwner(tlLockAs(mut)) == task);
+    assert(tlLockOwner(tlLockAs(mut)) == task || task->peeks);
 
     assert(tlArgsMethod(args));
     assert(mut->data);

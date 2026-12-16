@@ -56,6 +56,7 @@ extern bool tlBreakArmed;
 bool tlBreakAt(tlTask* task, tlCodeFrame* frame, tlBCode* code, int pc, tlHandle v);
 bool tlBreakAtEnd(tlTask* task, tlCodeFrame* frame, tlBCode* code, tlHandle v);
 bool tlBreakAtReturn(tlTask* task, tlCodeFrame* from, tlCodeFrame* to, tlHandle res);
+bool tlBreakAtDeadlock(tlTask* task, tlHandle err);
 
 // how many times a MutableList, MutableMap, ... changed so far, -1 for other values (object.c)
 intptr_t tlMutableVersion(tlHandle v);

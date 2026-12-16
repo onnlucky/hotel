@@ -249,6 +249,16 @@ tlHandle _locked_by_other(tlTask* task, tlArgs* args) {
     return tlBOOL(owner && owner != task);
 }
 
+//. _peek_locks(on): while on, this task calls values (reads fields, runs methods) that another
+//. task holds the lock of without waiting for it, and without taking it; for the live editor, to
+//. show values as they are while the tasks holding them are paused (at a breakpoint); returns
+//. whether it was on
+tlHandle _peek_locks(tlTask* task, tlArgs* args) {
+    bool was = task->peeks;
+    task->peeks = tl_bool(tlArgsGet(args, 0));
+    return tlBOOL(was);
+}
+
 tlHandle _with_lock(tlTask* task, tlArgs* args) {
     trace("");
     tlHandle block = tlArgsBlock(args);
