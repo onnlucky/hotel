@@ -107,3 +107,61 @@ test "an op-assign whose operator waits for a task that stores to the var: a dea
         $s += Waits()
         null
     assert f() == "deadlock"
+
+class Turns():
+    var order = List.mutable
+    take = n ->
+        Task.yield
+        order.add(n)
+
+test "tasks waiting for a lock get it in the order they came":
+    o = Turns()
+    ts = List.mutable
+    20.times: i -> ts.add(!o.take(i))
+    ts.each: t -> t.value
+    expect = List.mutable
+    20.times: i -> expect.add(i)
+    assert o.order.toList == expect.toList
+
+test "a task holding more locks than it keeps inline, with others waiting for each":
+    xs = List.mutable
+    10.times: xs.add(List.mutable(0))
+    holdAll = ->
+        _with_lock(xs[1], xs[2], xs[3], xs[4], xs[5], xs[6], xs[7], xs[8], xs[9], xs[10]):
+            Task.yield
+            xs.each: x -> x[1] += 1
+    ts = List.mutable
+    3.times: ts.add(!holdAll())
+    xs.each: x -> ts.add(!(x[1] += 10))
+    ts.each: t -> t.value
+    assert xs.all(x -> x[1] == 13)
+
+test "locks let go of out of order, then taken again":
+    a = List.mutable(0)
+    b = List.mutable(0)
+    c = List.mutable(0)
+    step = ->
+        _with_lock(a):
+            _with_lock(b):
+                Task.yield
+                b[1] += 1
+            _with_lock(c):
+                Task.yield
+                c[1] += 1
+            a[1] += 1
+    ts = List.mutable
+    5.times: ts.add(!step())
+    ts.each: t -> t.value
+    assert [a[1], b[1], c[1]] == [5, 5, 5]
+
+test "an aborted task in line passes the lock on":
+    o = Turns()
+    first = !o.take(1)
+    aborted = !o.take(2)
+    last = !o.take(3)
+    Task.yield
+    aborted.abort
+    first.value
+    last.value
+    try(aborted.value, null)
+    assert o.order.toList == [1, 3]

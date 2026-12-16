@@ -1186,12 +1186,11 @@ impl Vm {
             let mut lock_free = false;
             if let Some(t) = &call.target {
                 if let Some(l) = crate::task::lock_of(t) {
-                    if !l.owned_by(&self.task) {
-                        if !l.is_free() {
-                            let t = t.clone();
-                            return self.lock_and_call(call, t);
-                        }
+                    if l.is_free() {
                         lock_free = true;
+                    } else if !l.owned_by(&self.task) {
+                        let t = t.clone();
+                        return self.lock_and_call(call, t);
                     }
                 }
             }
@@ -1336,7 +1335,7 @@ impl Vm {
     fn lock_frame(&mut self, v: Value) {
         let task = self.task.clone();
         if let Some(Frame::Code(f)) = self.stack.last_mut() {
-            crate::task::lock_of(&v).unwrap().set_owner(Some(task));
+            crate::task::lock_of(&v).unwrap().take(&task);
             f.unlock = Some(v);
         }
     }
@@ -1347,7 +1346,7 @@ impl Vm {
     #[inline(never)]
     fn lock_native(&mut self, call: &Gc<Args>, pushed: bool) {
         let t = call.target.clone().unwrap();
-        crate::task::lock_of(&t).unwrap().set_owner(Some(self.task.clone()));
+        crate::task::lock_of(&t).unwrap().take(&self.task);
         let at = if pushed { self.stack.len() - 1 } else { self.stack.len() };
         self.stack.insert(at, Frame::Native(Box::new(crate::task::Unlock(t))));
     }
@@ -2087,9 +2086,14 @@ impl Vm {
     }
 
     /// another task holds the lock of env: it is in an op-assign on a var of env (natives/core.rs)
-    #[inline]
+    #[inline(always)]
     fn locked_by_other(&self, env: &Gc<Env>) -> bool {
-        !env.lock.is_free() && !env.lock.owned_by(&self.task)
+        !env.lock.is_free() && self.held_by_other(env)
+    }
+    #[cold]
+    #[inline(never)]
+    fn held_by_other(&self, env: &Gc<Env>) -> bool {
+        !env.lock.owned_by(&self.task)
     }
 
     /// a store to a var of env that another task holds the lock of: _envstore waits for it, stores,

@@ -478,7 +478,7 @@ fn opassign(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     let took = env.lock.is_free();
     if took {
-        env.lock.set_owner(Some(vm.task.clone()));
+        env.lock.take(&vm.task);
     }
     let old = env.get_var(at).unwrap_or(Value::Null);
     let call = gc(Args::new(op.clone(), vec![old, value.clone()]));
@@ -623,7 +623,7 @@ impl NativeFrame for EnvFrame {
             EnvStep::Called => return self.write(vm, result.first()),
             EnvStep::Lock => {
                 if self.env.lock.is_free() {
-                    self.env.lock.set_owner(Some(vm.task.clone()));
+                    self.env.lock.take(&vm.task);
                     self.took = true;
                 } else if !self.env.lock.owned_by(&vm.task) {
                     if let Err(e) = vm.wait_lock(&Value::Env(self.env.clone())) {

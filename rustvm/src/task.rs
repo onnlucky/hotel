@@ -16,7 +16,6 @@ use crate::heap::Gc;
 use crate::number::NumCtx;
 use crate::value::Value;
 use crate::vm::{Delivery, Frame, Opaque, StackTrace, Vm};
-use std::collections::VecDeque;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TaskState {
@@ -52,6 +51,13 @@ pub struct Task {
     pub id: u64,
     pub state: Cell<TaskState>,
     pub inner: RefCell<TaskInner>,
+    /// its places in the lines of locks, one per lock it holds or waits for (see LockOwner); the
+    /// first ones in the task, more boxed in a list that only grows, so none of them ever moves
+    owners: [LockOwner; INLINE_OWNERS],
+    more_owners: RefCell<Vec<Box<LockOwner>>>,
+    /// how many are in use, and whether a free one may be among the first `owners_used`
+    owners_used: Cell<usize>,
+    owners_gap: Cell<bool>,
 }
 
 pub struct TaskInner {
@@ -104,48 +110,230 @@ pub struct TaskInner {
 // at once gets an `Unlock` frame under it. Letting go hands the lock to the first task waiting,
 // which runs again from where it stopped.
 //
-// The lock does not count for the cycle collector: the tasks it refers to are only held while a call
-// runs, and one left out of a trace can only leak (heap.rs).
+// A lock is one word: null when it is free, else the LockOwner of the task that holds it. The tasks
+// waiting for it are a line behind that LockOwner (lqueue.c): each LockOwner's `next` is the one
+// after it, the last one's is END(lock), a marker that names the lock; the owner's `last` is a hint
+// of where the line ends. A task joins the line by walking from that hint to the LockOwner whose
+// next is END(lock) and swapping in its own; the owner lets go by swapping END(lock) for 0 in its
+// own next when nobody is in line, else it hands the lock to the next. Joining and letting go change
+// the same word, so they never both succeed: a task that loses starts again. With one worker every
+// swap here is a compare and a store; written as compare-and-swaps, so the shape holds for threads
+// (with atomics, and the hint read safely).
+//
+// The lock does not count for the cycle collector: a LockOwner keeps its task alive while it is in
+// use, and a reference left out of a trace can only leak (heap.rs).
 
-/// the lock of a mutable value: the task that holds it, the tasks waiting for it in order
+/// how many LockOwners a task has without allocating
+const INLINE_OWNERS: usize = 2;
+
+/// a task's place in the line of one lock: as its owner (the lock points at it) or waiting (the
+/// one before it points at it). A task has one for each lock it holds or waits for; when a task
+/// that waits gets the lock, its LockOwner is the owner's. `task` is None when it is free
 #[derive(Default)]
+pub struct LockOwner {
+    /// the next in line; END(lock) for the last one; 0 when it let go
+    next: Cell<usize>,
+    /// in the owner's LockOwner: a hint of the last one in line (itself when nobody waits)
+    last: Cell<usize>,
+    task: Cell<Option<Gc<Task>>>,
+}
+
+impl LockOwner {
+    #[inline]
+    fn task(&self) -> Option<&Gc<Task>> {
+        // only set through take_owner and free_owner, never while this reference lives
+        unsafe { (*self.task.as_ptr()).as_ref() }
+    }
+    #[inline]
+    fn at(p: usize) -> &'static LockOwner {
+        // a LockOwner in use is in a task it keeps alive, and never moves
+        unsafe { &*(p as *const LockOwner) }
+    }
+}
+
+/// compare and swap: v becomes new when it is old; gives what it was
+#[inline]
+fn cas(v: &Cell<usize>, new: usize, old: usize) -> usize {
+    let was = v.get();
+    if was == old {
+        v.set(new);
+    }
+    was
+}
+
+impl Task {
+    fn owner_slot(&self, i: usize) -> Option<usize> {
+        if i < INLINE_OWNERS {
+            return Some(&self.owners[i] as *const LockOwner as usize);
+        }
+        self.more_owners.borrow().get(i - INLINE_OWNERS).map(|b| &**b as *const LockOwner as usize)
+    }
+
+    /// a free LockOwner of this task, for lock, set up as the last one in line; it is in use from
+    /// now on, keeping this task alive, until free_owner
+    #[inline]
+    fn take_owner(task: &Gc<Task>, lock: &Lock) -> usize {
+        let used = task.owners_used.get();
+        let p = if used < INLINE_OWNERS && !task.owners_gap.get() {
+            task.owners_used.set(used + 1);
+            &task.owners[used] as *const LockOwner as usize
+        } else {
+            Task::take_owner_slow(task, used)
+        };
+        let o = LockOwner::at(p);
+        debug_assert!(o.task().is_none());
+        o.next.set(lock.end());
+        o.last.set(p);
+        o.task.set(Some(task.clone()));
+        p
+    }
+
+    #[cold]
+    fn take_owner_slow(task: &Gc<Task>, used: usize) -> usize {
+        let mut at = used;
+        if task.owners_gap.get() {
+            at = (0..used).find(|&i| LockOwner::at(task.owner_slot(i).unwrap()).task().is_none()).unwrap_or(used);
+            if at == used {
+                task.owners_gap.set(false); // the first `used` are all in use after all
+            }
+        }
+        let p = match task.owner_slot(at) {
+            Some(p) => p,
+            None => {
+                let b = Box::new(LockOwner::default());
+                let p = &*b as *const LockOwner as usize;
+                task.more_owners.borrow_mut().push(b);
+                p
+            }
+        };
+        task.owners_used.set(used + 1);
+        p
+    }
+
+    /// LockOwner p of this task is free again
+    #[inline]
+    fn free_owner(&self, p: usize) {
+        let used = self.owners_used.get() - 1;
+        self.owners_used.set(used);
+        if used == 0 {
+            self.owners_gap.set(false);
+        } else if !(used < INLINE_OWNERS && p == &self.owners[used] as *const LockOwner as usize)
+            && self.owner_slot(used) != Some(p)
+        {
+            self.owners_gap.set(true); // not the last one taken: a free one among the first
+        }
+        let o = LockOwner::at(p);
+        o.next.set(0);
+        o.last.set(0);
+        // last: it may drop this task (not while a call runs on it); while others hold it (the usual
+        // case: the VM runs it, or holds the lock it got) no possible cycle root is recorded
+        if let Some(t) = o.task.take() {
+            Gc::drop_untrapped(t);
+        }
+    }
+}
+
+/// the lock of a mutable value: null when free, else the LockOwner of the task that holds it,
+/// with the tasks waiting for it in line behind that
 pub struct Lock {
-    owner: Cell<Option<Gc<Task>>>,
-    waiting: Cell<Option<Box<VecDeque<Gc<Task>>>>>,
+    word: Cell<usize>,
+}
+
+impl Default for Lock {
+    fn default() -> Lock {
+        Lock { word: Cell::new(0) }
+    }
 }
 
 impl Lock {
+    /// the marker in the next of the last LockOwner in line: this lock, tagged
     #[inline]
-    fn peek(&self) -> Option<&Gc<Task>> {
-        // the owner is only set through set_owner, never while this reference lives
-        unsafe { (*self.owner.as_ptr()).as_ref() }
+    fn end(&self) -> usize {
+        self as *const Lock as usize | 1
+    }
+    #[inline]
+    fn head(&self) -> Option<&LockOwner> {
+        match self.word.get() {
+            0 => None,
+            p => Some(LockOwner::at(p)),
+        }
     }
     #[inline]
     pub fn is_free(&self) -> bool {
-        self.peek().is_none()
+        self.word.get() == 0
     }
     #[inline]
     pub fn owned_by(&self, task: &Gc<Task>) -> bool {
-        self.peek().map_or(false, |o| Gc::ptr_eq(o, task))
+        self.head().and_then(|o| o.task()).map_or(false, |t| Gc::ptr_eq(t, task))
     }
     pub fn owner(&self) -> Option<Gc<Task>> {
-        self.peek().cloned()
+        self.head().and_then(|o| o.task()).cloned()
     }
-    pub fn set_owner(&self, task: Option<Gc<Task>>) {
-        self.owner.set(task);
-    }
-    fn enqueue(&self, task: Gc<Task>) {
-        let mut q = self.waiting.take().unwrap_or_default();
-        q.push_back(task);
-        self.waiting.set(Some(q));
-    }
-    fn dequeue(&self) -> Option<Gc<Task>> {
-        let mut q = self.waiting.take()?;
-        let t = q.pop_front();
-        if !q.is_empty() {
-            self.waiting.set(Some(q));
+
+    /// task takes the lock if it is free; false when another task holds it
+    #[inline(never)]
+    pub fn take(&self, task: &Gc<Task>) -> bool {
+        let me = Task::take_owner(task, self);
+        if cas(&self.word, me, 0) == 0 {
+            return true;
         }
-        t
+        task.free_owner(me);
+        false
+    }
+
+    /// task gets in line, or takes the lock if it is free after all: true then
+    #[inline(never)]
+    fn join(&self, task: &Gc<Task>) -> bool {
+        let me = Task::take_owner(task, self);
+        let end = self.end();
+        'again: loop {
+            let o = self.word.get();
+            if o == 0 {
+                if cas(&self.word, me, 0) == 0 {
+                    return true;
+                }
+                continue;
+            }
+            let mut t = LockOwner::at(o).last.get();
+            loop {
+                let n = LockOwner::at(t).next.get();
+                if n != 0 && n & 1 == 0 {
+                    t = n; // further in line than the hint said
+                    continue;
+                }
+                if n != end {
+                    continue 'again; // let go of (0), or a hint into another lock's line
+                }
+                if cas(&LockOwner::at(t).next, me, end) == end {
+                    LockOwner::at(o).last.set(me);
+                    return false;
+                }
+            }
+        }
+    }
+
+    /// the owner lets go: the task now holding it (to wake), or None when nobody waited
+    #[inline(never)]
+    fn release(&self) -> Option<Gc<Task>> {
+        let me = self.word.get();
+        if me == 0 {
+            return None;
+        }
+        let m = LockOwner::at(me);
+        let owner = m.task().cloned().expect("a lock held by a task");
+        let end = self.end();
+        if cas(&m.next, 0, end) == end {
+            // nobody in line, and nobody can join it now
+            self.word.set(0);
+            owner.free_owner(me);
+            return None;
+        }
+        let n = m.next.get();
+        let last = m.last.get();
+        LockOwner::at(n).last.set(if last == me { n } else { last });
+        self.word.set(n);
+        owner.free_owner(me);
+        LockOwner::at(n).task().cloned()
     }
 }
 
@@ -203,11 +391,7 @@ impl Vm {
     /// take the lock of v, free or held by the current task already; false when another task holds it
     pub fn try_lock(&self, v: &Value) -> bool {
         let Some(l) = lock_of(v) else { return true };
-        if l.is_free() {
-            l.set_owner(Some(self.task.clone()));
-            return true;
-        }
-        l.owned_by(&self.task)
+        l.owned_by(&self.task) || l.take(&self.task)
     }
 
     /// the current task waits for the lock of v, held by another task; it owns the lock when it
@@ -221,7 +405,12 @@ impl Vm {
             let tasks = Value::list(tasks.iter().map(|t| Value::Opaque(t.clone().into_opaque())).collect());
             return Err(self.deadlock_error(tasks));
         }
-        l.enqueue(self.task.clone());
+        let me = self.task.clone();
+        if l.join(&me) {
+            // free after all: it holds the lock, and runs again right away
+            me.inner.borrow_mut().wait_for = None;
+            self.requeue(&me);
+        }
         Ok(())
     }
 
@@ -240,15 +429,12 @@ impl Vm {
     }
 
     /// let go of the lock of v: the first task waiting for it holds it now, and runs again
+    #[inline(never)]
     pub fn unlock(&mut self, v: &Value) {
         let Some(l) = lock_of(v) else { return };
-        match l.dequeue() {
-            Some(t) => {
-                t.inner.borrow_mut().wait_for = None;
-                l.set_owner(Some(t.clone()));
-                self.requeue(&t);
-            }
-            None => l.set_owner(None),
+        if let Some(t) = l.release() {
+            t.inner.borrow_mut().wait_for = None;
+            self.requeue(&t);
         }
     }
 }
@@ -322,6 +508,10 @@ impl Task {
                 locks: Vec::new(),
                 yields: None,
             }),
+            owners: Default::default(),
+            more_owners: RefCell::new(Vec::new()),
+            owners_used: Cell::new(0),
+            owners_gap: Cell::new(false),
         }
     }
     pub fn is_done(&self) -> bool {
@@ -629,5 +819,121 @@ impl crate::heap::Trace for Task {
 impl crate::heap::Trace for Vec<(Gc<crate::code::Code>, Value)> {
     fn trace(&self, t: &mut crate::heap::Tracer) {
         self.iter().for_each(|(_, v)| t.value(v));
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use crate::heap::gc;
+
+    fn task(id: u64) -> Gc<Task> {
+        gc(Task::new(id, 1000, NumCtx::default()))
+    }
+
+    #[test]
+    fn a_lock_is_one_word() {
+        assert_eq!(std::mem::size_of::<Lock>(), std::mem::size_of::<usize>());
+        assert_eq!(std::mem::size_of::<LockOwner>(), 3 * std::mem::size_of::<usize>());
+    }
+
+    #[test]
+    fn take_and_release() {
+        let l = Lock::default();
+        let a = task(1);
+        assert!(l.is_free());
+        assert!(l.take(&a));
+        assert!(l.owned_by(&a));
+        assert!(!l.take(&task(2)));
+        assert!(l.release().is_none());
+        assert!(l.is_free());
+        assert_eq!(a.owners_used.get(), 0);
+    }
+
+    #[test]
+    fn line_is_fifo() {
+        let l = Lock::default();
+        let ts: Vec<_> = (0..20).map(task).collect();
+        assert!(l.take(&ts[0]));
+        for t in &ts[1..] {
+            assert!(!l.join(t));
+        }
+        for t in &ts[1..] {
+            let next = l.release().expect("a task in line");
+            assert!(Gc::ptr_eq(&next, t));
+            assert!(l.owned_by(t));
+        }
+        assert!(l.release().is_none());
+        assert!(l.is_free());
+        assert!(ts.iter().all(|t| t.owners_used.get() == 0));
+    }
+
+    #[test]
+    fn joining_while_others_leave() {
+        // the hint of the last in line is passed on, and stays right as tasks join and leave
+        let l = Lock::default();
+        let ts: Vec<_> = (0..50).map(task).collect();
+        assert!(l.take(&ts[0]));
+        let mut expect = std::collections::VecDeque::new();
+        let mut next = 1;
+        for round in 0..200 {
+            if next < ts.len() && round % 3 != 2 {
+                assert!(!l.join(&ts[next]));
+                expect.push_back(next);
+                next += 1;
+            } else if let Some(i) = expect.pop_front() {
+                let t = l.release().expect("a task in line");
+                assert!(Gc::ptr_eq(&t, &ts[i]));
+            }
+        }
+        while let Some(i) = expect.pop_front() {
+            assert!(Gc::ptr_eq(&l.release().unwrap(), &ts[i]));
+        }
+        assert!(l.release().is_none());
+    }
+
+    #[test]
+    fn many_locks_and_gaps() {
+        // more locks than fit in the task: boxed LockOwners, reused after out of order releases
+        let a = task(1);
+        let locks: Vec<Lock> = (0..10).map(|_| Lock::default()).collect();
+        for l in &locks {
+            assert!(l.take(&a));
+        }
+        assert_eq!(a.owners_used.get(), 10);
+        assert_eq!(a.more_owners.borrow().len(), 10 - INLINE_OWNERS);
+        for i in [3, 0, 7] {
+            locks[i].release();
+        }
+        assert!(a.owners_gap.get());
+        for i in [3, 0, 7] {
+            assert!(locks[i].take(&a));
+        }
+        assert_eq!(a.more_owners.borrow().len(), 10 - INLINE_OWNERS, "free ones are reused");
+        for l in locks.iter().rev() {
+            l.release();
+        }
+        assert_eq!(a.owners_used.get(), 0);
+        assert!(!a.owners_gap.get());
+    }
+
+    #[test]
+    fn waiting_while_holding() {
+        // a task that holds one lock and waits for another uses two LockOwners
+        let (l1, l2) = (Lock::default(), Lock::default());
+        let (a, b) = (task(1), task(2));
+        assert!(l1.take(&a));
+        assert!(l2.take(&b));
+        assert!(!l2.join(&a));
+        assert!(!l1.join(&b));
+        assert_eq!(a.owners_used.get(), 2);
+        let t = l2.release().unwrap();
+        assert!(Gc::ptr_eq(&t, &a));
+        assert!(l2.owned_by(&a) && l1.owned_by(&a));
+        let t = l1.release().unwrap();
+        assert!(Gc::ptr_eq(&t, &b));
+        l2.release();
+        l1.release();
+        assert_eq!(a.owners_used.get() + b.owners_used.get(), 0);
     }
 }

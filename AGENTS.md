@@ -434,6 +434,10 @@ queued on the lock (a hotel-level lock: it queues tasks, the worker goes on). Th
 lock calls the value freely; tasks waiting for each other's locks get a DeadlockError.
 `_with_lock(a, b): ...` holds several locks for several steps (`vm/lock.c`; Rust VM: `Lock` in
 `rustvm/src/task.rs`, which also locks MutableMap and MutableSet, as C does not). Spec: `spec/lock.tl`.
+A Rust VM lock is one word: null, or the `LockOwner` of the task holding it, with the tasks waiting in
+line behind it as in `llib/lqueue.c` (the last one's `next` is a marker naming the lock, so joining
+and letting go change the same word). A task has a `LockOwner` per lock it holds or waits for: two in
+the task, more boxed in a list that only grows. Unit tests: `cargo test lock_tests`.
 An op-assign is one message too: its value is evaluated first, then the target is read, combined and
 written with no other task's write in between. `o.f op= v` and `x[k] op= v` hold the lock of o or x
 (`_with_lock`; `_setindexop` in `modules/init.tl`, the Rust VM does a MutableList or MutableMap in a
