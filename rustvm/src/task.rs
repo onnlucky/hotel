@@ -158,6 +158,7 @@ pub fn lock_of(v: &Value) -> Option<&Lock> {
         Value::MMap(m) => Some(&m.lock),
         Value::MSet(s) => Some(&s.lock),
         Value::Opaque(o) => o.lock(),
+        Value::Env(e) => Some(&e.lock),
         _ => None,
     }
 }

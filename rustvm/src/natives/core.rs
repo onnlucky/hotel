@@ -78,6 +78,8 @@ pub fn install(vm: &mut Vm) {
     vm.goto_native = Some(goto);
     let opassign = vm.native("_opassign", opassign);
     vm.opassign_native = Some(opassign);
+    let envstore = vm.native("_envstore", envstore);
+    vm.envstore_native = Some(envstore);
 
     let lazy = |vm: &mut Vm, name: &str, f, mask| {
         let n = vm.native(name, f);
@@ -123,6 +125,7 @@ pub fn allow_undefineds(vm: &mut Vm) {
         allow_undefined(vm, name, !0);
     }
     allow_undefined(vm, "if", 0x1);
+    allow_undefined(vm, "_envstore", !0);
     allow_undefined(vm, "_opassign", 0x8); // the value of `x op= value`, as the operator would take it
     allow_undefined(vm, "bool", 0x7);
     allow_undefined(vm, "and", 0x1);
@@ -460,32 +463,67 @@ impl NativeFrame for WithLockFrame {
 }
 
 /// _opassign(env, at, op, value): `x op= value` on the var x in slot at of env (the compiler gets the
-/// env with OP_VENV or OP_EVENV). It reads x, applies the operator and writes the result in this one
-/// call, so no other task's write comes between; value was evaluated before. An operator that is
-/// hotel code may let other tasks run: then x is written only if it still holds what was read, else
-/// the operator is applied again to what it holds now (compare and set)
+/// env with OP_VENV or OP_EVENV): reads x, applies the operator and writes the result as one
+/// message to the env; value was evaluated before. An operator that ends at once needs nothing more
+/// (other tasks cannot run before the write); one that runs hotel code runs holding the lock of the
+/// env, so another task's op-assign or store on it waits until the write is done
 fn opassign(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Env(env)) = args.get(0).cloned() else { return vm.fail("_opassign: expected an env") };
     let at = number::to_i64(&arg(args, 1)).max(0) as usize;
     let op = arg(args, 2);
     let value = arg(args, 3);
+    if !env.lock.is_free() && !env.lock.owned_by(&vm.task) {
+        // another task is in the middle of an op-assign on this env: wait for it
+        return Flow::Push(Box::new(EnvFrame::new(env, at, Some(op), value, Value::Null)));
+    }
+    let took = env.lock.is_free();
+    if took {
+        env.lock.set_owner(Some(vm.task.clone()));
+    }
     let old = env.get_var(at).unwrap_or(Value::Null);
-    let call = gc(Args::new(op.clone(), vec![old.clone(), value.clone()]));
+    let call = gc(Args::new(op.clone(), vec![old, value.clone()]));
+    let base = vm.stack.len();
     let flow = match &op {
         Value::Native(n) => (n.f)(vm, &call),
         _ => Flow::Call(call),
     };
+    let unlock = |vm: &mut Vm, env: &Gc<crate::env::Env>| {
+        if took {
+            vm.unlock(&Value::Env(env.clone()));
+        }
+    };
     match flow {
         Flow::Value(v) => {
             let v = v.first();
-            match vm.store_var(&env, at, v.clone()) {
+            let stored = vm.store_var(&env, at, v.clone());
+            unlock(vm, &env);
+            match stored {
                 Ok(()) => Flow::Value(v),
                 Err(e) => Flow::Throw(e),
             }
         }
-        Flow::Throw(e) => Flow::Throw(e),
-        _ => Flow::Push(Box::new(OpAssignFrame { env, at, op, value, old, called: false })),
+        Flow::Throw(e) => {
+            unlock(vm, &env);
+            Flow::Throw(e)
+        }
+        flow => {
+            // the operator goes on: the write (and letting go of the lock) waits for its result
+            let mut frame = EnvFrame::new(env, at, Some(op), value, Value::Null);
+            frame.step = EnvStep::Called;
+            frame.took = took;
+            vm.stack.insert(base, crate::vm::Frame::Native(Box::new(frame)));
+            flow
+        }
     }
+}
+
+/// _envstore(env, at, value, result): a store to var at of env while another task holds the lock of
+/// env (see OP_VSTORE): waits for it, stores value, and gives result (what the store op had)
+fn envstore(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Env(env)) = args.get(0).cloned() else { return vm.fail("_envstore: expected an env") };
+    let at = number::to_i64(&arg(args, 1)).max(0) as usize;
+    let _ = vm;
+    Flow::Push(Box::new(EnvFrame::new(env, at, None, arg(args, 2), arg(args, 3))))
 }
 
 /// _setindexop(target, key, op, value): `x[k] op= v` (the version in init.tl, _setindexop_locked,
@@ -535,16 +573,45 @@ fn setindexop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-/// `x op= value` with an operator that is hotel code: call it, then compare and set
-struct OpAssignFrame {
+#[derive(PartialEq)]
+enum EnvStep {
+    Lock,
+    Waiting,
+    Called,
+}
+
+/// an op-assign (op) or a store (no op) to var at of env that holds the lock of env: it takes it
+/// (waiting its turn), calls the operator, writes, and lets go of it
+struct EnvFrame {
     env: Gc<crate::env::Env>,
     at: usize,
-    op: Value,
+    op: Option<Value>,
     value: Value,
-    old: Value,
-    called: bool,
+    result: Value,
+    step: EnvStep,
+    took: bool,
 }
-impl NativeFrame for OpAssignFrame {
+impl EnvFrame {
+    fn new(env: Gc<crate::env::Env>, at: usize, op: Option<Value>, value: Value, result: Value) -> EnvFrame {
+        EnvFrame { env, at, op, value, result, step: EnvStep::Lock, took: false }
+    }
+    fn release(&mut self, vm: &mut Vm) {
+        if self.took {
+            self.took = false;
+            vm.unlock(&Value::Env(self.env.clone()));
+        }
+    }
+    fn write(&mut self, vm: &mut Vm, v: Value) -> Step {
+        let stored = vm.store_var(&self.env, self.at, v.clone());
+        self.release(vm);
+        match stored {
+            Ok(()) if self.op.is_some() => Step::Done(v),
+            Ok(()) => Step::Done(std::mem::replace(&mut self.result, Value::Null)),
+            Err(e) => Step::Throw(e),
+        }
+    }
+}
+impl NativeFrame for EnvFrame {
     fn name(&self) -> &str {
         "opassign"
     }
@@ -552,24 +619,44 @@ impl NativeFrame for OpAssignFrame {
         true
     }
     fn resume(&mut self, vm: &mut Vm, result: Value) -> Step {
-        if self.called {
-            let now = self.env.get_var(self.at).unwrap_or(Value::Null);
-            if now.same(&self.old) {
-                let v = result.first();
-                return match vm.store_var(&self.env, self.at, v.clone()) {
-                    Ok(()) => Step::Done(v),
-                    Err(e) => Step::Throw(e),
-                };
+        match self.step {
+            EnvStep::Called => return self.write(vm, result.first()),
+            EnvStep::Lock => {
+                if self.env.lock.is_free() {
+                    self.env.lock.set_owner(Some(vm.task.clone()));
+                    self.took = true;
+                } else if !self.env.lock.owned_by(&vm.task) {
+                    if let Err(e) = vm.wait_lock(&Value::Env(self.env.clone())) {
+                        return Step::Throw(e);
+                    }
+                    self.took = true; // handed over before this task runs again
+                    self.step = EnvStep::Waiting;
+                    return Step::Wait;
+                }
             }
-            // another task wrote x meanwhile: apply the operator to what it holds now
-            self.old = now;
+            EnvStep::Waiting => (),
         }
-        self.called = true;
-        Step::Call(gc(Args::new(self.op.clone(), vec![self.old.clone(), self.value.clone()])))
+        let Some(op) = self.op.clone() else {
+            let v = self.value.clone();
+            return self.write(vm, v);
+        };
+        let old = self.env.get_var(self.at).unwrap_or(Value::Null);
+        self.step = EnvStep::Called;
+        Step::Call(gc(Args::new(op, vec![old, self.value.clone()])))
+    }
+    fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
+        self.release(vm);
+        Step::Pass(error)
+    }
+    fn unwound(&mut self, vm: &mut Vm) {
+        self.release(vm);
     }
     fn trace(&self, t: &mut crate::heap::Tracer) {
         t.gc(&self.env);
-        t.values([&self.op, &self.value, &self.old]);
+        t.values([&self.value, &self.result]);
+        if let Some(op) = &self.op {
+            t.value(op);
+        }
     }
 }
 

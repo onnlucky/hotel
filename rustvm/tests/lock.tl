@@ -72,3 +72,38 @@ test "x op= v loses no update when the operator runs hotel code that yields":
     var $s = ""
     runAll(10, -> $s += Yields(1))
     assert $s.size == 30
+
+class Counted(calls):
+    toString = ->
+        calls.add(1)
+        Task.yield
+        "x"
+
+test "x op= v runs an operator of hotel code once, however many tasks wait":
+    calls = List.mutable
+    var $s = ""
+    runAll(10, -> $s += Counted(calls))
+    assert $s.size == 10
+    assert calls.size == 10
+
+test "a store to a var waits while another task is in an op-assign on it":
+    var $s = "a"
+    t = !($s += Yields(1))
+    Task.yield
+    $s = "b"
+    t.value
+    assert $s == "b"
+
+test "an op-assign whose operator waits for a task that stores to the var: a deadlock error":
+    var $s = "a"
+    class Waits():
+        toString = ->
+            other = !($s = "b")
+            Task.yield
+            other.value
+            "w"
+    f = ->
+        catch: e -> return e.msg
+        $s += Waits()
+        null
+    assert f() == "deadlock"

@@ -15,6 +15,9 @@ pub struct Env {
     pub data: RefCell<Vec<Option<Value>>>,
     pub run: RefCell<Option<Value>>, // the run the live editor traces this call in
     pub epoch: Cell<i64>,
+    /// the vars that closures share make an env an actor too: `x op= v` holds this lock while an
+    /// operator of hotel code runs, a store waits while another task holds it (natives/core.rs)
+    pub lock: crate::task::Lock,
 }
 
 impl Env {
@@ -28,6 +31,7 @@ impl Env {
             data: RefCell::new(vec![None; n]),
             run: RefCell::new(None),
             epoch: Cell::new(crate::journal::epoch_now()),
+            lock: Default::default(),
         })
     }
 

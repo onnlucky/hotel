@@ -438,7 +438,9 @@ An op-assign is one message too: its value is evaluated first, then the target i
 written with no other task's write in between. `o.f op= v` and `x[k] op= v` hold the lock of o or x
 (`_with_lock`; `_setindexop` in `modules/init.tl`, the Rust VM does a MutableList or MutableMap in a
 native of that name); `x op= v` on a var is `_opassign(env, at, op, v)`, the env from `OP_VENV` /
-`OP_EVENV` (an Int op is done inline in the Rust VM; an operator of hotel code there compares and sets).
+`OP_EVENV` (an Int op is done inline in the Rust VM). The vars closures share make an env an actor too
+(Rust VM: `Env.lock`): an operator of hotel code runs holding the lock of the env, and a store to a var
+of it waits while another task holds it (`_envstore`, `EnvFrame` in `rustvm/src/natives/core.rs`).
 Several steps on a var (`$n = $n + 1`, or reading it, yielding, writing it) are not one message.
 
 ### Modules
