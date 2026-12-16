@@ -918,6 +918,11 @@ fn canvas_log(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 /// draw canvas src on canvas dst (of the host, the page) as it was after its first `upto`
 /// commands, or as it is now when it no longer has them; false when there is no canvas src
+/// how many commands canvas src was given (its version), None when it is gone
+pub fn version_of(src: u32) -> Option<i64> {
+    LIVE.with(|l| l.borrow().get(&src).and_then(|w| w.upgrade())).map(|st| st.get(0))
+}
+
 pub fn show(vm: &mut Vm, src: u32, upto: Option<usize>, dst: u32) -> bool {
     let Some(st) = LIVE.with(|l| l.borrow().get(&src).and_then(|w| w.upgrade())) else { return false };
     let history = st.history.borrow();

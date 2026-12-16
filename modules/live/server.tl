@@ -108,6 +108,14 @@ isMutableObjectFn = vmNative("isMutableObject")
 mutableMark = v(=undefined) -> { isDefined(isMutableObjectFn) and isMutableObjectFn(v) }: "*"
                                {                                                     }: ""
 
+# a value another task holds the lock of (it is in a call on it, a method, a loop over it): any call
+# on it would wait until that ends, so it shows as its kind with a lock, 🔒<MutableList>, without
+# its contents and without calling it (a field read is a call too)
+lockedFn = vmNative("_locked_by_other")
+isLocked = v(=undefined) -> isDefined(lockedFn) and isDefined(v) and lockedFn(v)
+LOCK = "\u{1F512}\u{FE0E}"
+lockedText = v -> "$LOCK<$(mutableMark(v) + _type_name(v))>"
+
 keyText = k ->
     if isName(k): return k
     return preview(k, 20)
@@ -116,6 +124,7 @@ keyText = k ->
 children = v(=undefined), most ->
     max = most or CHILDREN
     res = List.mutable
+    if isLocked(v): return res
     { isList(v) or isMutableList(v) or isSet(v) or isMutableSet(v) }:
         v.each: x, n ->
             if n > max: break
@@ -144,10 +153,11 @@ shapeOf = v(=undefined) ->
     { _fields_of(v).size > 0 }: return mutableMark(v) + _type_name(v) + "(", ")", true
     { }: return null
 
-isContainer = v(=undefined) -> isDefined(v) and v != null and not same(v, NOVALUE) and shapeOf(v) != null
+isContainer = v(=undefined) -> isDefined(v) and v != null and not same(v, NOVALUE) and not isLocked(v) and shapeOf(v) != null
 
 # the size a cut preview starts with: of strings and collections
 sizeOf = v(=undefined) ->
+    if isLocked(v): return null
     if isString(v) or isList(v) or isMutableList(v) or isSet(v) or isMutableSet(v): return v.size
     if isMap(v) or isMutableMap(v): return v.size
     if isBytesValue(v): return v.size
@@ -158,7 +168,7 @@ sizeOf = v(=undefined) ->
 # or do other effects, and gets TOSTRING_QUOTA calls; when it fails the preview shows the fields.
 # Only its first line shows (Error has the stack after it)
 customText = v(=undefined) ->
-    if not READ_ONLY: return null
+    if not READ_ONLY or isLocked(v): return null
     if not try(_names_of(v).has("toString"), false): return null
     # not traced: its runs are not of the statement
     t = Task.new(TOSTRING_QUOTA, depth=200, journal=_env["_journal_new"](readonly=true), trace=null)
@@ -245,6 +255,7 @@ preview = v(=undefined), max(=null), changed(=null) ->
         false
     walk = x(=undefined) ->
         if $cut: return
+        if isLocked(x): return put(lockedText(x), false)
         if mayHaveToString(x):
             custom = customText(x)
             if custom: return put(custom, true)

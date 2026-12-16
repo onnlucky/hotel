@@ -1368,9 +1368,14 @@ runmain = all ->
 
     # tl --editor [file] [port]: the live editor, served in the browser
     if as[1] == "--editor":
-        editor = fileFromModulePath("live/server.tl")
+        editor, stat = fileFromModulePath("live/server.tl")
         if not editor: throw Error("tl --editor: live/server.tl not found in the module path")
-        return compiler.load(_stringFromFile(editor), name=editor, _env, (name -> resolve(name, dirname(editor)))).run(as[2:])
+        # compiled (server.tlb next to it) when that is not older, as resolve2 loads a module
+        bin = editor + "b"
+        binStat = _Path_stat(bin)
+        code = { binStat.ino != 0 and stat.mtime <= binStat.mtime }: _bufferFromFile(bin)
+               {                                                }: _stringFromFile(editor)
+        return compiler.load(code, name=editor, _env, (name -> resolve(name, dirname(editor)))).run(as[2:])
 
     file = as[1]
     if not io.Path(file).exists: throw "cannot find $file"

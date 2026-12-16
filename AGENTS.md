@@ -22,11 +22,13 @@ make BUILD=debug         # -O0 for stepping in a debugger; the default is -O2, B
   `cmodules`; otherwise the installed `$(prefix)/lib/tl`. So `./tl script.tl` uses the repo's
   modules and `/usr/local/bin/tl` the installed ones. `system.exe` is the resolved binary path.
 - `tl` with no arguments starts the interactive REPL (`modules/commandline.tl`).
-- `tl --editor [file.tl] [port]` starts the live browser editor (`modules/live/`) and prints
-  its url; without a file it edits a scratch file (`~/.tlscratch.tl`).
+- `tl --editor [file.tl] [port]` starts the live browser editor (`modules/live/`, its compiled
+  `server.tlb` when that is not older) and prints its url; without a file it edits a scratch file
+  (`~/.tlscratch.tl`).
 - The same editor in the browser, on the Rust VM in wasm: `rustvm/web/build.sh` builds it into
   `rustvm/target/web`; `./tl rustvm/web/dev.tl [port]` (8018) serves that and builds again when the
   Rust VM, a module or the editor changes, and the open page's green ↻ button reloads into the new build.
+  `?demo=actors` opens the concurrency demo, `modules/live/actors.tl`.
 - `tl file.tl a b` runs a script; `args` holds `["a","b"]`. An uncaught error prints its message and
   the script's frames with their line of code (`_uncaughtText` in `modules/init.tl`), a parse error
   the line with a caret and the fix the live editor would offer (`parsehint.explain`, in
@@ -432,6 +434,9 @@ object with var fields, a native of a MutableList, ...) is a message that runs t
 also when it yields, waits or is preempted, before another task's call on it starts; that task is
 queued on the lock (a hotel-level lock: it queues tasks, the worker goes on). The task holding the
 lock calls the value freely; tasks waiting for each other's locks get a DeadlockError.
+A field read waits too, and gives the field as it is once the lock is free (C `resumeInvoke`, Rust
+`resolve_again`: the member is looked up again after the wait); `_locked_by_other(v)` tells, without
+waiting, that another task holds v (the live editor shows it as `🔒<MutableList>`).
 `_with_lock(a, b): ...` holds several locks for several steps (`vm/lock.c`; Rust VM: `Lock` in
 `rustvm/src/task.rs`, which also locks MutableMap and MutableSet, as C does not). Spec: `spec/lock.tl`.
 A Rust VM lock is one word: null, or the `LockOwner` of the task holding it, with the tasks waiting in

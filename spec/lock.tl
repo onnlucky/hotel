@@ -171,3 +171,40 @@ test "x op= v keeps its result when the operator runs hotel code that yields":
     var $t = "b"
     [1].each: $t += Yields(2)
     assert $t == "b<2>"
+
+test "a deadlock error has the stack of each task, and prints them":
+    class Cell(var other(=null)):
+        poke = -> 1
+        hold = ->
+            Task.yield
+            other.poke
+    a = Cell()
+    b = Cell()
+    a.other = b
+    b.other = a
+    ta = !a.hold
+    tb = !b.hold
+    f = ->
+        catch: e -> return e
+        ta.value
+        tb.value
+        null
+    e = f()
+    assert e.msg == "deadlock"
+    assert e.stacks.size == 2
+    text = "$e"
+    assert text.startsWith("Error: deadlock")
+    assert text.find("hold")
+
+test "reading a field waits while another task holds the object, then reads it as it is now":
+    class Slow():
+        var n = 0
+        change = ->
+            n = 1
+            io.wait(0.05)
+            n = 2
+    s = Slow()
+    t = !s.change
+    io.wait(0.01)
+    assert s.n == 2
+    t.value

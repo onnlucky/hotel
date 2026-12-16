@@ -298,6 +298,13 @@ pub extern "C" fn hotel_result() -> usize {
     })
 }
 
+/// how many commands canvas src was given (what it shows changes with it), -1 when there is no
+/// canvas src: the page draws a canvas again as it changes (see index.html renderDrawing)
+#[no_mangle]
+pub extern "C" fn hotel_canvas_version(src: u32) -> f64 {
+    hotel::natives::canvas::version_of(src).map_or(-1.0, |v| v as f64)
+}
+
 /// draw canvas src on canvas dst (one of the page, see hotel.js showCanvas) as it was after its
 /// first upto commands (all when upto < 0), or as it is now when it no longer has them; 0, or -1
 /// when there is no canvas src

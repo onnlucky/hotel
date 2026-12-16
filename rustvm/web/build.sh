@@ -46,7 +46,6 @@ for f in sorted(os.listdir(os.path.join(mods, "live"))):
     if f.endswith(".tl"):
         files.append(("/modules/live/" + f, os.path.join(mods, "live", f)))
 files.append(("/modules/live/server.tlb", os.path.join(tmp, "server.tlb")))
-files.append(("/modules/live/start.tl", os.path.join(web, "start.tl")))
 with open(out, "wb") as o:
     for path, src in files:
         data = open(src, "rb").read()

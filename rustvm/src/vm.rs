@@ -625,12 +625,25 @@ impl Vm {
     pub fn fail(&self, msg: impl Into<String>) -> Flow {
         Flow::Throw(self.error(msg))
     }
-    /// a DeadlockError: tasks that wait for each other
-    pub fn deadlock_error(&self, tasks: Value) -> Value {
+    /// a DeadlockError: tasks that wait for each other, with the stack of each (`stacks`, each
+    /// StackTrace's `task` the task it is of: tlDeadlockErrorThrow)
+    pub fn deadlock_error(&self, tasks: &[Gc<crate::task::Task>]) -> Value {
+        let stacks = tasks
+            .iter()
+            .map(|t| {
+                let stack = if Gc::ptr_eq(t, &self.task) {
+                    self.stack_trace(0)
+                } else {
+                    stack_trace_of(&t.inner.borrow().stack, 0, Value::Opaque(t.clone().into_opaque()))
+                };
+                let o: Gc<dyn Opaque> = stack.into_opaque();
+                Value::Opaque(o)
+            })
+            .collect();
         let s = &self.syms;
         Value::Object(Object::from_pairs(vec![
             (s.msg.clone(), Value::string("deadlock".to_string())),
-            (crate::value::Str::sym("stacks"), tasks),
+            (crate::value::Str::sym("stacks"), Value::list(stacks)),
             (s.class.clone(), Value::Object(self.deadlock_error_class.clone())),
         ]))
     }

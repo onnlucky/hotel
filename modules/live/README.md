@@ -16,6 +16,10 @@ top-level statement next to it:
   object of those, or a function, block or class (passive until called). `x = 40`, `xs = [1, 2]`
   and `f = n -> ...` show nothing, `y = x + 2` and `p = Point(3, 4)` do. Inside functions and
   blocks too (`k = 7`); hovering still shows the value;
+- a mutable value another task holds the lock of (it is in a method of it, a loop over it) as
+  `🔒<MutableList>`: its kind, without its contents, as looking would wait for that task
+  (`_locked_by_other`). The lock is a glyph of its own, in the color of the text (`hotel-lock`, a
+  font made by `lockfont.py`, in `index.html`);
 - otherwise only in the overlay. Resting the mouse on a variable or member (0.3s), a statement
   on one line (0.65s, its code or its value) or a multiline statement (1.1s) opens its overlay,
   right below the line under the mouse; above it when it does not fit below but does above, and
@@ -170,7 +174,11 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   The browser build (on the Rust VM in wasm) has no file system to keep the scratch file in: it
   starts from what the browser kept, or in a browser that kept nothing, from a short demo,
   `demo.tl` (in the modules the page loads, see `rustvm/web/build.sh`): values, runs of a function, and
-  a `Row` of `Rect`s that lays out and draws the fibonacci numbers on a `Canvas`.
+  a `Row` of `Rect`s that lays out and draws the fibonacci numbers on a `Canvas`. `?demo=actors`
+  opens another demo, `actors.tl`, as a file of its own (`/home/actors.tl`, kept apart from the
+  scratch text): tasks and mutable values that work like actors, in three steps (counting words
+  from ten tasks, dining philosophers ending in a DeadlockError, a one-lane bridge whose waiting
+  cars show the line of a lock). The page boots the VM as `tl --editor [file]` does.
 - Typing reruns the statement you are editing and all statements below it, 300ms after the last
   edit. Values that are out of date are dimmed until they are recomputed.
   A run answers after 50ms with what ran so far, and goes on with the rest (with twice the time each
@@ -323,6 +331,8 @@ g.image(img, 200, 20, 64, 32)                         # drawn larger, its pixels
   a Graphics at most 440, on a checkerboard where it is transparent.
 - Editing a statement that draws puts back what it drew (the journal keeps the number of operations
   of a Graphics and the pixels of an Image), so it is drawn again, not twice.
+- A `Canvas` (the browser build) that is still drawn on while its overlay shows, an animation of
+  a task the script started, shows as it is now, drawn again on each frame of the page it changed.
 - They are the methods of gtl's Graphics that draw (`color moveTo lineTo arc rectangle fill stroke
   fillText image ...`), none that read back. `g.writeHTML("picture.html")` writes a page that draws
   it, `img.writePNG("picture.png")` a PNG (not compressed), so a script that draws is useful outside

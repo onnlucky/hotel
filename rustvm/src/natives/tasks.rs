@@ -171,8 +171,7 @@ fn task_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         };
     }
     if let Err(tasks) = vm.wait_for(Some(&task)) {
-        let stacks = Value::list(tasks.iter().map(task_value).collect());
-        return Flow::Throw(vm.deadlock_error(stacks));
+        return Flow::Throw(vm.deadlock_error(&tasks));
     }
     task.inner.borrow_mut().waiters.push(vm.task.clone());
     Flow::Wait

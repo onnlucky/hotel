@@ -402,8 +402,7 @@ impl Vm {
         }
         let l = lock_of(v).expect("a value with a lock");
         if let Err(tasks) = self.wait_for(l.owner().as_ref()) {
-            let tasks = Value::list(tasks.iter().map(|t| Value::Opaque(t.clone().into_opaque())).collect());
-            return Err(self.deadlock_error(tasks));
+            return Err(self.deadlock_error(&tasks));
         }
         let me = self.task.clone();
         if l.join(&me) {
@@ -418,6 +417,15 @@ impl Vm {
     /// holding the lock, and lets go of it when that is done
     #[cold]
     #[inline(never)]
+    /// a call that waited for the lock of a user object: what the send found before (a var field)
+    /// may have changed since, so a field read gives the value as it is now (resumeInvoke in C)
+    fn resolve_again(&mut self, call: Gc<Args>) -> Gc<Args> {
+        let (Some(target @ Value::UObject(o)), Some(m)) = (&call.target, &call.method) else { return call };
+        let Some(fn_) = crate::natives::classes::resolve(o, m) else { return call };
+        let (target, m) = (target.clone(), m.clone());
+        crate::heap::gc(Args::from(&call, fn_, Some(m), Some(target)))
+    }
+
     pub(crate) fn lock_and_call(&mut self, call: Gc<Args>, v: Value) -> Delivery {
         if let Err(e) = self.wait_lock(&v) {
             return self.throw(e);
@@ -615,7 +623,10 @@ impl Vm {
             (t.start.take(), t.resume.take())
         };
         let d = match start {
-            Some(Start::Call(call)) => self.invoke(call),
+            Some(Start::Call(call)) => {
+                let call = self.resolve_again(call);
+                self.invoke(call)
+            }
             Some(Start::Value(v)) => Ok(v),
             Some(Start::Frame(f)) => match self.push_frame_value(&f) {
                 crate::vm::Flow::Throw(e) => self.throw(e),

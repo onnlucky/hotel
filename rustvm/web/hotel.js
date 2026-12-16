@@ -303,6 +303,9 @@ class Hotel {
 
   // draw the Canvas with handle on canvas (an element of the page) as it was after its first upto
   // commands (all when upto is null), at its own size; false when there is no such Canvas
+  // how many commands the canvas with handle was given, -1 when it is gone
+  canvasVersion(handle) { return this.x.hotel_canvas_version(handle) }
+
   showCanvas(handle, upto, canvas) {
     const dst = this.canvases.add(canvas)
     try { return this.x.hotel_canvas_show(handle, upto ?? -1, dst) === 0 }

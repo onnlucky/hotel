@@ -12,6 +12,8 @@
 #include "task.h"
 #include "frame.h"
 #include "error.h"
+#include "object.h"
+#include "args.h"
 
 tlKind* tlHeavyLockKind;
 TL_REF_TYPE(tlHeavyLock);
@@ -152,7 +154,16 @@ static tlHandle resumeInvoke(tlTask* task, tlFrame* _frame, tlHandle value, tlHa
     trace("%s", tl_str(res));
     if (!value) return null;
     tlTaskPopFrame(task, _frame);
-    return lockedInvoke(task, tlLockAs(tlArgsTarget(value)), value);
+    tlArgs* call = tlArgsAs(value);
+    // it waited for the lock: what the send found before (a var field) may have changed since, so a
+    // field read gives the value as it is now
+    tlHandle target = tlArgsTarget(call);
+    tlSym method = tlArgsMethod(call);
+    if (method && tlUserObjectIs(target)) {
+        tlHandle fn = userobjectResolve(tlUserObjectAs(target), method);
+        if (fn) call->fn = fn;
+    }
+    return lockedInvoke(task, tlLockAs(target), call);
 }
 
 tlHandle tlLockAndInvoke(tlTask* task, tlArgs* call) {
@@ -227,6 +238,15 @@ static tlHandle resumeWithLock(tlTask* task, tlFrame* _frame, tlHandle value, tl
     tlHandle res = tlEval(task, tlCallFrom(frame->block, null));
     if (!res) return null;
     return resumeWithUnlock(task, _frame, res, null);
+}
+
+//. _locked_by_other(v): true when another task holds the lock of v (it is in a call on v, which
+//. this task would wait for), so the live editor shows v without calling it
+tlHandle _locked_by_other(tlTask* task, tlArgs* args) {
+    tlLock* lock = tlLockCast(tlArgsGet(args, 0));
+    if (!lock) return tlFalse;
+    tlTask* owner = tlLockOwner(lock);
+    return tlBOOL(owner && owner != task);
 }
 
 tlHandle _with_lock(tlTask* task, tlArgs* args) {
