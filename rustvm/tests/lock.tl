@@ -62,3 +62,13 @@ test "x[k] op= v on a MutableMap waits while another task holds its lock":
     h.value
     a.value
     assert m["k"] == 11
+
+class Yields(x):
+    toString = ->
+        Task.yield
+        "<$x>"
+
+test "x op= v loses no update when the operator runs hotel code that yields":
+    var $s = ""
+    runAll(10, -> $s += Yields(1))
+    assert $s.size == 30

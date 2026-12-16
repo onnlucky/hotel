@@ -158,3 +158,16 @@ test "o.f op= v from another task is one message to o":
     c = Counter()
     runAll(10, -> c.count += slow(1))
     assert c.count == 10
+
+class Yields(x):
+    toString = ->
+        Task.yield
+        "<$x>"
+
+test "x op= v keeps its result when the operator runs hotel code that yields":
+    var $s = "a"
+    $s += Yields(1)
+    assert $s == "a<1>"
+    var $t = "b"
+    [1].each: $t += Yields(2)
+    assert $t == "b<2>"

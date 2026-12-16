@@ -1281,29 +1281,58 @@ tlHandle tlEval(tlTask* task, tlHandle v) {
     return v;
 }
 
+// write the result of `x op= value` to x (as OP_EVSTORE: an undefined only into a var of a function
+// that is running; the current frame is the code frame that does the op-assign)
+static tlHandle opassignStore(tlTask* task, tlEnv* env, int at, tlHandle res) {
+    res = tlFirst(res);
+    if (isUndef(res) && !(res = undefinedToOuterVar(task, (tlCodeFrame*)tlTaskCurrentFrame(task), env, res))) return null;
+    if (!tlEnvStoreVar(task, env, at, res)) return null;
+    return res;
+}
+
+// an operator that runs hotel code (a toString of an object) may not end at once: the write waits
+typedef struct OpAssignFrame {
+    tlFrame frame;
+    tlEnv* env;
+    int at;
+} OpAssignFrame;
+
+static tlHandle resumeOpAssign(tlTask* task, tlFrame* _frame, tlHandle value, tlHandle error) {
+    if (!value) return null;
+    OpAssignFrame* frame = (OpAssignFrame*)_frame;
+    tlTaskPopFrame(task, _frame);
+    return opassignStore(task, frame->env, frame->at, value);
+}
+
 // _opassign(env, at, op, value): `x op= value` on the var x in slot at of env (the compiler gets the
 // env with OP_VENV or OP_EVENV): reads x, applies the operator, writes the result, all in this one
-// call, so no other task's write comes between; value was evaluated before
+// call; value was evaluated before. An operator on two numbers is native and ends at once, so no
+// other task's write comes between; one that runs hotel code may let other tasks run before the write
 static tlHandle _opassign(tlTask* task, tlArgs* args) {
     tlEnv* env = tlEnvCast(tlArgsGet(args, 0));
     if (!env) TL_THROW("_opassign: expected an env");
     int at = tl_int(tlArgsGet(args, 1));
     tlHandle op = tlArgsGet(args, 2);
+    tlHandle value = tlArgsGet(args, 3);
     tlHandle old = tlEnvGetVar(env, at);
     if (!old) old = tlNull;
     tlArgs* call = tlArgsNew(2);
     tlArgsSetFn_(call, op);
     tlArgsSet_(call, 0, old);
-    tlArgsSet_(call, 1, tlArgsGet(args, 3));
-    // an operator native runs to its end, other tasks do not run before the write below
-    tlHandle res = tlNativeIs(op)? tlNativeAs(op)->native(task, call) : tlInvoke(task, call);
+    tlArgsSet_(call, 1, value);
+    if (tlNativeIs(op) && tlNumberIs(old) && tlNumberIs(value)) {
+        tlHandle res = tlNativeAs(op)->native(task, call);
+        if (!res) return null;
+        return opassignStore(task, env, at, res);
+    }
+    OpAssignFrame* frame = tlFrameAlloc(resumeOpAssign, sizeof(OpAssignFrame));
+    frame->env = env;
+    frame->at = at;
+    tlTaskPushFrame(task, (tlFrame*)frame);
+    tlHandle res = tlInvoke(task, call);
     if (!res) return null;
-    if (tlArgsIs(res)) TL_THROW("_opassign: an operator of hotel code is not supported yet");
-    res = tlFirst(res);
-    // as OP_EVSTORE: an undefined only into a var of a function that is running (natives push no frame)
-    if (isUndef(res) && !(res = undefinedToOuterVar(task, (tlCodeFrame*)tlTaskCurrentFrame(task), env, res))) return null;
-    if (!tlEnvStoreVar(task, env, at, res)) return null;
-    return res;
+    tlTaskPopFrame(task, (tlFrame*)frame);
+    return opassignStore(task, env, at, res);
 }
 
 static bool is_store_op(uint8_t op) {
