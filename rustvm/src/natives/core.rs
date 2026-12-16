@@ -379,30 +379,33 @@ fn goto(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-/// _with_lock(values...): block: run the block holding the locks of values (lock.c). With one
-/// worker nothing waits for a lock, but _has_lock and Task.holdsLock tell who holds one
+/// _with_lock(values...): block: run the block holding the locks of values (lock.c), taken in
+/// order, waiting while another task holds one; so several steps on a mutable value are one
+/// message. A value without a lock is only marked as held, for _has_lock and Task.holdsLock
 fn with_lock(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(block) = args.block().cloned() else { return vm.fail("with expects a block") };
-    let mut taken = 0;
-    for v in args.positional() {
-        if !holds_lock(vm, &v) {
-            vm.task.inner.borrow_mut().locks.push(v);
-            taken += 1;
-        }
-    }
-    Flow::Push(Box::new(WithLockFrame { block: Some(block), taken }))
+    Flow::Push(Box::new(WithLockFrame { block: Some(block), values: args.positional(), next: 0, locked: vec![], marked: 0 }))
 }
 
 struct WithLockFrame {
     block: Option<Value>,
-    taken: usize,
+    values: Vec<Value>,
+    /// the next value to lock
+    next: usize,
+    /// the values whose lock it took (or waits for, the last one)
+    locked: Vec<Value>,
+    /// how many values without a lock it marked as held
+    marked: usize,
 }
 impl WithLockFrame {
     fn release(&mut self, vm: &mut Vm) {
+        for v in std::mem::take(&mut self.locked).iter().rev() {
+            vm.unlock(v);
+        }
         let mut i = vm.task.inner.borrow_mut();
-        let keep = i.locks.len().saturating_sub(self.taken);
+        let keep = i.locks.len().saturating_sub(self.marked);
         i.locks.truncate(keep);
-        self.taken = 0;
+        self.marked = 0;
     }
 }
 impl NativeFrame for WithLockFrame {
@@ -410,13 +413,35 @@ impl NativeFrame for WithLockFrame {
         "with"
     }
     fn resume(&mut self, vm: &mut Vm, value: Value) -> Step {
-        match self.block.take() {
-            Some(b) => Step::Call(gc(Args::new(b, vec![]))),
-            None => {
-                self.release(vm);
-                Step::Done(value)
-            }
+        if self.block.is_none() {
+            self.release(vm);
+            return Step::Done(value);
         }
+        while self.next < self.values.len() {
+            let v = self.values[self.next].clone();
+            self.next += 1;
+            if vm.holds_lock(&v) {
+                continue;
+            }
+            if crate::task::lock_of(&v).is_none() {
+                vm.task.inner.borrow_mut().locks.push(v);
+                self.marked += 1;
+                continue;
+            }
+            if vm.try_lock(&v) {
+                self.locked.push(v);
+                continue;
+            }
+            // another task holds it: wait; this task holds it when it runs again
+            if let Err(e) = vm.wait_lock(&v) {
+                self.release(vm);
+                return Step::Throw(e);
+            }
+            self.locked.push(v);
+            return Step::Wait;
+        }
+        let block = self.block.take().unwrap();
+        Step::Call(gc(Args::new(block, vec![])))
     }
     fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
         self.release(vm);
@@ -426,13 +451,13 @@ impl NativeFrame for WithLockFrame {
         self.release(vm);
     }
     fn trace(&self, t: &mut crate::heap::Tracer) {
-        t.values(self.block.iter());
+        t.values(self.block.iter().chain(self.values.iter()).chain(self.locked.iter()));
     }
 }
 
 /// whether the current task holds the lock of v (tlLockIsOwner)
 pub fn holds_lock(vm: &Vm, v: &Value) -> bool {
-    vm.task.inner.borrow().locks.iter().any(|l| l.same(v))
+    vm.holds_lock(v)
 }
 
 /// _has_lock(values...): whether the current task holds the locks of all values

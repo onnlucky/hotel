@@ -110,6 +110,7 @@ pub struct MutableBytes {
     pub data: std::cell::RefCell<Vec<u8>>,
     pub version: std::cell::Cell<i64>,
     pub epoch: std::cell::Cell<i64>, // see journal.rs
+    pub lock: crate::task::Lock,
 }
 impl MutableBytes {
     pub fn new(data: Vec<u8>) -> MutableBytes {
@@ -117,12 +118,16 @@ impl MutableBytes {
             data: std::cell::RefCell::new(data),
             version: std::cell::Cell::new(0),
             epoch: std::cell::Cell::new(crate::journal::epoch_now()),
+            lock: Default::default(),
         }
     }
 }
 impl Opaque for MutableBytes {
     fn kind_name(&self) -> &'static str {
         "MutableBytes"
+    }
+    fn lock(&self) -> Option<&crate::task::Lock> {
+        Some(&self.lock)
     }
     fn as_any(&self) -> &dyn Any {
         self

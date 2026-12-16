@@ -67,3 +67,55 @@ test "_with_lock makes several steps on a MutableList one message":
             xs[1] = c + 1
     runAll(10, step)
     assert xs[1] == 10
+
+test "an error in a method lets go of the lock":
+    class Box(var n(=0)):
+        fail = -> throw "no"
+        inc = -> n += 1
+    b = Box()
+    assert try(b.fail, "failed") == "failed"
+    t = !b.inc
+    t.value
+    assert b.n == 1
+
+test "a return out of a method lets go of the lock":
+    class Box(var n(=0)):
+        first = xs ->
+            xs.each: x -> return x
+            null
+        inc = -> n += 1
+    b = Box()
+    assert b.first([5, 6]) == 5
+    t = !b.inc
+    t.value
+    assert b.n == 1
+
+test "two tasks that wait for the lock the other holds: one gets a deadlock error":
+    class Cell(var other(=null)):
+        poke = -> 1
+        hold = ->
+            io.wait(0.01)
+            other.poke
+    a = Cell()
+    b = Cell()
+    a.other = b
+    b.other = a
+    ta = !a.hold
+    tb = !b.hold
+    results = [try(ta.value, "deadlock"), try(tb.value, "deadlock")]
+    assert results.count(r -> r == "deadlock") == 1
+    assert results.count(r -> r == 1) == 1
+
+test "a native that goes on, like each, holds the lock while its block runs":
+    xs = List.mutable(1, 2, 3)
+    seen = List.mutable
+    walk = ->
+        xs.each: x ->
+            Task.yield
+            seen.add(x)
+    w = !walk()
+    a = !xs.add(4)
+    w.value
+    a.value
+    assert seen.toList == [1, 2, 3]
+    assert xs.toList == [1, 2, 3, 4]

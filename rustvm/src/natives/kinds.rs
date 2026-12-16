@@ -18,10 +18,11 @@ use crate::vm::{Class, Flow, NativeFn, Opaque, Vm};
 pub struct Buffer {
     pub data: RefCell<Vec<u8>>,
     pub read: RefCell<usize>,
+    pub lock: crate::task::Lock,
 }
 impl Buffer {
     pub fn from_bytes(b: Vec<u8>) -> Buffer {
-        Buffer { data: RefCell::new(b), read: RefCell::new(0) }
+        Buffer { data: RefCell::new(b), read: RefCell::new(0), lock: Default::default() }
     }
     pub fn bytes(&self) -> Vec<u8> {
         self.data.borrow()[*self.read.borrow()..].to_vec()
@@ -35,6 +36,9 @@ impl Buffer {
 impl Opaque for Buffer {
     fn kind_name(&self) -> &'static str {
         "Buffer"
+    }
+    fn lock(&self) -> Option<&crate::task::Lock> {
+        Some(&self.lock)
     }
     fn as_any(&self) -> &dyn Any {
         self

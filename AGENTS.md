@@ -427,6 +427,14 @@ Default recursion depth is 1,000,000 calls per task (~400MB of frames); `!` and
 stack and are unwound into heap frames when it gets deep (`vm/stack.c`), so deep recursion
 does not crash.
 
+A mutable value works as if one lock is around it, like an actor: a call on it (a method of an
+object with var fields, a native of a MutableList, ...) is a message that runs to completion,
+also when it yields, waits or is preempted, before another task's call on it starts; that task is
+queued on the lock (a hotel-level lock: it queues tasks, the worker goes on). The task holding the
+lock calls the value freely; tasks waiting for each other's locks get a DeadlockError.
+`_with_lock(a, b): ...` holds several locks for several steps (`vm/lock.c`; Rust VM: `Lock` in
+`rustvm/src/task.rs`, which also locks MutableMap and MutableSet, as C does not). Spec: `spec/lock.tl`.
+
 ### Modules
 Referencing an unknown global name `foo` loads module `foo` from the module path.
 A module file's last expression is its export, usually `{{ parse, toString }}`.

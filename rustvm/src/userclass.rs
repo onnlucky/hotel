@@ -37,6 +37,8 @@ pub struct UserObject {
     pub sealed: Cell<bool>,
     /// per slot of the class: None while not set
     pub fields: RefCell<Vec<Option<Value>>>,
+    /// an object with var fields is called holding it (see task.rs)
+    pub lock: crate::task::Lock,
 }
 
 impl UserClass {
@@ -75,6 +77,7 @@ impl UserObject {
             building: RefCell::new(Some(vec![])),
             sealed: Cell::new(false),
             fields: RefCell::new(vec![None; cls.order.len()]),
+            lock: Default::default(),
         };
         o.try_seal();
         o

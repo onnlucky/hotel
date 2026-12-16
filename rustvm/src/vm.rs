@@ -105,6 +105,10 @@ pub trait Opaque: Any {
     fn compare(&self, _other: &Value) -> Option<Ordering> {
         None
     }
+    /// the lock of a mutable value (see task.rs)
+    fn lock(&self) -> Option<&crate::task::Lock> {
+        None
+    }
 }
 
 pub fn opaque<T: 'static>(v: &Value) -> Option<&T> {
@@ -171,6 +175,10 @@ pub trait NativeFrame {
     fn unwound(&mut self, _vm: &mut Vm) {}
     /// the values it holds, for the cycle collector (heap.rs): one left out only leaks
     fn trace(&self, _t: &mut crate::heap::Tracer) {}
+    /// left out of stack traces (a frame the VM adds, not a call)
+    fn hidden(&self) -> bool {
+        false
+    }
 }
 
 // ---- frames ----
@@ -242,6 +250,8 @@ pub struct CodeFrame {
     pub depth: usize,
     /// stopped at a breakpoint (see trace.rs): it continues at pc, with what it is resumed with
     pub stopped: bool,
+    /// the value whose lock this call holds, let go of when the frame is done (see task.rs)
+    pub unlock: Option<Value>,
 }
 
 pub enum Frame {
@@ -820,6 +830,10 @@ impl Vm {
             Step::Throw(e) => {
                 if !unwinding {
                     self.stack.push(frame);
+                } else if let Frame::Code(mut f) = frame {
+                    if let Some(v) = f.unlock.take() {
+                        self.unlock(&v);
+                    }
                 }
                 self.throw(e)
             }
@@ -966,7 +980,10 @@ impl Vm {
     /// holds on to them (a closure, a lazy argument or a stack trace keeps the Env, and so its
     /// values, as it is)
     fn free_frame(&mut self, frame: Frame) {
-        let Frame::Code(f) = frame else { return };
+        let Frame::Code(mut f) = frame else { return };
+        if let Some(v) = f.unlock.take() {
+            self.unlock(&v);
+        }
         let CodeFrame { env, args, mut calls, lazy, .. } = f;
         if !calls.is_empty() {
             calls.clear();
@@ -1075,6 +1092,7 @@ impl Vm {
             bcall: 0,
             invoke: None,
             depth,
+            unlock: None,
         }));
         Ok(Value::Null)
     }
@@ -1106,6 +1124,7 @@ impl Vm {
             bcall: 0,
             invoke: None,
             depth,
+            unlock: None,
         }));
         Ok(Value::Null)
     }
@@ -1150,11 +1169,34 @@ impl Vm {
                     }
                 }
             }
+            // a call on a mutable value is a message to it (see task.rs): while another task holds
+            // its lock, this one waits its turn; a free lock is taken by a call that does not end
+            // at once (a function of hotel, a native that goes on after it returns)
+            let mut lock_free = false;
+            if let Some(t) = &call.target {
+                if let Some(l) = crate::task::lock_of(t) {
+                    if !l.owned_by(&self.task) {
+                        if !l.is_free() {
+                            let t = t.clone();
+                            return self.lock_and_call(call, t);
+                        }
+                        lock_free = true;
+                    }
+                }
+            }
             let mut native = false;
             let flow = match &call.fn_ {
                 Value::Closure(c) => {
                     let c = c.clone();
-                    return self.push_code_frame(&c, call);
+                    let locked = if lock_free { call.target.clone() } else { None };
+                    let n = self.stack.len();
+                    let d = self.push_code_frame(&c, call);
+                    if let Some(t) = locked {
+                        if self.stack.len() > n {
+                            self.lock_frame(t);
+                        }
+                    }
+                    return d;
                 }
                 Value::Native(n) => {
                     native = true;
@@ -1215,6 +1257,18 @@ impl Vm {
                     }
                 }
             };
+            if lock_free {
+                // a native that goes on after it returns holds the lock until it is done; one that
+                // ends at once ran as one message without it
+                let goes_on = match &flow {
+                    Flow::Push(_) | Flow::Call(_) | Flow::Pushed => true,
+                    Flow::Wait => self.nested == 0,
+                    _ => false,
+                };
+                if goes_on {
+                    self.lock_native(&call, matches!(flow, Flow::Pushed));
+                }
+            }
             let done = |vm: &mut Vm, call: Gc<Args>| {
                 if native {
                     vm.recycle(call)
@@ -1264,6 +1318,27 @@ impl Vm {
                 }
             }
         }
+    }
+
+    /// the function of hotel just pushed is a call on v, whose lock is free: it holds the lock
+    #[inline(never)]
+    fn lock_frame(&mut self, v: Value) {
+        let task = self.task.clone();
+        if let Some(Frame::Code(f)) = self.stack.last_mut() {
+            crate::task::lock_of(&v).unwrap().set_owner(Some(task));
+            f.unlock = Some(v);
+        }
+    }
+
+    /// a native called on a value whose lock is free goes on after it returned: it holds the lock
+    /// until it is done (an Unlock frame under what it pushed or calls)
+    #[cold]
+    #[inline(never)]
+    fn lock_native(&mut self, call: &Gc<Args>, pushed: bool) {
+        let t = call.target.clone().unwrap();
+        crate::task::lock_of(&t).unwrap().set_owner(Some(self.task.clone()));
+        let at = if pushed { self.stack.len() - 1 } else { self.stack.len() };
+        self.stack.insert(at, Frame::Native(Box::new(crate::task::Unlock(t))));
     }
 
     fn not_callable(&mut self, call: &Gc<Args>, fn_: &Value) -> Flow {
@@ -2279,7 +2354,8 @@ pub fn stack_trace_of(stack: &[Frame], skip: usize, task: Value) -> Gc<StackTrac
         }
         let mut entries = vec![];
         if let Some(start) = start {
-            let frames: Vec<&Frame> = stack[..=start].iter().rev().collect();
+            let frames: Vec<&Frame> =
+                stack[..=start].iter().rev().filter(|f| !matches!(f, Frame::Native(n) if n.hidden())).collect();
             let size = frames.len();
             let omit = size > STACKTRACE_HEAD + STACKTRACE_TAIL + 1;
             for (n, f) in frames.iter().enumerate() {
@@ -2321,6 +2397,7 @@ pub fn trace_frame(f: &Frame, t: &mut crate::heap::Tracer) {
                 t.values(&e.data);
             }
             t.opt(&c.invoke);
+            t.values(c.unlock.iter());
         }
         Frame::Native(n) => n.trace(t),
     }

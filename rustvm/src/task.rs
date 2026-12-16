@@ -16,6 +16,7 @@ use crate::heap::Gc;
 use crate::number::NumCtx;
 use crate::value::Value;
 use crate::vm::{Delivery, Frame, Opaque, StackTrace, Vm};
+use std::collections::VecDeque;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TaskState {
@@ -88,6 +89,167 @@ pub struct TaskInner {
     pub locks: Vec<Value>,
     /// what Task.add posts to it and task.get takes (_task_add), made when first used
     pub yields: Option<Gc<crate::natives::tasks::Queue>>,
+}
+
+// ---- locks ----
+//
+// Every mutable value (a MutableList, MutableMap, MutableSet, MutableBytes, Buffer, an object of a
+// class with var fields) has a lock, so that it works as an actor (lock.c): a call on it is a
+// message, run to completion before the next one starts, also when it yields, waits or runs out of
+// ticks halfway. A call made while another task holds the lock waits its turn: the task is queued
+// on the lock, never the worker. A task that holds the lock calls the value as often as it likes.
+//
+// The task that takes a lock lets go of it when its call is done: a code frame keeps the value it
+// holds the lock of (`CodeFrame.unlock`, let go of in `free_frame`), a native call that does not end
+// at once gets an `Unlock` frame under it. Letting go hands the lock to the first task waiting,
+// which runs again from where it stopped.
+//
+// The lock does not count for the cycle collector: the tasks it refers to are only held while a call
+// runs, and one left out of a trace can only leak (heap.rs).
+
+/// the lock of a mutable value: the task that holds it, the tasks waiting for it in order
+#[derive(Default)]
+pub struct Lock {
+    owner: Cell<Option<Gc<Task>>>,
+    waiting: Cell<Option<Box<VecDeque<Gc<Task>>>>>,
+}
+
+impl Lock {
+    #[inline]
+    fn peek(&self) -> Option<&Gc<Task>> {
+        // the owner is only set through set_owner, never while this reference lives
+        unsafe { (*self.owner.as_ptr()).as_ref() }
+    }
+    #[inline]
+    pub fn is_free(&self) -> bool {
+        self.peek().is_none()
+    }
+    #[inline]
+    pub fn owned_by(&self, task: &Gc<Task>) -> bool {
+        self.peek().map_or(false, |o| Gc::ptr_eq(o, task))
+    }
+    pub fn owner(&self) -> Option<Gc<Task>> {
+        self.peek().cloned()
+    }
+    pub fn set_owner(&self, task: Option<Gc<Task>>) {
+        self.owner.set(task);
+    }
+    fn enqueue(&self, task: Gc<Task>) {
+        let mut q = self.waiting.take().unwrap_or_default();
+        q.push_back(task);
+        self.waiting.set(Some(q));
+    }
+    fn dequeue(&self) -> Option<Gc<Task>> {
+        let mut q = self.waiting.take()?;
+        let t = q.pop_front();
+        if !q.is_empty() {
+            self.waiting.set(Some(q));
+        }
+        t
+    }
+}
+
+/// the lock of a value, when it is a mutable one
+#[inline]
+pub fn lock_of(v: &Value) -> Option<&Lock> {
+    match v {
+        Value::UObject(o) if o.cls.mutable => Some(&o.lock),
+        Value::MList(l) => Some(&l.lock),
+        Value::MMap(m) => Some(&m.lock),
+        Value::MSet(s) => Some(&s.lock),
+        Value::Opaque(o) => o.lock(),
+        _ => None,
+    }
+}
+
+/// lets go of the lock of a value when the call it is under is done (a native call that went on
+/// after it returned, or one that waited for the lock)
+pub struct Unlock(pub Value);
+
+impl crate::vm::NativeFrame for Unlock {
+    fn name(&self) -> &str {
+        "lock"
+    }
+    fn hidden(&self) -> bool {
+        true
+    }
+    fn resume(&mut self, vm: &mut Vm, value: Value) -> crate::vm::Step {
+        vm.unlock(&self.0);
+        crate::vm::Step::Done(value)
+    }
+    fn error(&mut self, vm: &mut Vm, error: Value) -> crate::vm::Step {
+        vm.unlock(&self.0);
+        crate::vm::Step::Pass(error)
+    }
+    fn unwound(&mut self, vm: &mut Vm) {
+        vm.unlock(&self.0);
+    }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.value(&self.0);
+    }
+}
+
+impl Vm {
+    /// the current task holds the lock of v: when v has one, the lock; otherwise what _with_lock
+    /// marked for it
+    pub fn holds_lock(&self, v: &Value) -> bool {
+        match lock_of(v) {
+            Some(l) => l.owned_by(&self.task),
+            None => self.task.inner.borrow().locks.iter().any(|l| l.same(v)),
+        }
+    }
+
+    /// take the lock of v, free or held by the current task already; false when another task holds it
+    pub fn try_lock(&self, v: &Value) -> bool {
+        let Some(l) = lock_of(v) else { return true };
+        if l.is_free() {
+            l.set_owner(Some(self.task.clone()));
+            return true;
+        }
+        l.owned_by(&self.task)
+    }
+
+    /// the current task waits for the lock of v, held by another task; it owns the lock when it
+    /// runs again. Err: a deadlock error to throw, nothing changed
+    pub fn wait_lock(&mut self, v: &Value) -> Result<(), Value> {
+        if self.nested > 0 {
+            return Err(self.error("a task cannot wait for a lock inside a native call"));
+        }
+        let l = lock_of(v).expect("a value with a lock");
+        if let Err(tasks) = self.wait_for(l.owner().as_ref()) {
+            let tasks = Value::list(tasks.iter().map(|t| Value::Opaque(t.clone().into_opaque())).collect());
+            return Err(self.deadlock_error(tasks));
+        }
+        l.enqueue(self.task.clone());
+        Ok(())
+    }
+
+    /// a call on v while another task holds its lock: the task waits its turn, then makes the call
+    /// holding the lock, and lets go of it when that is done
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn lock_and_call(&mut self, call: Gc<Args>, v: Value) -> Delivery {
+        if let Err(e) = self.wait_lock(&v) {
+            return self.throw(e);
+        }
+        self.task.inner.borrow_mut().start = Some(Start::Call(call));
+        self.stack.push(Frame::Native(Box::new(Unlock(v))));
+        self.suspend = true;
+        Ok(Value::Null)
+    }
+
+    /// let go of the lock of v: the first task waiting for it holds it now, and runs again
+    pub fn unlock(&mut self, v: &Value) {
+        let Some(l) = lock_of(v) else { return };
+        match l.dequeue() {
+            Some(t) => {
+                t.inner.borrow_mut().wait_for = None;
+                l.set_owner(Some(t.clone()));
+                self.requeue(&t);
+            }
+            None => l.set_owner(None),
+        }
+    }
 }
 
 /// how many calls a task makes before it lets the other tasks run (as C)

@@ -218,10 +218,11 @@ pub struct MList {
     pub items: RefCell<Vec<Value>>,
     pub version: Cell<i64>,
     pub epoch: Cell<i64>, // see journal.rs
+    pub lock: crate::task::Lock,
 }
 impl MList {
     pub fn new(items: Vec<Value>) -> MList {
-        MList { items: RefCell::new(items), version: Cell::new(0), epoch: Cell::new(crate::journal::epoch_now()) }
+        MList { items: RefCell::new(items), version: Cell::new(0), epoch: Cell::new(crate::journal::epoch_now()), lock: Default::default() }
     }
     pub fn changed(&self) {
         self.version.set(self.version.get() + 1)
@@ -235,6 +236,7 @@ pub struct MMap {
     pub factory: Option<Value>,
     pub version: Cell<i64>,
     pub epoch: Cell<i64>, // see journal.rs
+    pub lock: crate::task::Lock,
 }
 impl MMap {
     pub fn new() -> MMap {
@@ -244,6 +246,7 @@ impl MMap {
             factory: None,
             version: Cell::new(0),
             epoch: Cell::new(crate::journal::epoch_now()),
+            lock: Default::default(),
         }
     }
     pub fn changed(&self) {
@@ -255,10 +258,11 @@ pub struct MSet {
     pub table: RefCell<Table>,
     pub version: Cell<i64>,
     pub epoch: Cell<i64>, // see journal.rs
+    pub lock: crate::task::Lock,
 }
 impl MSet {
     pub fn new(table: Table) -> MSet {
-        MSet { table: RefCell::new(table), version: Cell::new(0), epoch: Cell::new(crate::journal::epoch_now()) }
+        MSet { table: RefCell::new(table), version: Cell::new(0), epoch: Cell::new(crate::journal::epoch_now()), lock: Default::default() }
     }
     pub fn changed(&self) {
         self.version.set(self.version.get() + 1)
