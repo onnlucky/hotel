@@ -56,7 +56,7 @@ PY
 rm -rf "$tmp"
 
 # the page: the editor's, told to use the VM in the page instead of a server
-cp "$web/hotel.js" "$hotel/modules/live/edits.js" "$hotel/modules/live/graphics.js" "$out/"
+cp "$web/hotel.js" "$hotel/modules/live/edits.js" "$hotel/modules/live/graphics.js" "$hotel/modules/live/reference.html" "$out/"
 sed 's|<script src="graphics.js"></script>|<script src="hotel.js"></script>\n<script>window.HOTEL_WASM = true</script>\n<script src="graphics.js"></script>|' "$hotel/modules/live/index.html" > "$out/index.html"
 grep -q HOTEL_WASM "$out/index.html"
 

@@ -3007,6 +3007,7 @@ server.serve: conn ->
     url = try(conn.url.path)
     if not url: return # a connection without a request, like a port check
     { url == "/"        }: return reply(conn, "text/html; charset=utf-8", io.File("$here/index.html").readString)
+    { url == "/reference.html" }: return reply(conn, "text/html; charset=utf-8", io.File("$here/reference.html").readString)
     { url == "/graphics.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/graphics.js").readString)
     { url == "/edits.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/edits.js").readString)
     res = handle(url, -> conn.body)

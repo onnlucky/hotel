@@ -42,6 +42,8 @@
   #status.note { color: var(--fg); cursor: pointer; }
   #status.bad { color: var(--err); }
   header button { flex-shrink: 0; white-space: nowrap; }
+  header a { flex-shrink: 0; white-space: nowrap; color: var(--muted); text-decoration: none; font-size: 13px; }
+  header a:hover { color: var(--accent); text-decoration: underline; }
   #upgrade { padding: 4px 9px; font-weight: 600; color: var(--ok); border-color: color-mix(in srgb, var(--ok) 60%, var(--line));
     background: color-mix(in srgb, var(--ok) 12%, var(--panel)); }
   #upgrade[hidden] { display: none; }
@@ -309,6 +311,8 @@
   <button id="commands" title="all commands and their keys (Cmd/Ctrl-K)">Commands</button>
   <button id="restart" title="run the whole script from scratch, reading files and drawing random numbers fresh">Re-run</button>
   <button id="save" title="save (Cmd/Ctrl-S)">Save</button>
+  <a href="reference.html" target="_blank" rel="noopener" title="hotel language reference">Reference</a>
+  <a href="https://github.com/onnlucky/hotel" target="_blank" rel="noopener" title="hotel on GitHub">GitHub</a>
 </header>
 <div id="stopbar" hidden></div>
 <main>
