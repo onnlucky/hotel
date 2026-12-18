@@ -30,8 +30,9 @@ WATCH = [
     ["rustvm/wasm", ["Cargo.toml"], false],
     ["boot/pregen", [".h"], false],
     ["modules", [".tl", ".tlb", ".txt"], false],
-    ["modules/live", [".tl", ".html", ".js"], false],
-    ["rustvm/web", [".js", ".tl", ".sh"], false]
+    ["modules/live", [".tl", ".html", ".js", ".css"], false],
+    ["rustvm/web", [".js", ".tl", ".sh"], false],
+    ["website", [".md", ".tl", ".css", ".html", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif", ".ico"], true]
 ]
 # build.sh compiles server.tl itself; tl --editor may write this
 IGNORE = [|"modules/live/server.tlb"|]
@@ -51,7 +52,7 @@ stamps = ->
             if st.mode & _Stat_IFMT == _Stat_IFDIR:
                 if deep: walk(rel, exts, deep)
                 continue
-            if IGNORE.has(rel) or not exts.any(e -> name.endsWith(e)): continue
+            if IGNORE.has(rel) or not exts.any(e -> name.lower.endsWith(e.lower)): continue
             text = { now - st.mtime < 2 }: try(io.File("$HOTEL/$rel").readString, null)
                    {                    }: null
             found[rel] = [st.mtime, st.size, text]
@@ -79,7 +80,10 @@ build = files ->
     shown = files[:4].join(", ") + more
     print "dev: building ($shown)"
     started = time()
-    output, code = io.shell('HOTEL_WEB_QUICK=1 exec "$0"', "$WEB/build.sh", allowerror=true)
+    siteOnly = not files.isEmpty and files.all(f -> f.startsWith("website/")) and io.Path("$OUT/index.html").isFile
+    flag = { siteOnly }: "--website-only"
+           {          }: ""
+    output, code = io.shell('HOTEL_WEB_QUICK=1 exec "$0" $1', "$WEB/build.sh", flag, allowerror=true)
     if code != 0:
         tail = output.trim.split("\n")[-25:]
         print "dev: build failed\n  " + tail.join("\n  ")
@@ -90,8 +94,7 @@ build = files ->
     id = "$((time() * 1000) // 1)"
     index = io.File("$OUT/index.html")
     tag = "<script>window.HOTEL_WASM = true</script>"
-    # (build.sh wrote it anew, so it has no HOTEL_BUILD yet)
-    page = index.readString
+    page = index.readString.split("\n").filter(l -> not l.find("window.HOTEL_BUILD")).join("\n")
     if not page.find(tag): throw "index.html without $tag"
     index.write(page.replace(tag, "$tag\n<script>window.HOTEL_BUILD = \"$id\"</script>"))
     $status = Object.set($status, {build=id, state="ok", changes=($status.changes + [[id, files]])[-50:]})
@@ -122,8 +125,10 @@ tryBuild = files ->
 # ---- serving ----
 
 TYPES = [
-    html="text/html; charset=utf-8", js="text/javascript; charset=utf-8", json="application/json",
-    wasm="application/wasm", tl="text/plain; charset=utf-8", txt="text/plain; charset=utf-8"
+    html="text/html; charset=utf-8", js="text/javascript; charset=utf-8", css="text/css; charset=utf-8",
+    json="application/json", wasm="application/wasm", tl="text/plain; charset=utf-8", txt="text/plain; charset=utf-8",
+    png="image/png", jpg="image/jpeg", jpeg="image/jpeg", gif="image/gif",
+    svg="image/svg+xml", webp="image/webp", avif="image/avif", ico="image/x-icon"
 ]
 
 reply = conn, status, type, body ->
@@ -140,7 +145,7 @@ serve = conn ->
            {             }: path[2:]
     file = "$OUT/$name"
     if name.find("..") or not io.Path(file).isFile: return reply(conn, 404, "text/plain", "not found")
-    ext = name.split(".")[-1]
+    ext = name.split(".")[-1].lower
     reply(conn, 200, TYPES.get(ext, "application/octet-stream"), io.File(file).read)
 
 io.mkdir(OUT) unless io.Path(OUT).isDir

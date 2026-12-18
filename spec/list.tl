@@ -136,6 +136,23 @@ test "get with a default":
     assert [1, 2].get(3, 0) == 0
     assert isUndefined([1, 2].get(3))
 
+test "get with wrap=true":
+    xs = [10, 20, 30, 40, 50]
+    assert xs.get(1, wrap=true) == 10
+    assert xs.get(5, wrap=true) == 50
+    assert xs.get(6, wrap=true) == 10
+    assert xs.get(11, wrap=true) == 10
+    assert xs.get(0, wrap=true) == 50
+    assert xs.get(-1, wrap=true) == 40
+    assert xs.get(-4, wrap=true) == 10
+    assert xs.get(-5, wrap=true) == 50
+    assert xs.get(6, wrap=false) == undefined
+    assert xs.get(6, 99, wrap=false) == 99
+    assert [42].get(0, wrap=true) == 42
+    assert [42].get(99, wrap=true) == 42
+    assert [].get(1, 0, wrap=true) == 0
+    assert isUndefined([].get(1, wrap=true))
+
 test "List() and List.mutable() take elements":
     assert List(1, 2) == [1, 2] and List() == []
     m = List.mutable(1, 2)

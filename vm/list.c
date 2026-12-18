@@ -245,9 +245,12 @@ static tlHandle _list_hash(tlTask* task, tlArgs* args) {
 
 //. get(index, default): return the element from the list at index
 //. or #default (or undefined) if index is outside of the list
+//. [wrap] if true, wrap index continuously around 1..size (so size+1 is 1, 0 is size, -1 is size-1)
 static tlHandle _list_get(tlTask* task, tlArgs* args) {
     TL_TARGET(tlList, list);
-    int at = at_offset(tlArgsGet(args, 0), tlListSize(list));
+    bool wrap = tl_bool(tlArgsGetNamed(args, tlSYM("wrap")));
+    int at = wrap ? at_offset_wrap(tlArgsGet(args, 0), tlListSize(list))
+                  : at_offset(tlArgsGet(args, 0), tlListSize(list));
     tlHandle res = tlListGet(list, at);
     if (!res && tlArgsSize(args) > 1) return tlArgsGet(args, 1);
     return tlOR_UNDEF(res);

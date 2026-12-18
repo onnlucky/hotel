@@ -157,3 +157,37 @@ test "Task.waitAll":
     Task.waitAll(tasks)
     assert $done == 5
     assert try(Task.waitAll(!1, !(throw "boom")), "threw") == "threw"
+
+test "task.result returns value or thrown value passively":
+    # normal return (parked and already done)
+    ok = !(Task.yield; 42)
+    assert ok.result == 42
+    assert ok.result == 42
+
+    # thrown Error returned as-is without throwing
+    errTask = !(Task.yield; Error("boom").throw)
+    r = errTask.result
+    assert r.class == Error.class and r.msg == "boom"
+    assert errTask.result.class == Error.class
+
+    # thrown non-Error returned as-is without wrapping or throwing
+    strTask = !(Task.yield; throw "plain")
+    assert strTask.result == "plain"
+    assert strTask.result == "plain"
+    assert strTask.errorStack and strTask.errorStack.size >= 1
+
+    # one passive waiter and one throwing waiter on the same failing task
+    shared = !(Task.yield; Task.yield; throw "oops")
+    wPassive = !(shared.result)
+    wThrow = !(try(shared.value, "caught"))
+    assert wPassive.value == "oops"
+    assert wThrow.value == "caught"
+
+    # deadlock detection still applies to task.result
+    var $a = null
+    var $b = null
+    $a = !(Task.yield; $b.result)
+    $b = !(Task.yield; $a.result)
+    ra = $a.result
+    rb = $b.result
+    assert ra isa DeadlockError and rb isa DeadlockError

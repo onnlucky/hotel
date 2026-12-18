@@ -77,6 +77,19 @@ pub fn at_offset(v: Option<&Value>, size: usize) -> Option<usize> {
     Some((at - 1) as usize)
 }
 
+/// 1 based, wrapping continuously around 1..=size via floored modulo; None when empty or not a number (at_offset_wrap)
+pub fn at_offset_wrap(v: Option<&Value>, size: usize) -> Option<usize> {
+    if size == 0 {
+        return None;
+    }
+    let at = match v? {
+        Value::Int(i) => *i,
+        v @ (Value::Float(_) | Value::Dec(_)) => number::to_i64(v),
+        _ => return None,
+    };
+    Some(((at as i128) - 1).rem_euclid(size as i128) as usize)
+}
+
 /// the offset and length of first to last (sub_offset)
 pub fn sub_offset(first: i64, last: i64, size: usize) -> (usize, usize) {
     let size = size as i64;
@@ -387,7 +400,9 @@ pub fn list_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 pub fn list_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Value::List(l) = this(args) else { return Value::undef().into() };
-    match at_offset(args.get(0), l.items.len()) {
+    let wrap = args.named("wrap").is_some_and(|v| v.truthy());
+    let at = if wrap { at_offset_wrap(args.get(0), l.items.len()) } else { at_offset(args.get(0), l.items.len()) };
+    match at {
         Some(at) => l.items[at].clone().into(),
         None => args.get(1).cloned().unwrap_or_else(Value::undef).into(),
     }
@@ -617,7 +632,9 @@ pub fn mlist_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn mlist_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(l) = target_mlist(args) else { return Value::undef().into() };
     let items = l.items.borrow();
-    match at_offset(args.get(0), items.len()) {
+    let wrap = args.named("wrap").is_some_and(|v| v.truthy());
+    let at = if wrap { at_offset_wrap(args.get(0), items.len()) } else { at_offset(args.get(0), items.len()) };
+    match at {
         Some(at) => items[at].clone().into(),
         None => args.get(1).cloned().unwrap_or_else(Value::undef).into(),
     }

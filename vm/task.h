@@ -38,6 +38,7 @@ struct tlTask {
     tlHandle caughtHandler; // the handler that caught the last error (see tlTaskError)
     bool errorTraced; // a traced run recorded the error unwinding now (see tlTraceUnwind)
     bool read; // check if the task.value has been seen, if not, we log a message
+    bool waitPassive; // true while waiting on another task via task.result (do not rethrow)
     bool background; // if running will it hold off exit? like unix daemon processes
     void* data;
     long ticks; // tasks will suspend/resume every now and then

@@ -260,9 +260,12 @@ static tlHandle _array_mutable(tlTask* task, tlArgs* args) {
 
 //. get(at, default): return the element at index at, will return #default (or
 //. #undefined) if at is outside of the size of the array
+//. [wrap] if true, wrap index continuously around 1..size (so size+1 is 1, 0 is size, -1 is size-1)
 static tlHandle _array_get(tlTask* task, tlArgs* args) {
     tlArray* array = tlArrayAs(tlArgsTarget(args));
-    int at = at_offset(tlArgsGet(args, 0), tlArraySize(array));
+    bool wrap = tl_bool(tlArgsGetNamed(args, tlSYM("wrap")));
+    int at = wrap ? at_offset_wrap(tlArgsGet(args, 0), tlArraySize(array))
+                  : at_offset(tlArgsGet(args, 0), tlArraySize(array));
     tlHandle res = tlArrayGet(array, at);
     if (!res && tlArgsSize(args) > 1) return tlArgsGet(args, 1);
     return tlOR_UNDEF(res);

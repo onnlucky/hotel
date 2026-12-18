@@ -75,8 +75,8 @@ pub struct TaskInner {
     pub error_stack: Option<Gc<StackTrace>>,
     /// its result, once done (an Err: it threw)
     pub result: Option<Delivery>,
-    /// the tasks waiting for it to be done
-    pub waiters: Vec<Gc<Task>>,
+    /// the tasks waiting for it to be done: (task, passive: true for task.result)
+    pub waiters: Vec<(Gc<Task>, bool)>,
     /// the task it waits for (to find a deadlock)
     pub wait_for: Option<Gc<Task>>,
     /// what it waits for from that task: the value whose lock it holds, or the task itself (its
@@ -779,7 +779,12 @@ impl Vm {
             t.result = Some(d.clone());
             (std::mem::take(&mut t.waiters), t.error_stack.clone())
         };
-        for w in waiters {
+        for (w, passive) in waiters {
+            if passive {
+                let v = match &d { Ok(v) | Err(v) => v.clone() };
+                self.ready(&w, Ok(v));
+                continue;
+            }
             // the error goes on in the tasks that wait, with the stack of where it was thrown
             if let (Err(e), Some(stack)) = (&d, &stack) {
                 let mut wt = w.inner.borrow_mut();
@@ -814,7 +819,7 @@ impl crate::heap::Trace for Task {
         t.values(i.error_value.iter().chain(i.caught_handler.iter()));
         t.opt(&i.error_stack);
         trace_delivery(t, &i.result);
-        i.waiters.iter().for_each(|w| t.gc(w));
+        i.waiters.iter().for_each(|(w, _)| t.gc(w));
         t.opt(&i.wait_for);
         t.opt(&i.journal);
         t.opt(&i.tape);

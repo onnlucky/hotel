@@ -90,6 +90,18 @@ test "get with a default":
     assert a.get(2, 0) == 0
     assert isUndefined(a.get(2))
 
+test "get with wrap=true":
+    xs = List.mutable(10, 20, 30)
+    assert xs.get(1, wrap=true) == 10
+    assert xs.get(4, wrap=true) == 10
+    assert xs.get(0, wrap=true) == 30
+    assert xs.get(-1, wrap=true) == 20
+    assert xs.get(-2, wrap=true) == 10
+    assert xs.get(4, 99, wrap=false) == 99
+    empty = List.mutable
+    assert empty.get(1, 0, wrap=true) == 0
+    assert isUndefined(empty.get(1, wrap=true))
+
 test "add returns the list and the index of the last value":
     xs = List.mutable(1)
     assert xs.add(2).add(3).toList == [1, 2, 3]

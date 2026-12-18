@@ -150,8 +150,7 @@ fn task_is_done(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-/// wait (and value): the result of a task, waiting for it to be done; throws what it threw
-fn task_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+fn task_wait_impl(vm: &mut Vm, args: &Gc<Args>, passive: bool) -> Flow {
     let task = match target_task(vm, args) {
         Ok(t) => t,
         Err(f) => return f,
@@ -161,6 +160,9 @@ fn task_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             let t = task.inner.borrow();
             (t.result.clone().unwrap_or(Ok(Value::Null)), t.error_stack.clone())
         };
+        if passive {
+            return match result { Ok(v) | Err(v) => v.into() };
+        }
         return match result {
             Ok(v) => v.into(),
             Err(e) => {
@@ -180,8 +182,18 @@ fn task_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         return Flow::Throw(e);
     }
     vm.task.inner.borrow_mut().waits_on = Some(on);
-    task.inner.borrow_mut().waiters.push(vm.task.clone());
+    task.inner.borrow_mut().waiters.push((vm.task.clone(), passive));
     Flow::Wait
+}
+
+/// wait (and value): the result of a task, waiting for it to be done; throws what it threw
+fn task_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    task_wait_impl(vm, args, false)
+}
+
+/// result: wait for a task to be done and return its value or whatever it threw, without throwing
+fn task_result(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    task_wait_impl(vm, args, true)
 }
 
 fn task_error_stack(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -612,6 +624,7 @@ pub fn install(vm: &mut Vm) {
         ("abort", Some(task_abort)),
         ("wait", Some(task_wait)),
         ("value", Some(task_wait)),
+        ("result", Some(task_result)),
         ("errorStack", Some(task_error_stack)),
         ("toString", Some(task_to_string)),
         ("add", Some(task_add)),

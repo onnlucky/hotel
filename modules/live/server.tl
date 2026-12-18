@@ -177,9 +177,20 @@ sizeOf = v(=undefined) ->
 # null. It runs read-only (see _journal_new): it may only change values it makes itself, not print
 # or do other effects, and gets TOSTRING_QUOTA calls; when it fails the preview shows the fields.
 # Only its first line shows (Error has the stack after it)
+hasOwnToString = v ->
+    if try(_names_of(v).has("toString"), false): return true
+    if not isObject(v): return false
+    var $c = try(v?class, null)
+    var $d = 0
+    while isObject($c) and $d < 5:
+        if try(_names_of($c).has("toString"), false): return true
+        $c = try($c?class, null)
+        $d += 1
+    false
+
 customText = v(=undefined) ->
     if not READ_ONLY or blocked(v): return null
-    if not try(_names_of(v).has("toString"), false): return null
+    if not hasOwnToString(v): return null
     # not traced: its runs are not of the statement
     t = Task.new(TOSTRING_QUOTA, depth=200, journal=_env["_journal_new"](readonly=true), trace=null)
     t.run(-> peek(); v.toString)
@@ -199,6 +210,7 @@ paramText = p ->
 
 fnText = v(=undefined) ->
     if same(v, scriptPrint): return "print(…)"
+    if same(v, scriptShow): return "show(…)"
     if _type_name(v) == "Native":
         r = repr(v)
         at = r.find(": ")
@@ -343,13 +355,21 @@ drawing = req ->
     if isNumber(upto) and upto > MAX_DRAWN: return json.toString({error="$upto operations, too many to show"})
     v.toJSON(upto)
 
+# whether v is an Error / DeadlockError value carrying a StackTrace (caught or from task.result)
+isErrorValue = v(=undefined) ->
+    if not isObject(v): return false
+    if isList(v?cycle) and v.cycle.size > 0: return true
+    s = try(v?stack, null)
+    if not s or not isNumber(try(s.size, null)) or s.size == 0: return false
+    isString(v?msg)
+
 inspect = req ->
     v = unkept(handles[req.id])
     if isUndefined(v): return {children=[]}
     # previews only call code of the script read-only (see customText), and can be many, so they get
     # a quota like any statement
     t = Task.new(QUOTA)
-    t.run(-> peek(); children(v).map(kv -> {key=keyText(kv[1]), value=preview(kv[2]), id=register(kv[2])}))
+    t.run(-> peek(); children(v).map(kv -> {key=keyText(kv[1]), value=preview(kv[2]), id=register(kv[2]), errVal=isErrorValue(kv[2])}))
     {children=t.value}
 
 # ---- copying values: as text, as hotel code, or as json ----
@@ -984,7 +1004,54 @@ scriptPrint = ->
     site = here and here[2]
     printed(run, site, args.slice, args)
 
-TRACE_ENV = {print=scriptPrint}
+# ---- show: open an inspector (or canvas graphic) for values shown in a statement ----
+SHOW_MAX = 200
+SHOWING = Array.new([null])
+
+newShowLog = ->
+    log = {items=Array.new, dropped=Array.new([0])}
+    if JOURNALS:
+        exempt = _env["_journal_exempt"]
+        exempt(log.items); exempt(log.dropped)
+    log
+
+scriptShow = ->
+    if readOnlyNow(): Error("cannot show while read-only").throw
+    log = SHOWING[1]
+    if not log:
+        text = printText(args.slice, args)
+        return print(text, end="")
+    if log.items.size >= SHOW_MAX:
+        log.dropped[1] += 1
+        return null
+    n = args.size
+    { n == 0 }:
+        log.items.add({multi=false, val=storable(null), ver=null})
+    { n == 1 }:
+        v = args.get(1)
+        log.items.add({multi=false, val=storable(v), ver=mutableVersion(v)})
+    {}:
+        vs = Array.new
+        var $i = 0
+        while $i < n:
+            $i += 1
+            vs.add(storable(args.get($i)))
+        log.items.add({multi=true, val=vs.toList, ver=null})
+    null
+
+summarizeShows = log ->
+    if not log or log.items.size == 0: return null
+    out = Array.new
+    log.items.each: e ->
+        if e.multi:
+            previews = e.val.map(x -> preview(unkept(x)))
+            out.add({value=previews.join(", "), id=keep(e.val), open=true, errVal=false, drawing=false})
+        else:
+            v = unkept(e.val)
+            out.add({value=preview(v), id=keep(v, e.ver), open=isContainer(v), errVal=isErrorValue(v), drawing=isDrawing(v)})
+    {items=out.toList, dropped=log.dropped[1]}
+
+TRACE_ENV = {print=scriptPrint, show=scriptShow}
 
 # globals of the script are those of String.eval: the boot environment (_env), else a module,
 # which evaluating its name loads; looked up once
@@ -1059,7 +1126,7 @@ summarize = all ->
                 { key > 0 and isNumber(run[1].get(-key, null)) }:
                     previews = x.map(e, n -> preview(e, null, changedSince(e, recorded and recorded[n])))
                     shown.add({point=key, value=previews.join(", "), values=previews, id=keep(x), open=true})
-                {}: shown.add({point=key.abs, value=preview(v, null, changedSince(v, recorded)), id=keep(v, recorded), open=isContainer(v)})
+                {}: shown.add({point=key.abs, value=preview(v, null, changedSince(v, recorded)), id=keep(v, recorded), open=isContainer(v), errVal=isErrorValue(v)})
             # the errors that unwound the run, at the statements that threw them (or passed them on),
             # [error, origin, only]: only for a statement without a value of its own (see addSite)
             errors = HashMap.new
@@ -1436,7 +1503,7 @@ evalStatement = statement, prev, trace, shape, journal, prepare ->
         vs = res[3]
         previews = vs.map(e(=undefined) -> preview(e))
         return {source=statement.text, frame=frame, status="ok", value=previews.join(", "), values=previews, id=keep(vs), open=true, returned=returned}
-    {source=statement.text, frame=frame, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1]), returned=returned}
+    {source=statement.text, frame=frame, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1]), errVal=isErrorValue(res[1]), returned=returned}
 
 runStatement = statement, prev, rerun, prepare(=null) ->
     # the statements the runner of a break runs stop at its breakpoints, no others
@@ -1445,20 +1512,26 @@ runStatement = statement, prev, rerun, prepare(=null) ->
     LIVE[2] = trace
     LIVE[3] = shape
     log = newPrintLog()
+    showLog = newShowLog()
     journal = newJournal()
     shape["journal"] = journal
     PRINTING[1] = log
+    SHOWING[1] = showLog
     res = evalStatement(statement, prev, trace, shape, journal, prepare)
     PRINTING[1] = null
+    SHOWING[1] = null
     _trace_stop(trace)
     runs = _trace_runs(trace)
     # the values of the runs, also when the statement failed halfway; not journaled, keep writes
     # to handles, which undoing must not put back (previews never call code of the script)
     t = Task.new(QUOTA, depth=DEPTH)
     $current = t
-    t.run(-> peek(); summarize(runs))
-    traces = try(t.value, [])
-    res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, journal=journal, effects=effectsOf(journal, rerun), prints=log, passive=shape.get("passive", false), module=shape.get("module", null), mod=shape.get("mod", null), quota=$quota, time=$time})
+    t.run(-> peek(); [summarize(runs), summarizeShows(showLog)])
+    sumPair = try(t.value, [[], null])
+    traces = sumPair[1]
+    shows = sumPair[2]
+    isPassive = shape.get("passive", false) or (res.status == "ok" and res.value == "null" and shows != null)
+    res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, rawRuns=runs, journal=journal, effects=effectsOf(journal, rerun), prints=log, shows=shows, passive=isPassive, module=shape.get("module", null), mod=shape.get("mod", null), quota=$quota, time=$time})
     # a statement that ends in a print shows what that printed last; one that has no value (null)
     # what it printed last
     if res.status != "ok": return res
@@ -1854,6 +1927,7 @@ focusRerun = statements, line, col, source, changes ->
     journal = newJournal()
     trace = _trace_new()
     PRINTING[1] = newPrintLog()
+    SHOWING[1] = newShowLog()
     pairs = [[f.fn[1], $focusCode]] + swaps.toList
     t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time, trace=trace, swap=pairs)
     $current = t
@@ -1866,6 +1940,7 @@ focusRerun = statements, line, col, source, changes ->
     )
     out = focusValue(t)
     PRINTING[1] = null
+    SHOWING[1] = null
     _trace_stop(trace)
     runs = _trace_runs(trace)
     id = $focusId
@@ -2266,7 +2341,7 @@ allResults = statements, extra(=null) ->
         # a deadlock: the summary, then a line for each task in it
         value = { res?deadlock }: try(deadlockText(res.value, res.deadlock, statements, entries), res.value)
                 {              }: res.value
-        results.add({deadlock=(res?deadlock and true) or false, from=statements[n].from, line=statements[n].line, status=res.status, value=value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
+        results.add({deadlock=(res?deadlock and true) or false, from=statements[n].from, line=statements[n].line, status=res.status, value=value, id=res.id, open=res?open or false, errVal=res?errVal or false, effects=res?effects or null, print=res?print or null, shows=res?shows or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
     # stopped at a statement that ran out of quota: where, and the quota it had
     what = { cache.size > 0 and cache[-1].value == "Out of time" }: "time"
            {                                                    }: "quota"
@@ -2788,7 +2863,7 @@ valueOf = req ->
         if names and not names.has(req?name or ""): return {found=false}
         v = { req?id }: unkept(handles.get(req.id))
             {       }: unkept(names[req.name])
-        {found=true, value=preview(v), id=keep(v), open=isContainer(v)}
+        {found=true, value=preview(v), id=keep(v), open=isContainer(v), errVal=isErrorValue(v)}
     )
     catch: e -> return {found=false, error=messageOf(e)}
     t.value
@@ -2832,7 +2907,68 @@ evalHover = req ->
         status = { isLimit(err) }: "limit"
                  {              }: "error"
         return {found=true, status=status, value=err}
-    {found=true, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1])}
+    {found=true, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1]), errVal=isErrorValue(res[1])}
+
+# debug info for an Error / DeadlockError value (caught, or from task.result):
+# req: {id, source}; returns {value, stack, from, line, deadlock, tasks, traced}
+errorValue = req ->
+    v = unkept(handles.get(req?id))
+    if not isErrorValue(v): return {error="not an error with a stack"}
+    statements = statementsOf(req.source or "")
+    var $entries = cache.toList
+    modules = HashMap.new
+    $entries.each: r, i -> if r?module: modules[r.module] = i
+    rebuilt = Set.mutable
+    buildStack = st ->
+        frames = try(errorFrames(st), null)
+        if not frames or frames.size == 0: return null, null
+        var $stmt = $entries.size
+        frames.each: f ->
+            if f?file and modules.has(f.file): $stmt = modules[f.file]
+        if $stmt >= 1 and $stmt <= cache.size and not rebuilt.has($stmt):
+            raw = cache[$stmt]?rawRuns
+            if raw:
+                t = Task.new(QUOTA, depth=DEPTH)
+                t.run(-> peek(); summarize(raw))
+                traces = try(t.value, null)
+                if traces:
+                    cache[$stmt] = Object.set(cache[$stmt], {traces=traces})
+                    $entries = cache.toList
+            rebuilt.add($stmt)
+        return framesOf(statements, $stmt, frames, $entries), $stmt
+    if isList(v?cycle):
+        dl = try(deadlockOf(v), null)
+        text = { dl }: try(deadlockText(deadlockSummary(v), dl, statements, $entries), messageOf(v))
+               {    }: messageOf(v)
+        tasks = Array.new
+        var $mainStack = null
+        var $mainStmt = null
+        v.cycle.each: c, idx ->
+            st, at = buildStack(c.stack)
+            d = dl and dl[idx]
+            lineText = (
+                if not d: return c.text
+                modAt = d.at and modules.get(d.at.file, null)
+                if not modAt: return deadlockLine(d)
+                ln, _ = lineCol(statements[modAt].text, d.at.offset)
+                deadlockLine(d, statements[modAt].from + ln - 1)
+            )
+            tasks.add({name=c?name or "task $idx", text=lineText, threw=c.threw, stack=st})
+            if c.threw and st: $mainStack = st; $mainStmt = at
+        if not $mainStack and v?stack:
+            $mainStack, $mainStmt = buildStack(v.stack)
+        if not $mainStack:
+            tasks.each: tk, idx ->
+                if not $mainStack and tk.stack:
+                    $mainStack = tk.stack
+                    _, $mainStmt = buildStack(v.cycle[idx].stack)
+        if not $mainStack: return {error="this error has no frames in the script"}
+        st = statements[$mainStmt]
+        return {value=text, stack=$mainStack, from=st.from, line=st.line, deadlock=true, tasks=tasks.toList, traced=traced(statements, $entries, null)}
+    stack, stmt = buildStack(v.stack)
+    if not stack: return {error="this error has no frames in the script"}
+    st = statements[stmt]
+    {value=messageOf(v), stack=stack, from=st.from, line=st.line, deadlock=false, tasks=null, traced=traced(statements, $entries, null)}
 
 # the names the script defines at the top, those of the frame of the last statement that ran
 topNames = ->
@@ -2911,7 +3047,7 @@ reload = req ->
 # a new build: the files this editor runs from are the tl binary, the modules (of the server and of
 # the scripts) and the editor's own; the page asks every second which of them changed since this
 # server started, and then offers to save and reload (above)
-BUILD_EXT = [".tl", ".tlb", ".html", ".js"]
+BUILD_EXT = [".tl", ".tlb", ".html", ".js", ".css"]
 buildFiles = ->
     files = List.mutable
     if system?exe: files.add(system.exe)
@@ -2955,6 +3091,7 @@ handle = url, body ->
     { url == "/run"     }: req = body(); autosave(req); res = run(req); settleCanvases(req, res); return [JSON, json.toString(res)]
     { url == "/prints"  }: return [JSON, json.toString(printLog(body()))]
     { url == "/inspect" }: return [JSON, json.toString(inspect(body()))]
+    { url == "/error"   }: return [JSON, json.toString(errorValue(body()))]
     { url == "/graphics" }: return [JSON, drawing(body())]
     { url == "/copy"    }: return [JSON, json.toString(copy(body()))]
     { url == "/eval"    }: return [JSON, json.toString(evalHover(body()))]
@@ -3007,7 +3144,13 @@ server.serve: conn ->
     url = try(conn.url.path)
     if not url: return # a connection without a request, like a port check
     { url == "/"        }: return reply(conn, "text/html; charset=utf-8", io.File("$here/index.html").readString)
-    { url == "/reference.html" }: return reply(conn, "text/html; charset=utf-8", io.File("$here/reference.html").readString)
+    { url == "/reference.html" }:
+        ref = "$here/../../rustvm/target/web/reference.html"
+        if io.Path(ref).isFile: return reply(conn, "text/html; charset=utf-8", io.File(ref).readString)
+        if io.Path("$here/reference.html").isFile: return reply(conn, "text/html; charset=utf-8", io.File("$here/reference.html").readString)
+        return reply(conn, "text/plain", "reference.html not built yet (run ./tl website/build.tl)")
+    { url == "/editor.css" }: return reply(conn, "text/css; charset=utf-8", io.File("$here/editor.css").readString)
+    { url == "/editor.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/editor.js").readString)
     { url == "/graphics.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/graphics.js").readString)
     { url == "/edits.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/edits.js").readString)
     res = handle(url, -> conn.body)

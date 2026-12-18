@@ -206,6 +206,36 @@ class Writer {
 }
 
 class Hotel {
+  // compile hotel.wasm once per URL (or bytes) and share the compiled WebAssembly.Module across
+  // editors on the same page so instantiating additional editors is fast
+  static _compiled = new Map()
+  static _base = typeof document !== "undefined" && document.currentScript?.src
+    ? new URL("./", document.currentScript.src).href
+    : (typeof location !== "undefined" ? location.href : undefined)
+
+  static resolveUrl(url) {
+    return Hotel._base ? new URL(url, Hotel._base).href : url
+  }
+
+  static compile(wasm) {
+    if (wasm instanceof WebAssembly.Module) return Promise.resolve(wasm)
+    const key = typeof wasm === "string" ? Hotel.resolveUrl(wasm) : wasm
+    if (!Hotel._compiled.has(key)) {
+      const p = typeof wasm === "string"
+        ? fetch(key).then(async r => {
+            if (!r.ok) throw new Error(`failed to fetch ${key}: ${r.status}`)
+            if (WebAssembly.compileStreaming) {
+              try { return await WebAssembly.compileStreaming(r.clone()) } catch (e) {}
+            }
+            return WebAssembly.compile(await r.arrayBuffer())
+          })
+        : Promise.resolve(wasm).then(b => b instanceof WebAssembly.Module ? b : WebAssembly.compile(b))
+      p.catch(() => Hotel._compiled.delete(key))
+      Hotel._compiled.set(key, p)
+    }
+    return Hotel._compiled.get(key)
+  }
+
   static async load(wasm) {
     let memory = null
     const canvases = new Canvases()
@@ -221,22 +251,29 @@ class Hotel {
       hotel_panic: (ptr, len) => console.error("hotel VM panic:", new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len))),
       ...canvases.imports(),
     } }
-    const { instance } = await WebAssembly.instantiate(wasm, imports)
+    const mod = await Hotel.compile(wasm)
+    const instance = await WebAssembly.instantiate(mod, imports)
     memory = instance.exports.memory
     canvases.memory = memory
     return new Hotel(instance.exports, canvases)
   }
 
-  // in a page: fetch hotel.wasm and the modules (modules.bin, see build.sh), put files in its file
-  // system (path -> text or bytes, or a function of the vm giving them, called once the modules
-  // are in: vm => vm.getFile(path) copies one), and boot with args. wasm and modules are urls, or the bytes (an
-  // ArrayBuffer or a promise of one); the single file page (hotel.html) sets Hotel.embedded to its
-  // own bytes
-  static async start({ wasm = Hotel.embedded?.wasm ?? "hotel.wasm", modules = Hotel.embedded?.modules ?? "modules.bin",
+  // in a page: fetch hotel.wasm (with modules embedded in its "hotel.modules" custom section, or
+  // from a separate modules url/buffer), put files in its file system (path -> text or bytes, or a
+  // function of the vm giving them, called once the modules are in: vm => vm.getFile(path) copies
+  // one), and boot with args. The single-file page (hotel.html) sets Hotel.embedded to its own bytes
+  static async start({ wasm = Hotel.embedded?.wasm ?? "hotel.wasm", modules = Hotel.embedded?.modules ?? null,
                        files = {}, args = [] } = {}) {
-    const bytes = x => typeof x === "string" ? fetch(x).then(r => r.arrayBuffer()) : x
-    const [code, bundle] = await Promise.all([bytes(wasm), bytes(modules)])
-    const vm = await Hotel.load(code)
+    const mod = await Hotel.compile(wasm)
+    let bundle
+    if (modules !== null && modules !== undefined) {
+      bundle = typeof modules === "string" ? await fetch(Hotel.resolveUrl(modules)).then(r => r.arrayBuffer()) : await modules
+    } else {
+      const secs = WebAssembly.Module.customSections(mod, "hotel.modules")
+      if (!secs.length) throw new Error("hotel.wasm has no embedded hotel.modules section; pass { modules }")
+      bundle = secs[0]
+    }
+    const vm = await Hotel.load(mod)
     vm.putBundle(new Uint8Array(bundle))
     for (const [path, data] of Object.entries(files)) vm.putFile(path, typeof data === "function" ? data(vm) : data)
     vm.boot(args)
@@ -310,6 +347,12 @@ class Hotel {
     const dst = this.canvases.add(canvas)
     try { return this.x.hotel_canvas_show(handle, upto ?? -1, dst) === 0 }
     finally { this.canvases.map.delete(dst) }
+  }
+
+  stop() {
+    this.done = true
+    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
+    this.waiting.clear()
   }
 
   // run again soon

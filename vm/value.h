@@ -6,6 +6,7 @@
 int sub_offset(int first, int last, int size, int* offset);
 int at_offset_raw(tlHandle v);
 int at_offset(tlHandle v, int size);
+int at_offset_wrap(tlHandle v, int size);
 int at_offset_min(tlHandle v, int size);
 int at_offset_max(tlHandle v, int size);
 

@@ -1200,6 +1200,8 @@ void tlVmRun(tlVm* vm, tlTask* task) {
 //. [end="\n"] text after the values
 //. values are written as toString(value) gives them: `print [1, "a"]` prints `[1, "a"]`
 //. > print "x", [1, 2], sep=": "
+//. show(values*): in the live editor, opens an inspector for the values (or draws a Canvas/Graphics directly);
+//. outside the live editor, an alias for #print
 bool tlTextIsPlain(tlHandle v);
 
 // the hotel function print calls when a value or option is no plain value (see _set_print_fallback)
@@ -1277,6 +1279,7 @@ static tlHandle _assert(tlTask* task, tlArgs* args) {
 void tlVmInitDefaultEnv(tlVm* vm) {
     tlNative* print = tlNativeNew(_print, tlSYM("print"));
     tlVmGlobalSet(vm, tlNativeName(print), print);
+    tlVmGlobalSet(vm, tlSYM("show"), print);
     tlNative* fallback = tlNativeNew(_set_print_fallback, tlSYM("_set_print_fallback"));
     tlVmGlobalSet(vm, tlNativeName(fallback), fallback);
 

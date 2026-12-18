@@ -18,6 +18,7 @@ pub fn install(vm: &mut Vm) {
         ("_set_print_fallback", set_print_fallback),
         ("_set_exitcode", set_exitcode),
         ("print", print_),
+        ("show", print_),
         ("type", type_),
         ("isNull", |_, a| is(a, |v| matches!(v, Value::Null))),
         ("isBool", |_, a| is(a, |v| matches!(v, Value::Bool(_)))),

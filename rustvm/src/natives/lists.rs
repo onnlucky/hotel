@@ -9,7 +9,7 @@ use crate::print;
 use crate::value::Value;
 use crate::vm::{Flow, Vm};
 
-use super::kinds::{at_offset, sub_offset};
+use super::kinds::{at_offset, at_offset_wrap, sub_offset};
 
 fn num_of(v: Option<&Value>) -> Option<i64> {
     match v? {
@@ -300,7 +300,9 @@ pub fn mlist_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 pub fn mlist_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let items = target_items(args);
-    match at_offset(args.get(0), items.len()) {
+    let wrap = args.named("wrap").is_some_and(|v| v.truthy());
+    let at = if wrap { at_offset_wrap(args.get(0), items.len()) } else { at_offset(args.get(0), items.len()) };
+    match at {
         Some(at) => items[at].clone().into(),
         None => args.get(1).cloned().unwrap_or_else(Value::undef).into(),
     }

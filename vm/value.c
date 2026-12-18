@@ -52,6 +52,19 @@ int at_offset(tlHandle v, int size) {
     return at - 1;
 }
 
+// returns wrapped 0-based offset from 1-based index via floored modulo, or -1 if empty/not a number
+int at_offset_wrap(tlHandle v, int size) {
+    if (size <= 0) return -1;
+    intptr_t at;
+    if (tlIntIs(v)) at = tl_int(v);
+    else if (tlFloatIs(v) || tlDecimalIs(v)) at = tl_int(v);
+    else return -1;
+
+    intptr_t m = (at - 1) % size;
+    if (m < 0) m += size;
+    return (int)m;
+}
+
 // like at_offset, but returns 0 if handle is null or tlNull or out of range
 int at_offset_min(tlHandle v, int size) {
     trace("before: %s (%d)", tl_str(v), size);

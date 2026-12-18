@@ -4,11 +4,11 @@
 # TODO add a Document too, for some meta stuff like doctype and such
 
 # TODO use a set instead ...
-selfclosing = [img=1,meta=1,link=1]
+selfclosing = [img=1,meta=1,link=1,hr=1]
 isSelfClosing = name -> return selfclosing[name] or false
 
-blocks = [h1=1,h2=1,h3=1,p=1,div=1,ul=1,ol=1,article=1,section=1,header=1,footer=1,nav=1
-          figure=1,table=1,thead=1,tr=1,td=1,
+blocks = [h1=1,h2=1,h3=1,h4=1,h5=1,h6=1,p=1,div=1,ul=1,ol=1,article=1,section=1,header=1,footer=1,nav=1
+          figure=1,table=1,thead=1,tbody=1,tr=1,th=1,td=1,blockquote=1,pre=1,hr=1,
           error=1,script=1,style=1,doc=1,title=1,meta=1,link=1]
 isBlock = name -> return blocks[name] or false
 

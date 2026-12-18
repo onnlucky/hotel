@@ -362,11 +362,17 @@ void tlTaskStart(tlTask* task) {
 void tlTaskCopyValue(tlTask* task, tlTask* other) {
     trace("%p take value: %s%s", other, tl_str(other->value), tlTaskHasError(other)? " (error)":"");
     assert(task->value);
+    bool passive = task->waitPassive;
+    task->waitPassive = false;
     task->value = other->value;
-    task->hasError = other->hasError;
-    if (other->hasError) {
-        task->errorValue = other->errorValue;
-        task->errorStack = other->errorStack;
+    if (passive) {
+        task->hasError = false;
+    } else {
+        task->hasError = other->hasError;
+        if (other->hasError) {
+            task->errorValue = other->errorValue;
+            task->errorStack = other->errorStack;
+        }
     }
     other->read = true;
 }
@@ -728,13 +734,17 @@ static tlHandle _task_abort(tlTask* task, tlArgs* args) {
 }
 
 // TODO this needs more work, must pause to be thread safe, factor out task->value = other->value
-//. wait: wait for a task to complete, will return its result or throw its error
-static tlHandle _task_wait(tlTask* task, tlArgs* args) {
+static tlHandle taskWait(tlTask* task, tlArgs* args, bool passive) {
     tlTask* other = tlTaskAs(tlArgsTarget(args));
     if (!other) TL_THROW("expected a Task");
-    trace("task.wait: %s", tl_str(other));
+    trace("task.%s: %s", passive ? "result" : "wait", tl_str(other));
 
     if (tlTaskIsDone(other)) {
+        if (passive) {
+            other->read = true;
+            assert(other->value);
+            return other->value;
+        }
         tlTaskCopyValue(task, other);
         if (tlTaskHasError(task)) {
             // rethrow it here, with the stack of the task it was thrown in
@@ -751,6 +761,7 @@ static tlHandle _task_wait(tlTask* task, tlArgs* args) {
     tlArray* deadlock = tlTaskWaitFor(task, other);
     if (deadlock) return tlDeadlockErrorThrow(task, deadlock);
 
+    task->waitPassive = passive;
     tlHandle already_waiting = A_PTR(a_swap_if(A_VAR(other->waiting), A_VAL(task), 0));
     if (already_waiting) {
         tlWaitQueue* queue = tlWaitQueueCast(already_waiting);
@@ -768,6 +779,16 @@ static tlHandle _task_wait(tlTask* task, tlArgs* args) {
     }
     trace("!! >> WAITING << !!");
     return null;
+}
+
+//. wait: wait for a task to complete, will return its result or throw its error
+static tlHandle _task_wait(tlTask* task, tlArgs* args) {
+    return taskWait(task, args, false);
+}
+
+//. result: wait for a task to complete and return either its value or whatever it threw, without throwing
+static tlHandle _task_result(tlTask* task, tlArgs* args) {
+    return taskWait(task, args, true);
 }
 
 static void ensureYieldQueue(tlTask* task) {
@@ -921,6 +942,7 @@ void task_init() {
         "abort", _task_abort,
         "wait", _task_wait,
         "value", _task_wait,
+        "result", _task_result,
         "errorStack", _task_errorStack,
         "toString", _task_toString,
         // queue, implements a kind of yield from python/es6
