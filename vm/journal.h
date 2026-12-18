@@ -44,6 +44,14 @@ struct tlJournal {
     tlArray* parked;
     // all tasks started under this journal (for aborting and reporting counts)
     tlArray* tasks;
+    // journal of the task that created this one, for propagating pause/limit-pause to nested journals
+    tlJournal* parent;
+    // when set, tasks hitting quota or time pause here instead of throwing "Out of quota"/"Out of time"
+    intptr_t limitPause;
+    tlHandle limitHit;   // "quota" or "time" when paused on a limit, null otherwise
+    tlTask* limitTask;   // task that hit the limit
+    tlTask* limitRoot;   // root task waited on by _journal_wait
+    tlTask* limitWaiter; // task suspended in _journal_wait
     // a read-only journal records nothing: its tasks may only change values they created
     // themselves (newer than the journal), changing any other throws (see tlJournalRefuses)
     intptr_t readonly;
@@ -73,8 +81,14 @@ extern intptr_t tlJournalEpochNow;
 tlJournal* tlJournalNew();
 void tlJournalAdd(tlJournal* journal, tlJournalRestore restore, tlHandle obj, intptr_t epoch, void* data, intptr_t a, intptr_t b);
 int tlJournalUndo(tlJournal* journal);
-// called by a task about to run: when its journal is paused, parks it and returns true
+// called by a task about to run: when its journal (or an ancestor) is paused, parks it and returns true
 bool tlJournalParks(tlTask* task);
+// ancestor (or self) journal that currently has limitPause enabled, or null
+tlJournal* tlJournalLimitPauseRoot(tlJournal* journal);
+// park task on its limit-pausing root journal and wake any _journal_wait waiter
+void tlJournalParkOnLimit(tlJournal* root, tlTask* task, tlHandle kind);
+// notify any _journal_wait waiter when task finishes
+void tlJournalTaskDone(tlTask* task);
 // record a task started under journal
 void tlJournalAddTask(tlJournal* journal, tlTask* task);
 

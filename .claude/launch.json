@@ -1,0 +1,179 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "live",
+      "runtimeExecutable": "./tl",
+      "runtimeArgs": [
+        "--editor",
+        "modules/live/example.tl",
+        "8017"
+      ],
+      "port": 8017
+    },
+    {
+      "name": "graphics",
+      "runtimeExecutable": "./tl",
+      "runtimeArgs": [
+        "--editor",
+        "/private/tmp/claude-501/s/283140533910/scratchpad/demo.tl",
+        "8031"
+      ],
+      "port": 8031
+    },
+    {
+      "name": "quota",
+      "runtimeExecutable": "./tl",
+      "runtimeArgs": [
+        "--editor",
+        "/private/tmp/claude-501/s/655972224065/scratchpad/quota.tl",
+        "8041"
+      ],
+      "port": 8041
+    },
+    {
+      "name": "ret",
+      "runtimeExecutable": "./tl",
+      "runtimeArgs": [
+        "--editor",
+        "/private/tmp/claude-501/s/655972224065/scratchpad/ret.tl",
+        "8042"
+      ],
+      "port": 8042
+    },
+    {
+      "name": "palette",
+      "runtimeExecutable": "./tl",
+      "runtimeArgs": [
+        "--editor",
+        "/private/tmp/claude-501/s/704112386984/scratchpad/palette.tl",
+        "8051"
+      ],
+      "port": 8051
+    },
+    {
+      "name": "classref",
+      "runtimeExecutable": "./tl",
+      "runtimeArgs": [
+        "--editor",
+        "/private/tmp/claude-501/s/205087256655/scratchpad/p.tl",
+        "8061"
+      ],
+      "port": 8061
+    },
+    {
+      "name": "decimals",
+      "runtimeExecutable": "./tl",
+      "runtimeArgs": [
+        "--editor",
+        "/private/tmp/claude-501/s/265818221499/scratchpad/decimals.tl",
+        "8071"
+      ],
+      "port": 8071
+    },
+    {
+      "name": "strings",
+      "runtimeExecutable": "./tl",
+      "runtimeArgs": [
+        "--editor",
+        "/private/tmp/claude-501/s/659819283299/scratchpad/strings.tl",
+        "8081"
+      ],
+      "port": 8081
+    },
+    {
+      "name": "breakpoints",
+      "runtimeExecutable": "./tl",
+      "runtimeArgs": [
+        "--editor",
+        "/private/tmp/claude-501/s/838638184447/scratchpad/bp.tl",
+        "8092"
+      ],
+      "port": 8092
+    },
+    {
+      "name": "trace-ops",
+      "runtimeExecutable": "/usr/bin/env",
+      "runtimeArgs": [
+        "./tl",
+        "--editor",
+        "/private/tmp/claude-501/s/559787330696/scratchpad/tracecase.tl",
+        "8101"
+      ],
+      "port": 8101
+    },
+    {
+      "name": "trace-calls",
+      "runtimeExecutable": "/usr/bin/env",
+      "runtimeArgs": [
+        "TL_LIVE_TRACE=calls",
+        "./tl",
+        "--editor",
+        "/private/tmp/claude-501/s/559787330696/scratchpad/tracecase.tl",
+        "8102"
+      ],
+      "port": 8102
+    },
+    {
+      "name": "mutual",
+      "runtimeExecutable": "./tl",
+      "runtimeArgs": [
+        "--editor",
+        "/private/tmp/claude-501/s/831727287515/scratchpad/mutual.tl",
+        "8111"
+      ],
+      "port": 8111
+    },
+    {
+      "name": "regex",
+      "runtimeExecutable": "./tl",
+      "runtimeArgs": [
+        "--editor",
+        "/private/tmp/claude-501/s/351306154202/scratchpad/regex.tl",
+        "8121"
+      ],
+      "port": 8121
+    },
+    {
+      "name": "todo",
+      "runtimeExecutable": "./tl",
+      "runtimeArgs": [
+        "--editor",
+        "/private/tmp/claude-501/s/612248888687/scratchpad/todo.tl",
+        "8131"
+      ],
+      "port": 8131
+    },
+    {
+      "name": "web",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "-d",
+        "rustvm/target/web",
+        "8018"
+      ],
+      "port": 8018
+    },
+    {
+      "name": "webdev",
+      "runtimeExecutable": "./tl",
+      "runtimeArgs": [
+        "rustvm/web/dev.tl",
+        "8029"
+      ],
+      "port": 8029
+    },
+    {
+      "name": "philosophers",
+      "runtimeExecutable": "./tl",
+      "runtimeArgs": [
+        "--editor",
+        "/private/tmp/claude-501/s/189658397764/scratchpad/phil.tl",
+        "8141"
+      ],
+      "port": 8141
+    }
+  ]
+}

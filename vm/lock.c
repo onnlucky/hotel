@@ -10,6 +10,7 @@
 #include "lock.h"
 
 #include "task.h"
+#include "journal.h"
 #include "frame.h"
 #include "error.h"
 #include "object.h"
@@ -169,7 +170,9 @@ static tlHandle resumeInvoke(tlTask* task, tlFrame* _frame, tlHandle value, tlHa
 static tlHandle resumeLockPause(tlTask* task, tlFrame* _frame, tlHandle value, tlHandle error) {
     if (!value) return null;
     tlTaskPopFrame(task, _frame);
-    if (task->limit == 1) return tlErrorThrow(task, tlSTR("Out of quota"));
+    if (task->aborted || (task->limit == 1 && (task->ownLimit || !tlJournalLimitPauseRoot(task->journal)))) {
+        return tlErrorThrow(task, tlSTR("Out of quota"));
+    }
     tlArgs* call = tlArgsAs(value);
     tlHandle target = tlArgsTarget(call);
     tlSym method = tlArgsMethod(call);
@@ -264,7 +267,9 @@ static tlHandle resumeWithLock(tlTask* task, tlFrame* _frame, tlHandle value, tl
             return null;
         }
         frame->paused = false;
-        if (task->limit == 1) return tlErrorThrow(task, tlSTR("Out of quota"));
+        if (task->aborted || (task->limit == 1 && (task->ownLimit || !tlJournalLimitPauseRoot(task->journal)))) {
+        return tlErrorThrow(task, tlSTR("Out of quota"));
+    }
         trace("locking: %d %s", frame->locked, tl_str(lock));
         if (a_swap_if(A_VAR(lock->owner), A_VAL_NB(task), 0) != 0) {
             frame->locked++;

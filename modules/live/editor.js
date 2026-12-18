@@ -1319,22 +1319,24 @@ onWin("keydown", e => {
 })
 
 // A statement that ran out of quota or time stops the run: the statements below it do not run (each
-// could take as long again). The bar says so, and runs it again with twice both, which then stays.
+// could take as long again). The bar says so, and lets the user add 5 seconds to keep running.
 const calls = n => n >= 1e9 && n % 1e8 === 0 ? `${n / 1e9}G` : n >= 1e6 && n % 1e5 === 0 ? `${n / 1e6}M` : n >= 1e3 && n % 100 === 0 ? `${n / 1e3}k` : String(n)
 const seconds = t => `${+t.toFixed(3)} s`
 function showQuotaBar(q) {
   const below = shown.res.total - shown.res.results.length
   const time = q.what === "time"
+  const extra = q.extra ?? 5
   const msg = time ? `\u2717 out of time on line ${q.line}, after running ${seconds(q.time)}` : `\u2717 out of quota on line ${q.line}, after ${calls(q.quota)} calls`
-  const more2 = time ? seconds(q.time * 2) : `${calls(q.quota * 2)} calls`
   const parts = [el("span", "stop-msg", msg)]
-  const more = el("button", "quota-more", `run with ${more2}`)
-  more.title = `run it again, and the statements below it, with twice the time and quota (${seconds(q.time * 2)}, ${calls(q.quota * 2)} calls); they stay doubled until the server stops`
+  const more = el("button", "quota-more", `add ${extra} seconds`)
+  more.title = q.resumable
+    ? `continue from where it paused, for ${extra} more seconds`
+    : `run it again, and the statements below it, with ${extra} more seconds`
   more.onmousedown = e => e.preventDefault()
   more.onclick = () => {
     clearTimeout(editTimer)
     more.disabled = true
-    more.textContent = `running with ${more2}\u2026`
+    more.textContent = `running for ${extra} more seconds\u2026`
     run("moreQuota")
   }
   parts.push(more)
@@ -1789,7 +1791,7 @@ async function run(mode, at, how, fresh, old, more, deadlock) {
   const seq = ++latest
   const budget = more?.budget ?? BUDGET
   if (mode === "all" || mode === "restart" || mode === "moreQuota") extra.budget = budget
-  if (!more) showStats(mode === "moreQuota" ? "running with twice the quota and time\u2026" : "running\u2026")
+  if (!more) showStats(mode === "moreQuota" ? "running for 5 more seconds\u2026" : "running\u2026")
   const started = more?.started ?? performance.now()
   let res
   try {
@@ -4421,7 +4423,7 @@ async function createSharedSession(sources, opts = {}) {
       if (!more) {
         for (let i = 0; i < this.blocks.length; i++) {
           if (i !== triggerIndex) this.blocks[i].clearStop()
-          this.blocks[i].showStats(mode === "moreQuota" ? "running with twice the quota and time\u2026" : "running\u2026")
+          this.blocks[i].showStats(mode === "moreQuota" ? "running for 5 more seconds\u2026" : "running\u2026")
         }
       }
       const started = more?.started ?? performance.now()

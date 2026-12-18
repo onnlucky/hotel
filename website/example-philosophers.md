@@ -6,7 +6,7 @@ footer: More examples: [Fibonacci Spiral](example-fibonacci.html)
 
 ![Artistic impression of the dining philosopher problem.](dining-philosophers.jpg)
 
-Five philosophers are sitting around a table. Each with a plate in front of them and one fork between two plates. Five forks between five philosophers. Yet to eat, a philosopher uses two forks, luckily they don't mind sharing. But because these philosphers think so hard about the nature of things, their behavior in the real world is without any thought. This might go wrong.
+Five philosophers are sitting around a table. Each with a plate in front of them and one fork between two plates. Five forks between five philosophers. Yet to eat, a philosopher uses two forks. Luckily they don't mind sharing. But because these philosphers think so hard about the nature of things, their behavior in the real world is without any thought. This might go wrong.
 
 Let's model this in Hotel. Starting with a `Fork` class. It has a mutable field, making it a mutable object. This is important, because all code in hotel runs in a `Task`. And many tasks can be running all at once. Mutable objects can only be accessed by one task at a time. For our philosphers this means that only one can be holding a particular fork, another philosopher trying to pick up the same fork will have to wait in line.
 ```hotel title="1. Fork"
@@ -18,7 +18,7 @@ class Fork(id):
         holder = null
 ```
 
-Then a `Philosopher` class. When they are going to dine, they start out thinking, then they will pick up one of the two forks beside their plate, then think a bit more, pick up the last fork, think, eat, and finally put down their forks. Thinking is simulated with `Task.yield`.
+Then we model the philosophers. When they are going to dine, they start out thinking, then they pick up one of the two forks beside their plate, then think a bit more, pick up the last fork, think, eat, and finally put down their forks. We simulate thinking with `Task.yield`. 
 ```hotel title="2. Philosopher"
 class Philosopher(id, leftFork, rightFork):
     think = -> Task.yield
@@ -46,7 +46,7 @@ show philosophers.map(p -> p.dine(leftThenRight))
 
 They all eat, no problem at all. But that is because this is all running in one task. So one philosopher finishes eating before the next starts to dine.
 
-If we use the `!` syntax, they all dine inside their own task. Now the first `.map` function is done before the philosophers have even started eating! This results in a list of `Task`s, hence the second `.map` function that waits on the results of those tasks.
+If we use the `!` syntax, they all dine together, each in their own task. With this change, the first `.map` function is done before the philosophers have even started eating! Resulting in a list of `Task`s, hence the second `.map` function that waits on the results of each of those tasks.
 ```hotel title="5. Each their own task"
 show philosophers.map(p -> !p.dine(leftThenRight)).map(p -> p.result)
 ```
@@ -65,9 +65,10 @@ show philosophers.map(p -> !p.dine(lowerFirst)).map(t -> t.result)
 
 Why did that work? Because one philosopher sits next to a right fork, that is lower in number than his left fork. He has to wait to pick up his first fork. Leaving one fork extra for the other 4, at least one can eat.
 
-Here ends this example. But there is more to explore!
+## More to Explore
 
-If we use a different decision model:
+Here ends this example. But there is more to explore! If we use a different decision model:
+
 ```hotel title="7. A random decision"
 randomFirst = a, b ->
     { [false, true].random() }: return a, b
@@ -87,16 +88,15 @@ And actually, because we use `Task.yield` in `Philosopher.think`, the full progr
 
 Apparently we can have a decision strategy that works some of the time, and a decision strategy that always works. Or does it still fail if we just run it often enough?
 
-Running 100 times with random delays can catch bugs, but it can never prove there isn't a rare timing that still deadlocks. Hotel can prove this directly using `explore.check`: it runs code inside a controlled task, and any further tasks that start from the first. It will then systemantically explore all possible interleavings where tasks interact. (Somewhat optimized using a technique called [dynamic partial order reduction](https://en.wikipedia.org/wiki/Partial_order_reduction)).
+Running 100 times with random delays can catch bugs, but it can never prove there isn't a rare timing that still deadlocks. Hotel can prove this directly using `explore.check`: it runs code inside a controlled task, controlling any other tasks that start from it. It will then systemantically explore all possible interleavings of how tasks can interact. (Using a technique called [dynamic partial order reduction](https://en.wikipedia.org/wiki/Partial_order_reduction)).
 
 ```hotel title="9. Proving it in Hotel"
 show(explore.check: philosophers.map(p -> !p.dine(leftThenRight)).map(t -> t.result))
 show(explore.check: philosophers.map(p -> !p.dine(randomFirst)).map(t -> t.value))
 ```
 
+For the correct run, it has a lot more to explore. If it needs more time to get to a result, you can click "add 5 seconds" to resume searching.
+
 ```hotel title="10. Checking all interleavings might take some time."
 show(explore.check: philosophers.map(p -> !p.dine(lowerFirst)).map(t -> t.value))
 ```
-
-- TODO: a shortcoming of the live editor, Tasks aren't tracked and stopped, so `wait(minutes)` will behave strangely while editing.
-- TODO: debugging multiple tasks is not the best experience yet.

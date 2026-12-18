@@ -19,6 +19,9 @@ pub fn install(vm: &mut Vm) {
         ("_journal_parked", journal_parked),
         ("_journal_tasks", journal_tasks),
         ("_journal_abort", journal_abort),
+        ("_journal_limit_pause", journal_limit_pause),
+        ("_journal_wait", journal_wait),
+        ("_journal_grant", journal_grant),
         ("_journal_exempt", journal_exempt),
         ("_tape_new", tape_new),
         ("_tape_get", tape_get),
@@ -42,9 +45,10 @@ pub fn tape_of(v: Option<&Value>) -> Option<Gc<Tape>> {
 }
 
 /// _journal_new(readonly=false): a new undo journal, for Task.new(journal=j)
-fn journal_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+fn journal_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let readonly = args.named("readonly").is_some_and(|v| v.truthy());
-    Value::Opaque(crate::heap::gc_opaque(Journal::new(readonly))).into()
+    let parent = if readonly { None } else { vm.journal.clone() };
+    Value::Opaque(crate::heap::gc_opaque(Journal::new(readonly, parent))).into()
 }
 
 fn journal_readonly(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
@@ -89,11 +93,7 @@ fn journal_pause(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 fn journal_resume(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
     j.paused.set(false);
-    let parked = std::mem::take(&mut *j.parked.borrow_mut());
-    let n = parked.len();
-    for t in parked {
-        vm.requeue(&t);
-    }
+    let n = vm.unpark_journal(&j);
     Value::Int(n as i64).into()
 }
 
@@ -118,6 +118,9 @@ fn journal_tasks(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 /// _journal_abort(journal): abort all unfinished tasks started under journal (resuming parked ones)
 fn journal_abort(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
+    j.limit_pause.set(false);
+    *j.limit_hit.borrow_mut() = None;
+    *j.limit_task.borrow_mut() = None;
     let tasks = j.tasks.borrow().clone();
     let mut count = 0i64;
     for t in &tasks {
@@ -125,14 +128,146 @@ fn journal_abort(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             count += 1;
         }
     }
-    if j.paused.get() {
+    let parked = j.parked.borrow().clone();
+    for t in &parked {
+        let same_j = t.inner.borrow().journal.as_ref().is_some_and(|tj| Gc::ptr_eq(tj, &j));
+        if !same_j && vm.abort_task(t) {
+            count += 1;
+        }
+    }
+    if j.paused.get() || !j.parked.borrow().is_empty() {
         j.paused.set(false);
-        let parked = std::mem::take(&mut *j.parked.borrow_mut());
-        for t in parked {
-            vm.requeue(&t);
+        vm.unpark_journal(&j);
+    }
+    let root_done = j.limit_root.borrow().as_ref().is_none_or(|r| r.is_done());
+    if root_done {
+        if let Some(w) = j.limit_waiter.borrow_mut().take() {
+            *j.limit_root.borrow_mut() = None;
+            vm.ready(&w, Ok(Value::str("done")));
         }
     }
     Value::Int(count).into()
+}
+
+/// _journal_limit_pause(journal, on): pause tasks on quota/time limit instead of throwing
+fn journal_limit_pause(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
+    let was = j.limit_pause.get();
+    if let Some(v) = args.get(1) {
+        if !matches!(v, Value::Undef(_)) {
+            j.limit_pause.set(v.truthy());
+        }
+    }
+    Value::Bool(was).into()
+}
+
+/// _journal_wait(journal, task): wait until task is done ("done") or journal pauses on limit ("quota" | "time")
+fn journal_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
+    let Some(root) = (match args.get(1) {
+        Some(Value::Opaque(o)) => downcast_opaque::<crate::task::Task>(o),
+        _ => None,
+    }) else {
+        return vm.fail("expected a Task");
+    };
+    if let Some(hit) = *j.limit_hit.borrow() {
+        return Value::str(hit).into();
+    }
+    if root.is_done() {
+        return Value::str("done").into();
+    }
+    if j.limit_waiter.borrow().is_some() {
+        return vm.fail("already waiting on this journal");
+    }
+    *j.limit_root.borrow_mut() = Some(root);
+    *j.limit_waiter.borrow_mut() = Some(vm.task.clone());
+    let _ = vm.wait_for(None);
+    Flow::Wait
+}
+
+fn grant_task(vm: &mut Vm, task: &Gc<crate::task::Task>, clear_limit: bool, extra_calls: u64, extra_time: f64) {
+    if task.is_done() {
+        return;
+    }
+    if Gc::ptr_eq(task, &vm.task) {
+        if !vm.own_limit {
+            if clear_limit {
+                vm.limit = 0;
+                vm.init_limit = 0;
+            } else if extra_calls > 0 {
+                if vm.limit > 0 {
+                    vm.limit = vm.limit.saturating_add(extra_calls);
+                }
+                if vm.init_limit > 0 {
+                    vm.init_limit = vm.init_limit.saturating_add(extra_calls);
+                }
+            }
+        }
+        if extra_time > 0.0 && !vm.own_time_limit {
+            if vm.time_limit > 0.0 {
+                let base = vm.time_limit.max(vm.run_time);
+                vm.time_limit = base + extra_time;
+            }
+            if vm.init_time_limit > 0.0 {
+                vm.init_time_limit += extra_time;
+            }
+        }
+    } else {
+        let mut t = task.inner.borrow_mut();
+        if !t.own_limit {
+            if clear_limit {
+                t.limit = 0;
+                t.init_limit = 0;
+            } else if extra_calls > 0 {
+                if t.limit > 0 {
+                    t.limit = t.limit.saturating_add(extra_calls);
+                }
+                if t.init_limit > 0 {
+                    t.init_limit = t.init_limit.saturating_add(extra_calls);
+                }
+            }
+        }
+        if extra_time > 0.0 && !t.own_time_limit {
+            if t.time_limit > 0.0 {
+                let base = t.time_limit.max(t.run_time);
+                t.time_limit = base + extra_time;
+            }
+            if t.init_time_limit > 0.0 {
+                t.init_time_limit += extra_time;
+            }
+        }
+    }
+}
+
+/// _journal_grant(journal, calls, time): add calls (or null to remove call quota) and time to
+/// unfinished tasks and resume parked ones
+fn journal_grant(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
+    let clear_limit = matches!(args.get(1), Some(Value::Null));
+    let extra_calls = match args.get(1) {
+        Some(v) if v.is_number() => crate::number::to_f64(v).max(0.0) as u64,
+        _ => 0,
+    };
+    let extra_time = match args.get(2) {
+        Some(v) if v.is_number() => crate::number::to_f64(v).max(0.0),
+        _ => 0.0,
+    };
+    let tasks = j.tasks.borrow().clone();
+    for t in &tasks {
+        grant_task(vm, t, clear_limit, extra_calls, extra_time);
+    }
+    let parked = j.parked.borrow().clone();
+    for t in &parked {
+        let same_j = t.inner.borrow().journal.as_ref().is_some_and(|tj| Gc::ptr_eq(tj, &j));
+        if !same_j {
+            grant_task(vm, t, clear_limit, extra_calls, extra_time);
+        }
+    }
+    *j.limit_hit.borrow_mut() = None;
+    *j.limit_task.borrow_mut() = None;
+    j.paused.set(false);
+    let n = vm.unpark_journal(&j);
+    Value::Int(n as i64).into()
 }
 
 /// _journal_exempt(value): never record changes to value in a journal

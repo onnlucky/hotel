@@ -44,6 +44,7 @@ fn task_new_bang(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 /// quota" after limit calls, "Out of recursion" past depth nested calls (0 unlimited, default that
 /// of the current task) and "Out of time" after running time seconds (waiting does not count)
 fn task_class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let in_limit_pause = vm.journal_limit_pause_root().is_some();
     let task = vm.new_task();
     {
         let mut t = task.inner.borrow_mut();
@@ -53,14 +54,17 @@ fn task_class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             Some(Value::Null) => {
                 t.limit = 0;
                 t.init_limit = 0;
+                t.own_limit = in_limit_pause;
             }
             Some(Value::Int(n)) if *n >= 0 => {
                 t.limit = *n as u64 + 1;
                 t.init_limit = t.limit;
+                t.own_limit = in_limit_pause;
             }
             _ => {
                 t.limit = 0;
                 t.init_limit = 0;
+                t.own_limit = in_limit_pause;
             }
         }
         match args.get_named(&crate::value::Str::sym("depth")) {
@@ -95,10 +99,12 @@ fn task_class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             Some(Value::Null) => {
                 t.time_limit = 0.0;
                 t.init_time_limit = 0.0;
+                t.own_time_limit = in_limit_pause;
             }
             Some(v) if v.is_number() && crate::number::to_f64(v) >= 0.0 => {
                 t.time_limit = crate::number::to_f64(v);
                 t.init_time_limit = t.time_limit;
+                t.own_time_limit = in_limit_pause;
             }
             Some(_) => return vm.fail("time must be a number of seconds >= 0"),
         }

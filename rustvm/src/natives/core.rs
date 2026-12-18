@@ -253,17 +253,31 @@ impl NativeFrame for LoopFrame {
     }
     fn resume(&mut self, vm: &mut Vm, _value: Value) -> Step {
         // a loop body can make no calls: the loop counts against the quota itself
-        if let Some(e) = vm.tick_loop() {
-            return Step::Throw(e);
+        match vm.tick_loop() {
+            crate::task::LimitCheck::Go => Step::Call(gc(Args::new(self.block.clone(), vec![]))),
+            crate::task::LimitCheck::Pause(kind) => {
+                if vm.nested == 0 {
+                    vm.park_frame_on_limit(kind);
+                    return Step::Wait;
+                }
+                Step::Throw(vm.error(if kind == "time" { "Out of time" } else { "Out of quota" }))
+            }
+            crate::task::LimitCheck::Throw(e) => Step::Throw(e),
         }
-        Step::Call(gc(Args::new(self.block.clone(), vec![])))
     }
     fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
         if is_jump(vm, &error, &vm.syms.continue_) {
-            if let Some(e) = vm.tick_loop() {
-                return Step::Throw(e);
-            }
-            return Step::Call(gc(Args::new(self.block.clone(), vec![])));
+            return match vm.tick_loop() {
+                crate::task::LimitCheck::Go => Step::Call(gc(Args::new(self.block.clone(), vec![]))),
+                crate::task::LimitCheck::Pause(kind) => {
+                    if vm.nested == 0 {
+                        vm.park_frame_on_limit(kind);
+                        return Step::Wait;
+                    }
+                    Step::Throw(vm.error(if kind == "time" { "Out of time" } else { "Out of quota" }))
+                }
+                crate::task::LimitCheck::Throw(e) => Step::Throw(e),
+            };
         }
         if is_jump(vm, &error, &vm.syms.break_) {
             return Step::Done(Value::Null);
@@ -463,7 +477,10 @@ impl NativeFrame for WithLockFrame {
                 return Step::Wait;
             }
             self.paused = false;
-            if vm.limit == 1 {
+            if vm.aborted
+                || (vm.limit == 1
+                    && (vm.own_limit || vm.journal_limit_pause_root().is_none()))
+            {
                 self.release(vm);
                 return Step::Throw(vm.error("Out of quota"));
             }

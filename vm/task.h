@@ -50,6 +50,10 @@ struct tlTask {
     double runtime; // seconds the task ran in the slices before this one (only counted with a timelimit)
     double runstart; // when the slice it is running now started
     void* waitTimer; // active ev_timer while waiting in _io_wait (cancelled on abort)
+    bool aborted; // set by tlTaskAbort: always throws "Out of quota", never pauses on limit
+    bool ownLimit; // explicit limit given inside a limit-pausing journal: throws instead of pausing
+    bool ownTimelimit; // explicit time limit given inside a limit-pausing journal: throws instead of pausing
+    bool journalParked; // currently parked in a journal's parked list (skip schedulerAfterRun while paused)
     long id; // task id
     bool peeks; // calls values other tasks hold the lock of without waiting (_peek_locks)
     struct tlJournal* journal; // if set, changes to mutable values are recorded here (journal.h)
@@ -76,6 +80,7 @@ int tlRngRange(tlTask* task, int upto);
 void tlTaskRun(tlTask* task);
 void tlTaskStart(tlTask* task);
 bool tlTaskAbort(tlTask* task);
+void tlTaskUnparkFromJournal(tlTask* task);
 void tlEvioCancelTimer(tlTask* task);
 bool tlTaskHasError(tlTask* task);
 bool tlTaskIsDone(tlTask* task);

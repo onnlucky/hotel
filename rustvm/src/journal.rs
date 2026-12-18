@@ -55,6 +55,12 @@ pub struct Journal {
     pub paused: Cell<bool>,
     pub parked: RefCell<Vec<Gc<Task>>>,
     pub tasks: RefCell<Vec<Gc<Task>>>,
+    pub parent: Option<Gc<Journal>>,
+    pub limit_pause: Cell<bool>,
+    pub limit_hit: RefCell<Option<&'static str>>,
+    pub limit_task: RefCell<Option<Gc<Task>>>,
+    pub limit_root: RefCell<Option<Gc<Task>>>,
+    pub limit_waiter: RefCell<Option<Gc<Task>>>,
     pub readonly: bool,
 }
 
@@ -71,7 +77,7 @@ impl Opaque for Journal {
 }
 
 impl Journal {
-    pub fn new(readonly: bool) -> Journal {
+    pub fn new(readonly: bool, parent: Option<Gc<Journal>>) -> Journal {
         let epoch = EPOCH_NOW.fetch_add(1, Ordering::Relaxed) + 1;
         Journal {
             epoch,
@@ -82,8 +88,44 @@ impl Journal {
             paused: Cell::new(false),
             parked: RefCell::new(vec![]),
             tasks: RefCell::new(vec![]),
+            parent,
+            limit_pause: Cell::new(false),
+            limit_hit: RefCell::new(None),
+            limit_task: RefCell::new(None),
+            limit_root: RefCell::new(None),
+            limit_waiter: RefCell::new(None),
             readonly,
         }
+    }
+
+    /// self or nearest ancestor journal that is currently paused
+    pub fn paused_root(j: &Gc<Journal>) -> Option<Gc<Journal>> {
+        if j.paused.get() {
+            return Some(j.clone());
+        }
+        let mut cur = j.parent.clone();
+        while let Some(p) = cur {
+            if p.paused.get() {
+                return Some(p);
+            }
+            cur = p.parent.clone();
+        }
+        None
+    }
+
+    /// self or nearest ancestor journal that has limit_pause enabled
+    pub fn limit_pause_root(j: &Gc<Journal>) -> Option<Gc<Journal>> {
+        if j.limit_pause.get() {
+            return Some(j.clone());
+        }
+        let mut cur = j.parent.clone();
+        while let Some(p) = cur {
+            if p.limit_pause.get() {
+                return Some(p);
+            }
+            cur = p.parent.clone();
+        }
+        None
     }
 
     /// put everything recorded back, newest first; returns how many; the journal is empty after
@@ -287,6 +329,16 @@ impl crate::heap::Trace for Journal {
         if let Ok(ts) = self.tasks.try_borrow() {
             ts.iter().for_each(|task| t.gc(task));
         }
+        t.opt(&self.parent);
+        if let Ok(lt) = self.limit_task.try_borrow() {
+            t.opt(&*lt);
+        }
+        if let Ok(lr) = self.limit_root.try_borrow() {
+            t.opt(&*lr);
+        }
+        if let Ok(lw) = self.limit_waiter.try_borrow() {
+            t.opt(&*lw);
+        }
     }
     fn clear_cells(&self) {
         if let Ok(mut e) = self.entries.try_borrow_mut() {
@@ -297,6 +349,15 @@ impl crate::heap::Trace for Journal {
         }
         if let Ok(mut ts) = self.tasks.try_borrow_mut() {
             ts.clear();
+        }
+        if let Ok(mut lt) = self.limit_task.try_borrow_mut() {
+            *lt = None;
+        }
+        if let Ok(mut lr) = self.limit_root.try_borrow_mut() {
+            *lr = None;
+        }
+        if let Ok(mut lw) = self.limit_waiter.try_borrow_mut() {
+            *lw = None;
         }
     }
 }

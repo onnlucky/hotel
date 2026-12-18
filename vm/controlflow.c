@@ -51,6 +51,7 @@ again:;
     if (!tlTaskTick(task)) {
         if (tlTaskHasError(task)) return null;
         tlTaskWaitFor(task, null);
+        if (task->journalParked) return null;
         // TODO move this to a "after stopping", otherwise real threaded envs will pick up task before really stopped
         tlTaskReady(task);
         return null;

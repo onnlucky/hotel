@@ -1189,6 +1189,7 @@ tlHandle tlInvoke(tlTask* task, tlArgs* call) {
 
         tlTaskPushResume(task, afterYieldQuota, call);
         tlTaskWaitFor(task, null);
+        if (task->journalParked) return null;
         // TODO move this to a "after stopping", otherwise real threaded envs will pick up task before really stopped
         tlTaskReady(task);
         return null;

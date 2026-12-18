@@ -53,6 +53,8 @@ pub struct Task {
     pub inner: RefCell<TaskInner>,
     /// calls values other tasks hold the lock of without waiting (_peek_locks)
     pub peeks: Cell<bool>,
+    /// currently parked in a journal's parked list (skip scheduler_after_run while paused)
+    pub journal_parked: Cell<bool>,
     /// its places in the lines of locks, one per lock it holds or waits for (see LockOwner); the
     /// first ones in the task, more boxed in a list that only grows, so none of them ever moves
     owners: [LockOwner; INLINE_OWNERS],
@@ -91,6 +93,9 @@ pub struct TaskInner {
     pub init_time_limit: f64,
     pub run_time: f64,
     pub run_start: f64,
+    pub aborted: bool,
+    pub own_limit: bool,
+    pub own_time_limit: bool,
     pub journal: Option<Gc<crate::journal::Journal>>,
     pub tape: Option<Gc<crate::journal::Tape>>,
     pub taping: i64,
@@ -562,7 +567,16 @@ pub enum Tick {
     Go,
     /// let the other tasks run first
     Yield,
+    /// pause on limit (quota or time) in a limit-pausing journal
+    LimitPause(&'static str),
     /// out of quota or time
+    Throw(Value),
+}
+
+/// result of checking quota / time limits
+pub enum LimitCheck {
+    Go,
+    Pause(&'static str),
     Throw(Value),
 }
 
@@ -596,6 +610,7 @@ impl Task {
             id,
             state: Cell::new(TaskState::Init),
             peeks: Cell::new(false),
+            journal_parked: Cell::new(false),
             inner: RefCell::new(TaskInner {
                 start: None,
                 resume: None,
@@ -617,6 +632,9 @@ impl Task {
                 init_time_limit: 0.0,
                 run_time: 0.0,
                 run_start: 0.0,
+                aborted: false,
+                own_limit: false,
+                own_time_limit: false,
                 journal: None,
                 tape: None,
                 taping: 0,
@@ -667,6 +685,8 @@ impl Vm {
             i.init_limit = self.init_limit;
             i.time_limit = self.init_time_limit;
             i.init_time_limit = self.init_time_limit;
+            i.own_limit = self.own_limit;
+            i.own_time_limit = self.own_time_limit;
             i.journal = self.journal.clone();
             i.tape = self.tape.clone();
             i.trace = self.trace.clone();
@@ -915,10 +935,16 @@ impl Vm {
     /// run tasks until main is done; its result
     /// run a task until it waits or is done
     pub(crate) fn run_task_now(&mut self, task: Gc<Task>) {
-        // a task whose journal is paused does not run: it is parked until the journal resumes
-        let paused = task.inner.borrow().journal.clone().filter(|j| j.paused.get());
+        // a task whose journal (or ancestor) is paused does not run: it is parked until resumed
+        let paused = task
+            .inner
+            .borrow()
+            .journal
+            .as_ref()
+            .and_then(crate::journal::Journal::paused_root);
         if let Some(j) = paused {
             task.state.set(TaskState::Wait);
+            task.journal_parked.set(true);
             j.parked.borrow_mut().push(task);
             return;
         }
@@ -936,7 +962,11 @@ impl Vm {
         };
         let d = match start {
             Some(Start::Call(call)) => {
-                if lock_pause_resume && self.limit == 1 {
+                if lock_pause_resume
+                    && (self.aborted
+                        || (self.limit == 1
+                            && (self.own_limit || self.journal_limit_pause_root().is_none())))
+                {
                     let e = self.error("Out of quota");
                     self.throw(e)
                 } else {
@@ -966,7 +996,7 @@ impl Vm {
         if !waits {
             self.task_done(&task, d);
         }
-        if has_sched {
+        if has_sched && !task.journal_parked.get() {
             let sched = task.inner.borrow().scheduler.clone();
             if let Some(sched) = sched {
                 let is_active = sched.active.borrow().as_ref().is_some_and(|a| Gc::ptr_eq(a, &task));
@@ -993,6 +1023,9 @@ impl Vm {
         std::mem::swap(&mut self.init_time_limit, &mut t.init_time_limit);
         std::mem::swap(&mut self.run_time, &mut t.run_time);
         std::mem::swap(&mut self.run_start, &mut t.run_start);
+        std::mem::swap(&mut self.aborted, &mut t.aborted);
+        std::mem::swap(&mut self.own_limit, &mut t.own_limit);
+        std::mem::swap(&mut self.own_time_limit, &mut t.own_time_limit);
         std::mem::swap(&mut self.journal, &mut t.journal);
         std::mem::swap(&mut self.tape, &mut t.tape);
         std::mem::swap(&mut self.taping, &mut t.taping);
@@ -1001,6 +1034,61 @@ impl Vm {
         std::mem::swap(&mut self.swap, &mut t.swap);
         std::mem::swap(&mut self.locals, &mut t.locals);
         std::mem::swap(&mut self.scheduler, &mut t.scheduler);
+    }
+
+    pub fn journal_limit_pause_root(&self) -> Option<Gc<crate::journal::Journal>> {
+        self.journal.as_ref().and_then(crate::journal::Journal::limit_pause_root)
+    }
+
+    fn park_current_on_limit(&mut self, kind: &'static str) {
+        let root = self.journal_limit_pause_root().expect("park_current_on_limit without limit_pause");
+        let me = self.task.clone();
+        me.state.set(TaskState::Wait);
+        me.journal_parked.set(true);
+        root.parked.borrow_mut().push(me.clone());
+        root.paused.set(true);
+        let hit = {
+            let mut lh = root.limit_hit.borrow_mut();
+            if lh.is_none() {
+                *lh = Some(kind);
+                *root.limit_task.borrow_mut() = Some(me);
+            }
+            lh.unwrap()
+        };
+        let waiter = root.limit_waiter.borrow_mut().take();
+        if let Some(w) = waiter {
+            *root.limit_root.borrow_mut() = None;
+            self.ready(&w, Ok(Value::str(hit)));
+        }
+    }
+
+    pub fn park_call_on_limit(&mut self, call: Gc<Args>, kind: &'static str) {
+        self.task.inner.borrow_mut().start = Some(Start::Call(call));
+        self.park_current_on_limit(kind);
+        self.suspend = true;
+    }
+
+    pub fn park_frame_on_limit(&mut self, kind: &'static str) {
+        self.park_current_on_limit(kind);
+    }
+
+    pub fn unpark_journal(&mut self, j: &Gc<crate::journal::Journal>) -> usize {
+        let parked = std::mem::take(&mut *j.parked.borrow_mut());
+        let n = parked.len();
+        for t in parked {
+            t.journal_parked.set(false);
+            let is_active = {
+                let inner = t.inner.borrow();
+                inner.scheduler.as_ref().is_some_and(|s| {
+                    s.active.borrow().as_ref().is_some_and(|a| Gc::ptr_eq(a, &t))
+                })
+            };
+            if is_active {
+                t.inner.borrow_mut().step_granted = true;
+            }
+            self.requeue(&t);
+        }
+        n
     }
 
     /// a call: count it against the quota and time limit of the task; every START_TICKS calls the
@@ -1013,14 +1101,15 @@ impl Vm {
             return Tick::Yield;
         }
         match self.tick_limits() {
-            Some(e) => Tick::Throw(e),
-            None => Tick::Go,
+            LimitCheck::Go => Tick::Go,
+            LimitCheck::Pause(kind) => Tick::LimitPause(kind),
+            LimitCheck::Throw(e) => Tick::Throw(e),
         }
     }
 
     /// a tick of `loop`, whose body may make no calls: it never yields itself, the call of its
     /// body does (so it counts twice per round, as in C)
-    pub fn tick_loop(&mut self) -> Option<Value> {
+    pub fn tick_loop(&mut self) -> LimitCheck {
         if self.ticks > 1 {
             self.ticks -= 1;
         }
@@ -1028,10 +1117,13 @@ impl Vm {
     }
 
     #[inline]
-    fn tick_limits(&mut self) -> Option<Value> {
+    fn tick_limits(&mut self) -> LimitCheck {
         if self.limit != 0 {
             if self.limit == 1 {
-                return Some(self.error("Out of quota"));
+                if !self.aborted && !self.own_limit && self.journal_limit_pause_root().is_some() {
+                    return LimitCheck::Pause("quota");
+                }
+                return LimitCheck::Throw(self.error("Out of quota"));
             }
             self.limit -= 1;
         }
@@ -1041,10 +1133,17 @@ impl Vm {
                 && self.ticks & 255 == 0
                 && self.run_time + (self.clock)() - self.run_start > self.time_limit)
         {
+            if !self.aborted
+                && !self.own_time_limit
+                && self.time_limit > 0.0
+                && self.journal_limit_pause_root().is_some()
+            {
+                return LimitCheck::Pause("time");
+            }
             self.time_limit = -1.0;
-            return Some(self.error("Out of time"));
+            return LimitCheck::Throw(self.error("Out of time"));
         }
-        None
+        LimitCheck::Go
     }
 
     /// a tick for a call the interpreter does itself (an operator, a change in place): only when it
@@ -1104,9 +1203,12 @@ impl Vm {
             return false;
         }
         if Gc::ptr_eq(task, &self.task) {
+            self.aborted = true;
             self.limit = 1;
         } else {
-            task.inner.borrow_mut().limit = 1;
+            let mut inner = task.inner.borrow_mut();
+            inner.aborted = true;
+            inner.limit = 1;
         }
         self.cancel_timers_for(task);
         true
@@ -1137,6 +1239,20 @@ impl Vm {
                 wt.error_stack = Some(stack.clone());
             }
             self.ready(&w, d.clone());
+        }
+        let mut cur = task.inner.borrow().journal.clone();
+        while let Some(j) = cur {
+            let wake = {
+                let lr = j.limit_root.borrow();
+                lr.as_ref().is_some_and(|r| Gc::ptr_eq(r, task))
+            };
+            if wake {
+                if let Some(w) = j.limit_waiter.borrow_mut().take() {
+                    *j.limit_root.borrow_mut() = None;
+                    self.ready(&w, Ok(Value::str("done")));
+                }
+            }
+            cur = j.parent.clone();
         }
     }
 }

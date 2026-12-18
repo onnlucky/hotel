@@ -357,3 +357,132 @@ test "journals track started tasks and can abort unfinished ones":
     $c.result
     assert $c.isDone
     assert ts.count(t -> not t.isDone) == 0
+
+test "limit pause resumes from quota without restarting":
+    j = _journal_new()
+    _journal_limit_pause(j, true)
+    var $steps = 0
+    var $starts = 0
+    root = Task.new(300, journal=j).run:
+        $starts += 1
+        var i = 0
+        while i < 400:
+            $steps += 1
+            i += 1
+        $steps
+    hit = _journal_wait(j, root)
+    assert hit == "quota"
+    assert $starts == 1
+    mid = $steps
+    assert mid > 0 and mid < 400
+    assert not root.isDone
+    # grant more quota until finished
+    var $resumed = 0
+    while true:
+        $resumed += _journal_grant(j, 300, 0)
+        w = _journal_wait(j, root)
+        if w == "done": break
+        assert w == "quota"
+    assert $resumed >= 1
+    assert root.value == 400
+    assert $starts == 1
+    assert $steps == 400
+
+test "limit pause resumes from time limit without restarting":
+    j = _journal_new()
+    _journal_limit_pause(j, true)
+    var $n = 0
+    root = Task.new(time=0.02, journal=j).run:
+        t0 = time()
+        while time() - t0 < 0.04:
+            $n += 1
+        $n
+    hit = _journal_wait(j, root)
+    assert hit == "time"
+    mid = $n
+    assert mid > 0
+    assert not root.isDone
+    _journal_grant(j, 0, 1.0)
+    assert _journal_wait(j, root) == "done"
+    assert root.value > mid
+
+test "limit pause catches child task quota and resumes":
+    j = _journal_new()
+    _journal_limit_pause(j, true)
+    var $n = 0
+    root = Task.new(200, journal=j).run:
+        child = !(
+            var i = 0
+            while i < 200:
+                $n += 1
+                i += 1
+            $n
+        )
+        child.value
+    hit = _journal_wait(j, root)
+    assert hit == "quota"
+    mid = $n
+    assert mid > 0 and mid < 200
+    while true:
+        _journal_grant(j, 500, 0)
+        if _journal_wait(j, root) == "done": break
+    assert root.value == 200
+
+test "aborting a limit-paused journal unwinds and undoes cleanly":
+    j = _journal_new()
+    _journal_limit_pause(j, true)
+    var $n = 10
+    root = Task.new(200, journal=j).run:
+        loop: $n += 1
+    assert _journal_wait(j, root) == "quota"
+    assert $n > 10
+    assert _journal_abort(j) == 1
+    root.result
+    assert root.isDone
+    _journal_undo(j)
+    assert $n == 10
+
+test "explicit child limit inside limit-pausing journal still throws":
+    j = _journal_new()
+    _journal_limit_pause(j, true)
+    root = Task.new(100_000, journal=j).run:
+        inner = Task.new(50).run: loop: 1
+        catch: e -> return e.msg
+        inner.value
+    assert _journal_wait(j, root) == "done"
+    assert root.value == "Out of quota"
+
+test "limit pause works across nested journal and scheduler (explore.check)":
+    j = _journal_new()
+    _journal_limit_pause(j, true)
+    class Box:
+        var v = 0
+        inc = -> v += 1
+    root = Task.new(400, journal=j).run:
+        explore.check(->
+            b = Box()
+            [!(b.inc), !(b.inc)]
+        )
+    var $pauses = 0
+    while true:
+        w = _journal_wait(j, root)
+        if w == "done": break
+        assert w == "quota"
+        $pauses += 1
+        _journal_grant(j, 500, 0)
+    assert $pauses >= 1
+    res = root.value
+    assert res.ok and res.runs == 2
+
+test "granting null calls removes call quota and leaves only time limit":
+    j = _journal_new()
+    _journal_limit_pause(j, true)
+    root = Task.new(100, time=0.05, journal=j).run:
+        var i = 0
+        while i < 1000:
+            i += 1
+        i
+    assert _journal_wait(j, root) == "quota"
+    _journal_grant(j, null, 1.0)
+    assert _journal_wait(j, root) == "done"
+    assert root.value == 1000

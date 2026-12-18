@@ -404,6 +404,9 @@ pub struct Vm {
     pub init_time_limit: f64,
     pub run_time: f64,
     pub run_start: f64,
+    pub aborted: bool,
+    pub own_limit: bool,
+    pub own_time_limit: bool,
     /// seconds, to measure the time tasks run (see task::default_clock)
     pub clock: fn() -> f64,
     /// where a Canvas draws (natives/canvas.rs): a real canvas in the browser, none on its own
@@ -507,6 +510,9 @@ impl Vm {
             init_time_limit: 0.0,
             run_time: 0.0,
             run_start: 0.0,
+            aborted: false,
+            own_limit: false,
+            own_time_limit: false,
             clock: crate::task::default_clock,
             canvas: None,
             nested: 0,
@@ -1220,6 +1226,15 @@ impl Vm {
                         self.yield_call(call);
                         return Ok(Value::Null);
                     }
+                }
+                crate::task::Tick::LimitPause(kind) => {
+                    if self.nested == 0 {
+                        self.park_call_on_limit(call, kind);
+                        return Ok(Value::Null);
+                    }
+                    self.recycle(call);
+                    let e = self.error(if kind == "time" { "Out of time" } else { "Out of quota" });
+                    return self.throw(e);
                 }
                 crate::task::Tick::Throw(e) => {
                     self.recycle(call);

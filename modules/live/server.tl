@@ -18,8 +18,8 @@
 
 QUOTA = 15_000_000 # calls one statement may make before it is stopped
 TIME = 0.5         # seconds one statement may run before it is stopped (waiting for io does not count)
-# the quota and time statements run with now: the page can double them when a statement ran out
-# (mode "moreQuota"), they stay doubled until the server stops
+EXTRA_TIME = 5     # extra seconds granted when the user clicks "add 5 seconds" (mode "moreQuota")
+# the quota and time statements run with now (null quota means unlimited, time-only)
 var $quota = QUOTA
 var $time = TIME
 DEPTH = 10_000    # how deep one statement may recurse
@@ -870,6 +870,8 @@ registerCodes = module, bodies, top ->
 # runStatement); a tl without them restarts the script instead (see runUpTo)
 JOURNALS = isDefined(_env.get("_journal_new"))
 JOURNAL_TASKS = isDefined(_env.get("_journal_tasks"))
+JOURNAL_LIMIT_PAUSE = isDefined(_env.get("_journal_limit_pause"))
+var $limitPaused = null
 newJournal = -> { JOURNALS }: _env["_journal_new"]()
 abortJournal = journal ->
     if not JOURNAL_TASKS or not journal: return 0
@@ -877,16 +879,26 @@ abortJournal = journal ->
 tasksOf = journal ->
     if not JOURNAL_TASKS or not journal: return null
     ts = _env["_journal_tasks"](journal)
-    spawned = max(0, ts.size - 1)
-    running = ts.count(t -> not t.isDone)
-    if spawned == 0 and running == 0: return null
+    if ts.size <= 1: return null
+    spawned = ts.size - 1
+    running = ts[2:].count(t -> not t.isDone)
     {started=spawned, running=running}
 undo = res ->
+    if $limitPaused and res?journal and $limitPaused.journal == res.journal:
+        _trace_stop($limitPaused.trace)
+        $limitPaused = null
     if JOURNALS and res?journal:
         if abortJournal(res.journal) > 0:
             # let aborted tasks unwind and release any locks before undoing
             2.times: Task.yield
         _env["_journal_undo"](res.journal)
+cancelLimitPaused = ->
+    if not $limitPaused: return
+    p = $limitPaused
+    $limitPaused = null
+    _trace_stop(p.trace)
+    { cache.size > 0 and cache[-1]?journal == p.journal }: undo(cache.pop)
+    {}: undo({journal=p.journal})
 
 # outside effects (files, sockets, commands, time; see io.effect) are recorded on a tape, and a
 # statement that runs again replays them instead of doing them again; random numbers are drawn
@@ -1463,10 +1475,9 @@ explainAssert = text, prev ->
         shown.add(v)
     "✗ " + shown.join(" ")
 
-# run one statement on top of the frame of the statement before it; shape gets the bodies and
-# points of its code, runs what its run recorded (see traceEnter), journal what it changed;
-# prepare, if given, is called with the bodies of its code before it runs (see focusEnter)
-evalStatement = statement, prev, trace, shape, journal, prepare ->
+# finalize a statement task t once it has finished: handles errors, assert explanation,
+# multiple values and top-level returns
+finishTask = statement, prev, trace, shape, frame, all, t ->
     catch: e ->
         _trace_stop(trace)
         msg = messageOf(e)
@@ -1475,39 +1486,11 @@ evalStatement = statement, prev, trace, shape, journal, prepare ->
             return {source=statement.text, frame=prev, status="fail", value=explained, id=null}
         status = { isLimit(msg) }: "limit"
                  {              }: "error"
-        # a parse error shows on the line it is in, the place marked (see allResults)
-        parsed = parseErrorAt(msg)
-        if parsed:
-            hint = try(repairHint(statement.text, parsed[2], msg), null)
-            unfinished = not hint and try(unfinishedAt(statement.text, parsed[2]), null)
-            shown = { hint       }: "parse error: $(hint.label)"
-                    { unfinished }: "parse error: missing $(parsed[1]["parse error: ".size + 1:])"
-                    {            }: parsed[1]
-            at = unfinished or parsed[2]
-            return {source=statement.text, frame=prev, status="error", value=shown, id=null, errorAt=at, hint=hint}
-        task = shape.get("task", null)
-        crash = task and try(errorFrames(task.errorStack), null)
+        crash = try(errorFrames(t.errorStack), null)
         deadlock = try(deadlockOf(e), null)
         shown = { deadlock }: deadlockSummary(e)
                 {          }: msg
-        return {source=statement.text, frame=prev, status=status, value=shown, id=null, crash=crash, task=task, deadlock=deadlock}
-    frame, bodies, points, site, passive, module, mod, all, codes, tops = compileStatement(statement.text, prev)
-    shape["tops"] = tops
-    shape["mod"] = mod
-    if prepare: prepare(bodies, points, codes, tops)
-    shape["bodies"] = bodies
-    shape["points"] = points
-    shape["module"] = module
-    if site: shape["site"] = site
-    if passive: shape["passive"] = true
-    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time, trace=trace)
-    shape["task"] = t
-    $current = t
-    t.run(->
-        vs = _values_of(frame.run)
-        v = vs.get(1, null)
-        [storable(v), preview(v), vs]
-    )
+        return {source=statement.text, frame=prev, status=status, value=shown, id=null, crash=crash, task=t, deadlock=deadlock}
     res = t.value
     _trace_stop(trace)
     # a return from the script: the statement it is in ends the run, as the script ends there (see stopsRun)
@@ -1520,22 +1503,10 @@ evalStatement = statement, prev, trace, shape, journal, prepare ->
         return {source=statement.text, frame=frame, status="ok", value=previews.join(", "), values=previews, id=keep(vs), open=true, returned=returned}
     {source=statement.text, frame=frame, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1]), errVal=isErrorValue(res[1]), returned=returned}
 
-runStatement = statement, prev, rerun, prepare(=null) ->
-    # the statements the runner of a break runs stop at its breakpoints, no others
-    trace = _trace_new(LIVE[1] != null)
-    shape = HashMap.new
-    LIVE[2] = trace
-    LIVE[3] = shape
-    log = newPrintLog()
-    showLog = newShowLog()
-    journal = newJournal()
-    shape["journal"] = journal
-    PRINTING[1] = log
-    SHOWING[1] = showLog
-    res = evalStatement(statement, prev, trace, shape, journal, prepare)
-    PRINTING[1] = null
-    SHOWING[1] = null
-    _trace_stop(trace)
+# attach trace summaries, prints, shows and metadata to a statement result; stopTrace is false
+# when the statement paused on a limit so tracing continues seamlessly on resume
+wrapStatement = res, rerun, trace, shape, journal, log, showLog, stopTrace ->
+    if stopTrace: _trace_stop(trace)
     runs = _trace_runs(trace)
     # the values of the runs, also when the statement failed halfway; not journaled, keep writes
     # to handles, which undoing must not put back (previews never call code of the script)
@@ -1543,6 +1514,7 @@ runStatement = statement, prev, rerun, prepare(=null) ->
     $current = t
     t.run(-> peek(); [summarize(runs), summarizeShows(showLog)])
     sumPair = try(t.value, [[], null])
+    $current = null
     traces = sumPair[1]
     shows = sumPair[2]
     isPassive = shape.get("passive", false) or (res.status == "ok" and res.value == "null" and shows != null)
@@ -1558,6 +1530,132 @@ runStatement = statement, prev, rerun, prepare(=null) ->
     {}: null
     if not $last: return res
     Object.set(res, {value=printPreview($last.text), id=keep($last.text), open=false, print={site=$last.site, seq=$last.seq}})
+
+# compile error / parse error result for a statement that failed before running
+compileErrorResult = statement, prev, e ->
+    msg = messageOf(e)
+    parsed = parseErrorAt(msg)
+    if parsed:
+        hint = try(repairHint(statement.text, parsed[2], msg), null)
+        unfinished = not hint and try(unfinishedAt(statement.text, parsed[2]), null)
+        shown = { hint       }: "parse error: $(hint.label)"
+                { unfinished }: "parse error: missing $(parsed[1]["parse error: ".size + 1:])"
+                {            }: parsed[1]
+        at = unfinished or parsed[2]
+        return {source=statement.text, frame=prev, status="error", value=shown, id=null, errorAt=at, hint=hint}
+    {source=statement.text, frame=prev, status="error", value=msg, id=null}
+
+# run one statement on top of the frame of the statement before it; shape gets the bodies and
+# points of its code, runs what its run recorded (see traceEnter), journal what it changed;
+# prepare, if given, is called with the bodies of its code before it runs (see focusEnter)
+runStatement = statement, prev, rerun, prepare(=null) ->
+    # the statements the runner of a break runs stop at its breakpoints, no others
+    trace = _trace_new(LIVE[1] != null)
+    shape = HashMap.new
+    LIVE[2] = trace
+    LIVE[3] = shape
+    log = newPrintLog()
+    showLog = newShowLog()
+    journal = newJournal()
+    shape["journal"] = journal
+    PRINTING[1] = log
+    SHOWING[1] = showLog
+    compileWrap = ->
+        catch: e -> return null, e
+        frame, bodies, points, site, passive, module, mod, all, codes, tops = compileStatement(statement.text, prev)
+        return [frame, bodies, points, site, passive, module, mod, all, codes, tops], null
+    comp, compileErr = compileWrap()
+    if not comp:
+        PRINTING[1] = null
+        SHOWING[1] = null
+        LIVE[2] = null
+        LIVE[3] = null
+        return wrapStatement(compileErrorResult(statement, prev, compileErr), rerun, trace, shape, journal, log, showLog, true)
+    frame = comp[1]; bodies = comp[2]; points = comp[3]; site = comp[4]; passive = comp[5]
+    module = comp[6]; mod = comp[7]; all = comp[8]; codes = comp[9]; tops = comp[10]
+    shape["tops"] = tops
+    shape["mod"] = mod
+    if prepare: prepare(bodies, points, codes, tops)
+    shape["bodies"] = bodies
+    shape["points"] = points
+    shape["module"] = module
+    if site: shape["site"] = site
+    if passive: shape["passive"] = true
+    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time, trace=trace)
+    shape["task"] = t
+    $current = t
+    canPause = JOURNAL_LIMIT_PAUSE and LIVE[1] == null and prepare == null
+    if canPause: _env["_journal_limit_pause"](journal, true)
+    t.run(->
+        vs = _values_of(frame.run)
+        v = vs.get(1, null)
+        [storable(v), preview(v), vs]
+    )
+    if canPause:
+        what = _env["_journal_wait"](journal, t)
+        PRINTING[1] = null
+        SHOWING[1] = null
+        LIVE[2] = null
+        LIVE[3] = null
+        $current = null
+        if what == "quota" or what == "time":
+            $limitPaused = {statement=statement, prev=prev, rerun=rerun, frame=frame, all=all, task=t, journal=journal, trace=trace, shape=shape, log=log, showLog=showLog, quota=$quota, time=$time, what=what}
+            msg = { what == "time" }: "Out of time"
+                  {                }: "Out of quota"
+            base = {source=statement.text, frame=prev, status="limit", value=msg, id=null, resumable=true}
+            return wrapStatement(base, rerun, trace, shape, journal, log, showLog, false)
+        _env["_journal_limit_pause"](journal, false)
+        base = finishTask(statement, prev, trace, shape, frame, all, t)
+        return wrapStatement(base, rerun, trace, shape, journal, log, showLog, true)
+    base = finishTask(statement, prev, trace, shape, frame, all, t)
+    PRINTING[1] = null
+    SHOWING[1] = null
+    $current = null
+    wrapStatement(base, rerun, trace, shape, journal, log, showLog, true)
+
+canResumeLimit = statements ->
+    if not $limitPaused or cache.size == 0 or cache.size > statements.size: return false
+    if cache[-1]?journal != $limitPaused.journal: return false
+    var i = 1
+    while i <= cache.size:
+        if cache[i].source != statements[i].text: return false
+        i += 1
+    true
+
+resumeLimitPaused = version ->
+    p = $limitPaused
+    $limitPaused = null
+    newTime = p.time + EXTRA_TIME
+    LIVE[2] = p.trace
+    LIVE[3] = p.shape
+    PRINTING[1] = p.log
+    SHOWING[1] = p.showLog
+    $current = p.task
+    # null calls removes the call quota so once granted more time, only the time limit applies
+    _env["_journal_grant"](p.journal, null, EXTRA_TIME)
+    what = _env["_journal_wait"](p.journal, p.task)
+    PRINTING[1] = null
+    SHOWING[1] = null
+    LIVE[2] = null
+    LIVE[3] = null
+    $current = null
+    if version != $version:
+        _trace_stop(p.trace)
+        undo(cache.pop)
+        return false
+    if what == "quota" or what == "time":
+        $limitPaused = Object.set(p, {quota=null, time=newTime, what=what})
+        msg = { what == "time" }: "Out of time"
+              {                }: "Out of quota"
+        base = {source=p.statement.text, frame=p.prev, status="limit", value=msg, id=null, resumable=true}
+        cache.pop
+        cache.add(Object.set(wrapStatement(base, p.rerun, p.trace, p.shape, p.journal, p.log, p.showLog, false), {quota=null, time=newTime}))
+        return true
+    _env["_journal_limit_pause"](p.journal, false)
+    base = finishTask(p.statement, p.prev, p.trace, p.shape, p.frame, p.all, p.task)
+    cache.pop
+    cache.add(Object.set(wrapStatement(base, p.rerun, p.trace, p.shape, p.journal, p.log, p.showLog, true), {quota=null, time=newTime}))
+    true
 
 # results of statements run since the last restart, in order: {source, frame, status, value, id,
 # journal}
@@ -1582,7 +1680,7 @@ restart = ->
 # did not define. The page offers to run it again with twice the quota and time (mode "moreQuota").
 outOfQuota = res -> res.status == "limit" and (res.value == "Out of quota" or res.value == "Out of time")
 # one that ran out of less than there is now runs again
-hadLess = res -> outOfQuota(res) and (res.quota < $quota or res.time < $time)
+hadLess = res -> outOfQuota(res) and (res.time < $time or (not $quota and res.quota != null) or ($quota and res.quota != null and res.quota < $quota))
 
 # the statements below one that ran out of quota or returned from the script (see _trace_returned) do not run
 stopsRun = res -> outOfQuota(res) or (res?returned or false)
@@ -2310,9 +2408,17 @@ run = req ->
     leaveFocus()
     # a break with fresh runs from scratch too (Re-run with a breakpoint)
     if req?mode == "restart" or (req?mode == "break" and req?fresh): restart()
+    if req?mode == "break" or req?mode == "focus" or req?mode == "error": cancelLimitPaused()
     if req?mode == "moreQuota":
-        $quota *= 2
-        $time *= 2
+        resuming = canResumeLimit(statements)
+        { resuming }:
+            if not resumeLimitPaused(version):
+                $busy = false
+                return {stale=true}
+        {}:
+            cancelLimitPaused()
+            $quota = null
+            $time += EXTRA_TIME
     if req?mode == "break":
         return breakStart(statements, req.line, version, req.source or "", req?deadlock or false)
     if req?mode == "focus":
@@ -2361,7 +2467,7 @@ allResults = statements, extra(=null) ->
     # stopped at a statement that ran out of quota: where, and the quota it had
     what = { cache.size > 0 and cache[-1].value == "Out of time" }: "time"
            {                                                    }: "quota"
-    quotaStop = { cache.size > 0 and outOfQuota(cache[-1]) }: {from=statements[cache.size].from, line=statements[cache.size].line, quota=cache[-1].quota, time=cache[-1].time, what=what}
+    quotaStop = { cache.size > 0 and outOfQuota(cache[-1]) }: {from=statements[cache.size].from, line=statements[cache.size].line, quota=cache[-1].quota, time=cache[-1].time, extra=EXTRA_TIME, what=what, resumable=(cache[-1]?resumable or false)}
                 {                                          }: null
     # the script returned in the last statement that ran: where
     returned = { cache.size > 0 and (cache[-1]?returned or false) }: {from=statements[cache.size].from, line=statements[cache.size].line}

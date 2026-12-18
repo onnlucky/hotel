@@ -243,7 +243,7 @@ void tlTaskRun(tlTask* task) {
     taskRun(task);
     if (timed) task->runtime += monotonicNow() - task->runstart;
     tlStackLeaveRun(task, saved);
-    if (task->scheduler && task->scheduler->active == task) {
+    if (task->scheduler && task->scheduler->active == task && !task->journalParked) {
         tlSchedulerAfterRun(task);
     }
 }
@@ -548,6 +548,7 @@ static tlHandle tlTaskDone(tlTask* task) {
     if (tlBlockingTaskIs(task)) tlBlockingTaskDone(task);
     if (task->debugger) tlDebuggerTaskDone(task->debugger, task);
     if (task->yields) tlQueueClose(task->yields);
+    if (task->journal) tlJournalTaskDone(task);
     return tlTaskNotRunning;
 }
 
@@ -658,6 +659,13 @@ bool tlTaskTick(tlTask* task) {
     }
     if (task->limit) {
         if (task->limit == 1) {
+            if (!task->aborted && !task->ownLimit) {
+                tlJournal* root = tlJournalLimitPauseRoot(task->journal);
+                if (root) {
+                    tlJournalParkOnLimit(root, task, tlSTR("quota"));
+                    return false;
+                }
+            }
             tlErrorThrow(task, tlSTR("Out of quota")); // an Error, like "Out of recursion"
             return false;
         }
@@ -666,6 +674,13 @@ bool tlTaskTick(tlTask* task) {
     // the clock is read every 256 calls; once out of time, every call throws again (like the quota)
     if (task->timelimit < 0 || (task->timelimit > 0 && (task->ticks & 255) == 0 &&
             task->runtime + (monotonicNow() - task->runstart) > task->timelimit)) {
+        if (!task->aborted && !task->ownTimelimit && task->timelimit > 0) {
+            tlJournal* root = tlJournalLimitPauseRoot(task->journal);
+            if (root) {
+                tlJournalParkOnLimit(root, task, tlSTR("time"));
+                return false;
+            }
+        }
         task->timelimit = -1;
         tlErrorThrow(task, tlSTR("Out of time"));
         return false;
@@ -689,6 +704,8 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
     ntask->initTimelimit = task->initTimelimit;
     ntask->precision = task->precision;
     ntask->rounding = task->rounding;
+    ntask->ownLimit = task->ownLimit;
+    ntask->ownTimelimit = task->ownTimelimit;
     ntask->journal = task->journal;
     ntask->tape = task->tape;
     ntask->trace = task->trace;
@@ -724,16 +741,20 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
 //. > t.value  #. throws "Out of quota"
 static tlHandle _Task_new_none(tlTask* task, tlArgs* args) {
     tlTask* ntask = tlTaskNew(tlVmCurrent(task), task->locals);
+    bool inLimitPause = tlJournalLimitPauseRoot(task->journal) != null;
     tlHandle lim = tlArgsGet(args, 0);
     if (!lim || tlUndefinedIs(lim)) {
         ntask->limit = task->initLimit;
         ntask->initLimit = task->initLimit;
+        ntask->ownLimit = task->ownLimit;
     } else if (tlNullIs(lim)) {
         ntask->limit = 0;
         ntask->initLimit = 0;
+        ntask->ownLimit = inLimitPause;
     } else {
         ntask->limit = tl_int_or(lim, -1) + 1; // 0 means disabled, 1 means at limit, so off by one ...
         ntask->initLimit = ntask->limit;
+        ntask->ownLimit = inLimitPause;
     }
     ntask->maxdepth = tl_int_or(tlArgsGetNamed(args, tlSYM("depth")), task->maxdepth);
     ntask->precision = task->precision;
@@ -741,16 +762,19 @@ static tlHandle _Task_new_none(tlTask* task, tlArgs* args) {
     if (ntask->maxdepth < 0) TL_THROW("depth must be >= 0");
     ntask->timelimit = task->initTimelimit;
     ntask->initTimelimit = task->initTimelimit;
+    ntask->ownTimelimit = task->ownTimelimit;
     tlHandle time = tlArgsGetNamed(args, tlSYM("time"));
     if (time && !tlUndefinedIs(time)) {
         if (tlNullIs(time)) {
             ntask->timelimit = 0;
             ntask->initTimelimit = 0;
+            ntask->ownTimelimit = inLimitPause;
         } else if (!tlNumberIs(time) || tl_double(time) < 0) {
             TL_THROW("time must be a number of seconds >= 0");
         } else {
             ntask->timelimit = tl_double(time);
             ntask->initTimelimit = ntask->timelimit;
+            ntask->ownTimelimit = inLimitPause;
         }
     }
     ntask->journal = task->journal;
@@ -890,9 +914,18 @@ static tlHandle _task_id(tlTask* task, tlArgs* args) {
 bool tlTaskAbort(tlTask* other) {
     if (!other || tlTaskIsDone(other)) return false;
     trace("task.abort: %s", tl_str(other));
+    other->aborted = true;
     other->limit = 1; // set limit
     tlEvioCancelTimer(other);
     return true;
+}
+
+void tlTaskUnparkFromJournal(tlTask* task) {
+    task->journalParked = false;
+    if (task->scheduler && task->scheduler->active == task) {
+        task->stepGranted = true;
+    }
+    tlTaskReady(task);
 }
 
 // TODO this is not thread save, the task might be running and changing limit cannot be done this way

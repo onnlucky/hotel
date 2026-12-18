@@ -156,6 +156,7 @@ static tlHandle _journal_stats(tlTask* task, tlArgs* args) {
 static tlHandle _journal_new(tlTask* task, tlArgs* args) {
     tlJournal* journal = tlJournalNew();
     journal->readonly = tl_bool(tlArgsGetNamed(args, tlSYM("readonly")));
+    if (!journal->readonly) journal->parent = task->journal;
     return journal;
 }
 
@@ -179,14 +180,76 @@ static tlHandle _journal_size(tlTask* task, tlArgs* args) {
     return tlINT(journal->size);
 }
 
+static tlJournal* journalPausedRoot(tlJournal* journal) {
+    if (!journal) return null;
+    if (!journal->paused && !journal->parent) return null;
+    for (tlJournal* j = journal; j; j = j->parent) {
+        if (j->paused) return j;
+    }
+    return null;
+}
+
+tlJournal* tlJournalLimitPauseRoot(tlJournal* journal) {
+    if (!journal) return null;
+    if (!journal->limitPause && !journal->parent) return null;
+    for (tlJournal* j = journal; j; j = j->parent) {
+        if (j->limitPause) return j;
+    }
+    return null;
+}
+
+static void journalAddParked(tlJournal* journal, tlTask* task) {
+    if (!journal->parked) {
+        journal->parked = tlArrayNew();
+        tlArrayJournalExempt(journal->parked);
+    }
+    tlArrayAdd(journal->parked, task);
+    task->journalParked = true;
+}
+
+static int journalUnpark(tlJournal* journal) {
+    tlArray* parked = journal->parked;
+    journal->parked = null;
+    int n = parked? tlArraySize(parked) : 0;
+    for (int i = 0; i < n; i++) tlTaskUnparkFromJournal(tlTaskAs(tlArrayGet(parked, i)));
+    return n;
+}
+
+void tlJournalParkOnLimit(tlJournal* root, tlTask* task, tlHandle kind) {
+    journalAddParked(root, task);
+    root->paused = 1;
+    if (!root->limitHit) {
+        root->limitHit = kind;
+        root->limitTask = task;
+    }
+    if (root->limitWaiter) {
+        tlTask* w = root->limitWaiter;
+        root->limitWaiter = null;
+        root->limitRoot = null;
+        w->value = root->limitHit;
+        tlTaskReady(w);
+    }
+}
+
+void tlJournalTaskDone(tlTask* task) {
+    for (tlJournal* j = task->journal; j; j = j->parent) {
+        if (j->limitWaiter && j->limitRoot == task) {
+            tlTask* w = j->limitWaiter;
+            j->limitWaiter = null;
+            j->limitRoot = null;
+            w->value = tlSTR("done");
+            tlTaskReady(w);
+        }
+    }
+}
+
 // A paused journal stops its tasks where they would next run (when they start, resume after
 // waiting, or take their turn after running a while); its tasks are those the task it was given to
 // started. Only for a vm with one worker: parked is not shared safely between threads.
 bool tlJournalParks(tlTask* task) {
-    tlJournal* journal = task->journal;
-    if (!journal || !journal->paused) return false;
-    if (!journal->parked) journal->parked = tlArrayNew();
-    tlArrayAdd(journal->parked, task);
+    tlJournal* root = journalPausedRoot(task->journal);
+    if (!root) return false;
+    journalAddParked(root, task);
     tlTaskWaitFor(task, null);
     return true;
 }
@@ -205,11 +268,85 @@ static tlHandle _journal_resume(tlTask* task, tlArgs* args) {
     tlJournal* journal = tlJournalCast(tlArgsGet(args, 0));
     if (!journal) TL_THROW("expected a Journal");
     journal->paused = 0;
-    tlArray* parked = journal->parked;
-    journal->parked = null;
-    int n = parked? tlArraySize(parked) : 0;
-    for (int i = 0; i < n; i++) tlTaskReady(tlTaskAs(tlArrayGet(parked, i)));
-    return tlINT(n);
+    return tlINT(journalUnpark(journal));
+}
+
+//. _journal_limit_pause(journal, on): when on is true, tasks under journal pause instead of
+//. throwing when they hit their call quota or time limit (see #_journal_wait, #_journal_grant)
+static tlHandle _journal_limit_pause(tlTask* task, tlArgs* args) {
+    tlJournal* journal = tlJournalCast(tlArgsGet(args, 0));
+    if (!journal) TL_THROW("expected a Journal");
+    bool was = journal->limitPause != 0;
+    tlHandle on = tlArgsGet(args, 1);
+    if (on && !tlUndefinedIs(on)) journal->limitPause = tl_bool(on) ? 1 : 0;
+    return tlBOOL(was);
+}
+
+//. _journal_wait(journal, task): wait until task finishes ("done") or a task under journal pauses
+//. on a limit ("quota" or "time")
+static tlHandle _journal_wait(tlTask* task, tlArgs* args) {
+    tlJournal* journal = tlJournalCast(tlArgsGet(args, 0));
+    if (!journal) TL_THROW("expected a Journal");
+    tlTask* root = tlTaskCast(tlArgsGet(args, 1));
+    if (!root) TL_THROW("expected a Task");
+    if (journal->limitHit) return journal->limitHit;
+    if (tlTaskIsDone(root)) return tlSTR("done");
+    if (journal->limitWaiter) TL_THROW("already waiting on this journal");
+    journal->limitRoot = root;
+    journal->limitWaiter = task;
+    task->value = tlNull;
+    tlTaskWaitFor(task, null);
+    return null;
+}
+
+static void grantTask(tlTask* t, bool clearLimit, long extraCalls, double extraTime) {
+    if (!t || tlTaskIsDone(t)) return;
+    if (!t->ownLimit) {
+        if (clearLimit) {
+            t->limit = 0;
+            t->initLimit = 0;
+        } else if (extraCalls > 0) {
+            if (t->limit > 0) t->limit += extraCalls;
+            if (t->initLimit > 0) t->initLimit += extraCalls;
+        }
+    }
+    if (extraTime > 0 && !t->ownTimelimit) {
+        if (t->timelimit > 0) {
+            double base = t->timelimit > t->runtime ? t->timelimit : t->runtime;
+            t->timelimit = base + extraTime;
+        }
+        if (t->initTimelimit > 0) t->initTimelimit += extraTime;
+    }
+}
+
+//. _journal_grant(journal, calls, time): add calls (or null to remove call quota) and time to
+//. all unfinished tasks under journal, clear any limit pause, and resume parked tasks; returns
+//. how many tasks were resumed
+static tlHandle _journal_grant(tlTask* task, tlArgs* args) {
+    tlJournal* journal = tlJournalCast(tlArgsGet(args, 0));
+    if (!journal) TL_THROW("expected a Journal");
+    tlHandle callsArg = tlArgsGet(args, 1);
+    tlHandle timeArg = tlArgsGet(args, 2);
+    bool clearLimit = callsArg && tlNullIs(callsArg);
+    long extraCalls = (callsArg && tlNumberIs(callsArg)) ? tl_int(callsArg) : 0;
+    double extraTime = (timeArg && tlNumberIs(timeArg)) ? tl_double(timeArg) : 0.0;
+    if (extraCalls < 0) extraCalls = 0;
+    if (extraTime < 0) extraTime = 0.0;
+    if (journal->tasks) {
+        int n = tlArraySize(journal->tasks);
+        for (int i = 0; i < n; i++) grantTask(tlTaskAs(tlArrayGet(journal->tasks, i)), clearLimit, extraCalls, extraTime);
+    }
+    if (journal->parked) {
+        int n = tlArraySize(journal->parked);
+        for (int i = 0; i < n; i++) {
+            tlTask* t = tlTaskAs(tlArrayGet(journal->parked, i));
+            if (t->journal != journal) grantTask(t, clearLimit, extraCalls, extraTime);
+        }
+    }
+    journal->limitHit = null;
+    journal->limitTask = null;
+    journal->paused = 0;
+    return tlINT(journalUnpark(journal));
 }
 
 void tlJournalAddTask(tlJournal* journal, tlTask* task) {
@@ -234,6 +371,9 @@ static tlHandle _journal_tasks(tlTask* task, tlArgs* args) {
 static tlHandle _journal_abort(tlTask* task, tlArgs* args) {
     tlJournal* journal = tlJournalCast(tlArgsGet(args, 0));
     if (!journal) TL_THROW("expected a Journal");
+    journal->limitPause = 0;
+    journal->limitHit = null;
+    journal->limitTask = null;
     int count = 0;
     if (journal->tasks) {
         int n = tlArraySize(journal->tasks);
@@ -242,13 +382,23 @@ static tlHandle _journal_abort(tlTask* task, tlArgs* args) {
             if (tlTaskAbort(t)) count++;
         }
     }
-    if (journal->paused) {
-        journal->paused = 0;
-        tlArray* parked = journal->parked;
-        journal->parked = null;
-        if (parked) {
-            for (int i = 0; i < tlArraySize(parked); i++) tlTaskReady(tlTaskAs(tlArrayGet(parked, i)));
+    if (journal->parked) {
+        int n = tlArraySize(journal->parked);
+        for (int i = 0; i < n; i++) {
+            tlTask* t = tlTaskAs(tlArrayGet(journal->parked, i));
+            if (t->journal != journal && tlTaskAbort(t)) count++;
         }
+    }
+    if (journal->paused || journal->parked) {
+        journal->paused = 0;
+        journalUnpark(journal);
+    }
+    if (journal->limitWaiter && (!journal->limitRoot || tlTaskIsDone(journal->limitRoot))) {
+        tlTask* w = journal->limitWaiter;
+        journal->limitWaiter = null;
+        journal->limitRoot = null;
+        w->value = tlSTR("done");
+        tlTaskReady(w);
     }
     return tlINT(count);
 }
@@ -266,6 +416,9 @@ static const tlNativeCbs __journal_natives[] = {
     { "_journal_parked", _journal_parked },
     { "_journal_tasks", _journal_tasks },
     { "_journal_abort", _journal_abort },
+    { "_journal_limit_pause", _journal_limit_pause },
+    { "_journal_wait", _journal_wait },
+    { "_journal_grant", _journal_grant },
     { "_journal_new", _journal_new },
     { "_journal_readonly", _journal_readonly },
     { "_journal_undo", _journal_undo },
