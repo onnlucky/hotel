@@ -26,6 +26,11 @@ TL = "$HOTEL/tl"
 
 websiteOnly = args.find("--website-only") != null
 quick = io.getenv("HOTEL_WEB_QUICK") != null and io.getenv("HOTEL_WEB_QUICK") != ""
+verOut, verCode = io.shell("git rev-parse --short HEAD", dir=HOTEL, allowerror=true)
+VER = { verCode == 0 }: verOut.trim
+      {              }: ""
+Q = { VER != "" }: "?v=$VER"
+    {           }: ""
 
 io.mkdir(OUT, parents=true)
 
@@ -101,8 +106,8 @@ if not websiteOnly:
 
     # 4. one CSS file + one JS bundle
     io.File("$OUT/hotel.css").write(io.File("$HOTEL/modules/live/editor.css").read)
-    bundleOut = io.shell('TL_MODULE_PATH="$0" "$1" "$2" "$3" "$4" "$5"',
-        "$HOTEL/modules", TL, "$WEB/bundle.tl", HOTEL, VENDOR, "$OUT/hotel.js")
+    bundleOut = io.shell('TL_MODULE_PATH="$0" "$1" "$2" "$3" "$4" "$5" "$6"',
+        "$HOTEL/modules", TL, "$WEB/bundle.tl", HOTEL, VENDOR, "$OUT/hotel.js", VER)
     print bundleOut.trim
 
     # 5. full-page live editor
@@ -113,7 +118,7 @@ if not websiteOnly:
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>hotel</title>
-        <link rel="stylesheet" href="hotel.css">
+        <link rel="stylesheet" href="hotel.css$Q">
         </head>
         <body class="hotel-page">
         <header>
@@ -133,7 +138,7 @@ if not websiteOnly:
           <div class="hotel-cm"></div>
         </div>
         <script>window.HOTEL_WASM = true</script>
-        <script src="hotel.js"></script>
+        <script src="hotel.js$Q"></script>
         <script>Hotel.page()</script>
         </body>
         </html>
@@ -143,7 +148,7 @@ if not websiteOnly:
 # 6. build website/*.md -> rustvm/target/web/*.html
 siteBuild = "$HOTEL/website/build.tl"
 if io.Path(siteBuild).isFile:
-    siteOut = io.shell('TL_MODULE_PATH="$0" "$1" "$2" "$3"', "$HOTEL/modules", TL, siteBuild, OUT)
+    siteOut = io.shell('TL_MODULE_PATH="$0" "$1" "$2" "$3" "$4"', "$HOTEL/modules", TL, siteBuild, OUT, VER)
     if siteOut.trim != "": print siteOut.trim
 
 # 7. single-file offline standalone editor (hotel.html)

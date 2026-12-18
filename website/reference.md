@@ -5,10 +5,8 @@ heading: hotel reference
 
 ## Examples
 
-- [Fibonacci with graphics](example-fibonacci.html) — recursive functions, value classes, and live `Canvas` drawing.
-- [Dining philosophers](example-philosophers.html) — tasks, actor-style mutable objects, and deadlock detection.
-- [Conway's Game of Life](example-life.html) — value classes in a `Set`, `Map.mutable(default=0)`, guards, and a live `Canvas` trail.
-- [Embeddable editor](embed.html) — embedding live shared-scope hotel code blocks on any web page.
+- [Fibonacci Spiral](example-fibonacci.html) — recursive functions, graphics
+- [Dining philosophers](example-philosophers.html) — tasks, actor-style mutable objects, deadlock detection
 
 ## Basics
 

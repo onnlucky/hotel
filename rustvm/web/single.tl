@@ -8,15 +8,15 @@ OUT = args[1]
 
 var $page = io.File("$OUT/index.html").readString
 
-cssTag = '<link rel="stylesheet" href="hotel.css">'
-if not $page.find(cssTag): throw "missing $cssTag in $OUT/index.html"
+cssMatch = Regex('<link rel="stylesheet" href="hotel\\.css(\\?[^"]*)?">').match($page)
+if not cssMatch: throw "missing hotel.css link tag in $OUT/index.html"
 css = io.File("$OUT/hotel.css").readString
-$page = $page.replace(cssTag, "<style>\n$css\n</style>")
+$page = $page.replace(cssMatch.main, "<style>\n$css\n</style>")
 
-jsTag = '<script src="hotel.js"></script>'
-if not $page.find(jsTag): throw "missing $jsTag in $OUT/index.html"
+jsMatch = Regex('<script src="hotel\\.js(\\?[^"]*)?"></script>').match($page)
+if not jsMatch: throw "missing hotel.js script tag in $OUT/index.html"
 js = io.File("$OUT/hotel.js").readString.replace("</script", "<\\/script").replace("</SCRIPT", "<\\/SCRIPT")
-$page = $page.replace(jsTag, "<script>\n$js\n</script>")
+$page = $page.replace(jsMatch.main, "<script>\n$js\n</script>")
 
 wasmB64 = io.shell('gzip -9 -c "$0" | base64', "$OUT/hotel.wasm").replace("\n", "").replace("\r", "")
 embedded = """

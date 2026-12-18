@@ -1,7 +1,7 @@
 ---
 title: Hotel — Dining Philosophers
 heading: Dining Philosophers
-footer: More examples: [Fibonacci with Graphics](example-fibonacci.html) · [Game of Life](example-life.html)
+footer: More examples: [Fibonacci Spiral](example-fibonacci.html)
 ---
 
 ![Artistic impression of the dining philosopher problem.](dining-philosophers.jpg)

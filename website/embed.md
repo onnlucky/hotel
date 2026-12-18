@@ -1,7 +1,7 @@
 ---
-title: hotel — embeddable editor
-heading: Embeddable editor
-footer: Examples: [Fibonacci](example-fibonacci.html) · [Dining philosophers](example-philosophers.html) · [Game of Life](example-life.html)
+title: Hotel — Embeddable Editor
+heading: Embeddable Editor
+footer: Examples: [Fibonacci](example-fibonacci.html) · [Dining philosophers](example-philosophers.html)
 ---
 
 Three files — `hotel.css`, `hotel.js`, and `hotel.wasm` (with all modules embedded) — turn ordinary `<pre><code>` blocks on any web page into live Hotel editors. The wasm binary is fetched and compiled once and shared across all editors on the page.

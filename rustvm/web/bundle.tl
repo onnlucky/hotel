@@ -1,6 +1,6 @@
 # Bundle the hotel browser runtime + live editor + CodeMirror 6 into one classic JS file (hotel.js).
 #
-#   ./tl rustvm/web/bundle.tl <hotel_root> <vendor_cache_dir> <out_js>
+#   ./tl rustvm/web/bundle.tl <hotel_root> <vendor_cache_dir> <out_js> [version]
 #
 # Reads the pinned CodeMirror import map from modules/live/index.html, fetches any missing builds
 # from esm.sh into <vendor_cache_dir>, and bundles all CodeMirror modules (in topological order),
@@ -10,6 +10,7 @@
 HOTEL = args[1]
 VENDOR = args[2]
 OUT_JS = args[3]
+VER = args.get(4, "")
 
 fetchUrl = url ->
     io.shell('curl -fsSL -A "hotel-build" "$0"', url)
@@ -177,6 +178,8 @@ parts = List.mutable(
     "\nreturn { Hotel, Canvases };\n",
     "})();\n",
     "if (__scriptBase) Hotel._base = __scriptBase;\n",
+    ({ VER != "" }: "Hotel._wasm = $(json.toString("hotel.wasm?v=$VER"));\n"
+     {           }: ""),
     "\n// ---- Graphics & text edits ----\n",
     "const hotelGraphics = (() => {\n",
     graphicsJs,

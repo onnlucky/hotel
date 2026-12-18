@@ -1,44 +1,43 @@
 ---
-title: hotel — Fibonacci with graphics
-heading: Fibonacci with graphics
-footer: More examples: [Dining philosophers](example-philosophers.html) · [Game of Life](example-life.html)
+title: Hotel — Fibonacci Spiral
+heading: Fibonacci Spiral
+footer: More examples: [Dining philosophers](example-philosophers.html)
 ---
 
-All code blocks on this page share one live scope. Edit any block and the blocks below it update automatically.
+The Fibonacci sequence is always fun to explore. Each number is the sum of the previous two: 1, 1, 2, 3, 5, 8, 13, and so on. Let's define it in code and assert that it works. You can see how often `fib` ran — click the numbers to inspect the values at each call.
 
-First, define `fib` and compute the first 12 numbers. Click the run numbers after `fib`'s header line to inspect individual recursive calls.
-
-```hotel title="1. fibonacci"
+```hotel title="1. Fibonacci"
 fib = n ->
     if n < 2: return n
     fib(n - 1) + fib(n - 2)
 
-fibs = 1.to(12).map: n -> fib n
+assert fib(7) == 13
 ```
 
-Next, define two immutable value classes: `Rect` draws a single bar and `Row` lays a list of them out horizontally. Constructor arguments become fields automatically; `gap(=4)` and `x(=0), y(=0)` give defaults; `var at = x` opts into a mutable local for stepping across the row.
+Fun fact: dividing a Fibonacci number by the previous one gives an ever better approximation of the golden ratio φ (≈ 1.618):
 
-```hotel title="2. layout classes"
-class Rect(width, height, color):
-    draw = c, x, y ->
-        c.fillStyle = color
-        c.fillRect(x, y, width, height)
-
-class Row(items, gap(=4)):
-    width = items.map(r -> r.width).sum + gap * (items.size - 1)
-    height = items.map(r -> r.height).max
-    draw = c, x(=0), y(=0) ->
-        var at = x
-        items.each: r ->
-            r.draw(c, at, y + height - r.height)
-            at += r.width + gap
+```hotel title="2. Golden Ratio"
+show fib(4)/fib(3)
+show fib(7)/fib(6)
+show fib(17)/fib(16)
 ```
 
-Finally, turn `fibs` from block 1 into colored `Rect`s from block 2 and draw them on a browser `Canvas`. Hover `c`, click inside the overlay to pin it, then change `12` in block 1 or `gap` in block 2 to watch the chart redraw live.
+Now let's draw the Fibonacci spiral on an 800×500 canvas (close to the golden ratio). Starting from the largest Fibonacci number, each step draws a square and a quarter circle across it, then moves to the far corner and rotates 90° so the next smaller square fits right into the remaining space. Try changing `10` to another number to watch it update live.
 
-```hotel title="3. canvas"
-bars = Row(fibs.map: f, i -> Rect(20, f, "hsl($(i * 30), 70%, 55%)"))
+```hotel title="3. Spiral"
+fibs = 1.to(10).map(fib)
 
-c = Canvas.new(bars.width, bars.height)
-bars.draw c
+c = Canvas.new(800, 500)
+
+width = fibs[-1] + fibs[-2]
+scale = c.width / width
+
+PI = 3.14159265
+fibs.reverse.each: f, i ->
+    s = f * scale
+    c.fillStyle("hsl($(i * 38), 65%, 76%)").fillRect(0, 0, s, s)
+    c.beginPath.arc(s, 0, s, PI / 2, PI).stroke
+    c.translate(s, s).rotate(-PI / 2)
+
+show c
 ```

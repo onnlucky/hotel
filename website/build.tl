@@ -17,6 +17,17 @@ SITE = (
 )
 HOTEL = dirname(SITE)
 OUT = args.get(1, "$HOTEL/rustvm/target/web")
+VER = (
+    arg = args.get(2, null)
+    { arg != null }: arg
+    {             }: (
+        verOut, verCode = io.shell("git rev-parse --short HEAD", dir=HOTEL, allowerror=true)
+        { verCode == 0 }: verOut.trim
+        {              }: ""
+    )
+)
+Q = { VER != "" }: "?v=$VER"
+    {           }: ""
 io.mkdir(OUT, parents=true)
 
 el = name, attrs(=null), children(=null) -> dom.Node.new(name, attrs, children)
@@ -176,7 +187,7 @@ renderPage = mdFile ->
         el("meta", [name="viewport", content="width=device-width, initial-scale=1"]),
         el("title", null, txt(title))
     ])
-    if hasLive: head.add(el("link", [rel="stylesheet", href="hotel.css"]))
+    if hasLive: head.add(el("link", [rel="stylesheet", href="hotel.css$Q"]))
     head.add(el("style", null, raw("\n" + PAGE_CSS + "\n")))
 
     nav = el("nav")
@@ -214,7 +225,7 @@ renderPage = mdFile ->
 
     body = el("body", null, mainEl)
     if hasLive:
-        body.add(el("script", [src="hotel.js"]))
+        body.add(el("script", [src="hotel.js$Q"]))
         boot = { shared }: 'Hotel.upgrade("pre.hotel", { shared: true })'
                {        }: 'Hotel.upgrade("pre.hotel")'
         body.add(el("script", null, raw(boot)))

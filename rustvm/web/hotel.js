@@ -209,6 +209,7 @@ class Hotel {
   // compile hotel.wasm once per URL (or bytes) and share the compiled WebAssembly.Module across
   // editors on the same page so instantiating additional editors is fast
   static _compiled = new Map()
+  static _wasm = "hotel.wasm"
   static _base = typeof document !== "undefined" && document.currentScript?.src
     ? new URL("./", document.currentScript.src).href
     : (typeof location !== "undefined" ? location.href : undefined)
@@ -262,7 +263,7 @@ class Hotel {
   // from a separate modules url/buffer), put files in its file system (path -> text or bytes, or a
   // function of the vm giving them, called once the modules are in: vm => vm.getFile(path) copies
   // one), and boot with args. The single-file page (hotel.html) sets Hotel.embedded to its own bytes
-  static async start({ wasm = Hotel.embedded?.wasm ?? "hotel.wasm", modules = Hotel.embedded?.modules ?? null,
+  static async start({ wasm = Hotel.embedded?.wasm ?? Hotel._wasm, modules = Hotel.embedded?.modules ?? null,
                        files = {}, args = [] } = {}) {
     const mod = await Hotel.compile(wasm)
     let bundle
