@@ -6,7 +6,7 @@ footer: More examples: [Fibonacci Spiral](example-fibonacci.html)
 
 ![Artistic impression of the dining philosopher problem.](dining-philosophers.jpg)
 
-Five philosophers are sitting around a table. Each with a plate in front of them, and between two plates sits one fork. So five forks between five philosophers. Yet to eat, a philosopher uses two forks, luckily they don't mind sharing. But because these philosphers think so hard about the nature of things, their behavior in the real world is without any thought. This might go wrong.
+Five philosophers are sitting around a table. Each with a plate in front of them and one fork between two plates. Five forks between five philosophers. Yet to eat, a philosopher uses two forks, luckily they don't mind sharing. But because these philosphers think so hard about the nature of things, their behavior in the real world is without any thought. This might go wrong.
 
 Let's model this in Hotel. Starting with a `Fork` class. It has a mutable field, making it a mutable object. This is important, because all code in hotel runs in a `Task`. And many tasks can be running all at once. Mutable objects can only be accessed by one task at a time. For our philosphers this means that only one can be holding a particular fork, another philosopher trying to pick up the same fork will have to wait in line.
 ```hotel title="1. Fork"
@@ -18,7 +18,7 @@ class Fork(id):
         holder = null
 ```
 
-Then a `Philosopher` class. When they are going to dine, they start out thinking, then they will pick up one of the two forks beside their plate, then think a bit more, then pick up the last fork, think, then eat, and finally put down their forks. Thinking is simulated with `Task.yield`.
+Then a `Philosopher` class. When they are going to dine, they start out thinking, then they will pick up one of the two forks beside their plate, then think a bit more, pick up the last fork, think, eat, and finally put down their forks. Thinking is simulated with `Task.yield`.
 ```hotel title="2. Philosopher"
 class Philosopher(id, leftFork, rightFork):
     think = -> Task.yield
@@ -46,7 +46,7 @@ show philosophers.map(p -> p.dine(leftThenRight))
 
 They all eat, no problem at all. But that is because this is all running in one task. So one philosopher finishes eating before the next starts to dine.
 
-If we use the `!` syntax, they all dine inside their own task. Now the first `.map` function is done before the philosophers have even started eating! This results in a list of `Task`s, hence the second `.map` function that waits for the results of those tasks.
+If we use the `!` syntax, they all dine inside their own task. Now the first `.map` function is done before the philosophers have even started eating! This results in a list of `Task`s, hence the second `.map` function that waits on the results of those tasks.
 ```hotel title="5. Each their own task"
 show philosophers.map(p -> !p.dine(leftThenRight)).map(p -> p.result)
 ```
@@ -80,13 +80,12 @@ It sometimes works. Sometimes does not. (Notice we are now using `t.value`, whic
 
 And actually, because we use `Task.yield` in `Philosopher.think`, the full program always runs in exactly the same order. Try replacing that with `wait(random(100)/1000)`, so that the timing changes with every run.
 
-- TODO: we cannot wait milliseconds with that, at the moment.
-- TODO: a shortcoming of the live editor, Tasks aren't tracked and stopped, so `wait(minutes)` will behave strangely while editing.
-- TODO: debugging multiple tasks is not the best experience yet.
-
 ```hotel title="8. It works all the time"
 100.times:
     philosophers.map(p -> !p.dine(lowerFirst)).map(t -> t.value)
 ```
 
-Apparently we can have a decision strategy that works some of the time, and a decision strategy that always works. Or does it still fail if we just run it often enough? There is an answer, but not in this tutorial. Using other tools, you can model the behavior, and exhaustively explore all possible states, proving no deadlock. If you find that interesting, check out tools like TLA+, or lean4.
+Apparently we can have a decision strategy that works some of the time, and a decision strategy that always works. Or does it still fail if we just run it often enough? There is an answer, but not in this tutorial. Using other tools, you can model the behavior, exhaustively explore all possible states [TLA+](https://en.wikipedia.org/wiki/TLA%2B), or write a mathematical proof over all possible executions [Lean](https://lean-lang.org).
+
+- TODO: a shortcoming of the live editor, Tasks aren't tracked and stopped, so `wait(minutes)` will behave strangely while editing.
+- TODO: debugging multiple tasks is not the best experience yet.

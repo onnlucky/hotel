@@ -6,7 +6,7 @@ footer: More examples: [Dining philosophers](example-philosophers.html)
 
 ![Artistic impression of Fibonacci drawing a spiral from his sequence.](fibonacci.jpg)
 
-The Fibonacci sequence is always fun to explore. Each number is the sum of the previous two: 1, 1, 2, 3, 5, 8, 13, and so on. Let's define it in code and assert that it works. You can see how often `fib` ran — click the numbers to inspect the values at each call.
+The Fibonacci sequence is always fun to explore. Each number is the sum of the previous two: 1, 1, 2, 3, 5, 8, 13, and so on. Let's define it in code and assert that it works. You can see how often `fib` ran, click the numbers to inspect the values at each call.
 
 ```hotel title="1. Fibonacci"
 fib = n ->
