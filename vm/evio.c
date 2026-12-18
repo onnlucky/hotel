@@ -1402,9 +1402,22 @@ static void timer_cb(ev_timer* timer, int revents) {
     ev_timer_stop(timer);
     tlMessage* msg = tlMessageAs(timer->data);
     tlTask* sender = tlMessageGetSender(msg);
+    if (sender->waitTimer == timer) sender->waitTimer = null;
     tlVm* vm = tlVmCurrent(sender);
     if (!sender->background) a_dec(&vm->waitevent);
     tlMessageReply(msg, null);
+    free(timer);
+}
+
+void tlEvioCancelTimer(tlTask* task) {
+    ev_timer* timer = (ev_timer*)task->waitTimer;
+    if (!timer) return;
+    task->waitTimer = null;
+    ev_timer_stop(timer);
+    tlMessage* msg = tlMessageAs(timer->data);
+    tlVm* vm = tlTaskGetVm(task);
+    if (!task->background) a_dec(&vm->waitevent);
+    tlMessageThrow(msg, tlSTR("Out of quota"));
     free(timer);
 }
 
@@ -1421,6 +1434,7 @@ static tlHandle _io_wait(tlTask* task, tlArgs* args) {
     ev_timer_start(timer);
 
     tlTask* sender = tlMessageGetSender(msg);
+    sender->waitTimer = timer;
     tlVm* vm = tlVmCurrent(sender);
     if (!sender->background) a_inc(&vm->waitevent);
 

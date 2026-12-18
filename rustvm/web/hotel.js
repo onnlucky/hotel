@@ -8,7 +8,8 @@
 //   vm.onoutput = text => ...; vm.ondone = result => ...
 //   const reply = await vm.request("/run", body)   // a script that serves requests (see host.rs)
 
-const SLICE = 8 // milliseconds the VM runs before the page gets a turn
+const SLICE = 12 // milliseconds the VM runs before the page gets a turn
+const FRAME_INTERVAL = 80 // max ms of silent compute before yielding a paint frame
 
 // ---- canvases: a Canvas of hotel draws on a real canvas (see rustvm/src/natives/canvas.rs) ----
 
@@ -27,6 +28,7 @@ class Canvases {
     this.next = 1
     this.result = new Uint8Array(0) // of the last read
     this.memory = null
+    this.dirty = false
     this.decoder = new TextDecoder()
     this.encoder = new TextEncoder()
   }
@@ -63,6 +65,7 @@ class Canvases {
 
   // commands: per command its canvas, its length, the command
   batch(b) {
+    if (b.length) this.dirty = true
     const view = new DataView(b.buffer, b.byteOffset, b.byteLength)
     for (let at = 0; at < b.length;) {
       const handle = view.getUint32(at, true), len = view.getUint32(at + 4, true)
@@ -288,8 +291,16 @@ class Hotel {
     this.decoder = new TextDecoder()
     this.waiting = new Map() // request id -> resolve
     this.timer = null
+    this.raf = null
     this.scheduled = false
     this.done = false
+    this.lastFrame = 0
+    this.channel = null
+    // MessageChannel avoids the 4ms nested setTimeout clamp in browsers; in node prefer setImmediate
+    if (typeof setImmediate !== "function" && typeof MessageChannel === "function") {
+      this.channel = new MessageChannel()
+      this.channel.port1.onmessage = () => { this.scheduled = false; if (!this.done) this.step() }
+    }
     this.onoutput = text => console.log(text)
     this.ondone = result => {}
   }
@@ -353,37 +364,68 @@ class Hotel {
   stop() {
     this.done = true
     if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
+    if (this.raf !== null) { cancelAnimationFrame(this.raf); this.raf = null }
+    if (this.channel) { this.channel.port1.close(); this.channel.port2.close(); this.channel = null }
     this.waiting.clear()
   }
 
-  // run again soon
-  wake() {
-    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
+  _now() { return typeof performance !== "undefined" ? performance.now() : Date.now() }
+
+  // schedule step() on the next macrotask with no 4ms timer clamp
+  _postStep() {
     if (this.scheduled || this.done) return
     this.scheduled = true
-    setTimeout(() => { this.scheduled = false; this.step() }, 0)
+    if (this.channel) this.channel.port2.postMessage(null)
+    else if (typeof setImmediate === "function") setImmediate(() => { this.scheduled = false; if (!this.done) this.step() })
+    else setTimeout(() => { this.scheduled = false; if (!this.done) this.step() }, 0)
+  }
+
+  // run again soon; when paint is true, let the browser paint a frame first
+  wake(paint = false) {
+    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
+    if (this.scheduled || this.raf !== null || this.done) return
+    const canRaf = paint && typeof requestAnimationFrame === "function" &&
+      (typeof document === "undefined" || !document.hidden)
+    if (canRaf) {
+      // post to macrotask inside rAF so the browser paints this frame before the next slice runs
+      this.raf = requestAnimationFrame(() => {
+        this.raf = null
+        this.lastFrame = this._now()
+        this._postStep()
+      })
+      return
+    }
+    if (!paint && this.lastFrame === 0) this.lastFrame = this._now()
+    this._postStep()
   }
 
   step() {
+    this.canvases.dirty = false
     const state = this.x.hotel_run(SLICE)
-    this.flush()
+    const dirty = this.flush() || this.canvases.dirty
     if (state === 2) {
-      this.done = true
+      this.stop()
       this.x.hotel_result()
       this.ondone(this.decoder.decode(this.out()))
       return
     }
-    if (state === 0) return this.wake()
+    if (state === 0) {
+      const needFrame = dirty || (this._now() - this.lastFrame >= FRAME_INTERVAL)
+      return this.wake(needFrame)
+    }
+    this.lastFrame = 0
     const next = this.x.hotel_next_timer()
     if (next >= 0) this.timer = setTimeout(() => { this.timer = null; this.step() }, next)
   }
 
-  // pass on what was printed and the replies
+  // pass on what was printed and the replies; returns true if anything was flushed
   flush() {
+    let any = false
     const n = this.x.hotel_take_output()
-    if (n) this.onoutput(this.decoder.decode(this.out(n)))
+    if (n) { any = true; this.onoutput(this.decoder.decode(this.out(n))) }
     const count = this.x.hotel_take_replies()
-    if (!count) return
+    if (!count) return any
+    any = true
     const buf = this.out()
     const view = new DataView(buf.buffer)
     let at = 0
@@ -395,6 +437,7 @@ class Hotel {
       this.waiting.delete(id)
       if (resolve) resolve(text)
     }
+    return any
   }
 }
 

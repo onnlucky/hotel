@@ -212,6 +212,47 @@ static tlHandle _journal_resume(tlTask* task, tlArgs* args) {
     return tlINT(n);
 }
 
+void tlJournalAddTask(tlJournal* journal, tlTask* task) {
+    if (!journal) return;
+    if (!journal->tasks) {
+        journal->tasks = tlArrayNew();
+        tlArrayJournalExempt(journal->tasks);
+    }
+    tlArrayAdd(journal->tasks, task);
+}
+
+//. _journal_tasks(journal): immutable #List of all #Task values started under journal
+static tlHandle _journal_tasks(tlTask* task, tlArgs* args) {
+    tlJournal* journal = tlJournalCast(tlArgsGet(args, 0));
+    if (!journal) TL_THROW("expected a Journal");
+    if (!journal->tasks) return tlListEmpty();
+    return tlArrayToList(journal->tasks);
+}
+
+//. _journal_abort(journal): abort all unfinished tasks started under journal (resuming any
+//. parked by #_journal_pause so they unwind); returns how many tasks were aborted
+static tlHandle _journal_abort(tlTask* task, tlArgs* args) {
+    tlJournal* journal = tlJournalCast(tlArgsGet(args, 0));
+    if (!journal) TL_THROW("expected a Journal");
+    int count = 0;
+    if (journal->tasks) {
+        int n = tlArraySize(journal->tasks);
+        for (int i = 0; i < n; i++) {
+            tlTask* t = tlTaskAs(tlArrayGet(journal->tasks, i));
+            if (tlTaskAbort(t)) count++;
+        }
+    }
+    if (journal->paused) {
+        journal->paused = 0;
+        tlArray* parked = journal->parked;
+        journal->parked = null;
+        if (parked) {
+            for (int i = 0; i < tlArraySize(parked); i++) tlTaskReady(tlTaskAs(tlArrayGet(parked, i)));
+        }
+    }
+    return tlINT(count);
+}
+
 //. _journal_parked(journal): how many tasks of journal are stopped now
 static tlHandle _journal_parked(tlTask* task, tlArgs* args) {
     tlJournal* journal = tlJournalCast(tlArgsGet(args, 0));
@@ -223,6 +264,8 @@ static const tlNativeCbs __journal_natives[] = {
     { "_journal_pause", _journal_pause },
     { "_journal_resume", _journal_resume },
     { "_journal_parked", _journal_parked },
+    { "_journal_tasks", _journal_tasks },
+    { "_journal_abort", _journal_abort },
     { "_journal_new", _journal_new },
     { "_journal_readonly", _journal_readonly },
     { "_journal_undo", _journal_undo },

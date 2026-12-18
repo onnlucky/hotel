@@ -86,7 +86,9 @@ pub struct TaskInner {
     /// see the fields of the same name on Vm, swapped in while it runs
     pub ticks: i64,
     pub limit: u64,
+    pub init_limit: u64,
     pub time_limit: f64,
+    pub init_time_limit: f64,
     pub run_time: f64,
     pub run_start: f64,
     pub journal: Option<Gc<crate::journal::Journal>>,
@@ -610,7 +612,9 @@ impl Task {
                 background: false,
                 ticks: START_TICKS,
                 limit: 0,
+                init_limit: 0,
                 time_limit: 0.0,
+                init_time_limit: 0.0,
                 run_time: 0.0,
                 run_start: 0.0,
                 journal: None,
@@ -659,6 +663,10 @@ impl Vm {
         let t = Gc::new(Task::new(self.next_task_id, self.max_depth, self.num));
         {
             let mut i = t.inner.borrow_mut();
+            i.limit = self.init_limit;
+            i.init_limit = self.init_limit;
+            i.time_limit = self.init_time_limit;
+            i.init_time_limit = self.init_time_limit;
             i.journal = self.journal.clone();
             i.tape = self.tape.clone();
             i.trace = self.trace.clone();
@@ -794,6 +802,9 @@ impl Vm {
 
     /// start a task: it runs start when its turn comes
     pub fn start_task(&mut self, task: &Gc<Task>, start: Start) {
+        if let Some(j) = task.inner.borrow().journal.clone() {
+            j.tasks.borrow_mut().push(task.clone());
+        }
         if let Some(sched) = self.task_scheduler(task) {
             {
                 let mut t = task.inner.borrow_mut();
@@ -977,7 +988,9 @@ impl Vm {
         std::mem::swap(&mut self.caught_handler, &mut t.caught_handler);
         std::mem::swap(&mut self.ticks, &mut t.ticks);
         std::mem::swap(&mut self.limit, &mut t.limit);
+        std::mem::swap(&mut self.init_limit, &mut t.init_limit);
         std::mem::swap(&mut self.time_limit, &mut t.time_limit);
+        std::mem::swap(&mut self.init_time_limit, &mut t.init_time_limit);
         std::mem::swap(&mut self.run_time, &mut t.run_time);
         std::mem::swap(&mut self.run_start, &mut t.run_start);
         std::mem::swap(&mut self.journal, &mut t.journal);
@@ -1083,6 +1096,20 @@ impl Vm {
         task.state.set(TaskState::Ready);
         self.run_q.push_back(task);
         self.suspend = true;
+    }
+
+    /// abort a task: it throws "Out of quota" on its next call, and cancels any active wait timer
+    pub fn abort_task(&mut self, task: &Gc<Task>) -> bool {
+        if task.is_done() {
+            return false;
+        }
+        if Gc::ptr_eq(task, &self.task) {
+            self.limit = 1;
+        } else {
+            task.inner.borrow_mut().limit = 1;
+        }
+        self.cancel_timers_for(task);
+        true
     }
 
     pub(crate) fn task_done_main(&mut self, task: &Gc<Task>, d: Delivery) {

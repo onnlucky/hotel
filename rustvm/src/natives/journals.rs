@@ -17,6 +17,8 @@ pub fn install(vm: &mut Vm) {
         ("_journal_pause", journal_pause),
         ("_journal_resume", journal_resume),
         ("_journal_parked", journal_parked),
+        ("_journal_tasks", journal_tasks),
+        ("_journal_abort", journal_abort),
         ("_journal_exempt", journal_exempt),
         ("_tape_new", tape_new),
         ("_tape_get", tape_get),
@@ -99,6 +101,38 @@ fn journal_parked(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
     let n = j.parked.borrow().len();
     Value::Int(n as i64).into()
+}
+
+/// _journal_tasks(journal): immutable List of all Tasks started under journal
+fn journal_tasks(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
+    let items: Vec<Value> = j
+        .tasks
+        .borrow()
+        .iter()
+        .map(|t| Value::Opaque(t.clone().into_opaque()))
+        .collect();
+    Value::list(items).into()
+}
+
+/// _journal_abort(journal): abort all unfinished tasks started under journal (resuming parked ones)
+fn journal_abort(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
+    let tasks = j.tasks.borrow().clone();
+    let mut count = 0i64;
+    for t in &tasks {
+        if vm.abort_task(t) {
+            count += 1;
+        }
+    }
+    if j.paused.get() {
+        j.paused.set(false);
+        let parked = std::mem::take(&mut *j.parked.borrow_mut());
+        for t in parked {
+            vm.requeue(&t);
+        }
+    }
+    Value::Int(count).into()
 }
 
 /// _journal_exempt(value): never record changes to value in a journal

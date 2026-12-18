@@ -449,6 +449,40 @@ impl Vm {
         self.wake_io();
     }
 
+    /// cancel any wait() timers owned by task, replying with an error so the task unwinds at once
+    pub fn cancel_timers_for(&mut self, task: &Gc<Task>) {
+        let mut cancelled = vec![];
+        let mut i = 0;
+        while i < self.host.timers.len() {
+            let matches = match &self.host.timers[i].waiter {
+                Waiter::Message(m) => crate::natives::tasks::message_sender(m)
+                    .is_some_and(|s| Gc::ptr_eq(&s, task)),
+                Waiter::Task(t, _) => Gc::ptr_eq(t, task),
+                _ => false,
+            };
+            if matches {
+                cancelled.push(self.host.timers.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        if cancelled.is_empty() {
+            return;
+        }
+        let err = self.error("Out of quota");
+        for t in cancelled {
+            if t.counts {
+                self.host.events -= 1;
+            }
+            match t.waiter {
+                Waiter::Message(m) => crate::natives::tasks::reply_message(self, &m, Err(err.clone())),
+                Waiter::Task(t, _) => self.ready(&t, Err(err.clone())),
+                _ => {}
+            }
+        }
+        self.wake_io();
+    }
+
     /// an event happened: the io loop goes on
     fn wake_io(&mut self) {
         if let Some(t) = self.host.io_task.take() {

@@ -336,3 +336,24 @@ test "_mutable_version changes with every change":
     w = _mutable_version(m)
     m["a"] = 1
     assert _mutable_version(m) > w
+
+test "journals track started tasks and can abort unfinished ones":
+    j = _journal_new()
+    var $c = null
+    root = Task.new(journal=j).run:
+        a = !1
+        b = !2
+        $c = !(io.wait(30); 3)
+        a.value + b.value
+    assert root.value == 3
+    ts = _journal_tasks(j)
+    # root + a + b + $c = 4 tasks started under j
+    assert ts.size == 4
+    2.times: Task.yield
+    assert ts.count(t -> not t.isDone) == 1
+    assert not $c.isDone
+    aborted = _journal_abort(j)
+    assert aborted == 1
+    $c.result
+    assert $c.isDone
+    assert ts.count(t -> not t.isDone) == 0

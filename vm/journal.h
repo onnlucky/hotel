@@ -42,6 +42,8 @@ struct tlJournal {
     // runs on when the journal is resumed (see tlJournalParks)
     intptr_t paused;
     tlArray* parked;
+    // all tasks started under this journal (for aborting and reporting counts)
+    tlArray* tasks;
     // a read-only journal records nothing: its tasks may only change values they created
     // themselves (newer than the journal), changing any other throws (see tlJournalRefuses)
     intptr_t readonly;
@@ -73,6 +75,8 @@ void tlJournalAdd(tlJournal* journal, tlJournalRestore restore, tlHandle obj, in
 int tlJournalUndo(tlJournal* journal);
 // called by a task about to run: when its journal is paused, parks it and returns true
 bool tlJournalParks(tlTask* task);
+// record a task started under journal
+void tlJournalAddTask(tlJournal* journal, tlTask* task);
 
 // returns the journal of task if a value with *epoch must be recorded in it, and moves *epoch
 // to the journal's epoch; returns null if not (no journal, or recorded/created already)

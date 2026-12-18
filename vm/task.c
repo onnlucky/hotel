@@ -469,6 +469,7 @@ void tlTaskStart(tlTask* task) {
     assert(tlTaskIs(task));
     assert(task->state == TL_STATE_INIT);
     assert(task->stack);
+    if (task->journal) tlJournalAddTask(task->journal, task);
     tlVm* vm = tlTaskGetVm(task);
     a_inc(&vm->tasks);
     if (task->scheduler) {
@@ -682,6 +683,10 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
 
     tlTask* ntask = tlTaskNew(tlTaskGetVm(task), task->locals);
     ntask->maxdepth = task->maxdepth;
+    ntask->limit = task->initLimit;
+    ntask->initLimit = task->initLimit;
+    ntask->timelimit = task->initTimelimit;
+    ntask->initTimelimit = task->initTimelimit;
     ntask->precision = task->precision;
     ntask->rounding = task->rounding;
     ntask->journal = task->journal;
@@ -719,15 +724,34 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
 //. > t.value  #. throws "Out of quota"
 static tlHandle _Task_new_none(tlTask* task, tlArgs* args) {
     tlTask* ntask = tlTaskNew(tlVmCurrent(task), task->locals);
-    ntask->limit = tl_int_or(tlArgsGet(args, 0), -1) + 1; // 0 means disabled, 1 means at limit, so off by one ...
+    tlHandle lim = tlArgsGet(args, 0);
+    if (!lim || tlUndefinedIs(lim)) {
+        ntask->limit = task->initLimit;
+        ntask->initLimit = task->initLimit;
+    } else if (tlNullIs(lim)) {
+        ntask->limit = 0;
+        ntask->initLimit = 0;
+    } else {
+        ntask->limit = tl_int_or(lim, -1) + 1; // 0 means disabled, 1 means at limit, so off by one ...
+        ntask->initLimit = ntask->limit;
+    }
     ntask->maxdepth = tl_int_or(tlArgsGetNamed(args, tlSYM("depth")), task->maxdepth);
     ntask->precision = task->precision;
     ntask->rounding = task->rounding;
     if (ntask->maxdepth < 0) TL_THROW("depth must be >= 0");
+    ntask->timelimit = task->initTimelimit;
+    ntask->initTimelimit = task->initTimelimit;
     tlHandle time = tlArgsGetNamed(args, tlSYM("time"));
-    if (time && !tlNullIs(time) && !tlUndefinedIs(time)) {
-        if (!tlNumberIs(time) || tl_double(time) < 0) TL_THROW("time must be a number of seconds >= 0");
-        ntask->timelimit = tl_double(time);
+    if (time && !tlUndefinedIs(time)) {
+        if (tlNullIs(time)) {
+            ntask->timelimit = 0;
+            ntask->initTimelimit = 0;
+        } else if (!tlNumberIs(time) || tl_double(time) < 0) {
+            TL_THROW("time must be a number of seconds >= 0");
+        } else {
+            ntask->timelimit = tl_double(time);
+            ntask->initTimelimit = ntask->timelimit;
+        }
     }
     ntask->journal = task->journal;
     tlHandle journal = tlArgsGetNamed(args, tlSYM("journal"));
@@ -863,14 +887,21 @@ static tlHandle _task_id(tlTask* task, tlArgs* args) {
     return tlNUM(other->id);
 }
 
+bool tlTaskAbort(tlTask* other) {
+    if (!other || tlTaskIsDone(other)) return false;
+    trace("task.abort: %s", tl_str(other));
+    other->limit = 1; // set limit
+    tlEvioCancelTimer(other);
+    return true;
+}
+
 // TODO this is not thread save, the task might be running and changing limit cannot be done this way
 //. abort: immediately halt the task, it will unwind its stack and release all locks, but without calling any catch handlers
 //. quite unsafe to call from a data integrity point
 static tlHandle _task_abort(tlTask* task, tlArgs* args) {
     tlTask* other = tlTaskAs(tlArgsTarget(args));
     if (!other) TL_THROW("expected a Task");
-    trace("task.abort: %s", tl_str(other));
-    other->limit = 1; // set limit
+    tlTaskAbort(other);
     return other;
 }
 

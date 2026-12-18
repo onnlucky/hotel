@@ -399,7 +399,9 @@ pub struct Vm {
     /// up), how long it may run (0 no limit, < 0 ran out), how long it ran before and since when
     pub ticks: i64,
     pub limit: u64,
+    pub init_limit: u64,
     pub time_limit: f64,
+    pub init_time_limit: f64,
     pub run_time: f64,
     pub run_start: f64,
     /// seconds, to measure the time tasks run (see task::default_clock)
@@ -500,7 +502,9 @@ impl Vm {
             suspend: false,
             ticks: crate::task::START_TICKS,
             limit: 0,
+            init_limit: 0,
             time_limit: 0.0,
+            init_time_limit: 0.0,
             run_time: 0.0,
             run_start: 0.0,
             clock: crate::task::default_clock,

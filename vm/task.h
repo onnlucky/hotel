@@ -43,10 +43,13 @@ struct tlTask {
     void* data;
     long ticks; // tasks will suspend/resume every now and then
     long limit; // tasks can have a tick limit
+    long initLimit; // original limit set when task was created (inherited by child tasks)
     long maxdepth; // how deep function calls may recurse, 0 means unlimited
     double timelimit; // seconds the task may run before it throws "Out of time"; 0 unlimited, < 0 ran out
+    double initTimelimit; // original time limit (inherited by child tasks)
     double runtime; // seconds the task ran in the slices before this one (only counted with a timelimit)
     double runstart; // when the slice it is running now started
+    void* waitTimer; // active ev_timer while waiting in _io_wait (cancelled on abort)
     long id; // task id
     bool peeks; // calls values other tasks hold the lock of without waiting (_peek_locks)
     struct tlJournal* journal; // if set, changes to mutable values are recorded here (journal.h)
@@ -72,6 +75,8 @@ int tlRngRange(tlTask* task, int upto);
 
 void tlTaskRun(tlTask* task);
 void tlTaskStart(tlTask* task);
+bool tlTaskAbort(tlTask* task);
+void tlEvioCancelTimer(tlTask* task);
 bool tlTaskHasError(tlTask* task);
 bool tlTaskIsDone(tlTask* task);
 

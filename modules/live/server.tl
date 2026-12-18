@@ -869,9 +869,24 @@ registerCodes = module, bodies, top ->
 # undo journals: each statement records the var slots, Arrays and HashMaps it changes (see
 # runStatement); a tl without them restarts the script instead (see runUpTo)
 JOURNALS = isDefined(_env.get("_journal_new"))
+JOURNAL_TASKS = isDefined(_env.get("_journal_tasks"))
 newJournal = -> { JOURNALS }: _env["_journal_new"]()
+abortJournal = journal ->
+    if not JOURNAL_TASKS or not journal: return 0
+    _env["_journal_abort"](journal)
+tasksOf = journal ->
+    if not JOURNAL_TASKS or not journal: return null
+    ts = _env["_journal_tasks"](journal)
+    spawned = max(0, ts.size - 1)
+    running = ts.count(t -> not t.isDone)
+    if spawned == 0 and running == 0: return null
+    {started=spawned, running=running}
 undo = res ->
-    if JOURNALS and res?journal: _env["_journal_undo"](res.journal)
+    if JOURNALS and res?journal:
+        if abortJournal(res.journal) > 0:
+            # let aborted tasks unwind and release any locks before undoing
+            2.times: Task.yield
+        _env["_journal_undo"](res.journal)
 
 # outside effects (files, sockets, commands, time; see io.effect) are recorded on a tape, and a
 # statement that runs again replays them instead of doing them again; random numbers are drawn
@@ -2280,6 +2295,7 @@ run = req ->
     $version += 1
     version = $version
     if $current: $current.abort
+    if LIVE[3] and LIVE[3].get("journal", null): abortJournal(LIVE[3]["journal"])
     breakCancel()
     while $busy: Task.yield
     if version != $version: return {stale=true}
@@ -2341,7 +2357,7 @@ allResults = statements, extra(=null) ->
         # a deadlock: the summary, then a line for each task in it
         value = { res?deadlock }: try(deadlockText(res.value, res.deadlock, statements, entries), res.value)
                 {              }: res.value
-        results.add({deadlock=(res?deadlock and true) or false, from=statements[n].from, line=statements[n].line, status=res.status, value=value, id=res.id, open=res?open or false, errVal=res?errVal or false, effects=res?effects or null, print=res?print or null, shows=res?shows or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
+        results.add({deadlock=(res?deadlock and true) or false, from=statements[n].from, line=statements[n].line, status=res.status, value=value, id=res.id, open=res?open or false, errVal=res?errVal or false, effects=res?effects or null, tasks=tasksOf(res?journal), print=res?print or null, shows=res?shows or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
     # stopped at a statement that ran out of quota: where, and the quota it had
     what = { cache.size > 0 and cache[-1].value == "Out of time" }: "time"
            {                                                    }: "quota"

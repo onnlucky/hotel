@@ -191,3 +191,35 @@ test "task.result returns value or thrown value passively":
     ra = $a.result
     rb = $b.result
     assert ra isa DeadlockError and rb isa DeadlockError
+
+test "child tasks inherit the original quota and time limit":
+    t = Task.new(50_000)
+    t.run:
+        child = !(loop: 1 + 1)
+        child.value
+    assert errorOf(t) == "Out of quota"
+
+    t2 = Task.new(time=0.05)
+    t2.run:
+        child = !(loop: 1 + 1)
+        child.value
+    assert errorOf(t2) == "Out of time"
+
+    # Task.new(null, time=null) opts out of inherited limits
+    t3 = Task.new(50_000)
+    t3.run:
+        child = Task.new(null, time=null).run:
+            var i = 0
+            while i < 60_000: i += 1
+            i
+        child.value
+    assert t3.value == 60_000
+
+test "abort cancels a sleeping io.wait timer":
+    start = time()
+    t = !(io.wait(30); "finished")
+    2.times: Task.yield
+    t.abort
+    r = t.result
+    assert time() - start < 2
+    assert r != "finished"

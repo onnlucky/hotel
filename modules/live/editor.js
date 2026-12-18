@@ -1847,9 +1847,20 @@ function applyRun(res, doc, mode, line, started, deadlock, seq, budget, at) {
   showStopBar()
   renderShowPanel(res)
   const ms = Math.round(performance.now() - started)
+  let tasksStarted = 0, tasksRunning = 0
+  for (const r of res.results ?? []) {
+    if (r.tasks) { tasksStarted += r.tasks.started || 0; tasksRunning += r.tasks.running || 0 }
+  }
+  const tasksText = tasksRunning > 0 && tasksStarted > tasksRunning
+    ? `, ${tasksRunning} of ${tasksStarted} tasks running`
+    : tasksRunning > 0
+      ? `, ${tasksRunning} ${tasksRunning === 1 ? "task" : "tasks"} running`
+      : tasksStarted > 0
+        ? `, ${tasksStarted} ${tasksStarted === 1 ? "task" : "tasks"}`
+        : ""
   if (res.focusError) setStatus(`cannot focus: ${res.focusError}`, { kind: "bad" })
   if (res.more) {
-    showStats(`running\u2026 ${res.results.length} of ${res.total} statements, ${ms} ms`)
+    showStats(`running\u2026 ${res.results.length} of ${res.total} statements${tasksText}, ${ms} ms`)
     if (!session) {
       // (a turn for the page first: it draws what came, and takes what was typed meanwhile)
       setTimeout(() => { if (seq === latest && view.state.doc === doc) run("all", at, null, false, null, { budget: Math.min(budget * 2, MAX_BUDGET), started }) })
@@ -1857,8 +1868,8 @@ function applyRun(res, doc, mode, line, started, deadlock, seq, budget, at) {
     return
   }
   showStats(focusing && focused || paused ? `${ms} ms`
-    : res.returned ? `returned on line ${res.returned.line}, ${res.results.length} of ${res.total} statements, ${ms} ms`
-    : `${res.results.length} of ${res.total} statements, ${ms} ms`)
+    : res.returned ? `returned on line ${res.returned.line}, ${res.results.length} of ${res.total} statements${tasksText}, ${ms} ms`
+    : `${res.results.length} of ${res.total} statements${tasksText}, ${ms} ms`)
 }
 
 // run everything again RUN_DELAY ms after the last edit (a run in the page takes a few ms; the

@@ -54,6 +54,7 @@ pub struct Journal {
     pub random: Cell<i64>,
     pub paused: Cell<bool>,
     pub parked: RefCell<Vec<Gc<Task>>>,
+    pub tasks: RefCell<Vec<Gc<Task>>>,
     pub readonly: bool,
 }
 
@@ -80,6 +81,7 @@ impl Journal {
             random: Cell::new(0),
             paused: Cell::new(false),
             parked: RefCell::new(vec![]),
+            tasks: RefCell::new(vec![]),
             readonly,
         }
     }
@@ -282,6 +284,9 @@ impl crate::heap::Trace for Journal {
         if let Ok(p) = self.parked.try_borrow() {
             p.iter().for_each(|task| t.gc(task));
         }
+        if let Ok(ts) = self.tasks.try_borrow() {
+            ts.iter().for_each(|task| t.gc(task));
+        }
     }
     fn clear_cells(&self) {
         if let Ok(mut e) = self.entries.try_borrow_mut() {
@@ -289,6 +294,9 @@ impl crate::heap::Trace for Journal {
         }
         if let Ok(mut p) = self.parked.try_borrow_mut() {
             p.clear();
+        }
+        if let Ok(mut ts) = self.tasks.try_borrow_mut() {
+            ts.clear();
         }
     }
 }

@@ -47,11 +47,22 @@ fn task_class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let task = vm.new_task();
     {
         let mut t = task.inner.borrow_mut();
-        // 0 is no limit, 1 is at the limit: one more than the calls it may make
-        t.limit = match args.get(0) {
-            Some(Value::Int(n)) if *n >= 0 => *n as u64 + 1,
-            _ => 0,
-        };
+        // 0 is no limit, 1 is at the limit: one more than the calls it may make; default inherited
+        match args.get(0) {
+            None | Some(Value::Undef(_)) => {}
+            Some(Value::Null) => {
+                t.limit = 0;
+                t.init_limit = 0;
+            }
+            Some(Value::Int(n)) if *n >= 0 => {
+                t.limit = *n as u64 + 1;
+                t.init_limit = t.limit;
+            }
+            _ => {
+                t.limit = 0;
+                t.init_limit = 0;
+            }
+        }
         match args.get_named(&crate::value::Str::sym("depth")) {
             None | Some(Value::Undef(_)) | Some(Value::Null) => {}
             Some(Value::Int(n)) if *n >= 0 => t.max_depth = *n as usize,
@@ -80,8 +91,15 @@ fn task_class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             },
         }
         match args.get_named(&crate::value::Str::sym("time")) {
-            None | Some(Value::Undef(_)) | Some(Value::Null) => {}
-            Some(v) if v.is_number() && crate::number::to_f64(v) >= 0.0 => t.time_limit = crate::number::to_f64(v),
+            None | Some(Value::Undef(_)) => {}
+            Some(Value::Null) => {
+                t.time_limit = 0.0;
+                t.init_time_limit = 0.0;
+            }
+            Some(v) if v.is_number() && crate::number::to_f64(v) >= 0.0 => {
+                t.time_limit = crate::number::to_f64(v);
+                t.init_time_limit = t.time_limit;
+            }
             Some(_) => return vm.fail("time must be a number of seconds >= 0"),
         }
         match args.named("scheduler") {
@@ -103,11 +121,7 @@ fn task_abort(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(t) => t,
         Err(f) => return f,
     };
-    if Gc::ptr_eq(&task, &vm.task) {
-        vm.limit = 1;
-    } else {
-        task.inner.borrow_mut().limit = 1;
-    }
+    vm.abort_task(&task);
     task_value(&task).into()
 }
 
