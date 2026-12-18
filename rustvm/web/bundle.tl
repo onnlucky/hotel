@@ -88,7 +88,7 @@ mapEnd = indexHtml.find("</script>", mapStart)
 mapJson = indexHtml[mapStart + mapTag.size : mapEnd - 1].trim
 imports = Object.toMap(json.parse(mapJson).imports)
 
-if not io.Path(VENDOR).isDir: io.mkdir(VENDOR)
+io.mkdir(VENDOR, parents=true)
 
 # load or fetch every vendored CodeMirror module and record its dependencies
 modules = Map.mutable

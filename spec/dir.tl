@@ -19,3 +19,15 @@ test "listing a directory many times does not run out of file descriptors":
     var n = 0
     1000.times: io.Dir("spec").each: name -> n += 1
     assert n >= 1000
+
+test "io.mkdir with parents=true creates nested directories and is idempotent":
+    base = io.shell("mktemp -d").trim
+    nested = "$base/a/b/c"
+    io.mkdir(nested, parents=true)
+    assert io.Path(nested).isDir
+    io.mkdir("$nested/", parents=true)
+    assert io.Path(nested).isDir
+    io.Path("$base/a/b/c").delete
+    io.Path("$base/a/b").delete
+    io.Path("$base/a").delete
+    io.Path(base).delete

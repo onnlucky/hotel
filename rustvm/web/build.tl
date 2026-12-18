@@ -27,7 +27,7 @@ TL = "$HOTEL/tl"
 websiteOnly = args.find("--website-only") != null
 quick = io.getenv("HOTEL_WEB_QUICK") != null and io.getenv("HOTEL_WEB_QUICK") != ""
 
-if not io.Path(OUT).isDir: io.mkdir(OUT)
+io.mkdir(OUT, parents=true)
 
 # unsigned 32-bit little endian
 u32le = n -> Bytes(n & 0xFF, (n >> 8) & 0xFF, (n >> 16) & 0xFF, (n >> 24) & 0xFF)

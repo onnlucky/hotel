@@ -403,6 +403,17 @@ shell = cmd ->
     arglist = ["sh", "-c", cmd.toString].cat(args[2:].map(a -> a.toString))
     _run(arglist, args.get("env", null), not args["allowerror"], args["dir"] or Task.locals.cwd)
 
+#. mkdir(name, [parents=false]): create a directory
+#. [parents=false] create missing parent directories too, and do nothing if it already exists
+mkdir = name, parents(=false) ->
+    if not parents: return effect(["mkdir", name], -> _io_mkdir(name))
+    var $p = name
+    while $p.size > 1 and $p.endsWith("/"): $p = $p[:-2]
+    if Path($p).isDir: return
+    parent = dirname($p)
+    if parent != "" and parent != $p and parent != ".": mkdir(parent, parents=true)
+    if not Path($p).isDir: effect(["mkdir", $p], -> _io_mkdir($p))
+
 wait = s -> _io.wait(s)
 
 Terminal = {
@@ -435,7 +446,7 @@ stderr = Stream.new(_File_from(2))
 return {
     pid = (-> effect(["pid"], -> _io_getpid()))
     chdir = _io_chdir
-    mkdir = (name -> effect(["mkdir", name], -> _io_mkdir(name)))
+    mkdir = mkdir
     readlink = (name, otherwise(=null) -> effect(["readlink", name, otherwise], -> _io_readlink(name, otherwise)))
     getenv = (name -> effect(["getenv", name], -> _io_getenv(name)))
     procname = _io_procname

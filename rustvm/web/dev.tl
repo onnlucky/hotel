@@ -148,7 +148,7 @@ serve = conn ->
     ext = name.split(".")[-1].lower
     reply(conn, 200, TYPES.get(ext, "application/octet-stream"), io.File(file).read)
 
-io.mkdir(OUT) unless io.Path(OUT).isDir
+io.mkdir(OUT, parents=true)
 
 # One dev.tl per build: two would each write their build into the same index.html, and the page of
 # one would always see a newer build in the other. dev.pid says which one runs (pid and port)

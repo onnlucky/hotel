@@ -17,7 +17,7 @@ SITE = (
 )
 HOTEL = dirname(SITE)
 OUT = args.get(1, "$HOTEL/rustvm/target/web")
-if not io.Path(OUT).isDir: io.mkdir(OUT)
+io.mkdir(OUT, parents=true)
 
 el = name, attrs(=null), children(=null) -> dom.Node.new(name, attrs, children)
 raw = s -> dom.Text.new(s)
@@ -227,12 +227,6 @@ isImage = name ->
     low = name.lower
     IMAGE_EXTS.any(ext -> low.endsWith(ext))
 
-ensureDir = path ->
-    if io.Path(path).isDir: return
-    parent = dirname(path)
-    if parent != "" and parent != path: ensureDir(parent)
-    io.mkdir(path)
-
 mdFiles = List.mutable
 io.Dir(SITE).each: name ->
     if name.endsWith(".md"): mdFiles.add(name)
@@ -259,7 +253,7 @@ copyImages = relDir ->
             copyImages(rel)
         else if p.isFile and isImage(name):
             dst = "$OUT/$rel"
-            ensureDir(dirname(dst))
+            io.mkdir(dirname(dst), parents=true)
             io.File(dst).write(io.File(src).read)
             copied.add(rel)
 
