@@ -411,7 +411,7 @@ fn locked_by_other(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 fn with_lock(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(block) = args.block().cloned() else { return vm.fail("with expects a block") };
-    Flow::Push(Box::new(WithLockFrame { block: Some(block), values: args.positional(), next: 0, locked: vec![], marked: 0 }))
+    Flow::Push(Box::new(WithLockFrame { block: Some(block), values: args.positional(), next: 0, locked: vec![], marked: 0, paused: false }))
 }
 
 struct WithLockFrame {
@@ -423,6 +423,7 @@ struct WithLockFrame {
     locked: Vec<Value>,
     /// how many values without a lock it marked as held
     marked: usize,
+    paused: bool,
 }
 impl WithLockFrame {
     fn release(&mut self, vm: &mut Vm) {
@@ -454,6 +455,17 @@ impl NativeFrame for WithLockFrame {
                 vm.task.inner.borrow_mut().locks.push(v);
                 self.marked += 1;
                 continue;
+            }
+            if vm.scheduler_should_pause_lock() && !self.paused {
+                self.next -= 1;
+                self.paused = true;
+                vm.scheduler_pause_with_lock(v);
+                return Step::Wait;
+            }
+            self.paused = false;
+            if vm.limit == 1 {
+                self.release(vm);
+                return Step::Throw(vm.error("Out of quota"));
             }
             if vm.try_lock(&v) {
                 self.locked.push(v);

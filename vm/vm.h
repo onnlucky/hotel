@@ -18,6 +18,7 @@ struct tlVm {
     bool running;
     int exitcode;
     tlTask* main;
+    tlTask* ioloop;
 
     // task counts: total, runnable or waiting on a runloop event
     a_val nexttaskid;

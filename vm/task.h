@@ -56,7 +56,19 @@ struct tlTask {
     int rounding; // how decimal results are rounded (0: half away from zero); see tlTaskRounding
     uintptr_t stackbase;  // C stack position where the task started running (stack.c)
     uintptr_t stacklimit; // while the C stack stays above this, tlStackCheck has nothing to check
+    struct tlScheduler* scheduler; // if set, this task (and children) is scheduled by this controller
+    bool stepGranted;     // true when controller put this task on vm->run_q for one step
+    tlHandle pendingKind; // string describing parked action ("start", "ready", "yield", "lock", "random")
+    tlHandle pendingTarget; // lock (for "lock") or upto int (for "random"), else null
+    bool pendingImmutable; // true when pending lock is a pure immutable field read
 };
+
+TL_REF_TYPE(tlScheduler);
+bool tlSchedulerShouldPauseLock(tlTask* task);
+bool tlSchedulerShouldPauseRandom(tlTask* task);
+void tlSchedulerPauseLock(tlTask* task, tlHandle lock, bool immutable);
+void tlSchedulerPauseRandom(tlTask* task, int upto);
+int tlRngRange(tlTask* task, int upto);
 
 void tlTaskRun(tlTask* task);
 void tlTaskStart(tlTask* task);

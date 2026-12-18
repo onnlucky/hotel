@@ -100,6 +100,99 @@ pub struct TaskInner {
     pub locks: Vec<Value>,
     /// what Task.add posts to it and task.get takes (_task_add), made when first used
     pub yields: Option<Gc<crate::natives::tasks::Queue>>,
+    /// if set, this task (and children) is scheduled by this controller
+    pub scheduler: Option<Gc<Scheduler>>,
+    /// true when controller explicitly put this task on run_q for one step
+    pub step_granted: bool,
+    /// true when resuming from a lock pause (so invoke does not pause again for the same call)
+    pub lock_pause_resume: bool,
+    /// parked action metadata for the controller
+    pub pending_kind: Option<&'static str>,
+    pub pending_target: Option<Value>,
+    pub pending_immutable: bool,
+}
+
+/// Controller for deterministic / systematic scheduling of a group of tasks (inherited by children).
+pub struct Scheduler {
+    pub ready: RefCell<Vec<Gc<Task>>>,
+    pub joins: RefCell<Vec<(Gc<Task>, Gc<Task>)>>,
+    pub active: RefCell<Option<Gc<Task>>>,
+    pub controller: RefCell<Option<Gc<Task>>>,
+    pub event: RefCell<Option<&'static str>>,
+    pub target: RefCell<Option<Value>>,
+    pub pause_on_lock: Cell<bool>,
+    pub pause_on_random: Cell<bool>,
+    pub wait_mode: Cell<bool>,
+}
+
+impl Scheduler {
+    pub fn new(pause_on_lock: bool, pause_on_random: bool) -> Scheduler {
+        Scheduler {
+            ready: RefCell::new(Vec::new()),
+            joins: RefCell::new(Vec::new()),
+            active: RefCell::new(None),
+            controller: RefCell::new(None),
+            event: RefCell::new(None),
+            target: RefCell::new(None),
+            pause_on_lock: Cell::new(pause_on_lock),
+            pause_on_random: Cell::new(pause_on_random),
+            wait_mode: Cell::new(false),
+        }
+    }
+}
+
+impl Opaque for Scheduler {
+    fn kind_name(&self) -> &'static str {
+        "Scheduler"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn to_text(&self, v: &Value) -> String {
+        format!("<Scheduler@{}>", crate::print::addr_text(v))
+    }
+}
+
+impl crate::heap::Trace for Scheduler {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        if let Ok(r) = self.ready.try_borrow() {
+            r.iter().for_each(|task| t.gc(task));
+        }
+        if let Ok(j) = self.joins.try_borrow() {
+            j.iter().for_each(|(a, b)| {
+                t.gc(a);
+                t.gc(b);
+            });
+        }
+        if let Ok(a) = self.active.try_borrow() {
+            t.opt(&*a);
+        }
+        if let Ok(c) = self.controller.try_borrow() {
+            t.opt(&*c);
+        }
+        if let Ok(tgt) = self.target.try_borrow() {
+            if let Some(v) = tgt.as_ref() {
+                t.value(v);
+            }
+        }
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut r) = self.ready.try_borrow_mut() {
+            r.clear();
+        }
+        if let Ok(mut j) = self.joins.try_borrow_mut() {
+            j.clear();
+        }
+        if let Ok(mut a) = self.active.try_borrow_mut() {
+            *a = None;
+        }
+        if let Ok(mut c) = self.controller.try_borrow_mut() {
+            *c = None;
+        }
+        if let Ok(mut tgt) = self.target.try_borrow_mut() {
+            *tgt = None;
+        }
+    }
 }
 
 // ---- locks ----
@@ -529,6 +622,12 @@ impl Task {
                 locals: None,
                 locks: Vec::new(),
                 yields: None,
+                scheduler: None,
+                step_granted: false,
+                lock_pause_resume: false,
+                pending_kind: None,
+                pending_target: None,
+                pending_immutable: false,
             }),
             owners: Default::default(),
             more_owners: RefCell::new(Vec::new()),
@@ -565,12 +664,149 @@ impl Vm {
             i.trace = self.trace.clone();
             i.swap = self.swap.clone();
             i.locals = self.locals.clone();
+            i.scheduler = self.scheduler.clone();
         }
         t
     }
 
+    pub fn task_scheduler(&self, task: &Gc<Task>) -> Option<Gc<Scheduler>> {
+        if Gc::ptr_eq(task, &self.task) {
+            self.scheduler.clone()
+        } else {
+            task.inner.borrow().scheduler.clone()
+        }
+    }
+
+    pub fn scheduler_should_pause_lock(&self) -> bool {
+        self.scheduler.as_ref().is_some_and(|s| s.pause_on_lock.get())
+    }
+
+    pub fn scheduler_should_pause_random(&self) -> bool {
+        self.scheduler.as_ref().is_some_and(|s| s.pause_on_random.get())
+    }
+
+    pub fn scheduler_park(&mut self, sched: &Gc<Scheduler>, task: &Gc<Task>) {
+        {
+            let mut r = sched.ready.borrow_mut();
+            if !r.iter().any(|t| Gc::ptr_eq(t, task)) {
+                r.push(task.clone());
+            }
+        }
+        if sched.wait_mode.get() {
+            sched.wait_mode.set(false);
+            let ctrl = sched.controller.borrow_mut().take();
+            if let Some(ctrl) = ctrl {
+                self.ready(&ctrl, Ok(Value::Null));
+            }
+        }
+    }
+
+    pub(crate) fn scheduler_pause_lock_call(&mut self, call: Gc<Args>, v: Value) -> Delivery {
+        let sched = self.scheduler.clone().expect("scheduler_pause_lock_call without scheduler");
+        let imm = match (&call.target, &call.method) {
+            (Some(Value::UObject(o)), Some(m)) if call.data.is_empty() && call.names.is_none() => {
+                crate::natives::classes::is_immutable_field(o, m, self)
+            }
+            _ => false,
+        };
+        let me = self.task.clone();
+        {
+            let mut inner = me.inner.borrow_mut();
+            inner.start = Some(Start::Call(call));
+            inner.lock_pause_resume = true;
+            inner.pending_kind = Some("lock");
+            inner.pending_target = Some(v.clone());
+            inner.pending_immutable = imm;
+            inner.wait_for = None;
+        }
+        *sched.event.borrow_mut() = Some("lock");
+        *sched.target.borrow_mut() = Some(v);
+        me.state.set(TaskState::Wait);
+        self.scheduler_park(&sched, &me);
+        self.suspend = true;
+        Ok(Value::Null)
+    }
+
+    pub fn scheduler_pause_with_lock(&mut self, v: Value) {
+        let sched = self.scheduler.clone().expect("scheduler_pause_with_lock without scheduler");
+        let me = self.task.clone();
+        {
+            let mut inner = me.inner.borrow_mut();
+            inner.pending_kind = Some("lock");
+            inner.pending_target = Some(v.clone());
+            inner.pending_immutable = false;
+            inner.wait_for = None;
+        }
+        *sched.event.borrow_mut() = Some("lock");
+        *sched.target.borrow_mut() = Some(v);
+        me.state.set(TaskState::Wait);
+        self.scheduler_park(&sched, &me);
+    }
+
+    pub fn scheduler_pause_random(&mut self, upto: i64) -> crate::vm::Flow {
+        let sched = self.scheduler.clone().expect("scheduler_pause_random without scheduler");
+        let me = self.task.clone();
+        {
+            let mut inner = me.inner.borrow_mut();
+            inner.pending_kind = Some("random");
+            inner.pending_target = Some(Value::Int(upto));
+            inner.pending_immutable = false;
+            inner.wait_for = None;
+        }
+        *sched.event.borrow_mut() = Some("random");
+        *sched.target.borrow_mut() = Some(Value::Int(upto));
+        me.state.set(TaskState::Wait);
+        self.scheduler_park(&sched, &me);
+        crate::vm::Flow::Wait
+    }
+
+    fn scheduler_after_run(&mut self, task: &Gc<Task>, sched: &Gc<Scheduler>) {
+        *sched.active.borrow_mut() = None;
+        let ctrl = sched.controller.borrow_mut().take();
+        let ev = sched.event.borrow_mut().take();
+        let tgt = sched.target.borrow_mut().take();
+        let Some(ctrl) = ctrl else { return };
+
+        let (ev_name, tgt_val) = match ev {
+            Some(e) => (e, tgt.unwrap_or(Value::Null)),
+            None => match task.state.get() {
+                TaskState::Done => {
+                    let v = task.inner.borrow().result.clone().and_then(|r| r.ok()).unwrap_or(Value::Null);
+                    ("done", v)
+                }
+                TaskState::Error => {
+                    let v = task.inner.borrow().result.clone().and_then(|r| r.err()).unwrap_or(Value::Null);
+                    ("error", v)
+                }
+                TaskState::Wait => {
+                    let w = task.inner.borrow().waits_on.clone().unwrap_or(Value::Null);
+                    ("wait", w)
+                }
+                _ => ("yield", Value::Null),
+            },
+        };
+        let mut obj = crate::collections::Object::empty();
+        obj = obj.set(&crate::value::sym("event"), Value::str(ev_name));
+        obj = obj.set(&crate::value::sym("target"), tgt_val);
+        obj = obj.set(&crate::value::sym("task"), Value::Opaque(task.clone().into_opaque()));
+        self.ready(&ctrl, Ok(Value::Object(obj)));
+    }
+
     /// start a task: it runs start when its turn comes
     pub fn start_task(&mut self, task: &Gc<Task>, start: Start) {
+        if let Some(sched) = self.task_scheduler(task) {
+            {
+                let mut t = task.inner.borrow_mut();
+                t.start = Some(start);
+                t.wait_for = None;
+                t.pending_kind = Some("start");
+                t.pending_target = None;
+                t.pending_immutable = false;
+            }
+            task.state.set(TaskState::Wait);
+            self.scheduler_park(&sched, task);
+            return;
+        }
         task.inner.borrow_mut().start = Some(start);
         task.state.set(TaskState::Ready);
         self.run_q.push_back(task.clone());
@@ -578,10 +814,31 @@ impl Vm {
 
     /// a waiting task can go on: with this value, or this error thrown
     pub fn ready(&mut self, task: &Gc<Task>, resume: Delivery) {
-        {
+        let park_sched = {
             let mut t = task.inner.borrow_mut();
             t.resume = Some(resume);
             t.wait_for = None;
+            let has = if Gc::ptr_eq(task, &self.task) { self.scheduler.is_some() } else { t.scheduler.is_some() };
+            if has {
+                if t.step_granted {
+                    t.step_granted = false;
+                    None
+                } else {
+                    if t.pending_kind.is_none() {
+                        t.pending_kind = Some("ready");
+                        t.pending_target = None;
+                        t.pending_immutable = false;
+                    }
+                    if Gc::ptr_eq(task, &self.task) { self.scheduler.clone() } else { t.scheduler.clone() }
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(sched) = park_sched {
+            task.state.set(TaskState::Wait);
+            self.scheduler_park(&sched, task);
+            return;
         }
         task.state.set(TaskState::Ready);
         self.run_q.push_back(task.clone());
@@ -589,6 +846,30 @@ impl Vm {
 
     /// a parked task runs again when its turn comes, as it was (what it resumes with kept)
     pub fn requeue(&mut self, task: &Gc<Task>) {
+        let park_sched = {
+            let mut t = task.inner.borrow_mut();
+            let sched = if Gc::ptr_eq(task, &self.task) { self.scheduler.clone() } else { t.scheduler.clone() };
+            if let Some(s) = sched {
+                if t.step_granted {
+                    t.step_granted = false;
+                    None
+                } else {
+                    if t.pending_kind.is_none() {
+                        t.pending_kind = Some("ready");
+                        t.pending_target = None;
+                        t.pending_immutable = false;
+                    }
+                    Some(s)
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(sched) = park_sched {
+            task.state.set(TaskState::Wait);
+            self.scheduler_park(&sched, task);
+            return;
+        }
         task.state.set(TaskState::Ready);
         self.run_q.push_back(task.clone());
     }
@@ -636,14 +917,24 @@ impl Vm {
         if self.time_limit > 0.0 {
             self.run_start = (self.clock)();
         }
-        let (start, resume) = {
+        let (start, resume, lock_pause_resume) = {
             let mut t = task.inner.borrow_mut();
-            (t.start.take(), t.resume.take())
+            let lpr = t.lock_pause_resume;
+            t.lock_pause_resume = false;
+            (t.start.take(), t.resume.take(), lpr)
         };
         let d = match start {
             Some(Start::Call(call)) => {
-                let call = self.resolve_again(call);
-                self.invoke(call)
+                if lock_pause_resume && self.limit == 1 {
+                    let e = self.error("Out of quota");
+                    self.throw(e)
+                } else {
+                    if lock_pause_resume {
+                        self.lock_pause_granted = true;
+                    }
+                    let call = self.resolve_again(call);
+                    self.invoke(call)
+                }
             }
             Some(Start::Value(v)) => Ok(v),
             Some(Start::Frame(f)) => match self.push_frame_value(&f) {
@@ -652,15 +943,26 @@ impl Vm {
             },
             None => resume.unwrap_or(Ok(Value::Null)),
         };
+        self.lock_pause_granted = false;
         let d = if self.suspend { d } else { self.run_until(0, d) };
         let waits = std::mem::replace(&mut self.suspend, false);
         if self.time_limit > 0.0 {
             self.run_time += (self.clock)() - self.run_start;
         }
+        let has_sched = self.scheduler.is_some();
         self.switch(&task);
         self.task = outer;
         if !waits {
             self.task_done(&task, d);
+        }
+        if has_sched {
+            let sched = task.inner.borrow().scheduler.clone();
+            if let Some(sched) = sched {
+                let is_active = sched.active.borrow().as_ref().is_some_and(|a| Gc::ptr_eq(a, &task));
+                if is_active {
+                    self.scheduler_after_run(&task, &sched);
+                }
+            }
         }
     }
 
@@ -685,6 +987,7 @@ impl Vm {
         std::mem::swap(&mut self.error_traced, &mut t.error_traced);
         std::mem::swap(&mut self.swap, &mut t.swap);
         std::mem::swap(&mut self.locals, &mut t.locals);
+        std::mem::swap(&mut self.scheduler, &mut t.scheduler);
     }
 
     /// a call: count it against the quota and time limit of the task; every START_TICKS calls the
@@ -761,6 +1064,21 @@ impl Vm {
     /// the current task lets the others run first; it makes call when it goes on
     pub fn yield_call(&mut self, call: Gc<Args>) {
         let task = self.task.clone();
+        if let Some(sched) = self.scheduler.clone() {
+            {
+                let mut inner = task.inner.borrow_mut();
+                inner.start = Some(Start::Call(call));
+                inner.pending_kind = Some("yield");
+                inner.pending_target = None;
+                inner.pending_immutable = false;
+            }
+            *sched.event.borrow_mut() = Some("yield");
+            *sched.target.borrow_mut() = None;
+            task.state.set(TaskState::Wait);
+            self.scheduler_park(&sched, &task);
+            self.suspend = true;
+            return;
+        }
         task.inner.borrow_mut().start = Some(Start::Call(call));
         task.state.set(TaskState::Ready);
         self.run_q.push_back(task);
@@ -828,6 +1146,10 @@ impl crate::heap::Trace for Task {
         t.opt(&i.locals);
         t.values(i.locks.iter());
         t.opt(&i.yields);
+        t.opt(&i.scheduler);
+        if let Some(v) = i.pending_target.as_ref() {
+            t.value(v);
+        }
     }
     fn clear_cells(&self) {
         let Ok(mut i) = self.inner.try_borrow_mut() else { return };
@@ -847,6 +1169,8 @@ impl crate::heap::Trace for Task {
         i.locals = None;
         i.locks.clear();
         i.yields = None;
+        i.scheduler = None;
+        i.pending_target = None;
     }
 }
 

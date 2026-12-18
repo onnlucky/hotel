@@ -336,6 +336,9 @@ pub struct Vm {
     pub tape: Option<Gc<crate::journal::Tape>>,
     pub taping: i64,
     pub trace: Option<Gc<crate::trace::Trace>>,
+    pub scheduler: Option<Gc<crate::task::Scheduler>>,
+    pub lock_pause_granted: bool,
+    pub io_loop_task: Option<Gc<crate::task::Task>>,
     /// a traced run recorded the error being thrown (see trace.rs unwind)
     pub error_traced: bool,
     /// the epoch of the random state (see journal.rs)
@@ -482,6 +485,9 @@ impl Vm {
             tape: None,
             taping: 0,
             trace: None,
+            scheduler: None,
+            lock_pause_granted: false,
+            io_loop_task: None,
             error_traced: false,
             rng_epoch: 0,
             tr: crate::trace::TraceGlobals::new(),
@@ -1233,6 +1239,17 @@ impl Vm {
             let mut lock_free = false;
             if let Some(t) = &call.target {
                 if let Some(l) = crate::task::lock_of(t) {
+                    if self.scheduler.is_some()
+                        && self.scheduler_should_pause_lock()
+                        && !l.owned_by(&self.task)
+                        && !self.task.peeks.get()
+                    {
+                        if !self.lock_pause_granted {
+                            let t = t.clone();
+                            return self.scheduler_pause_lock_call(call, t);
+                        }
+                        self.lock_pause_granted = false;
+                    }
                     if l.is_free() {
                         lock_free = true;
                     } else if !l.owned_by(&self.task) && !self.task.peeks.get() {

@@ -1444,6 +1444,7 @@ static tlHandle _io_block(tlTask* task, tlArgs* args) {
     if (!queue) TL_THROW("require the queue from init");
 
     tlVm* vm = tlTaskGetVm(task);
+    vm->ioloop = task;
     intptr_t running = a_get(&vm->runnable);
     intptr_t waiting = a_get(&vm->waitevent);
     trace("block for io: events=%s, lock=%s, runnable=%zd, waitevent=%zd", tlMsgQueueIsEmpty(queue)? "no":"yes", vm->lock? "yes":"no", running, waiting);

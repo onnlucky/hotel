@@ -67,12 +67,14 @@ struct tlUserObject {
     tlUserClass* cls;
     tlList* building;
     bool sealed;
+    intptr_t epoch; // see journal.h
     tlHandle fields[];
 };
 
 tlUserClass* tlUserClassFor(tlUserObject* oop);
 
 tlHandle userobjectResolve(tlUserObject* oop, tlSym name);
+bool userobjectIsImmutableField(tlUserObject* oop, tlSym name);
 tlHandle userclassResolveStatic(tlUserClass* cls, tlSym name);
 
 

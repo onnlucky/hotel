@@ -851,6 +851,25 @@ static void userobjectTrySeal(tlUserObject* oop) {
     userobjectSeal(oop);
 }
 
+static void userobjectRestore(tlJournalEntry* entry) {
+    tlUserObject* oop = tlUserObjectAs(entry->obj);
+    memcpy(oop->fields, entry->data, entry->a * sizeof(tlHandle));
+    oop->epoch = entry->epoch;
+}
+
+static bool userobjectRecord(tlTask* task, tlUserObject* oop) {
+    if (tlJournalRefuses(task, oop->epoch)) { tlJournalRefuse(task); return false; }
+    intptr_t epoch = oop->epoch;
+    tlJournal* journal = tlJournalFor(task, &oop->epoch);
+    if (!journal) return true;
+    int size = tlKeySetSize(oop->cls->fields);
+    tlHandle* copy = malloc(size * sizeof(tlHandle) + 1);
+    assert(copy);
+    memcpy(copy, oop->fields, size * sizeof(tlHandle));
+    tlJournalAdd(journal, userobjectRestore, oop, epoch, copy, size, 0);
+    return true;
+}
+
 // a new object of cls, its fields not set yet, for its constructor to build
 static tlUserObject* userobjectNew(tlUserClass* cls) {
     assert(cls->fields);
@@ -859,6 +878,7 @@ static tlUserObject* userobjectNew(tlUserClass* cls) {
     tlUserObject* target = tlAlloc(kind, sizeof(tlUserObject) + sizeof(tlHandle) * fields);
     target->cls = cls;
     target->building = tlListEmpty();
+    target->epoch = tlJournalEpochNow;
     userobjectTrySeal(target);
     return target;
 }
@@ -940,6 +960,7 @@ static tlHandle _UserClass_setField(tlTask* task, tlArgs* args) {
     if (!var && (oop->sealed || oop->fields[field])) {
         TL_THROW("%s.%s is already set", tl_str(cls->name), tl_str(name));
     }
+    if (var && !userobjectRecord(task, oop)) return null;
     oop->fields[field] = v;
     if (!oop->sealed && !var) userobjectTrySeal(oop);
     return v;
@@ -1025,7 +1046,7 @@ static tlHandle _userobject__set(tlTask* task, tlArgs* args) {
     if (!keysetHas(cls->varfields, name)) {
         TL_THROW("cannot set %s.%s, it is not a var field", tl_str(cls->name), tl_str(name));
     }
-    if (tlJournalReadOnly(task)) return tlJournalRefuse(task);
+    if (!userobjectRecord(task, oop)) return null;
     oop->fields[field] = v;
     return v;
 }
@@ -1072,6 +1093,15 @@ uint32_t tlUserObjectHash(tlUserObject* object, tlHandle* unhashable) {
 tlHandle userclassResolveStatic(tlUserClass* cls, tlSym name) {
     if (name == s_class) return _tl_class;
     return tlObjectGet(cls->classfields, name);
+}
+
+bool userobjectIsImmutableField(tlUserObject* oop, tlSym name) {
+    if (!oop->sealed || !name) return false;
+    if (tlUserClassMethodResolve(oop->cls, name)) return false;
+    int field = tlKeySetIndexof(oop->cls->fields, name);
+    if (field < 0 || keysetHas(oop->cls->varfields, name)) return false;
+    tlHandle v = oop->fields[field];
+    return v && !tlCallableIs(v);
 }
 
 // resolve a name to a method, walking up the super hierarchy as needed; methods before fields

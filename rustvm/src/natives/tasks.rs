@@ -6,9 +6,9 @@ use std::collections::VecDeque;
 
 use crate::args::Args;
 use crate::heap::Gc;
-use crate::task::{Start, Task, TaskState};
+use crate::task::{Scheduler, Start, Task, TaskState};
 use crate::value::Value;
-use crate::vm::{downcast_opaque, Flow, Opaque, Vm};
+use crate::vm::{downcast_opaque, Flow, NativeFrame, Opaque, Step, Vm};
 
 fn task_value(t: &Gc<Task>) -> Value {
     let o: Gc<dyn Opaque> = t.clone().into_opaque();
@@ -84,6 +84,14 @@ fn task_class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             Some(v) if v.is_number() && crate::number::to_f64(v) >= 0.0 => t.time_limit = crate::number::to_f64(v),
             Some(_) => return vm.fail("time must be a number of seconds >= 0"),
         }
+        match args.named("scheduler") {
+            None | Some(Value::Undef(_)) => {}
+            Some(Value::Null) => t.scheduler = None,
+            Some(v) => match opaque_of::<Scheduler>(Some(v)) {
+                Some(s) => t.scheduler = Some(s),
+                None => return vm.fail("scheduler must be a Scheduler or null"),
+            },
+        }
     }
     task_value(&task).into()
 }
@@ -115,6 +123,17 @@ fn task_class_id(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
 fn task_yield(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     let me = vm.task.clone();
     let _ = vm.wait_for(None);
+    if vm.scheduler.is_some() {
+        let sched = vm.scheduler.clone().unwrap();
+        {
+            let mut inner = me.inner.borrow_mut();
+            inner.pending_kind = Some("yield");
+            inner.pending_target = None;
+            inner.pending_immutable = false;
+        }
+        *sched.event.borrow_mut() = Some("yield");
+        *sched.target.borrow_mut() = None;
+    }
     vm.ready(&me, Ok(Value::Null));
     Flow::Wait
 }
@@ -155,6 +174,12 @@ fn task_wait_impl(vm: &mut Vm, args: &Gc<Args>, passive: bool) -> Flow {
         Ok(t) => t,
         Err(f) => return f,
     };
+    if let Some(sched) = vm.scheduler.clone() {
+        let same_sched = vm.task_scheduler(&task).is_some_and(|s| Gc::ptr_eq(&s, &sched));
+        if same_sched {
+            sched.joins.borrow_mut().push((vm.task.clone(), task.clone()));
+        }
+    }
     if task.is_done() {
         let (result, stack) = {
             let t = task.inner.borrow();
@@ -601,8 +626,219 @@ fn task_set_locals(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Object(o.clone()).into()
 }
 
+// ---- Scheduler (controlled tasks) ----
+
+fn scheduler_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let locks = match args.named("locks") {
+        None | Some(Value::Undef(_)) => true,
+        Some(v) => v.truthy(),
+    };
+    let random = match args.named("random") {
+        None | Some(Value::Undef(_)) => true,
+        Some(v) => v.truthy(),
+    };
+    let s: Gc<dyn Opaque> = crate::heap::gc_opaque(Scheduler::new(locks, random));
+    Value::Opaque(s).into()
+}
+
+fn target_scheduler(vm: &Vm, args: &Args) -> Result<Gc<Scheduler>, Flow> {
+    opaque_of::<Scheduler>(args.target.as_ref()).ok_or_else(|| vm.fail("expected a Scheduler"))
+}
+
+fn scheduler_ready(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let sched = match target_scheduler(vm, args) { Ok(s) => s, Err(f) => return f };
+    let items: Vec<Value> = sched.ready.borrow().iter().map(task_value).collect();
+    Value::list(items).into()
+}
+
+fn scheduler_pending(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let sched = match target_scheduler(vm, args) { Ok(s) => s, Err(f) => return f };
+    let Some(other) = as_task(args.get(0)) else { return vm.fail("expected a Task") };
+    let same = vm.task_scheduler(&other).is_some_and(|s| Gc::ptr_eq(&s, &sched));
+    if !same {
+        return Value::Null.into();
+    }
+    let inner = other.inner.borrow();
+    let Some(kind) = inner.pending_kind else { return Value::Null.into() };
+    let mut obj = crate::collections::Object::empty();
+    obj = obj.set(&crate::value::sym("kind"), Value::str(kind));
+    obj = obj.set(&crate::value::sym("target"), inner.pending_target.clone().unwrap_or(Value::Null));
+    obj = obj.set(&crate::value::sym("immutable"), Value::Bool(inner.pending_immutable));
+    Value::Object(obj).into()
+}
+
+fn scheduler_owner(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let _sched = match target_scheduler(vm, args) { Ok(s) => s, Err(f) => return f };
+    let Some(v) = args.get(0) else { return Value::Null.into() };
+    match crate::task::lock_of(v).and_then(|l| l.owner()) {
+        Some(t) => task_value(&t).into(),
+        None => Value::Null.into(),
+    }
+}
+
+fn scheduler_joins(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let sched = match target_scheduler(vm, args) { Ok(s) => s, Err(f) => return f };
+    let items: Vec<Value> = sched
+        .joins
+        .borrow()
+        .iter()
+        .map(|(a, b)| Value::list(vec![task_value(a), task_value(b)]))
+        .collect();
+    Value::list(items).into()
+}
+
+fn scheduler_pause_locks(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let sched = match target_scheduler(vm, args) { Ok(s) => s, Err(f) => return f };
+    let was = sched.pause_on_lock.get();
+    if let Some(v) = args.get(0) {
+        if !v.is_undef() {
+            sched.pause_on_lock.set(v.truthy());
+        }
+    }
+    Value::Bool(was).into()
+}
+
+fn scheduler_pause_random(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let sched = match target_scheduler(vm, args) { Ok(s) => s, Err(f) => return f };
+    let was = sched.pause_on_random.get();
+    if let Some(v) = args.get(0) {
+        if !v.is_undef() {
+            sched.pause_on_random.set(v.truthy());
+        }
+    }
+    Value::Bool(was).into()
+}
+
+struct SchedulerWaitFrame {
+    sched: Gc<Scheduler>,
+}
+
+impl NativeFrame for SchedulerWaitFrame {
+    fn name(&self) -> &str {
+        "scheduler.wait"
+    }
+    fn resume(&mut self, vm: &mut Vm, _value: Value) -> Step {
+        if !self.sched.ready.borrow().is_empty() {
+            return Step::Done(Value::Bool(true));
+        }
+        let others = vm
+            .run_q
+            .iter()
+            .filter(|t| !vm.io_loop_task.as_ref().is_some_and(|io| Gc::ptr_eq(io, t)))
+            .count();
+        let pending_io = vm.has_pending_io();
+        if others == 0 && !pending_io {
+            return Step::Done(Value::Bool(false));
+        }
+        if others == 0 && pending_io {
+            *self.sched.controller.borrow_mut() = Some(vm.task.clone());
+            self.sched.wait_mode.set(true);
+            let _ = vm.wait_for(None);
+            return Step::Wait;
+        }
+        let me = vm.task.clone();
+        let _ = vm.wait_for(None);
+        vm.ready(&me, Ok(Value::Null));
+        Step::Wait
+    }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.sched);
+    }
+}
+
+fn scheduler_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let sched = match target_scheduler(vm, args) { Ok(s) => s, Err(f) => return f };
+    if sched.active.borrow().is_some() {
+        return vm.fail("scheduler already running a task");
+    }
+    if !sched.ready.borrow().is_empty() {
+        return Value::Bool(true).into();
+    }
+    Flow::Push(Box::new(SchedulerWaitFrame { sched }))
+}
+
+fn scheduler_step(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let sched = match target_scheduler(vm, args) { Ok(s) => s, Err(f) => return f };
+    if sched.active.borrow().is_some() {
+        return vm.fail("scheduler already running a task");
+    }
+    let idx = {
+        let ready = sched.ready.borrow();
+        if ready.is_empty() {
+            return vm.fail("no ready tasks to step");
+        }
+        match args.get(0) {
+            None | Some(Value::Null) | Some(Value::Undef(_)) => 0,
+            Some(v) => match as_task(Some(v)) {
+                Some(want) => match ready.iter().position(|t| Gc::ptr_eq(t, &want)) {
+                    Some(i) => i,
+                    None => return vm.fail("task is not ready in this scheduler"),
+                },
+                None => return vm.fail("expected a Task or null"),
+            },
+        }
+    };
+    let other = sched.ready.borrow()[idx].clone();
+    let (is_random, upto) = {
+        let inner = other.inner.borrow();
+        let is_r = inner.pending_kind == Some("random");
+        let u = match &inner.pending_target {
+            Some(Value::Int(n)) => *n,
+            _ => 0,
+        };
+        (is_r, u)
+    };
+    let random_val = if is_random {
+        match args.get(1) {
+            None | Some(Value::Null) | Some(Value::Undef(_)) => Some(super::math::rng_range(vm, upto)),
+            Some(Value::Int(c)) => {
+                if *c < 0 || *c >= upto {
+                    return vm.fail("random choice out of range");
+                }
+                Some(*c)
+            }
+            Some(_) => return vm.fail("random choice must be an integer"),
+        }
+    } else {
+        None
+    };
+
+    sched.ready.borrow_mut().remove(idx);
+    {
+        let mut inner = other.inner.borrow_mut();
+        inner.pending_kind = None;
+        inner.pending_target = None;
+        inner.pending_immutable = false;
+        inner.step_granted = true;
+    }
+    *sched.active.borrow_mut() = Some(other.clone());
+    *sched.controller.borrow_mut() = Some(vm.task.clone());
+    sched.wait_mode.set(false);
+    *sched.event.borrow_mut() = None;
+    *sched.target.borrow_mut() = None;
+
+    let _ = vm.wait_for(None);
+    if let Some(c) = random_val {
+        vm.ready(&other, Ok(Value::Int(c)));
+    } else {
+        vm.requeue(&other);
+    }
+    Flow::Wait
+}
+
 pub fn install(vm: &mut Vm) {
-    vm.natives(&[("_Task_new", task_new_bang)]);
+    vm.natives(&[("_Task_new", task_new_bang), ("_scheduler_new", scheduler_new)]);
+    let sched_klass = Vm::methods(&[
+        ("ready", Some(scheduler_ready)),
+        ("step", Some(scheduler_step)),
+        ("pending", Some(scheduler_pending)),
+        ("owner", Some(scheduler_owner)),
+        ("joins", Some(scheduler_joins)),
+        ("wait", Some(scheduler_wait)),
+        ("pauseLocks", Some(scheduler_pause_locks)),
+        ("pauseRandom", Some(scheduler_pause_random)),
+    ]);
+    *vm.kind("Scheduler").klass.borrow_mut() = Some(sched_klass);
     let class = Vm::methods(&[
         ("new", Some(task_class_new)),
         ("id", Some(task_class_id)),

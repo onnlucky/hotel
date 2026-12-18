@@ -85,7 +85,18 @@ And actually, because we use `Task.yield` in `Philosopher.think`, the full progr
     philosophers.map(p -> !p.dine(lowerFirst)).map(t -> t.value)
 ```
 
-Apparently we can have a decision strategy that works some of the time, and a decision strategy that always works. Or does it still fail if we just run it often enough? There is an answer, but not in this tutorial. Using other tools, you can model the behavior, exhaustively explore all possible states [TLA+](https://en.wikipedia.org/wiki/TLA%2B), or write a mathematical proof over all possible executions [Lean](https://lean-lang.org).
+Apparently we can have a decision strategy that works some of the time, and a decision strategy that always works. Or does it still fail if we just run it often enough?
+
+Running 100 times with random delays can catch bugs, but it can never prove there isn't a rare timing that still deadlocks. Hotel can prove this directly using `explore.check`: it runs code inside a controlled task, and any further tasks that start from the first. It will then systemantically explore all possible interleavings where tasks interact. (Somewhat optimized using a technique called [dynamic partial order reduction](https://en.wikipedia.org/wiki/Partial_order_reduction)).
+
+```hotel title="9. Proving it in Hotel"
+show(explore.check: philosophers.map(p -> !p.dine(leftThenRight)).map(t -> t.result))
+show(explore.check: philosophers.map(p -> !p.dine(randomFirst)).map(t -> t.value))
+```
+
+```hotel title="10. Checking all interleavings might take some time."
+show(explore.check: philosophers.map(p -> !p.dine(lowerFirst)).map(t -> t.value))
+```
 
 - TODO: a shortcoming of the live editor, Tasks aren't tracked and stopped, so `wait(minutes)` will behave strangely while editing.
 - TODO: debugging multiple tasks is not the best experience yet.

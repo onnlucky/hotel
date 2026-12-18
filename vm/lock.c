@@ -166,12 +166,42 @@ static tlHandle resumeInvoke(tlTask* task, tlFrame* _frame, tlHandle value, tlHa
     return lockedInvoke(task, tlLockAs(target), call);
 }
 
+static tlHandle resumeLockPause(tlTask* task, tlFrame* _frame, tlHandle value, tlHandle error) {
+    if (!value) return null;
+    tlTaskPopFrame(task, _frame);
+    if (task->limit == 1) return tlErrorThrow(task, tlSTR("Out of quota"));
+    tlArgs* call = tlArgsAs(value);
+    tlHandle target = tlArgsTarget(call);
+    tlSym method = tlArgsMethod(call);
+    if (method && tlUserObjectIs(target)) {
+        tlHandle fn = userobjectResolve(tlUserObjectAs(target), method);
+        if (fn) call->fn = fn;
+    }
+    tlLock* lock = tlLockAs(target);
+    if (tlLockIsOwner(lock, task)) return tlInvoke(task, call);
+    if (a_swap_if(A_VAR(lock->owner), A_VAL_NB(task), 0) != 0) {
+        return lockEnqueueResume(task, lock, resumeInvoke, call);
+    }
+    return lockedInvoke(task, lock, call);
+}
+
 tlHandle tlLockAndInvoke(tlTask* task, tlArgs* call) {
     tlLock* lock = tlLockAs(tlArgsTarget(call));
     trace("%s", tl_str(lock));
     assert(lock);
 
     if (tlLockIsOwner(lock, task)) return tlInvoke(task, call);
+
+    if (tlSchedulerShouldPauseLock(task)) {
+        bool imm = false;
+        tlSym method = tlArgsMethod(call);
+        if (method && tlUserObjectIs(lock) && tlArgsSize(call) + tlArgsNamedSize(call) == 0) {
+            imm = userobjectIsImmutableField(tlUserObjectAs(lock), method);
+        }
+        tlTaskPushResume(task, resumeLockPause, call);
+        tlSchedulerPauseLock(task, lock, imm);
+        return null;
+    }
 
     // if the lock is taken and there are tasks in the queue, there is never a point that owner == null
     if (a_swap_if(A_VAR(lock->owner), A_VAL_NB(task), 0) != 0) {
@@ -202,6 +232,7 @@ static tlHandle lockedInvoke(tlTask* task, tlLock* lock, tlArgs* call) {
 typedef struct WithFrame {
     tlFrame frame;
     int locked;
+    bool paused;
     tlArray* locks;
     tlHandle block;
 } WithFrame;
@@ -227,6 +258,13 @@ static tlHandle resumeWithLock(tlTask* task, tlFrame* _frame, tlHandle value, tl
     // lock in order
     for (;frame->locked < tlArraySize(frame->locks); frame->locked++) {
         tlLock* lock = tlLockAs(tlArrayGet(frame->locks, frame->locked));
+        if (tlSchedulerShouldPauseLock(task) && !frame->paused) {
+            frame->paused = true;
+            tlSchedulerPauseLock(task, lock, false);
+            return null;
+        }
+        frame->paused = false;
+        if (task->limit == 1) return tlErrorThrow(task, tlSTR("Out of quota"));
         trace("locking: %d %s", frame->locked, tl_str(lock));
         if (a_swap_if(A_VAR(lock->owner), A_VAL_NB(task), 0) != 0) {
             frame->locked++;

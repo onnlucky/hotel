@@ -38,11 +38,116 @@ void tlresult_set_(tlResult* res, int at, tlHandle v);
 
 bool tlLockIs(tlHandle v);
 tlLock* tlLockAs(tlHandle v);
+tlLock* tlLockCast(tlHandle v);
+tlTask* tlLockOwner(tlLock* lock);
 
 void tlDebuggerTaskDone(tlDebugger* debugger, tlTask* task);
 
 static tlKind _tlTaskKind;
 tlKind* tlTaskKind;
+
+static tlKind _tlSchedulerKind;
+tlKind* tlSchedulerKind;
+
+struct tlScheduler {
+    tlHead head;
+    tlTask** ready;
+    int readyCount;
+    int readyCap;
+    tlArray* joins; // pairs [waiter, target] recorded on task.wait / task.result
+    tlTask* active;
+    tlTask* controller;
+    tlHandle event;
+    tlHandle target;
+    bool pauseOnLock;
+    bool pauseOnRandom;
+    bool waitMode;
+};
+
+static void tlSchedulerPark(tlTask* task) {
+    tlScheduler* sched = task->scheduler;
+    assert(sched);
+    for (int i = 0; i < sched->readyCount; i++) {
+        if (sched->ready[i] == task) return;
+    }
+    if (sched->readyCount == sched->readyCap) {
+        sched->readyCap = sched->readyCap ? sched->readyCap * 2 : 8;
+        sched->ready = realloc(sched->ready, sched->readyCap * sizeof(tlTask*));
+        assert(sched->ready);
+    }
+    sched->ready[sched->readyCount++] = task;
+    if (sched->waitMode && sched->controller) {
+        sched->waitMode = false;
+        tlTask* ctrl = sched->controller;
+        sched->controller = null;
+        ctrl->value = sched;
+        tlTaskReady(ctrl);
+    }
+}
+
+static void tlSchedulerAfterRun(tlTask* task) {
+    tlScheduler* sched = task->scheduler;
+    sched->active = null;
+    tlTask* ctrl = sched->controller;
+    sched->controller = null;
+    if (!ctrl) return;
+
+    tlHandle ev = sched->event;
+    tlHandle tgt = sched->target;
+    if (!ev) {
+        if (task->state == TL_STATE_DONE) {
+            ev = tlSTR("done");
+            tgt = task->value;
+        } else if (task->state == TL_STATE_ERROR) {
+            ev = tlSTR("error");
+            tgt = task->value;
+        } else if (task->state == TL_STATE_WAIT) {
+            ev = tlSTR("wait");
+            tgt = task->waitFor;
+        } else {
+            ev = tlSTR("yield");
+            tgt = null;
+        }
+    }
+    sched->event = null;
+    sched->target = null;
+
+    tlObject* res = tlObjectEmpty();
+    res = tlObjectSet(res, tlSYM("event"), ev);
+    res = tlObjectSet(res, tlSYM("target"), tlOR_NULL(tgt));
+    res = tlObjectSet(res, tlSYM("task"), task);
+    ctrl->value = res;
+    tlTaskReady(ctrl);
+}
+
+bool tlSchedulerShouldPauseLock(tlTask* task) {
+    return task && task->scheduler && task->scheduler->pauseOnLock;
+}
+
+bool tlSchedulerShouldPauseRandom(tlTask* task) {
+    return task && task->scheduler && task->scheduler->pauseOnRandom;
+}
+
+void tlSchedulerPauseLock(tlTask* task, tlHandle lock, bool immutable) {
+    task->pendingKind = tlSTR("lock");
+    task->pendingTarget = lock;
+    task->pendingImmutable = immutable;
+    task->scheduler->event = tlSTR("lock");
+    task->scheduler->target = lock;
+    tlTaskWaitFor(task, null);
+    tlTaskReady(task);
+}
+
+void tlSchedulerPauseRandom(tlTask* task, int upto) {
+    tlHandle n = tlINT(upto);
+    task->pendingKind = tlSTR("random");
+    task->pendingTarget = n;
+    task->pendingImmutable = false;
+    task->scheduler->event = tlSTR("random");
+    task->scheduler->target = n;
+    tlTaskWaitFor(task, null);
+    tlTaskReady(task);
+}
 
 tlVm* tlVmCurrent(tlTask* task) {
     return task->worker->vm;
@@ -138,6 +243,9 @@ void tlTaskRun(tlTask* task) {
     taskRun(task);
     if (timed) task->runtime += monotonicNow() - task->runstart;
     tlStackLeaveRun(task, saved);
+    if (task->scheduler && task->scheduler->active == task) {
+        tlSchedulerAfterRun(task);
+    }
 }
 
 static void taskRun(tlTask* task) {
@@ -320,6 +428,16 @@ void tlTaskReady(tlTask* task) {
     assert(tlTaskIs(task));
     assert(task->state == TL_STATE_WAIT);
     assert(task->stack);
+    if (task->scheduler && !task->stepGranted) {
+        task->waitFor = null;
+        if (!task->pendingKind) {
+            task->pendingKind = tlSTR("ready");
+            task->pendingTarget = null;
+        }
+        tlSchedulerPark(task);
+        return;
+    }
+    task->stepGranted = false;
     tlVm* vm = tlTaskGetVm(task);
     task->waitFor = null;
     a_inc(&vm->runnable);
@@ -353,6 +471,15 @@ void tlTaskStart(tlTask* task) {
     assert(task->stack);
     tlVm* vm = tlTaskGetVm(task);
     a_inc(&vm->tasks);
+    if (task->scheduler) {
+        task->worker = vm->waiter;
+        task->state = TL_STATE_WAIT;
+        task->waitFor = null;
+        task->pendingKind = tlSTR("start");
+        task->pendingTarget = null;
+        tlSchedulerPark(task);
+        return;
+    }
     a_inc(&vm->runnable);
     task->worker = null;
     task->state = TL_STATE_READY;
@@ -561,6 +688,7 @@ static tlHandle _Task_new(tlTask* task, tlArgs* args) {
     ntask->tape = task->tape;
     ntask->trace = task->trace;
     ntask->swap = task->swap;
+    ntask->scheduler = task->scheduler;
     tlTaskEval(ntask, v);
     tlTaskStart(ntask);
     return ntask;
@@ -628,6 +756,13 @@ static tlHandle _Task_new_none(tlTask* task, tlArgs* args) {
         if (tlNullIs(swap)) ntask->swap = null;
         else if (!(ntask->swap = tlBCodeSwapList(task, swap))) return null;
     }
+    ntask->scheduler = task->scheduler;
+    tlHandle sched = tlArgsGetNamed(args, tlSYM("scheduler"));
+    if (sched && !tlUndefinedIs(sched)) {
+        if (tlNullIs(sched)) ntask->scheduler = null;
+        else if (tlSchedulerIs(sched)) ntask->scheduler = tlSchedulerAs(sched);
+        else TL_THROW("scheduler must be a Scheduler or null");
+    }
     return ntask;
 }
 
@@ -687,6 +822,12 @@ static tlHandle _Task_holdsLock(tlTask* task, tlArgs* args) {
 //. yield: put this task at the end of the scheduling queue
 static tlHandle _Task_yield(tlTask* task, tlArgs* args) {
     tlTaskWaitFor(task, null);
+    if (task->scheduler) {
+        task->pendingKind = tlSTR("yield");
+        task->pendingTarget = null;
+        task->scheduler->event = tlSTR("yield");
+        task->scheduler->target = null;
+    }
     // TODO move this to "post parking"
     tlTaskReady(task);
     return null;
@@ -738,6 +879,12 @@ static tlHandle taskWait(tlTask* task, tlArgs* args, bool passive) {
     tlTask* other = tlTaskAs(tlArgsTarget(args));
     if (!other) TL_THROW("expected a Task");
     trace("task.%s: %s", passive ? "result" : "wait", tl_str(other));
+
+    if (task->scheduler && other->scheduler == task->scheduler) {
+        tlScheduler* sched = task->scheduler;
+        if (!sched->joins) sched->joins = tlArrayNew();
+        tlArrayAdd(sched->joins, tlListFrom(task, other, null));
+    }
 
     if (tlTaskIsDone(other)) {
         if (passive) {
@@ -920,6 +1067,164 @@ static const char* _TasktoString(tlHandle v, char* buf, int size) {
     return buf;
 }
 
+static tlHandle _scheduler_new(tlTask* task, tlArgs* args) {
+    tlScheduler* sched = tlAlloc(tlSchedulerKind, sizeof(tlScheduler));
+    tlHandle locks = tlArgsGetNamed(args, tlSYM("locks"));
+    tlHandle rnd = tlArgsGetNamed(args, tlSYM("random"));
+    sched->pauseOnLock = (!locks || tlUndefinedIs(locks)) ? true : tl_bool(locks);
+    sched->pauseOnRandom = (!rnd || tlUndefinedIs(rnd)) ? true : tl_bool(rnd);
+    return sched;
+}
+
+static tlHandle _scheduler_ready(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlScheduler, sched);
+    tlArray* arr = tlArrayNew();
+    for (int i = 0; i < sched->readyCount; i++) tlArrayAdd(arr, sched->ready[i]);
+    return tlArrayToList(arr);
+}
+
+static tlHandle _scheduler_pending(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlScheduler, sched);
+    tlTask* other = tlTaskCast(tlArgsGet(args, 0));
+    if (!other) TL_THROW("expected a Task");
+    if (other->scheduler != sched || !other->pendingKind) return tlNull;
+    tlObject* res = tlObjectEmpty();
+    res = tlObjectSet(res, tlSYM("kind"), other->pendingKind);
+    res = tlObjectSet(res, tlSYM("target"), tlOR_NULL(other->pendingTarget));
+    res = tlObjectSet(res, tlSYM("immutable"), tlBOOL(other->pendingImmutable));
+    return res;
+}
+
+static tlHandle _scheduler_joins(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlScheduler, sched);
+    if (!sched->joins) return tlListEmpty();
+    return tlArrayToList(sched->joins);
+}
+
+static tlHandle _scheduler_owner(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlScheduler, sched);
+    UNUSED(sched);
+    tlLock* lock = tlLockCast(tlArgsGet(args, 0));
+    if (!lock) return tlNull;
+    tlTask* owner = tlLockOwner(lock);
+    return tlOR_NULL(owner);
+}
+
+static tlHandle _scheduler_pauseLocks(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlScheduler, sched);
+    bool was = sched->pauseOnLock;
+    tlHandle v = tlArgsGet(args, 0);
+    if (v && !tlUndefinedIs(v)) sched->pauseOnLock = tl_bool(v);
+    return tlBOOL(was);
+}
+
+static tlHandle _scheduler_pauseRandom(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlScheduler, sched);
+    bool was = sched->pauseOnRandom;
+    tlHandle v = tlArgsGet(args, 0);
+    if (v && !tlUndefinedIs(v)) sched->pauseOnRandom = tl_bool(v);
+    return tlBOOL(was);
+}
+
+static tlHandle resumeSchedulerWait(tlTask* task, tlFrame* _frame, tlHandle value, tlHandle error) {
+    if (!value) return null;
+    tlScheduler* sched = tlSchedulerAs(value);
+    if (sched->readyCount > 0) {
+        tlTaskPopFrame(task, _frame);
+        return tlTrue;
+    }
+    tlVm* vm = tlTaskGetVm(task);
+    intptr_t idle = (vm->ioloop && !tlTaskIsDone(vm->ioloop) && vm->ioloop != task) ? 2 : 1;
+    intptr_t running = a_get(&vm->runnable);
+    intptr_t waiting = a_get(&vm->waitevent);
+    if (running <= idle && waiting == 0) {
+        tlTaskPopFrame(task, _frame);
+        return tlFalse;
+    }
+    if (waiting > 0 && running <= idle) {
+        sched->controller = task;
+        sched->waitMode = true;
+        task->value = sched;
+        tlTaskWaitFor(task, null);
+        return null;
+    }
+    task->value = sched;
+    tlTaskWaitFor(task, null);
+    tlTaskReady(task);
+    return null;
+}
+
+static tlHandle _scheduler_wait(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlScheduler, sched);
+    if (sched->active) TL_THROW("scheduler already running a task");
+    if (sched->readyCount > 0) return tlTrue;
+    tlTaskPushResume(task, resumeSchedulerWait, sched);
+    return resumeSchedulerWait(task, task->stack, sched, null);
+}
+
+static tlHandle _scheduler_step(tlTask* task, tlArgs* args) {
+    TL_TARGET(tlScheduler, sched);
+    if (sched->active) TL_THROW("scheduler already running a task");
+    if (sched->readyCount == 0) TL_THROW("no ready tasks to step");
+
+    tlHandle targetArg = tlArgsGet(args, 0);
+    int idx = -1;
+    if (!targetArg || tlNullIs(targetArg) || tlUndefinedIs(targetArg)) {
+        idx = 0;
+    } else if (tlTaskIs(targetArg)) {
+        tlTask* want = tlTaskAs(targetArg);
+        for (int i = 0; i < sched->readyCount; i++) {
+            if (sched->ready[i] == want) { idx = i; break; }
+        }
+        if (idx < 0) TL_THROW("task is not ready in this scheduler");
+    } else {
+        TL_THROW("expected a Task or null");
+    }
+
+    tlTask* other = sched->ready[idx];
+
+    bool isRandom = other->pendingKind && tlStringIs(other->pendingKind) &&
+        strcmp(tlStringData(tlStringAs(other->pendingKind)), "random") == 0;
+    tlHandle randomVal = null;
+    if (isRandom) {
+        int upto = tl_int_or(other->pendingTarget, 0);
+        tlHandle input = tlArgsGet(args, 1);
+        if (input && !tlNullIs(input) && !tlUndefinedIs(input)) {
+            if (!tlIntIs(input)) TL_THROW("random choice must be an integer");
+            int choice = tl_int(input);
+            if (choice < 0 || choice >= upto) TL_THROW("random choice out of range");
+            randomVal = tlINT(choice);
+        } else {
+            randomVal = tlINT(tlRngRange(other, upto));
+        }
+    }
+
+    for (int i = idx + 1; i < sched->readyCount; i++) sched->ready[i - 1] = sched->ready[i];
+    sched->readyCount--;
+
+    if (isRandom) other->value = randomVal;
+
+    other->pendingKind = null;
+    other->pendingTarget = null;
+    other->pendingImmutable = false;
+    sched->active = other;
+    sched->controller = task;
+    sched->waitMode = false;
+    sched->event = null;
+    sched->target = null;
+
+    task->value = tlNull;
+    tlTaskWaitFor(task, null);
+
+    other->stepGranted = true;
+    tlTaskReady(other);
+    return null;
+}
+
+static tlKind _tlSchedulerKind = {
+    .name = "Scheduler",
+};
+
 static tlKind _tlTaskKind = {
     .name = "Task",
     .toString = _TasktoString,
@@ -928,6 +1233,7 @@ static tlKind _tlTaskKind = {
 
 static const tlNativeCbs __task_natives[] = {
     { "_Task_new", _Task_new },
+    { "_scheduler_new", _scheduler_new },
     { 0, 0 }
 };
 
@@ -935,6 +1241,18 @@ static tlObject* taskClass;
 
 void task_init() {
     tl_register_natives(__task_natives);
+    _tlSchedulerKind.klass = tlClassObjectFrom(
+        "ready", _scheduler_ready,
+        "step", _scheduler_step,
+        "pending", _scheduler_pending,
+        "owner", _scheduler_owner,
+        "joins", _scheduler_joins,
+        "wait", _scheduler_wait,
+        "pauseLocks", _scheduler_pauseLocks,
+        "pauseRandom", _scheduler_pauseRandom,
+        null
+    );
+    INIT_KIND(tlSchedulerKind);
     _tlTaskKind.klass = tlClassObjectFrom(
         "id", _task_id,
         "run", _task_run,

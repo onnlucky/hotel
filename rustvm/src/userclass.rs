@@ -39,6 +39,7 @@ pub struct UserObject {
     pub fields: RefCell<Vec<Option<Value>>>,
     /// an object with var fields is called holding it (see task.rs)
     pub lock: crate::task::Lock,
+    pub epoch: Cell<i64>,
 }
 
 impl UserClass {
@@ -78,6 +79,7 @@ impl UserObject {
             sealed: Cell::new(false),
             fields: RefCell::new(vec![None; cls.order.len()]),
             lock: Default::default(),
+            epoch: Cell::new(crate::journal::epoch_now()),
         };
         o.try_seal();
         o

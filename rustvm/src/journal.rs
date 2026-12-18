@@ -40,6 +40,7 @@ pub enum Entry {
     MMap(Gc<MMap>, Table),
     MSet(Gc<MSet>, Table),
     MBytes(Gc<crate::natives::buffers::MutableBytes>, Vec<u8>),
+    UObject(Gc<crate::userclass::UserObject>, Vec<Option<Value>>),
     Hash(Gc<crate::natives::crypto::Hash>, crate::natives::crypto::State),
     Rng(u64),
 }
@@ -108,6 +109,10 @@ impl Journal {
                 Entry::MBytes(b, d) => {
                     *b.data.borrow_mut() = d;
                     b.epoch.set(epoch);
+                }
+                Entry::UObject(o, fields) => {
+                    *o.fields.borrow_mut() = fields;
+                    o.epoch.set(epoch);
                 }
                 Entry::Hash(h, s) => {
                     *h.state.borrow_mut() = s;
@@ -184,6 +189,14 @@ impl Journaled for crate::natives::buffers::MutableBytes {
         Entry::MBytes(this.clone(), this.data.borrow().clone())
     }
 }
+impl Journaled for crate::userclass::UserObject {
+    fn epoch(&self) -> &Cell<i64> {
+        &self.epoch
+    }
+    fn save(this: &Gc<Self>) -> Entry {
+        Entry::UObject(this.clone(), this.fields.borrow().clone())
+    }
+}
 
 /// what to do before a task with journal j changes v: Ok when it may (recorded if needed), Err when
 /// the journal is read-only and v is older than it
@@ -257,6 +270,10 @@ impl crate::heap::Trace for Journal {
                             t.value(k);
                             t.value(v)
                         });
+                    }
+                    Entry::UObject(o, fields) => {
+                        t.gc(o);
+                        t.values(fields.iter().flatten());
                     }
                     Entry::MBytes(..) | Entry::Hash(..) | Entry::Rng(_) => {}
                 }

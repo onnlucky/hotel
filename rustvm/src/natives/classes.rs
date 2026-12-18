@@ -34,6 +34,21 @@ pub fn install(vm: &mut Vm) {
     n.undef.set(0x4);
 }
 
+/// whether name is a sealed, non-var, non-callable field on o (pure immutable field read)
+pub fn is_immutable_field(o: &Gc<UserObject>, name: &Sym, vm: &Vm) -> bool {
+    if !o.sealed.get() {
+        return false;
+    }
+    if o.cls.method(name).is_some() {
+        return false;
+    }
+    let Some(i) = o.cls.slot(name) else { return false };
+    if o.cls.var[i] {
+        return false;
+    }
+    o.get(i).is_some_and(|v| !vm.is_callable(&v))
+}
+
 /// a method or field of a user object: methods first (tlUserObjectResolve)
 pub fn resolve(o: &Gc<UserObject>, name: &Sym) -> Option<Value> {
     if let Some(m) = o.cls.method(name) {
@@ -208,6 +223,11 @@ fn setfield(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if !var && (o.sealed.get() || o.get(i).is_some()) {
         return vm.fail(format!("{}.{} is already set", cls.name, name));
     }
+    if var {
+        if let Some(f) = vm.change(o) {
+            return f;
+        }
+    }
     o.fields.borrow_mut()[i] = Some(v.clone());
     if !o.sealed.get() && !var {
         o.try_seal();
@@ -347,8 +367,8 @@ fn uobj_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if !o.cls.var[i] {
         return vm.fail(format!("cannot set {}.{}, it is not a var field", o.cls.name, name));
     }
-    if vm.readonly() {
-        return vm.fail(crate::journal::REFUSED);
+    if let Some(f) = vm.change(o) {
+        return f;
     }
     o.fields.borrow_mut()[i] = Some(v.clone());
     v.into()

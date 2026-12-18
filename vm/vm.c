@@ -552,12 +552,28 @@ static uint64_t rngNext(tlTask* task) {
     return rng.s * 2685821657736338717ULL;
 }
 
+int tlRngRange(tlTask* task, int upto) {
+    if (upto <= 0) return 0;
+    return (int)((rngNext(task) >> 16) % (uint64_t)upto);
+}
+
+static tlHandle resumeRandomPause(tlTask* task, tlFrame* _frame, tlHandle value, tlHandle error) {
+    if (!value) return null;
+    tlTaskPopFrame(task, _frame);
+    return value;
+}
+
 //. random(n):
 //. return number between 0 upto n (including 0, but not including n)
 static tlHandle _random(tlTask* task, tlArgs* args) {
     // TODO fix this when we have floating point ...
     int upto = tl_int_or(tlArgsGet(args, 0), 0x3FFFFFFF);
     if (upto <= 0) return tlINT(0);
+    if (tlSchedulerShouldPauseRandom(task)) {
+        tlTaskPushResume(task, resumeRandomPause, tlINT(upto));
+        tlSchedulerPauseRandom(task, upto);
+        return null;
+    }
     int res = (int)((rngNext(task) >> 16) % (uint64_t)upto);
     trace("RND: %d", res);
     return tlINT(res);

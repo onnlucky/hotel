@@ -391,7 +391,12 @@ impl Vm {
 
     /// _io_block: false when the io loop should go on, true when nothing is left for it to do,
     /// or None when the io task waits for an event (the host runs, see run)
+    pub fn has_pending_io(&self) -> bool {
+        self.host.events > 0 || !self.host.timers.is_empty() || !self.host.pending.is_empty()
+    }
+
     pub fn io_block(&mut self, queue_empty: bool) -> Option<bool> {
+        self.io_loop_task = Some(self.task.clone());
         if !queue_empty {
             return Some(false);
         }

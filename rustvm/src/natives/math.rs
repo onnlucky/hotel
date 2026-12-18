@@ -102,6 +102,13 @@ fn rng_next(vm: &mut Vm) -> u64 {
     s.wrapping_mul(2685821657736338717)
 }
 
+pub fn rng_range(vm: &mut Vm, upto: i64) -> i64 {
+    if upto <= 0 {
+        return 0;
+    }
+    ((rng_next(vm) >> 16) % upto as u64) as i64
+}
+
 /// random(n): a number from 0 up to n (not n)
 fn random(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let upto = match args.get(0) {
@@ -110,6 +117,9 @@ fn random(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     };
     if upto <= 0 {
         return Value::Int(0).into();
+    }
+    if vm.scheduler_should_pause_random() {
+        return vm.scheduler_pause_random(upto);
     }
     Value::Int(((rng_next(vm) >> 16) % upto as u64) as i64).into()
 }
