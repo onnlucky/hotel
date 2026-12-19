@@ -23,7 +23,7 @@ test "multiple value returns assigning to new variables":
 
 test "multiple value returns assigning to fields":
     # an anonymous class with mutable's of which we make an instance
-    o = {-> var x; var y }()
+    o = mutable {-> var x; var y }()
     o.x, o.y = (->return 42, 43)()
     assert o.x == 42 and o.y == 43
 
@@ -188,7 +188,7 @@ test "op-assign evaluates its target and key once":
     h()[k()] += 5
     assert calls == 22 and m["k"] == 10
 
-    o = {-> var n = 0 }()
+    o = mutable {-> var n = 0 }()
     var gets = 0
     g = -> (gets += 1; o)
     g().n += 1
@@ -197,7 +197,7 @@ test "op-assign evaluates its target and key once":
     assert gets == 2 and o.n == 30
 
 test "op-assign on this fields":
-    Counter = { -> var n = 1; inc = -> this.n *= 7 }
+    Counter = mutable { -> var n = 1; inc = -> this.n *= 7 }
     c = Counter()
     c.inc; c.inc
     assert c.n == 49

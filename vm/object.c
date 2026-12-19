@@ -741,10 +741,10 @@ static bool keysetHas(tlKeySet* set, tlHandle key) {
     return set && tlKeySetIndexof(set, key) >= 0;
 }
 
-// a value class has fields and none of them is var; its objects compare by value, so a class that
-// extends it may not add var fields (that would make them compare by identity)
+// a value class is a non-mutable class with fields; its objects compare by value, so a mutable
+// class cannot extend it (that would change how its objects compare)
 static bool isValueClass(tlUserClass* cls) {
-    return tlKeySetSize(cls->varfields) == 0 && tlKeySetSize(cls->fields) > tlKeySetSize(cls->hidden);
+    return !cls->mutable && tlKeySetSize(cls->fields) > tlKeySetSize(cls->hidden);
 }
 
 static bool isa(tlUserClass* base, tlUserClass* cls) {
@@ -791,6 +791,10 @@ static tlHandle _UserClass_call(tlTask* task, tlArgs* args) {
     for (int i = 0; i < tlListSize(extends); i++) {
         tlUserClass* base = tlUserClassCast(tlListGet(extends, i));
         if (!base) TL_THROW("%s cannot extend '%s', it is not a class", tl_str(name), tl_str(tlListGet(extends, i)));
+        if (base->mutable && !mutable) {
+            TL_THROW("%s is a mutable class, declare %s as 'mutable class' to extend it",
+                    tl_str(base->name), tl_str(name));
+        }
         varfields = tlKeySetUnion(varfields, base->varfields);
         hidden = tlKeySetUnion(hidden, base->hidden);
         for (int j = 0; j < tlListSize(base->order); j++) {
@@ -804,22 +808,21 @@ static tlHandle _UserClass_call(tlTask* task, tlArgs* args) {
     if (tlListSize(ownhidden)) hidden = tlKeySetUnion(hidden, tlKeySetFromList(ownhidden));
     trace("CLASS: %s fields=%s vars=%s", tl_str(name), tl_repr(fields), tl_repr(varfields));
 
-    if (tlKeySetSize(varfields) > 0) {
+    if (!mutable && tlKeySetSize(varfields) > 0) {
+        TL_THROW("%s has var fields, declare it as 'mutable class'", tl_str(name));
+    }
+    if (mutable) {
         for (int i = 0; i < tlListSize(extends); i++) {
             tlUserClass* base = tlUserClassAs(tlListGet(extends, i));
             if (!isValueClass(base)) continue;
-            tlHandle var = null;
-            for (int j = 0; j < tlListSize(order) && !var; j++) {
-                if (keysetHas(varfields, tlListGet(order, j))) var = tlListGet(order, j);
-            }
-            TL_THROW("%s is a value class, %s cannot extend it with var field '%s'",
-                    tl_str(base->name), tl_str(name), tl_str(var));
+            TL_THROW("%s is a value class, mutable class %s cannot extend it",
+                    tl_str(base->name), tl_str(name));
         }
     }
 
     tlUserClass* cls = tlAlloc(tlUserClassKind, sizeof(tlUserClass));
     cls->name = name;
-    cls->mutable = tlKeySetSize(varfields) > 0;
+    cls->mutable = mutable;
     cls->constructor = constructor;
     cls->extends = extends;
     cls->fields = fields;
@@ -1328,9 +1331,9 @@ static tlHandle _is_user_object(tlTask* task, tlArgs* args) {
     return tlBOOL(tlUserObjectIs(tlArgsGet(args, 0)));
 }
 
-//. isMutableObject(value): whether value is an object of a class with var fields, which compares
-//. by identity; objects of a class without var fields are values, they compare by their fields
-//. > isMutableObject({ -> var this.n = 0 }()) == true
+//. isMutableObject(value): whether value is a mutable class (`mutable class`) or an object of one,
+//. which compares by identity and locks on calls; plain classes are values, compared by their fields
+//. > isMutableObject(mutable { -> var n = 0 }()) == true
 static tlHandle _isMutableObject(tlTask* task, tlArgs* args) {
     tlHandle v = tlArgsGet(args, 0);
     if (tlUserClassIs(v)) return tlBOOL(tlUserClassAs(v)->mutable);

@@ -1,8 +1,8 @@
-# a mutable value works as if it has one lock around it: a method call on an object with var
-# fields is one message, it runs to completion before another task's call on it starts; the
+# a mutable value works as if it has one lock around it: a method call on a mutable object
+# is one message, it runs to completion before another task's call on it starts; the
 # lock is hotel-level, a task waiting for it is queued, other tasks run meanwhile
 
-class Counter(var count(=0)):
+mutable class Counter(var count(=0)):
     # read, let other tasks run, then write: without the lock the writes of others are lost
     incYield = ->
         c = count
@@ -69,7 +69,7 @@ test "_with_lock makes several steps on a MutableList one message":
     assert xs[1] == 10
 
 test "an error in a method lets go of the lock":
-    class Box(var n(=0)):
+    mutable class Box(var n(=0)):
         fail = -> throw "no"
         inc = -> n += 1
     b = Box()
@@ -79,7 +79,7 @@ test "an error in a method lets go of the lock":
     assert b.n == 1
 
 test "a return out of a method lets go of the lock":
-    class Box(var n(=0)):
+    mutable class Box(var n(=0)):
         first = xs ->
             xs.each: x -> return x
             null
@@ -91,7 +91,7 @@ test "a return out of a method lets go of the lock":
     assert b.n == 1
 
 test "two tasks that wait for the lock the other holds: one gets a deadlock error":
-    class Cell(var other(=null)):
+    mutable class Cell(var other(=null)):
         poke = -> 1
         hold = ->
             io.wait(0.01)
@@ -173,7 +173,7 @@ test "x op= v keeps its result when the operator runs hotel code that yields":
     assert $t == "b<2>"
 
 test "a deadlock error has the stack of each task, and prints them":
-    class Cell(var other(=null)):
+    mutable class Cell(var other(=null)):
         poke = -> 1
         hold = ->
             Task.yield
@@ -197,7 +197,7 @@ test "a deadlock error has the stack of each task, and prints them":
     assert text.find("hold")
 
 test "a deadlock error names each task in the circle, what it waits for and who holds that":
-    class Cell(var other(=null)):
+    mutable class Cell(var other(=null)):
         poke = -> 1
         hold = ->
             Task.yield
@@ -237,7 +237,7 @@ test "a deadlock of tasks waiting for each other's result, or for its own":
     assert "$e2".startsWith("Error: deadlock: a task waits for its own result")
 
 test "reading a field waits while another task holds the object, then reads it as it is now":
-    class Slow():
+    mutable class Slow():
         var n = 0
         change = ->
             n = 1
@@ -248,3 +248,30 @@ test "reading a field waits while another task holds the object, then reads it a
     io.wait(0.01)
     assert s.n == 2
     t.value
+
+test "a mutable class with no var fields still locks calls and detects deadlocks":
+    mutable class Fork(id):
+        pickUp = -> args.block.call
+    f = Fork(1)
+    var $active = 0
+    var $overlap = false
+    runAll(10, ->
+        f.pickUp:
+            $active += 1
+            if $active > 1: $overlap = true
+            Task.yield
+            $active -= 1
+    )
+    assert not $overlap
+    # two fieldless mutable objects acquired in opposite order deadlock
+    a = Fork(1)
+    b = Fork(2)
+    t1 = !a.pickUp:
+        Task.yield
+        b.pickUp: "ok"
+    t2 = !b.pickUp:
+        Task.yield
+        a.pickUp: "ok"
+    results = [try(t1.value, "deadlock"), try(t2.value, "deadlock")]
+    assert results.count(r -> r == "deadlock") == 1
+    assert results.count(r -> r == "ok") == 1

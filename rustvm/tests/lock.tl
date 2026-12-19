@@ -108,7 +108,7 @@ test "an op-assign whose operator waits for a task that stores to the var: a dea
         null
     assert f() == "deadlock: task 1 waits for the result of task 2; task 2 waits for a var, held by task 1"
 
-class Turns():
+mutable class Turns():
     var order = List.mutable
     take = n ->
         Task.yield

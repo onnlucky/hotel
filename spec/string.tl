@@ -270,7 +270,7 @@ test "escape control characters":
 
 test "interpolation writes values as toString does":
     class P(x, y)
-    class C(var n)
+    mutable class C(var n)
     class T(v):
         toString = -> "T<$v>"
     xs = [1, "a"]

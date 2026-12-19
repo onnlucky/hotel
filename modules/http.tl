@@ -102,7 +102,7 @@ websocket_hash = key -> digest = _base64encode(openssl.sha1(key + WS_MAGIC))
 
 # TODO make more like a stream
 # TODO implement opcodes, sending with masks, sending long messages, ...
-class WebSocket(socket, local req):
+mutable class WebSocket(socket, local req):
     local key = req.headers["Sec-WebSocket-Key"]
     if not key: Error("no Sec-WebSocket-Key header found; cannot upgrade").throw
     local hash = websocket_hash(key)

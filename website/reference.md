@@ -68,13 +68,13 @@ Immutable values are compared and hashed by **value**. Mutable values are compar
 
 | Kind | Compared by | Examples |
 | --- | --- | --- |
-| Immutable | Value | Numbers (`1 == 1.0`), `String`, `Bytes`, `List`, `Set`, `Map`, `{x=1}`, classes without `var` fields. |
-| Mutable | Identity | `MutableList`, `MutableSet`, `MutableMap`, `MutableBytes`, `Buffer`, classes with any `var` field. |
+| Immutable | Value | Numbers (`1 == 1.0`), `String`, `Bytes`, `List`, `Set`, `Map`, `{x=1}`, `class`. |
+| Mutable | Identity | `MutableList`, `MutableSet`, `MutableMap`, `MutableBytes`, `Buffer`, `mutable class`. |
 
 ```
 [1, 2] == [1, 2]                          # true  (value)
 [a=1, b=2] == [b=2, a=1]                  # true  (value)
-Point(3, 4) == Point(3, 4)                # true  (no var fields)
+Point(3, 4) == Point(3, 4)                # true  (value class)
 
 a = List.mutable(1, 2)
 b = List.mutable(1, 2)
@@ -84,7 +84,7 @@ a == a                                    # true  (same object)
 
 - `Set` membership and `Map` / `MutableMap` keys follow `==`: immutable keys match by value (`[1, 2]` finds `[1, 2]`), mutable keys match only the exact same instance.
 - An immutable `List` containing mutable elements still compares by value, comparing each element with `==`.
-- A class with `var` fields cannot `extend` a value class.
+- A `mutable class` cannot `extend` a value `class`, and a plain `class` cannot `extend` a `mutable class`.
 - **Shared methods on mutables never mutate in place**: `filter`, `sort`, `reverse`, `randomize`, `slice`, `map`, `flatten`, `union`, `intersect`, and `difference` leave the receiver unchanged and return an immutable collection. In-place variants end in `InPlace` (`sortInPlace`, `filterInPlace`, `reverseInPlace`, `unionInPlace`, …) and return the receiver.
 - Convert back to immutable with `.toList`, `.toSet`, `.toMap`, `.toBytes`.
 
@@ -301,7 +301,7 @@ class Rule(local line):         # local: constructor parameter, not a field
     rest = { parts.size > 1 }: parts[2]
            {                }: null
 
-class Counter(var count(=0)):   # var field: mutable, compares by identity
+mutable class Counter(var count(=0)):   # mutable class: identity equality, locked, may have var fields
     var steps = 0
     inc = ->
         steps += 1
@@ -312,10 +312,10 @@ class Point3(local x, local y, z):
     len = -> sqrt(super.len ** 2 + z ** 2)
 
 class Empty(a)                  # no body: no colon
-Anon = { x -> val = x * 2 }     # anonymous class expression
+Anon = { x -> val = x * 2 }     # anonymous class expression (`mutable { ... }` for mutable)
 ```
 
-- **Value vs mutable**: a class with no `var` fields is a value class (compares by class and fields, hashable). Any `var` field makes instances mutable (compare by identity, printed with a leading `*` like `*Counter(count=1)`).
+- **Value vs mutable**: a plain `class` is an immutable value class (compares by class and fields, hashable, cannot declare `var` fields). A `mutable class` compares by identity, locks calls to one task at a time, prints with a leading `*` (like `*Counter(count=1)`), and may declare `var` fields (or none at all, e.g. a lock-only object).
 - **Write-once fields**: non-`var` fields are set once in the constructor; reading one before it is set throws; unset fields become `null` when the constructor finishes. Only `var` fields can be reassigned later.
 - **Implicit `this`**: inside methods and constructors, bare names resolve to locals/args, then own members (late-bound, so overrides apply), then enclosing scopes, then base members defined in the same file, then globals. Base members from another module need `this.x`.
 - **Inner classes**: a `class Inner(...)` inside a class body has access to the outer instance's members and is constructed via `outer.Inner(...)`.
@@ -362,7 +362,7 @@ t.value                         # throws "Out of quota" / "Out of time" / "Out o
 
 ### Mutable values as actors
 
-- Every mutable value (`MutableList`, `MutableMap`, `MutableSet`, `MutableBytes`, `Buffer`, or an object with `var` fields) acts like an actor with its own lock.
+- Every mutable value (`MutableList`, `MutableMap`, `MutableSet`, `MutableBytes`, `Buffer`, or an object of a `mutable class`) acts like an actor with its own lock.
 - A method call or op-assign (`counts[w] += 1`, `o.n += 1`) runs to completion — even if it yields or waits — before another task's call or field read on that value starts. Other tasks wait in FIFO order.
 - The task holding the lock can call the same value freely without deadlocking.
 - **Deadlock detection**: if tasks wait on each other's locks (or results) in a cycle, one task throws `DeadlockError` naming the cycle and releases its locks so the others proceed.

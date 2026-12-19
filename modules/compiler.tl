@@ -525,8 +525,10 @@ compile = (text, ast(=null) ->
             # constructor; everything else is code of the constructor
             fields = Array.new        # its own fields, in the order declared
             members = HashMap.new     # name -> "field", "var", "method" or "class"
+            varpos = HashMap.new      # var field name -> pos
             hidden = Array.new        # inner classes
             cname = name or "<Anon>"
+            isMutable = term?mutable != null
             declare = member, kind, pos ->
                 if members[member]:
                     line, char = lineFromPos(pos)
@@ -535,6 +537,7 @@ compile = (text, ast(=null) ->
                     throw "'$member' on line $line is already declared in class $(cname)$(hint)"
                 if kind != "method": fields.add(member)
                 members[member] = kind
+                if kind == "var": varpos[member] = pos
             isField = arg -> arg?type == "eager" or arg?type == "varfield"
             fargs.each: arg ->
                 { arg.type == "eager"    }: declare(arg.name, "field", arg.pos)
@@ -550,6 +553,13 @@ compile = (text, ast(=null) ->
                 { isInner(stm)  }: declare(stm.to.name, "class", stm.to.pos); hidden.add(stm.to.name)
                 { stm?type == "assign"      }: declOf(stm.to)
                 { stm?type == "multiassign" }: stm.multi.each(declOf)
+            if not isMutable:
+                fields.each: f ->
+                    if members[f] == "var":
+                        line, char = lineFromPos(varpos[f])
+                        how = { name }: "declare it as 'mutable class $(cname)'"
+                              {      }: "use 'mutable { ... }'"
+                        throw "class $(cname) has var field '$f' on line $line; $(how)"
 
             # members of the classes it extends, if the compiler knows them
             inherited = HashMap.new
@@ -692,7 +702,7 @@ compile = (text, ast(=null) ->
             #Test = _class("Test", mutable, _constructor, extends, fields, methods, classfields, varfields, hidden)
             {type="call",pos=term.pos,target={type="global",pos=term.pos,name="_class"},args=[
                 {type="string",data=(name or "<Anon>")}
-                bool(varfields.size > 0,"true","false")
+                bool(isMutable,"true","false")
                 constructor
                 {type="list",data=extends.toList}
                 data(fields)

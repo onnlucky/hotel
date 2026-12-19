@@ -1537,12 +1537,14 @@ var hotelEdits = (() => {
     const assigned = new Set()
     const visit = ns => ns.forEach(k => { if (k.toks) { const m = /^this\.([\w$]+) ([-+*\/%&|^]|\/\/|\*\*|<<|>>)?= /.exec(str(k.toks)); if (m) assigned.add(m[1]) } if (k.kids) visit(k.kids) })
     body.forEach(k => { if (k.kids) visit(k.kids); else if (k.toks && setsOf(k.toks)) assigned.add(setsOf(k.toks)) })
-    for (const p of ps) if (p.field && assigned.has(p.v.replace(/\(=.*$/, ""))) { p.v = "var " + p.v; assigned.delete(p.v.replace(/^var |\(=.*$/g, "")) }
-    for (const [f, d] of decls) if (assigned.has(f)) { d.toks = [H("var"), ...withSp(d.toks)]; assigned.delete(f) }
+    let hasVar = false
+    for (const p of ps) if (p.field && assigned.has(p.v.replace(/\(=.*$/, ""))) { p.v = "var " + p.v; assigned.delete(p.v.replace(/^var |\(=.*$/g, "")); hasVar = true }
+    for (const [f, d] of decls) if (assigned.has(f)) { d.toks = [H("var"), ...withSp(d.toks)]; assigned.delete(f); hasVar = true }
     const vars = [...assigned].map(f => node([H("var"), H(f, true), H("=", true), H("null", true)]))
+    if (vars.length) hasVar = true
     body.splice(base ? 1 : 0, 0, ...vars)
     const params = ps.map(p => [H(p.field ? p.v : "local " + p.v)])
-    const head = [H("class"), H(name, true), ...(params.length ? [H("("), ...paramList(params, false), H(")")] : [])]
+    const head = [...(hasVar ? [H("mutable"), H("class", true)] : [H("class")]), H(name, true), ...(params.length ? [H("("), ...paramList(params, false), H(")")] : [])]
     if (!body.length) return { node: node(head) }
     return { node: node([...head, H(":")], body) }
   }
@@ -1711,7 +1713,7 @@ var hotelEdits = (() => {
         }
         if (n.kids) {
           // a function starts a scope of its own (python functions cannot assign names around them)
-          const isFn = /^[\w$]+ = .*->$/.test(s) || /^class /.test(s)
+          const isFn = /^[\w$]+ = .*->$/.test(s) || /^(?:mutable )?class /.test(s)
           if (isFn && ctx.lang === "python") scope(n.kids, 0, new Map())
           else scope(n.kids, depth + 1, isFn ? new Map([...defs].map(([k, v]) => [k, v])) : defs)
         }
@@ -1735,7 +1737,7 @@ var hotelEdits = (() => {
     const walk = body => body.forEach(n => {
       if (!n.kids) return
       const s = n.toks ? str(n.toks) : ""
-      if (/->$/.test(s) && /^([\w$]+ = |class )/.test(s) || /^class [\w$]+\b.*:$/.test(s)) { const ds = new Map(); scope(n.kids, 0, ds); mark(ds) }
+      if (/->$/.test(s) && /^([\w$]+ = |(?:mutable )?class )/.test(s) || /^(?:mutable )?class [\w$]+\b.*:$/.test(s)) { const ds = new Map(); scope(n.kids, 0, ds); mark(ds) }
       walk(n.kids)
     })
     walk(nodes)

@@ -14,10 +14,10 @@ p = Point(3, 4)
 p.len
 assert p.len == 5
 assert Point(1, 1).len == 2
-assert Point(1, 2) == Point(1, 2) # no var fields: a value, compared by its fields
+assert Point(1, 2) == Point(1, 2) # a value class, compared by its fields
 
-# var fields can change, the object is compared by identity: *Counter(count=2)
-class Counter:
+# a mutable class has identity, locks on calls, and may have var fields: *Counter(count=2)
+mutable class Counter:
     var count = 0
     inc = -> count += 1
 c = Counter()

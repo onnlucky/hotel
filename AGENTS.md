@@ -205,7 +205,7 @@ Buffer.new  Regex("[0-9]+")               # misc; a Buffer is a stream: write at
   names for `MutableList` and `MutableMap`; write `List.mutable` and `Map.mutable` instead. `Bin` and
   `isBin` are the old names of `Bytes` and `isBytes`.
 - Set elements and Map keys compare by value (`1 == 1.0`, `[1, 2]` equals another `[1, 2]`);
-  mutable values (MutableList/Set/Map, objects of a class with var fields) are Set elements and Map
+  mutable values (MutableList/Set/Map, objects of a `mutable class`) are Set elements and Map
   keys by identity, as `==` compares them; a list holding one is still a value. MutableMap keys are in
   hash order (by address for mutable keys, so that order varies between runs).
 - A method a mutable shares with its immutable kind does the same and gives the immutable kind:
@@ -371,14 +371,14 @@ class Rule(local line):                # the body is the constructor; `local`: n
     name = parts[1]                    # a name assigned at its top is a field
     rest = { parts.size > 1 }: parts[2]   # a field set conditionally is an expression
            {                }: null
-class Counter(var count(=0)):          # a var field can change later (`var x` alone: null)
+mutable class Counter(var count(=0)):  # mutable class: identity equality, locked, may have var fields
     var steps = 0                      # also at the top of the body; `local var n = 0` is a local
     inc = -> count += 1                # `count = v` / `count += 1` / `this.count = v` set a var field
 class Point3(local x, local y, z):
     extend Point(x, y)                 # runs Point's constructor here (once, also in a diamond)
     len = -> (super.len ** 2 + z ** 2) ** 0.5
 class Empty(a)                         # no body: no colon
-Anon = { x -> ... }                    # the same as an expression, `class Anon(x): ...`
+Anon = { x -> ... }                    # the same as an expression (`mutable { x -> ... }` for mutable)
 ```
 - **Declarations**: at the top of a class body `name = <function>` is a method, `class Name` /
   `name = <class>` an inner class, `x = v` a field, `var x = v` a var field, `local x = v` and
@@ -389,10 +389,13 @@ Anon = { x -> ... }                    # the same as an expression, `class Anon(
   `local` is only a keyword before a name (`local = 1` is an ordinary name); outside a class
   `local x = v` is a plain local. `local`/`var` arguments are for classes only; lazy `&x` arguments
   are not fields.
-- **Value vs mutable**: a class without `var` fields is a value class: `==` compares class and
-  fields, it hashes, it can be a Set element or Map key by value. One `var` field (its own or
-  inherited) makes it compare by identity (`isMutableObject(o)`). A class cannot extend a value
-  class with var fields (that would change how its objects compare): "Point is a value class, ...".
+- **Value vs mutable**: a plain `class` is a value class: `==` compares class and fields, it hashes,
+  it can be a Set element or Map key by value, and it cannot declare `var` fields (`local var` in
+  its constructor is still allowed). A `mutable class` (or `mutable { ... }`) compares by identity
+  (`isMutableObject(o)`), locks calls to one task at a time, and may declare `var` fields (or none
+  at all, e.g. `mutable class Fork(id):`). `mutable` is only a keyword before `class` or `{ ... -> }`.
+  A `mutable class` cannot extend a value class with fields, and a plain `class` cannot extend a
+  `mutable class`.
 - **Write-once construction**: a field is set by its declaration only, once ("Point.x is already
   set" when two base classes declare the same field). The object is *sealed* as soon as all its
   non-var fields are set, after which the constructor may give `this` away; when the constructor
@@ -411,7 +414,7 @@ Anon = { x -> ... }                    # the same as an expression, `class Anon(
   (a hidden field, not part of `==` or printing); its methods see the outer object's members
   (`right = -> Cell(i + 1)`, `wide = -> w` for the outer field w); `grid.Cell(1)` makes one.
 - **Printing**: `toString`, `print` and `"$p"` show `Point(x=3, y=4)` and `*Counter(count=2)`
-  (`*`: has var fields), `repr` `<Point@0x..>` / `<*Counter@0x..>`, the class `<Class@0x.. *Counter>`.
+  (`*`: `mutable class`), `repr` `<Point@0x..>` / `<*Counter@0x..>`, the class `<Class@0x.. *Counter>`.
 
 ### Concurrency
 ```hotel
@@ -431,8 +434,8 @@ Default recursion depth is 1,000,000 calls per task (~400MB of frames); `!` and
 stack and are unwound into heap frames when it gets deep (`vm/stack.c`), so deep recursion
 does not crash.
 
-A mutable value works as if one lock is around it, like an actor: a call on it (a method of an
-object with var fields, a native of a MutableList, ...) is a message that runs to completion,
+A mutable value works as if one lock is around it, like an actor: a call on it (a method of a
+`mutable class`, a native of a MutableList, ...) is a message that runs to completion,
 also when it yields, waits or is preempted, before another task's call on it starts; that task is
 queued on the lock (a hotel-level lock: it queues tasks, the worker goes on). The task holding the
 lock calls the value freely; tasks waiting for each other's locks get a DeadlockError.

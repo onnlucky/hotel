@@ -103,7 +103,7 @@ READ_ONLY = isDefined(readOnlyFn)
 isMutable = v(=undefined) -> isMutableList(v) or isMutableMap(v) or isMutableSet(v) or _type_name(v) == "Image" or _type_name(v) == "Canvas"
                               or _type_name(v) == "MutableBytes"
 isBytesValue = v(=undefined) -> _type_name(v) == "Bytes" or _type_name(v) == "MutableBytes"
-# an object of a class with var fields shows with a *, like a mutable collection: *Counter(count=1)
+# an object of a mutable class shows with a *, like a mutable collection: *Counter(count=1)
 isMutableObjectFn = vmNative("isMutableObject")
 mutableMark = v(=undefined) -> { isDefined(isMutableObjectFn) and isMutableObjectFn(v) }: "*"
                                {                                                     }: ""

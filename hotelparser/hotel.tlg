@@ -123,13 +123,18 @@ mapitems: i=(n=mkey ."=" !"="..@"a value" v=mexpr) is=(eov.. mitem)* -> prepend(
 // ---- FUNCTION DEFINITION ----
 
     arrow: "->"
-    class: pos=pos "{".. as=fargs .."->"..@"a closing '}'" body=body .."}" type=<class>
-// `class Name(args): body` declares a class, the same as `Name = { args -> body }`; without a
-// body, it has no colon: `class Point(x, y)`
- classdef: pos=pos "class" !letter . to=cname . value=cbody &endstm type=<assign>
+   mclass: "mutable" sp. "{".. fargs .."->"
+    class: pos=pos "mutable" sp. "{".. as=fargs .."->"..@"a closing '}'" body=body .."}" mutable=<true> type=<class>
+         | pos=pos "{".. as=fargs .."->"..@"a closing '}'" body=body .."}" type=<class>
+// `class Name(args): body` declares a value class, `mutable class Name(args): body` a mutable one
+// (identity equality, locked, may have var fields); without a body, it has no colon: `class Point(x, y)`
+ classdef: pos=pos "mutable" sp. "class" !letter . to=cname . value=mcbody &endstm type=<assign>
+         | pos=pos "class" !letter . to=cname . value=cbody &endstm type=<assign>
     cname: pos=pos name=intro type=<local>
     cbody: pos=pos "(".. as=fargs ..@"a closing ')'" ")" body=cbodyb type=<class>
          | pos=pos body=cbodyb type=<class>
+   mcbody: pos=pos "(".. as=fargs ..@"a closing ')'" ")" body=cbodyb mutable=<true> type=<class>
+         | pos=pos body=cbodyb mutable=<true> type=<class>
    cbodyb: .":".. b=bodynl -> b
          | &eostm -> tlListEmpty()
  function: pos=pos "(".. as=fargs .."->"..@"a closing ')'" body=body ..")" type=<function>
@@ -204,7 +209,7 @@ literal*: "true" | "false" | "null" | "undefined"
 coperandv: v=coperand
 coperand: e=bitwise &cbound                                                  -> e
         | ncall
-   ncall: pos=pos value=ref t=ntail                                          -> process_add_block(process_tail(value, t), null, pos)
+   ncall: pos=pos !mclass value=ref t=ntail                                        -> process_add_block(process_tail(value, t), null, pos)
    ntail: pos=pos o=met m=method " ". !met !"(" !":" !postif a=coperandv      -> process_method(o, m, tlListFrom1(a), tlNull, pos)
         | pos=pos o=met m=method t=ntail                                     -> process_method(o, m, tlListEmpty(), t, pos)
         | pos=pos                " ". !met !"(" !":" !postif a=coperandv      -> process_call(tlListFrom1(a), tlNull, pos)
@@ -244,9 +249,9 @@ opassign: pos=pos to=intro .op=op "="!"=".. @"a value" value=expr type=<assignop
         | pos=pos o=met m=method t=mtail                                           -> process_method(o, m, tlListEmpty(), t, pos)
         | pos=pos                " ". !met !"(" !":" !postif args=margs &eostmb    -> process_call(args, tlNull, pos)
     call: value=value t=tail                                                       -> process_tail(value, t)
-   mcall: pos=pos value=ref t=mtail                                                -> process_add_block(process_tail(value, t), null, pos)
+   mcall: pos=pos !mclass value=ref t=mtail                                        -> process_add_block(process_tail(value, t), null, pos)
         | call
-  mbcall: pos=pos value=ref t=mtail block=block?                                 -> process_add_block(process_tail(value, t), block, pos)
+  mbcall: pos=pos !mclass value=ref t=mtail block=block?                           -> process_add_block(process_tail(value, t), block, pos)
         | pos=pos value=ref block=block                                          -> process_add_block(value, block, pos)
         | pos=pos value=call block=block?                                        -> process_add_block(value, block, pos)
 

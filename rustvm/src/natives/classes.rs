@@ -130,6 +130,12 @@ fn class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut hidden: Vec<Sym> = vec![];
     let has = |l: &Vec<Sym>, n: &Sym| l.iter().any(|x| x.ptr_eq(n));
     for base in extends.iter() {
+        if base.mutable && !mutable {
+            return vm.fail(format!(
+                "{} is a mutable class, declare {} as 'mutable class' to extend it",
+                base.name, name
+            ));
+        }
         for (i, n) in base.order.iter().enumerate() {
             if base.var[i] && !has(&vars, n) {
                 vars.push(n.clone());
@@ -151,11 +157,15 @@ fn class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     hidden.extend(ownhidden);
     let var: Vec<bool> = order.iter().map(|n| has(&vars, n)).collect();
     let hide: Vec<bool> = order.iter().map(|n| has(&hidden, n)).collect();
-    let mutable = var.iter().any(|v| *v);
+    if !mutable && var.iter().any(|v| *v) {
+        return vm.fail(format!("{} has var fields, declare it as 'mutable class'", name));
+    }
     if mutable {
         if let Some(base) = extends.iter().find(|b| b.is_value_class()) {
-            let v = order.iter().zip(var.iter()).find(|(_, v)| **v).map(|(n, _)| n.clone()).unwrap();
-            return vm.fail(format!("{} is a value class, {} cannot extend it with var field '{}'", base.name, name, v));
+            return vm.fail(format!(
+                "{} is a value class, mutable class {} cannot extend it",
+                base.name, name
+            ));
         }
     }
     Value::UClass(gc(UserClass {

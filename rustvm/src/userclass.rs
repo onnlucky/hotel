@@ -16,7 +16,7 @@ use crate::value::{Sym, Value};
 
 pub struct UserClass {
     pub name: Sym,
-    /// has var fields (its own or inherited): its objects compare by identity
+    /// declared `mutable class`: its objects compare by identity and lock on calls
     pub mutable: bool,
     pub constructor: Value,
     pub extends: Vec<Gc<UserClass>>,
@@ -53,9 +53,9 @@ impl UserClass {
     pub fn is_hidden(&self, name: &Sym) -> bool {
         self.slot(name).is_some_and(|i| self.hidden[i])
     }
-    /// a value class has fields and none of them is var
+    /// a value class is a non-mutable class with fields
     pub fn is_value_class(&self) -> bool {
-        !self.var.iter().any(|v| *v) && self.hidden.iter().filter(|h| !**h).count() > 0
+        !self.mutable && self.hidden.iter().filter(|h| !**h).count() > 0
     }
     /// the method called name of this class or the classes it extends
     pub fn method(&self, name: &Sym) -> Option<Value> {

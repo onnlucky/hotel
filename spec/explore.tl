@@ -1,6 +1,6 @@
 # Controlled task scheduler (_scheduler_new) and systematic schedule explorer (explore.check)
 
-class Fork(id):
+mutable class Fork(id):
     var holder = null
     pickUp = who ->
         holder = who
@@ -75,7 +75,7 @@ test "controlled scheduler can force random(n) outcomes":
     assert s.step(t, 1).target == true
 
 test "controlled tasks interoperate safely with uncontrolled tasks on shared locks":
-    class Box():
+    mutable class Box():
         var v = 0
         hold = n ->
             v = n
@@ -203,7 +203,7 @@ test "explore finds sneaky deadlock between lock holder waiting on task and immu
     assert r.failures[1].failure.error isa DeadlockError
 
 test "explore finds data-dependent deadlock":
-    class Flag():
+    mutable class Flag():
         var reversed = false
         flip = -> reversed = true
         isReversed = -> reversed

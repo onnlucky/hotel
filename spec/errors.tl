@@ -18,7 +18,7 @@ test "a missing member shows the value as code, and a close name":
 test "an object of a class shows its fields, a long value is cut off":
     class Point(x, y)
     assert errorOf(Point(1, 2).z) == "Point(x=1, y=2) has no 'z'"
-    class Counter(var count(=0))
+    mutable class Counter(var count(=0))
     assert errorOf(Counter().cuont) == "*Counter(count=0) has no 'cuont'; did you mean 'count'?"
     long = "Once upon a time there was a long story that goes on and on"
     assert errorOf(long.x) == "\"Once upon a time there was a long story... has no 'x'"

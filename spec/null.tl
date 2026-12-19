@@ -41,7 +41,7 @@ test "null is what has no value now":
     assert isNull(xs[2]) and xs.toList == [1, null, 3]
     v = { false }: 1
     assert isNull(v)
-    class P(var a(=null))
+    mutable class P(var a(=null))
     assert isNull(P().a)
 
 test "an argument a call did not give is undefined, saying so":
@@ -286,7 +286,7 @@ test "a postfix if or unless makes the whole op-assign conditional, not its valu
     m["a"] += 1 if false
     m["b"] += 2 if true
     assert m.toMap == [b=2]
-    o = {-> var n = 0 }()
+    o = mutable {-> var n = 0 }()
     o.n += 1 if false
     o.n += 3 unless false
     assert o.n == 3

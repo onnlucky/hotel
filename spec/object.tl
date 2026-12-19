@@ -58,7 +58,7 @@ test "a function's code compiled again runs in the scope of the old one":
     assert _call_with_args(h, argsOf(3, 4)) == 26 # the k of g: 3 * 10 - 4
 
 test "a constructor runs again on a new object":
-    class P(x, var n(=0)):
+    mutable class P(x, var n(=0)):
         y = x + 1
         throw "stop" if x == 2
     t = Task.new

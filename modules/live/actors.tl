@@ -14,22 +14,18 @@ Task.waitAll(readers)
 assert counts["the"] == 10 * 100 * 4
 
 
-# Five philosophors, five forks, they need two forks to eat.
-class Fork(n):
-    var holder = null
-    use = who ->
-        holder = who
+# Five philosophers, five forks, they need two forks to eat.
+mutable class Fork(n):
+    use = ->
         Task.yield
-        eaten = args.block.call
-        holder = null
-        eaten
+        args.block.call
 
 table = order ->
     forks = List.fill(5): i -> Fork(i)
     meals = Map.mutable(default=0)
     dine = i ->
         first, second = order(forks[i], forks[i % 5 + 1])
-        first.use i: second.use i: meals[i] += 1
+        first.use: second.use: meals[i] += 1
     philosophers = List.fill(5): i -> !dine(i)
     outcome = t ->
         catch: e -> return e.msg
@@ -60,7 +56,7 @@ H = 160
 START = 260     # where the bridge starts and ends
 END = 380
 
-class Car(n, from):
+mutable class Car(n, from):
     var x = { from == "left" }: -24
             {                }: W
     var state = "driving"       # then "waiting", "crossing", and "done"
@@ -72,12 +68,10 @@ class Car(n, from):
 # Looking at the bridge (bridge.anything) while a car crosses is a message to it too: it waits until
 # the car is across, then sees the bridge as it is. What the cars and the painter need to see
 # all along is kept outside it, in lists of their own.
-class Bridge(crossed):
-    var crossing = null
+mutable class Bridge(crossed):
     cross = car, line ->
         assert line[1] == car           # whose turn it is: the first in line
         line.remove(1)
-        crossing = car
         car.state = "crossing"
         car.x = { car.step > 0 }: START
                 {              }: END - 24
@@ -86,7 +80,6 @@ class Bridge(crossed):
             io.wait(0.025)
         crossed.add(car.n)
         car.state = "driving"
-        crossing = null
 
 # where the i-th car in line at side waits
 slot = side, i ->

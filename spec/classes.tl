@@ -52,7 +52,7 @@ test "arguments with defaults, lazy arguments":
     assert toString(L(1 + 1)) == "L(value=2)"
 
 test "top level names are fields, local names are not":
-    class Acc(local xs):
+    mutable class Acc(local xs):
         var total = 0
         local var n = 0
         while n < xs.size:
@@ -125,7 +125,7 @@ test "a name declared twice in a class is an error":
         code.eval
         null
     assert errorOf("class D(x):\n    x = 2").find("'x' on line 2 is already declared in class D; use 'local x'")
-    assert errorOf("class D:\n    x = 1\n    var x = 2").find("already declared")
+    assert errorOf("mutable class D:\n    x = 1\n    var x = 2").find("already declared")
     assert errorOf("class D:\n    f = -> 1\n    f = -> 2").find("'f' on line 3 is already declared in class D")
     assert errorOf("class D:\n    x = 1\n    x = -> 2").find("already declared")
 
@@ -275,7 +275,7 @@ test "an object given away before it is fully set cannot be hashed":
     assert HalfMap(1).check == "not a key"
 
 test "var fields":
-    class Counter:
+    mutable class Counter:
         var count = 0
         var last
         inc = -> this.count += 1
@@ -285,13 +285,13 @@ test "var fields":
     c.count = 10
     c.last = "x"
     assert c.count == 10 and c.last == "x"
-    class Start(var at)
+    mutable class Start(var at)
     s = Start(5)
     s.at = 6
     assert s.at == 6
 
 test "multiple values assigned to fields":
-    class Pair:
+    mutable class Pair:
         a, b = (-> return 1, 2)()
         var c = 0
         var d = 0
@@ -300,7 +300,7 @@ test "multiple values assigned to fields":
     assert p.a == 1 and p.b == 2
     p.set
     assert p.c == 3 and p.d == 4
-    o = {-> var x; var y }()
+    o = mutable {-> var x; var y }()
     o.x, o.y = (-> return 42, 43)()
     assert o.x == 42 and o.y == 43
 
@@ -318,7 +318,7 @@ test "fields and methods are names inside the class":
     assert p.text == "(3, 4) 5"
 
 test "implicit this in blocks and functions inside methods":
-    class Sum(xs, factor):
+    mutable class Sum(xs, factor):
         var total = 0
         add = ->
             xs.each: x -> total += x * factor
@@ -331,7 +331,7 @@ test "implicit this in blocks and functions inside methods":
     assert s.nested == [[11], [21]]
 
 test "implicit this sets var fields":
-    class Counter:
+    mutable class Counter:
         var n = 0
         inc = -> n += 1
         set = v -> n = v
@@ -438,7 +438,7 @@ test "the constructor sees members too":
     assert c.y == 6 and c.z == 10
 
 test "an argument is the field in functions inside the constructor":
-    class C(var n):
+    mutable class C(var n):
         reader = -> n
         local get = -> n
         closures = [get]
@@ -451,7 +451,7 @@ test "an argument is the field in functions inside the constructor":
 # ---- inner classes ----
 
 test "inner classes see the members of the outer object":
-    class Grid(w, var label):
+    mutable class Grid(w, var label):
         class Cell(i):
             right = -> Cell(i + 1)
             wide = -> w
@@ -647,16 +647,64 @@ test "a class without var fields is a value: compared by its fields":
     assert P(1, 2) != Q(1, 2)
     assert [P(2, 1), P(1, 2), P(1, 1)].sort == [P(1, 1), P(1, 2), P(2, 1)]
 
-test "a class with a var field is mutable: compared by identity":
-    class Node(name):
+test "a mutable class is compared by identity, even without var fields":
+    mutable class Node(name):
         var edges = List.mutable
     a = Node("a")
     assert a == a
     assert a != Node("a")
     assert isMutableObject(a) and isMutableObject(Node)
-    class Sub:
+    mutable class Sub:
         extend Node("s")
     assert isMutableObject(Sub()) and Sub() != Sub()
+    # a mutable class with no var fields still has identity, prints with *, and keeps non-var fields constant
+    mutable class Fork(id):
+        pickUp = -> args.block.call
+    f1 = Fork(1)
+    f2 = Fork(1)
+    assert isMutableObject(Fork) and isMutableObject(f1)
+    assert f1 == f1 and f1 != f2
+    assert Set(f1, f2, f1).size == 2
+    assert toString(f1) == "*Fork(id=1)"
+    assert try((f1.id = 2), "threw") == "threw"
+    assert f1.id == 1
+    # anonymous mutable class without var fields
+    Anon = mutable { x -> }
+    assert isMutableObject(Anon) and Anon(1) != Anon(1)
+    # no body, no args
+    mutable class Marker
+    assert isMutableObject(Marker) and Marker() != Marker()
+    # inner mutable class inside a value class
+    class Table(name):
+        mutable class Seat(n)
+    t = Table("t")
+    assert not isMutableObject(t) and isMutableObject(t.Seat) and t.Seat(1) != t.Seat(1)
+
+test "only mutable classes can have var fields":
+    errorOf = code ->
+        catch: e -> return "$e"
+        code.eval
+        null
+    assert errorOf("class Bad(var x)").find("mutable class Bad")
+    assert errorOf("class Bad:\n    var x = 0").find("mutable class Bad")
+    assert errorOf("Bad = { -> var x = 0 }").find("mutable class Bad")
+    assert errorOf("({ -> var x = 0 })()").find("mutable {")
+    # local var in a value class constructor is a local, not a field, so it is allowed
+    class Sum(local xs):
+        local var s = 0
+        xs.each: x -> s += x
+        total = s
+    assert not isMutableObject(Sum) and Sum([1, 2, 3]) == Sum([6])
+
+test "mutable is only a keyword before class or anonymous class":
+    mutable = 5
+    assert mutable + 1 == 6
+    xs = [1, 2].mutable
+    assert xs.toList == [1, 2]
+    f = o -> o.x
+    mutable = f
+    assert mutable({x=7}) == 7
+    assert mutable { x = 7 } == 7
 
 test "value objects in sets, lists and maps, and their mutable versions":
     class P(x, y)
@@ -684,7 +732,7 @@ test "value objects in sets, lists and maps, and their mutable versions":
     assert mm.isEmpty
 
 test "mutable objects in sets, lists and maps, and their mutable versions":
-    class Node(name):
+    mutable class Node(name):
         var edges = List.mutable
     a = Node("a")
     b = Node("a")
@@ -719,26 +767,34 @@ test "a value object holding a mutable value holds it by identity":
     xs.add(2)
     assert Box(xs) == Box(xs)
 
-test "a value class cannot be extended with var fields":
+test "a mutable class cannot extend a value class, and a value class cannot extend a mutable class":
     class Point(x, y)
-    assert try(eval("Bad = { -> extend Point(1, 2); var n = 0 }"), "threw") == "threw"
+    assert try(eval("Bad = mutable { -> extend Point(1, 2); var n = 0 }"), "threw") == "threw"
+    assert try(eval("mutable class Bad:\n    extend Point(1, 2)"), "threw") == "threw"
     class Base(a)
-    class Counter:
+    mutable class Counter:
         var n = 0
     errorOf = &f ->
         catch: e -> return e.msg
         f()
         null
-    assert errorOf({ -> extend Base(1); extend Counter }).find("Base is a value class")
+    assert errorOf(mutable { -> extend Base(1); extend Counter }).find("Base is a value class")
+    assert errorOf(mutable { -> extend Base(1) }).find("Base is a value class")
+    # a non-mutable class cannot extend a mutable class
+    assert errorOf({ -> extend Counter }).find("Counter is a mutable class")
     # a class without fields is no value class: a mutable class can extend it
     class Mixin:
         describe = -> "a mixin"
-    class Mut:
+    mutable class Mut:
         extend Mixin
         var n = 0
     assert Mut().describe == "a mixin"
-    # a mutable base makes a subclass mutable
-    class Sub:
+    # a mutable class can extend a mutable class (even one without var fields)
+    mutable class Fork(id)
+    mutable class FancyFork(local id, label):
+        extend Fork(id)
+    assert isMutableObject(FancyFork(1, "silver")) and FancyFork(1, "a") != FancyFork(1, "a")
+    mutable class Sub:
         extend Counter
         label = "x"
     assert isMutableObject(Sub())
@@ -747,7 +803,7 @@ test "a value class cannot be extended with var fields":
 
 test "printing shows class, fields and mutability":
     class Point(x, y)
-    class Counter:
+    mutable class Counter:
         var count = 0
         var self = null
     c = Counter()
@@ -765,7 +821,7 @@ test "printing shows class, fields and mutability":
     assert toString(Own(1)) == "own 1"
 
 test "default arguments of a class, also expressions using arguments before them":
-    class P(x(=1), var y(=x + 10), local z(="z")):
+    mutable class P(x(=1), var y(=x + 10), local z(="z")):
         s = "$(z)$(y)"
         get = -> y
         inc = -> y += 1

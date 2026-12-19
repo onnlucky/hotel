@@ -5,7 +5,7 @@
 # Dynamic Partial Order Reduction (DPOR) with sleep sets.
 
 # Assign stable 1-based birth IDs to tasks and locks within a single replay.
-class IdTable():
+mutable class IdTable():
     var map = Map.mutable()
     var rev = List.mutable()
     var next = 0
@@ -402,7 +402,7 @@ choiceKey = c ->
     if c.kind == "random": return "r:$(c.tid):$(c.choice)"
     "t:$(c.tid)"
 
-class DfsFrame(initialChoice, done, doneLocks, todo, todoKeys, sleep):
+mutable class DfsFrame(initialChoice, done, doneLocks, todo, todoKeys, sleep):
     var choice = initialChoice
 
 #. check(fn, [maxRuns], [maxSteps], [yields], [random], [stopOnError]):

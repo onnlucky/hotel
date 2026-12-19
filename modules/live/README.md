@@ -65,7 +65,7 @@ statement shows its value too, after its line, from one *run* of that body:
   there. Its numbers then count its runs during that one outer run.
 - A function defined in one statement and called in the statements below it counts the runs of
   all those statements, in order.
-- A class body is its constructor, traced like a function: `class Rule(local line, var hits(=0)):`
+- A class body is its constructor, traced like a function: `mutable class Rule(local line, var hits(=0)):`
   has the numbers of its runs and its parameters (`line = "a: b", hits = 0`), the fields and
   locals it sets show their values, and focusing a run builds a new object each time it runs again.
   Its methods are functions of their own.
@@ -105,7 +105,7 @@ completion lists), depth first:
 
 - Strings in quotes (`"two\nlines"`), lists, sets, maps and objects as their literals:
   `[1, [2, 3]]`, `[|1, 2|]`, `[a=1, "x y"=2, 3=4]`, `[=]`, `{x=1}`. Values of a class as their
-  fields, `Point(x=3, y=4)`, with a `*` when the class has var fields: `*Counter(count=2)`.
+  fields, `Point(x=3, y=4)`, with a `*` for a `mutable class`: `*Counter(count=2)`.
 - A mutable collection starts with `*`: `*[1, 2]` (MutableList), `*[|1|]` (MutableSet),
   `*[a=1]` and `*[=]` (MutableMap).
 - What does not fit is cut off with `...`, and then the value starts with its size: `(103) "Once

@@ -8,14 +8,11 @@ footer: More examples: [Fibonacci Spiral](example-fibonacci.html)
 
 Five philosophers are sitting around a table. Each with a plate in front of them and one fork between two plates. Five forks between five philosophers. Yet to eat, a philosopher uses two forks. Luckily they don't mind sharing. But because these philosphers think so hard about the nature of things, their behavior in the real world is without any thought. This might go wrong.
 
-Let's model this in Hotel. Starting with a `Fork` class. It has a mutable field, making it a mutable object. This is important, because all code in hotel runs in a `Task`. And many tasks can be running all at once. Mutable objects can only be accessed by one task at a time. For our philosphers this means that only one can be holding a particular fork, another philosopher trying to pick up the same fork will have to wait in line.
+Let's model this in Hotel. Starting with a `Fork` class, declared as `mutable class`. This is important, because all code in hotel runs in a `Task`. And many tasks can be running all at once. Mutable objects have their own identity and can only be accessed by one task at a time. For our philosphers this means that only one can be holding a particular fork, another philosopher trying to pick up the same fork will have to wait in line.
 ```hotel title="1. Fork"
-class Fork(id):
-    var holder = null
-    pickUp = who ->
-        holder = who
+mutable class Fork(id):
+    pickUp = ->
         args.block.call
-        holder = null
 ```
 
 Then we model the philosophers. When they are going to dine, they start out thinking, then they pick up one of the two forks beside their plate, then think a bit more, pick up the last fork, think, eat, and finally put down their forks. We simulate thinking with `Task.yield`. 
@@ -25,9 +22,9 @@ class Philosopher(id, leftFork, rightFork):
     dine = decideOrder ->
         first, second = decideOrder(leftFork, rightFork)
         think()
-        first.pickUp id:
+        first.pickUp:
             think()
-            second.pickUp id:
+            second.pickUp:
                 think()
         "ate"
 ```

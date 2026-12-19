@@ -309,7 +309,7 @@ test "a read-only journal refuses changes to values from before it":
     m = Map.mutable
     s = Set.mutable
     var $n = 0
-    C = { -> var count = 0 }
+    C = mutable { -> var count = 0 }
     c = C()
     assert readOnly(-> xs.add(2)) == "threw"
     assert readOnly(-> m["a"] = 1) == "threw"
@@ -455,7 +455,7 @@ test "explicit child limit inside limit-pausing journal still throws":
 test "limit pause works across nested journal and scheduler (explore.check)":
     j = _journal_new()
     _journal_limit_pause(j, true)
-    class Box:
+    mutable class Box:
         var v = 0
         inc = -> v += 1
     root = Task.new(400, journal=j).run:

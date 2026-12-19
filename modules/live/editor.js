@@ -114,6 +114,7 @@ function token(stream, state) {
   if (word) {
     const w = word[0]
     if (keywords.has(w)) return "keyword"
+    if (w === "mutable" && /^[ \t]+(class(?![\w$])|\{)/.test(stream.string.slice(stream.pos))) return "keyword"
     if (atoms.has(w)) return "atom"
     if (/^\s*(=[^=]|->)/.test(stream.string.slice(stream.pos)) && stream.start === stream.indentation()) return "def"
     return "variable"

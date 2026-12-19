@@ -82,7 +82,7 @@ isIdent = s -> isIdentRe.match(s) != null
 #. keywords: the words of the language, as a #List
 keywords = ["if", "else", "var", "loop", "while", "return", "break", "continue", "goto",
     "catch", "throw", "try", "assert", "not", "and", "or", "xor", "isa", "true", "false",
-    "null", "undefined", "extend", "class", "super", "this", "args", "unless"]
+    "null", "undefined", "extend", "class", "mutable", "super", "this", "args", "unless"]
 
 # modules that are part of the runtime, not meant to be used directly
 internalModules = ["init", "compiler", "commandline", "repl", "snippets", "httpparser", "openssl", "zlib", "completion"]
