@@ -42,12 +42,16 @@ pub fn install(vm: &mut Vm) {
     }
     vm.global("crypto", Value::Object(Vm::methods(&fns)));
     // the C VM's openssl module: its hashes; its tls streams (ssl.tl) are not here
+    #[cfg(not(target_arch = "wasm32"))]
+    let new_codec: crate::vm::NativeFn = super::tls::new_codec;
+    #[cfg(target_arch = "wasm32")]
+    let new_codec: crate::vm::NativeFn = super::todo;
     vm.global(
         "openssl",
         Value::Object(Vm::methods(&[
             ("md5", Some(digest_named)),
             ("sha1", Some(digest_named)),
-            ("newCodec", Some(super::todo)),
+            ("newCodec", Some(new_codec)),
         ])),
     );
     super::kinds::install_class(vm, "Hash", &[], None, HASH, &[]);

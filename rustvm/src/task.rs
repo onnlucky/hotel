@@ -982,7 +982,11 @@ impl Vm {
                 crate::vm::Flow::Throw(e) => self.throw(e),
                 _ => Ok(Value::Null),
             },
-            None => resume.unwrap_or(Ok(Value::Null)),
+            None => match resume {
+                Some(Err(e)) => self.throw(e),
+                Some(Ok(v)) => Ok(v),
+                None => Ok(Value::Null),
+            },
         };
         self.lock_pause_granted = false;
         let d = if self.suspend { d } else { self.run_until(0, d) };

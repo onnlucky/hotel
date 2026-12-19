@@ -17,12 +17,21 @@ md-5 = "0.11.0"
 sha1 = "0.11.0"
 sha2 = "0.11.3"
 hmac = "0.13.0"
+flate2 = "1"
 
 [profile.release]
 debug = 1
 
-# the event loop of the native host (posix): mio for readiness of pipes, ttys and sockets; libc for
-# what mio leaves out (process exit through kqueue or pidfd)
+# the event loop of the native host (posix and windows): mio for readiness of sockets (and pipes/ttys
+# on posix); libc for posix syscalls (process exit, tty, unix sockets); windows-sys for windows console/winsock
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+mio = { version = "1", features = ["os-poll", "net"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "0.26"
+
 [target.'cfg(unix)'.dependencies]
-mio = { version = "1", features = ["os-poll", "os-ext"] }
+mio = { version = "1", features = ["os-poll", "os-ext", "net"] }
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation", "Win32_Networking_WinSock"] }

@@ -26,7 +26,7 @@ loggertime = ->
 var facility = 16 # local0
 var rfc5424 = false
 var logsocket = null
-sockets = { system.platform == "macosx" }: ["/var/run/syslog", "/dev/log", "/var/run/log"]
+sockets = { system.platform == "macosx" or system.platform == "macos" }: ["/var/run/syslog", "/dev/log", "/var/run/log"]
           {                             }: ["/dev/log", "/var/run/syslog", "/var/run/log"]
 
 outputlog = level, levelname, as ->

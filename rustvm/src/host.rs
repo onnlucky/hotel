@@ -58,6 +58,8 @@ pub enum Op {
     Stat { path: String },
     /// the bytes of a file: Reply::Bytes, or Reply::Error
     ReadFile { path: String },
+    /// replace a file with bytes: Reply::Done, or Reply::Error
+    WriteFile { path: String, bytes: Vec<u8> },
     /// open a file, flags are open_flags: Reply::Handle, or Reply::Error (the reason only, as
     /// strerror gives it: "No such file or directory")
     Open { path: String, flags: i64 },
@@ -95,6 +97,39 @@ pub enum Op {
     },
     /// wait until a process of Launch has ended: Reply::Exit
     Wait { process: u64 },
+    /// resolve a host name to an IP address: Reply::Link (Some(ip) or None) or Reply::Error
+    Resolve { host: String },
+    /// connect a non-blocking TCP socket to (address, port): Reply::Handle or Reply::Error
+    Connect { address: String, port: u16 },
+    /// connect a Unix domain socket: Reply::Handle or Reply::Error / Unsupported
+    ConnectUnix { path: String, dgram: bool },
+    /// listen for TCP connections: Reply::Handle or Reply::Error
+    Listen { host: Option<String>, port: u16, backlog: i32 },
+    /// accept a connection on a listening socket: Reply::Handle (or Done when closed) or Reply::Error
+    Accept { handle: u64 },
+    /// open a UDP socket: Reply::Handle or Reply::Error
+    Udp { host: Option<String>, port: Option<u16>, broadcast: bool },
+    /// send a UDP datagram: Reply::Done or Reply::Error
+    SendTo { handle: u64, host: String, port: u16, bytes: Vec<u8> },
+    /// receive a UDP datagram: Reply::Datagram (or Done when closed) or Reply::Error
+    RecvFrom { handle: u64 },
+    /// local (peer=false) or peer (peer=true) IP and port of a socket: Reply::Addr or Reply::Error
+    SocketAddr { handle: u64, peer: bool },
+    /// half-close the write side of a socket; nobody waits for the reply
+    ShutdownWrite { handle: u64 },
+    /// terminal control on a file handle: Reply::Bool, Reply::TtySize, Reply::Done or Unsupported
+    Tty { handle: u64, op: TtyOp },
+}
+
+#[derive(Debug, Clone)]
+pub enum TtyOp {
+    IsTty,
+    SetRaw,
+    Restore,
+    EchoOff,
+    EchoOn,
+    Size,
+    Setup { rate: i64, bytesize: i64, parity: i64, stopbits: i64 },
 }
 
 /// the flags of Op::Open (the values of macOS, as the C VM gives them to scripts)
@@ -126,6 +161,14 @@ pub enum Reply {
     Launched { process: u64, pid: i64, stdin: u64, stdout: u64, stderr: u64 },
     /// how a process ended: its exit code (128 + the signal when a signal ended it)
     Exit(i64),
+    /// local or peer IP address and port of a socket
+    Addr { ip: String, port: u16 },
+    /// a received UDP datagram
+    Datagram { bytes: Vec<u8>, ip: String, port: u16 },
+    /// boolean reply (e.g. tty ops)
+    Bool(bool),
+    /// terminal dimensions (cols, rows)
+    TtySize { cols: i64, rows: i64 },
     /// this host cannot do that
     Unsupported,
 }
@@ -493,10 +536,10 @@ impl Vm {
     /// a path relative to the working directory of the VM
     pub fn host_path(&self, name: &str) -> String {
         let cwd = self.cwd();
-        if name.starts_with('/') || cwd.is_empty() {
+        if is_abs_path(name) || cwd.is_empty() {
             return name.to_string();
         }
-        format!("{}/{}", cwd.trim_end_matches('/'), name)
+        format!("{}/{}", cwd.trim_end_matches(['/', '\\']), name)
     }
 
     /// the working directory of the current task (Task.locals.cwd, as the C VM)
@@ -520,4 +563,13 @@ impl Vm {
 
 fn request_value((id, url, body): (u64, String, String)) -> Value {
     Value::list(vec![Value::Int(id as i64), Value::string(url), Value::string(body)])
+}
+
+/// whether p is an absolute path (POSIX `/...` or Windows `C:\...`, `C:/...`, `\\...`)
+pub fn is_abs_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    if b.first() == Some(&b'/') || b.starts_with(b"\\\\") {
+        return true;
+    }
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }

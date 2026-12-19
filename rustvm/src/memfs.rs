@@ -83,6 +83,10 @@ impl MemFs {
                 Some(f) => Reply::Bytes(f.clone()),
                 None => Reply::Error(format!("unable to read file: '{}'", path)),
             },
+            Op::WriteFile { path, bytes } => {
+                self.put(path, bytes.clone());
+                Reply::Done
+            }
             Op::Readlink { .. } => Reply::Link(None),
             Op::ListDir { path } => {
                 let path = clean(path);
@@ -180,7 +184,8 @@ impl MemFs {
                 self.open.remove(handle);
                 Reply::Done
             }
-            Op::Launch { .. } | Op::Wait { .. } => Reply::Unsupported,
+            Op::ShutdownWrite { .. } => Reply::Done,
+            _ => Reply::Unsupported,
         }
     }
 }

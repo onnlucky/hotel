@@ -226,7 +226,12 @@ fn io_gethostname(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
         Ok(n) => Value::string(n).into(),
         Err(e) => vm.fail(e),
     };
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    return match std::env::var("COMPUTERNAME") {
+        Ok(n) => Value::string(n).into(),
+        Err(_) => Value::string(String::new()).into(),
+    };
+    #[cfg(not(any(unix, windows)))]
     return vm.fail("gethostname: not on this platform");
 }
 
@@ -262,7 +267,7 @@ fn io_getrusage(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
         (use_.ru_utime.tv_sec as i64 + use_.ru_stime.tv_sec as i64, use_.ru_maxrss as i64, std::process::id() as i64)
     };
     #[cfg(not(unix))]
-    let (cpu, mem, pid) = (0, 0, 0);
+    let (cpu, mem, pid) = (0, 0, _vm.host.info.pid);
     let gcs = crate::heap::stats().collections as i64;
     Value::Object(Object::from_pairs(vec![
         (sym("cpu"), Value::Int(cpu)),
@@ -284,7 +289,7 @@ fn io_exec(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         }
     }
     let cwd = vm.cwd();
-    if !cwd.starts_with('/') {
+    if !crate::host::is_abs_path(&cwd) {
         return vm.fail("exec: invalid cwd");
     }
     #[cfg(unix)]
@@ -295,6 +300,15 @@ fn io_exec(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         let e = std::process::Command::new(cmd).args(rest).current_dir(&cwd).exec();
         return vm.fail(format!("oeps: {}", e));
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let Some((cmd, rest)) = argv.split_first() else { return vm.fail("expected a String") };
+        vm.flush();
+        match std::process::Command::new(cmd).args(rest).current_dir(&cwd).status() {
+            Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+            Err(e) => return vm.fail(format!("oeps: {}", e)),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     return vm.fail("exec: not on this platform");
 }

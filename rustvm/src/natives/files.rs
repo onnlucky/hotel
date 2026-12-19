@@ -4,10 +4,11 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 
 use crate::args::Args;
 use crate::heap::{gc, Gc};
-use crate::host::{open_flags, Op, Reply};
+use crate::host::{open_flags, Op, Reply, TtyOp};
 use crate::natives::kinds::Buffer;
 use crate::natives::tasks;
 use crate::value::Value;
@@ -17,12 +18,22 @@ use super::core::is_jump;
 
 // ---- streams ----
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StreamKind {
+    Byte,
+    Listener,
+    Udp,
+}
+
 /// the state of a host handle, shared by its File, Reader and Writer
 pub struct Stream {
     pub handle: u64,
+    pub kind: StreamKind,
     closed: Cell<bool>,
     // reading
     inbox: RefCell<Vec<u8>>,
+    accepted: RefCell<VecDeque<u64>>,
+    datagrams: RefCell<VecDeque<(Vec<u8>, String, u16)>>,
     eof: Cell<bool>,
     reading: Cell<bool>,
     rclosed: Cell<bool>,
@@ -35,6 +46,8 @@ pub struct Stream {
     write_error: RefCell<Option<String>>,
     /// closed while a write was still being done: the host closes it once that is done
     close_after_write: Cell<bool>,
+    /// writer half-closed while a write was still being done
+    shutdown_after_write: Cell<bool>,
 }
 
 pub struct File {
@@ -73,10 +86,17 @@ opaque_kind!(Reader, "Reader");
 opaque_kind!(Writer, "Writer");
 
 pub fn file_value(handle: u64) -> Value {
+    file_value_kind(handle, StreamKind::Byte)
+}
+
+pub fn file_value_kind(handle: u64, kind: StreamKind) -> Value {
     let stream = gc(Stream {
         handle,
+        kind,
         closed: Cell::new(false),
         inbox: RefCell::new(vec![]),
+        accepted: RefCell::new(VecDeque::new()),
+        datagrams: RefCell::new(VecDeque::new()),
         eof: Cell::new(false),
         reading: Cell::new(false),
         rclosed: Cell::new(false),
@@ -87,6 +107,7 @@ pub fn file_value(handle: u64) -> Value {
         write_msg: RefCell::new(None),
         write_error: RefCell::new(None),
         close_after_write: Cell::new(false),
+        shutdown_after_write: Cell::new(false),
     });
     let reader = Value::Opaque(crate::heap::gc_opaque(Reader(stream.clone())));
     let writer = Value::Opaque(crate::heap::gc_opaque(Writer(stream.clone())));
@@ -106,13 +127,15 @@ fn buffer_arg(args: &Args) -> Option<Gc<Buffer>> {
     of::<Buffer>(args.get(0))
 }
 
-/// the reply to a Read or Write of a stream
+/// the reply to a Read, Accept, RecvFrom or Write of a stream
 pub fn stream_done(vm: &mut Vm, s: &Gc<Stream>, read: bool, reply: Reply) {
     if read {
         s.reading.set(false);
         match reply {
             Reply::Bytes(b) if b.is_empty() => s.eof.set(true),
             Reply::Bytes(b) => s.inbox.borrow_mut().extend_from_slice(&b),
+            Reply::Handle(h) => s.accepted.borrow_mut().push_back(h),
+            Reply::Datagram { bytes, ip, port } => s.datagrams.borrow_mut().push_back((bytes, ip, port)),
             Reply::Error(e) => *s.read_error.borrow_mut() = Some(e),
             _ => s.eof.set(true),
         }
@@ -123,6 +146,8 @@ pub fn stream_done(vm: &mut Vm, s: &Gc<Stream>, read: bool, reply: Reply) {
         s.writing.set(false);
         if s.close_after_write.replace(false) {
             vm.host_send(Op::Close { handle: s.handle });
+        } else if s.shutdown_after_write.replace(false) {
+            vm.host_send(Op::ShutdownWrite { handle: s.handle });
         }
         if let Reply::Error(e) = reply {
             *s.write_error.borrow_mut() = Some(e);
@@ -152,6 +177,23 @@ fn reader_read(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if s.eof.get() {
         s.rclosed.set(true);
         return Value::Int(0).into();
+    }
+    Value::Null.into()
+}
+fn reader_accept(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(r) = of::<Reader>(args.this()) else { return vm.fail("expected a Reader") };
+    let s = &r.0;
+    if s.closed.get() || s.rclosed.get() {
+        return Value::Null.into();
+    }
+    if let Some(e) = s.read_error.borrow_mut().take() {
+        return vm.fail(format!("{}: accept: failed: {}", s.handle, e));
+    }
+    if let Some(h) = s.accepted.borrow_mut().pop_front() {
+        return file_value(h).into();
+    }
+    if s.eof.get() {
+        s.rclosed.set(true);
     }
     Value::Null.into()
 }
@@ -204,7 +246,14 @@ fn writer_is_closed(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 fn writer_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
-    w.0.wclosed.set(true);
+    let s = &w.0;
+    if !s.wclosed.replace(true) && !s.closed.get() {
+        if s.writing.get() {
+            s.shutdown_after_write.set(true);
+        } else {
+            vm.host_send(Op::ShutdownWrite { handle: s.handle });
+        }
+    }
     Value::Null.into()
 }
 
@@ -256,14 +305,24 @@ fn io_waitread(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if s.closed.get() {
         return vm.fail("file is closed");
     }
-    if !s.inbox.borrow().is_empty() || s.eof.get() || s.read_error.borrow().is_some() {
+    let has_data = match s.kind {
+        StreamKind::Byte => !s.inbox.borrow().is_empty(),
+        StreamKind::Listener => !s.accepted.borrow().is_empty(),
+        StreamKind::Udp => !s.datagrams.borrow().is_empty(),
+    };
+    if has_data || s.eof.get() || s.read_error.borrow().is_some() {
         tasks::reply_message(vm, &msg, Ok(Value::Null));
         return Value::Null.into();
     }
     *s.read_msg.borrow_mut() = Some(msg);
     if !s.reading.get() {
         s.reading.set(true);
-        vm.host_stream(Op::Read { handle: s.handle }, s.clone(), true);
+        let op = match s.kind {
+            StreamKind::Byte => Op::Read { handle: s.handle },
+            StreamKind::Listener => Op::Accept { handle: s.handle },
+            StreamKind::Udp => Op::RecvFrom { handle: s.handle },
+        };
+        vm.host_stream(op, s.clone(), true);
     }
     Value::Null.into()
 }
@@ -299,8 +358,146 @@ fn str_arg(args: &Args, at: usize) -> Option<String> {
 fn reply_fail(vm: &mut Vm, what: &str, reply: Reply) -> Value {
     match reply {
         Reply::Error(e) => vm.error(format!("{}: {}", what, e)),
+        Reply::Unsupported => vm.error(format!("{}: not supported on this platform", what)),
         r => vm.error(format!("{}: unexpected reply from the host: {:?}", what, r)),
     }
+}
+
+// ---- sockets ----
+
+fn file_addr(vm: &mut Vm, args: &Gc<Args>, peer: bool, want_port: bool) -> Flow {
+    let Some(f) = file_of(args.this()) else { return vm.fail("expected a File") };
+    let what = match (peer, want_port) {
+        (false, true) => "file.port",
+        (false, false) => "file.ip",
+        (true, true) => "file.peer_port",
+        (true, false) => "file.peer_ip",
+    };
+    if f.stream.closed.get() {
+        return vm.fail(format!("{}: Bad file descriptor", what));
+    }
+    vm.host_request(Op::SocketAddr { handle: f.stream.handle, peer }, move |vm, reply| match reply {
+        Reply::Addr { ip, port } => Ok(if want_port { Value::Int(port as i64) } else { Value::string(ip) }),
+        r => Err(reply_fail(vm, what, r)),
+    })
+}
+
+fn file_port(vm: &mut Vm, args: &Gc<Args>) -> Flow { file_addr(vm, args, false, true) }
+fn file_ip(vm: &mut Vm, args: &Gc<Args>) -> Flow { file_addr(vm, args, false, false) }
+fn file_peer_port(vm: &mut Vm, args: &Gc<Args>) -> Flow { file_addr(vm, args, true, true) }
+fn file_peer_ip(vm: &mut Vm, args: &Gc<Args>) -> Flow { file_addr(vm, args, true, false) }
+
+fn socket_resolve(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(host) = str_arg(args, 0) else { return vm.fail("expected a String") };
+    vm.host_request(Op::Resolve { host }, |vm, reply| match reply {
+        Reply::Link(Some(ip)) => Ok(Value::string(ip)),
+        Reply::Link(None) => Ok(Value::Null),
+        r => Err(reply_fail(vm, "resolve: getaddrinfo failed", r)),
+    })
+}
+
+fn socket_connect(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(address) = str_arg(args, 0) else { return vm.fail("expected a ip address") };
+    let Some(port) = args.get(1).and_then(|v| v.as_int()).filter(|&p| (0..=65535).contains(&p)) else {
+        return vm.fail("expected a port");
+    };
+    vm.host_request(Op::Connect { address, port: port as u16 }, |vm, reply| match reply {
+        Reply::Handle(h) => Ok(file_value(h)),
+        r => Err(reply_fail(vm, "tcp_connect", r)),
+    })
+}
+
+fn socket_connect_unix(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(path) = str_arg(args, 0) else { return vm.fail("expected a unix path") };
+    let dgram = args.get(1).is_some_and(|v| v.truthy());
+    vm.host_request(Op::ConnectUnix { path, dgram }, |vm, reply| match reply {
+        Reply::Handle(h) => Ok(file_value(h)),
+        r => Err(reply_fail(vm, "unix_connect", r)),
+    })
+}
+
+fn server_socket_listen(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let port = args.get(0).and_then(|v| v.as_int()).unwrap_or(0);
+    if !(0..=65535).contains(&port) {
+        return vm.fail("expected a port");
+    }
+    let backlog = args.get(1).and_then(|v| v.as_int()).unwrap_or(256) as i32;
+    let host = args.named("host").and_then(|v| match v {
+        Value::Str(s) => Some(s.as_str().to_string()),
+        _ => None,
+    });
+    vm.host_request(Op::Listen { host, port: port as u16, backlog }, |vm, reply| match reply {
+        Reply::Handle(h) => Ok(file_value_kind(h, StreamKind::Listener)),
+        r => Err(reply_fail(vm, "tcp_listen", r)),
+    })
+}
+
+fn socket_udp(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let port = match args.get(0) {
+        Some(v) if v.as_int().is_some() => {
+            let p = v.as_int().unwrap();
+            if !(0..=65535).contains(&p) {
+                return vm.fail("expected a port");
+            }
+            Some(p as u16)
+        }
+        _ => None,
+    };
+    let broadcast = args.get(1).is_some_and(|v| v.truthy());
+    let host = args.named("host").and_then(|v| match v {
+        Value::Str(s) => Some(s.as_str().to_string()),
+        _ => None,
+    });
+    vm.host_request(Op::Udp { host, port, broadcast }, |vm, reply| match reply {
+        Reply::Handle(h) => Ok(file_value_kind(h, StreamKind::Udp)),
+        r => Err(reply_fail(vm, "udp socket", r)),
+    })
+}
+
+fn socket_sendto(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(file) = file_of(args.get(0)) else { return vm.fail("expected a udp socket") };
+    let Some(host) = str_arg(args, 1) else { return vm.fail("expected a host") };
+    let Some(port) = args.get(2).and_then(|v| v.as_int()).filter(|&p| (0..=65535).contains(&p)) else {
+        return vm.fail("expected a port");
+    };
+    let Some(buf) = of::<Buffer>(args.get(3)) else { return vm.fail("expected a buffer") };
+    if file.stream.closed.get() {
+        return vm.fail("sendto: Bad file descriptor");
+    }
+    let bytes = buf.bytes();
+    let len = bytes.len();
+    vm.host_request(Op::SendTo { handle: file.stream.handle, host, port: port as u16, bytes }, move |vm, reply| match reply {
+        Reply::Done => {
+            let _ = buf.take(len);
+            Ok(Value::Int(len as i64))
+        }
+        r => Err(reply_fail(vm, "sendto: failed", r)),
+    })
+}
+
+fn socket_recvfrom(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(file) = file_of(args.get(0)) else { return vm.fail("expected a udp socket") };
+    let Some(buf) = of::<Buffer>(args.get(1)) else { return vm.fail("expected a buffer") };
+    let s = &file.stream;
+    if s.closed.get() || s.rclosed.get() {
+        return Value::Null.into();
+    }
+    if let Some(e) = s.read_error.borrow_mut().take() {
+        return vm.fail(format!("{}: recvfrom: failed: {}", s.handle, e));
+    }
+    if let Some((bytes, ip, port)) = s.datagrams.borrow_mut().pop_front() {
+        buf.write(&bytes);
+        return Value::Result(gc(vec![
+            args.get(1).unwrap().clone(),
+            Value::string(ip),
+            Value::Int(port as i64),
+        ]))
+        .into();
+    }
+    if s.eof.get() {
+        s.rclosed.set(true);
+    }
+    Value::Null.into()
 }
 
 fn file_open(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -504,6 +701,38 @@ fn var_set_method(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     x.into()
 }
 
+// ---- terminals ----
+
+fn tty_req(vm: &mut Vm, args: &Gc<Args>, op: TtyOp) -> Flow {
+    let Some(file) = file_of(args.get(0)) else { return vm.fail("expect a File") };
+    if file.stream.closed.get() {
+        return Value::Bool(false).into();
+    }
+    vm.host_request(Op::Tty { handle: file.stream.handle, op }, |vm, reply| match reply {
+        Reply::Bool(b) => Ok(Value::Bool(b)),
+        Reply::Done => Ok(Value::Null),
+        Reply::TtySize { cols, rows } => Ok(Value::Result(gc(vec![Value::Int(cols), Value::Int(rows)]))),
+        Reply::Unsupported => Ok(Value::Bool(false)),
+        Reply::Error(e) => Err(vm.error(e)),
+        r => Err(reply_fail(vm, "tty", r)),
+    })
+}
+
+fn tty_is(vm: &mut Vm, args: &Gc<Args>) -> Flow { tty_req(vm, args, TtyOp::IsTty) }
+fn tty_set_raw(vm: &mut Vm, args: &Gc<Args>) -> Flow { tty_req(vm, args, TtyOp::SetRaw) }
+fn tty_restore(vm: &mut Vm, args: &Gc<Args>) -> Flow { tty_req(vm, args, TtyOp::Restore) }
+fn tty_echo_off(vm: &mut Vm, args: &Gc<Args>) -> Flow { tty_req(vm, args, TtyOp::EchoOff) }
+fn tty_echo_on(vm: &mut Vm, args: &Gc<Args>) -> Flow { tty_req(vm, args, TtyOp::EchoOn) }
+fn tty_size(vm: &mut Vm, args: &Gc<Args>) -> Flow { tty_req(vm, args, TtyOp::Size) }
+
+fn tty_setup(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let rate = args.get(1).and_then(|v| v.as_int()).unwrap_or(19200);
+    let bytesize = args.get(2).and_then(|v| v.as_int()).unwrap_or(8);
+    let parity = args.get(3).and_then(|v| v.as_int()).unwrap_or(0);
+    let stopbits = args.get(4).and_then(|v| v.as_int()).unwrap_or(1);
+    tty_req(vm, args, TtyOp::Setup { rate, bytesize, parity, stopbits })
+}
+
 thread_local! {
     static UNIQUE: Cell<i64> = Cell::new(0);
 }
@@ -522,6 +751,13 @@ pub fn install(vm: &mut Vm) {
         ("_io_close", io_close),
         ("_File_open", file_open),
         ("_File_from", file_from),
+        ("_Socket_resolve", socket_resolve),
+        ("_Socket_connect", socket_connect),
+        ("_Socket_connect_unix", socket_connect_unix),
+        ("_ServerSocket_listen", server_socket_listen),
+        ("_Socket_udp", socket_udp),
+        ("_Socket_sendto", socket_sendto),
+        ("_Socket_recvfrom", socket_recvfrom),
         ("_Dir_open", dir_open),
         ("_io_mkdir", io_mkdir),
         ("_io_rmdir", io_rmdir),
@@ -534,7 +770,13 @@ pub fn install(vm: &mut Vm) {
         ("_var_set", var_set_fn),
         ("isVar", |_, a| Value::Bool(of::<Var>(a.get(0)).is_some()).into()),
         ("_unique", unique),
-        ("_tty_is", |_, _| Value::Bool(false).into()),
+        ("_tty_is", tty_is),
+        ("_tty_setRaw", tty_set_raw),
+        ("_tty_setup", tty_setup),
+        ("_tty_restore", tty_restore),
+        ("_tty_size", tty_size),
+        ("_tty_echoOff", tty_echo_off),
+        ("_tty_echoOn", tty_echo_on),
     ];
     vm.natives(natives);
     for (name, v) in [
@@ -552,12 +794,11 @@ pub fn install(vm: &mut Vm) {
     ] {
         vm.global(name, Value::Int(v));
     }
-    let todo = Some(super::todo as NativeFn);
     super::kinds::install_kind(vm, "File", &[
-        ("port", todo),
-        ("ip", todo),
-        ("peer_port", todo),
-        ("peer_ip", todo),
+        ("port", Some(file_port)),
+        ("ip", Some(file_ip)),
+        ("peer_port", Some(file_peer_port)),
+        ("peer_ip", Some(file_peer_ip)),
         ("isClosed", Some(file_is_closed)),
         ("close", Some(file_close)),
         ("reader", Some(file_reader)),
@@ -565,7 +806,7 @@ pub fn install(vm: &mut Vm) {
     ]);
     super::kinds::install_kind(vm, "Reader", &[
         ("read", Some(reader_read)),
-        ("accept", todo),
+        ("accept", Some(reader_accept)),
         ("isClosed", Some(reader_is_closed)),
         ("close", Some(reader_close)),
     ]);
@@ -577,14 +818,6 @@ pub fn install(vm: &mut Vm) {
     super::kinds::install_kind(vm, "Dir", &[("read", Some(dir_read)), ("each", Some(dir_each)), ("close", Some(dir_close))]);
     super::kinds::install_kind(vm, "Var", &[("get", Some(var_get)), ("set", Some(var_set_method))]);
     vm.global("Var", Value::Object(Vm::methods(&[("new", Some(var_new))])));
-    // not in the Rust VM yet: sockets, terminals
-    for name in [
-        "_Socket_sendto", "_Socket_recvfrom", "_Socket_resolve", "_Socket_connect",
-        "_ServerSocket_listen", "_Socket_connect_unix", "_Socket_udp", "_tty_setRaw", "_tty_setup",
-        "_tty_restore", "_tty_size", "_tty_echoOff", "_tty_echoOn",
-    ] {
-        vm.native(name, super::todo);
-    }
 }
 
 // ---- what the collector sees (heap.rs) ----

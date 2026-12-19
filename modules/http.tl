@@ -41,17 +41,17 @@ readchunk = stream, into ->
     return res
 
 readsomechunks = stream, into, min ->
-    while into.size < min:
+    while not min or into.size < min:
         res = readchunk stream, into
         if not res: return
 
 ChuckedStream = stream ->
     buf = Buffer.new
     {
-        read = len ->
+        read = len(=null) ->
             readsomechunks(stream, buf, len)
             buf.read(len)
-        readString = len ->
+        readString = len(=null) ->
             readsomechunks(stream, buf, len)
             buf.readString(len)
         readByte = -> this.read(1)[1]
@@ -66,13 +66,22 @@ InflateStream = stream, gzip ->
             String(this.read)
     }
 
+getHeader = headers, name ->
+    v = headers[name]
+    if v != undefined: return v
+    low = name.lower
+    v = headers[low]
+    if v != undefined: return v
+    headers.each: k, val -> if k.lower == low: return val
+    null
+
 # TODO read text encoding and not assume utf8
 # TODO allow more control over decoding of type
 bodyFromConnection = conn, headers, stream, expect ->
-    length = headers["Content-Length"]
-    transfer = headers["Transfer-Encoding"]
-    encoding = headers["Content-Encoding"]
-    type = headers["Content-Type"]
+    length = getHeader(headers, "Content-Length")
+    transfer = getHeader(headers, "Transfer-Encoding")
+    encoding = getHeader(headers, "Content-Encoding")
+    type = getHeader(headers, "Content-Type")
     body = { length                }: SizedStream(conn, length.eval)
            { transfer == "chunked" }: ChuckedStream(conn)
            { transfer              }: assert false, "unknown transfer encoding", transfer
@@ -103,7 +112,7 @@ websocket_hash = key -> digest = _base64encode(openssl.sha1(key + WS_MAGIC))
 # TODO make more like a stream
 # TODO implement opcodes, sending with masks, sending long messages, ...
 mutable class WebSocket(socket, local req):
-    local key = req.headers["Sec-WebSocket-Key"]
+    local key = getHeader(req.headers, "Sec-WebSocket-Key")
     if not key: Error("no Sec-WebSocket-Key header found; cannot upgrade").throw
     local hash = websocket_hash(key)
 
@@ -246,7 +255,7 @@ Server = {
 
 openstream = url ->
     if url.type == "https":
-        return ssl.Stream.new(io.Socket.open(url.host, url.port or 443))
+        return ssl.Stream.new(io.Socket.open(url.host, url.port or 443), url.host)
     return io.Socket.open(url.host, url.port or 80)
 
 #. send(method, url, body?): do a http request, returns the body and the response

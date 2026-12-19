@@ -8,6 +8,10 @@ pub mod heap;
 pub mod host;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native_host;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod net;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tty;
 #[cfg(unix)]
 pub mod posix;
 pub mod natives;

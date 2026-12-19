@@ -26,6 +26,9 @@ pub mod strings;
 pub mod tables;
 pub mod tasks;
 pub mod time;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tls;
+pub mod zlib;
 
 use crate::heap::Gc;
 use crate::value::{Sym, Value};
@@ -41,6 +44,9 @@ pub fn install(vm: &mut Vm) {
     mutable::install(vm);
     canvas::install(vm);
     crypto::install(vm);
+    #[cfg(not(target_arch = "wasm32"))]
+    tls::install(vm);
+    zlib::install(vm);
     files::install(vm);
     math::install(vm);
     objects::install(vm);
@@ -52,6 +58,7 @@ pub fn install(vm: &mut Vm) {
     crate::trace::install(vm);
     vm.native("parse", crate::parser::parse);
     vm.native("_json_parse", crate::parser::json_parse);
+    vm.native("_xml_parse", crate::parser::xml_parse);
     vm.native("_bytes_text", buffers::bytes_text);
     vm.native("_names_of", maps::names_of);
     // globals of the C VM that are not here yet: calling one throws

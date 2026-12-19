@@ -161,7 +161,7 @@ parseHeader = in ->
     key = pManyOne(pNotChars(":\r\n"))(in).do: v -> v.toChar
     colon = pChar(":".code)(key)
     sp = pOptional(parseSpaces)(colon)
-    value = pManyOne(pNotChars("\r\n"))(sp).do: v -> v.toChar
+    value = pMany(pNotChars("\r\n"))(sp).do: v -> v.toChar
     nl = parseNewline(value)
     trace(nl, "KEY: $(key.value) VALUE: $(value.value)")
     nl.set({

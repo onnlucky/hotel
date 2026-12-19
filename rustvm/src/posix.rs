@@ -13,20 +13,25 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::net::Shutdown;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use mio::net::{TcpListener, TcpStream, UdpSocket};
 use mio::unix::SourceFd;
-use mio::{Events, Interest, Poll, Token};
+use mio::{Events, Interest, Poll, Token, Waker};
 
 use crate::host::{open_flags, Op, Reply};
 use crate::native_host::{execute_path, reason};
+use crate::net;
 
 const READ_SIZE: usize = 64 * 1024;
-/// the tokens of handles are their number; process exits use these
+/// the tokens of handles are their number; process exits and waker use these
 const PROC_TOKEN: usize = 1 << 40;
 const KQUEUE_TOKEN: usize = (1 << 41) - 1;
+const WAKER_TOKEN: usize = (1 << 41) - 2;
 /// how long the loop waits at most while a process has no exit event
 const PROC_POLL: Duration = Duration::from_millis(50);
 
@@ -37,6 +42,14 @@ enum Handle {
     File(File),
     /// a pipe (of a process), non blocking
     Pipe(OwnedFd),
+    /// a connected TCP socket (mio)
+    Tcp(TcpStream),
+    /// a listening TCP socket (mio)
+    Listener(TcpListener),
+    /// a UDP socket (mio)
+    Udp(UdpSocket),
+    /// a Unix domain socket (stream or dgram), non blocking
+    Unix(OwnedFd),
     /// a stream of a process that was not asked for: reads end at once, writes go nowhere
     Null,
     /// what a process that could not start wrote (as the C VM, whose child writes why)
@@ -49,6 +62,8 @@ struct Waits {
     read: Option<u64>,
     /// the command, and what is still to be written
     write: Option<(u64, Vec<u8>)>,
+    /// a non-blocking TCP connect waiting for WRITABLE
+    connect: Option<u64>,
     registered: bool,
 }
 
@@ -66,6 +81,8 @@ struct Proc {
 
 pub struct Platform {
     poll: Poll,
+    waker: Arc<Waker>,
+    async_done: Arc<Mutex<Vec<(u64, Reply)>>>,
     events: Events,
     handles: HashMap<u64, Handle>,
     waits: HashMap<u64, Waits>,
@@ -80,9 +97,12 @@ pub struct Platform {
 impl Platform {
     pub fn new() -> Platform {
         let poll = Poll::new().expect("cannot make an event loop");
+        let waker = Arc::new(Waker::new(poll.registry(), Token(WAKER_TOKEN)).expect("cannot make a waker"));
         let kqueue = proc_kqueue(&poll);
         Platform {
             poll,
+            waker,
+            async_done: Arc::new(Mutex::new(vec![])),
             events: Events::with_capacity(64),
             handles: HashMap::from([(0, Handle::Stdin)]),
             waits: HashMap::new(),
@@ -95,7 +115,7 @@ impl Platform {
 
     /// whether commands wait for an event
     pub fn waiting(&self) -> bool {
-        self.waits.values().any(|w| w.read.is_some() || w.write.is_some())
+        self.waits.values().any(|w| w.read.is_some() || w.write.is_some() || w.connect.is_some())
             || self.procs.values().any(|p| !p.waiters.is_empty())
     }
 
@@ -118,6 +138,60 @@ impl Platform {
                 self.close(handle);
                 Some(Reply::Done)
             }
+            Op::ShutdownWrite { handle } => {
+                match self.handles.get(&handle) {
+                    Some(Handle::Tcp(s)) => { let _ = s.shutdown(Shutdown::Write); }
+                    Some(Handle::Unix(fd)) => { unsafe { libc::shutdown(fd.as_raw_fd(), libc::SHUT_WR); } }
+                    _ => {}
+                }
+                Some(Reply::Done)
+            }
+            Op::Resolve { host } => {
+                if host.parse::<std::net::IpAddr>().is_ok() {
+                    return Some(Reply::Link(Some(host)));
+                }
+                let q = self.async_done.clone();
+                let waker = self.waker.clone();
+                std::thread::spawn(move || {
+                    let reply = net::resolve_sync(&host);
+                    q.lock().unwrap().push((id, reply));
+                    let _ = waker.wake();
+                });
+                None
+            }
+            Op::Connect { address, port } => self.connect(id, &address, port),
+            Op::ConnectUnix { path, dgram } => Some(match connect_unix(&path, dgram) {
+                Ok(fd) => Reply::Handle(self.add(Handle::Unix(fd))),
+                Err(e) => Reply::Error(e),
+            }),
+            Op::Listen { host, port, backlog } => Some(match net::listen_tcp(host.as_deref(), port, backlog) {
+                Ok(l) => Reply::Handle(self.add(Handle::Listener(l))),
+                Err(e) => Reply::Error(e),
+            }),
+            Op::Accept { handle } => self.accept(id, handle),
+            Op::Udp { host, port, broadcast } => Some(match net::bind_udp(host.as_deref(), port, broadcast) {
+                Ok(u) => Reply::Handle(self.add(Handle::Udp(u))),
+                Err(e) => Reply::Error(e),
+            }),
+            Op::SendTo { handle, host, port, bytes } => Some(self.sendto(handle, &host, port, &bytes)),
+            Op::RecvFrom { handle } => self.recvfrom(id, handle),
+            Op::SocketAddr { handle, peer } => Some(self.socket_addr(handle, peer)),
+            Op::Tty { handle, op } => {
+                let fd = match handle {
+                    0 => Some(0),
+                    1 => Some(1),
+                    2 => Some(2),
+                    h => match self.handles.get(&h) {
+                        Some(Handle::File(f)) => Some(f.as_raw_fd()),
+                        Some(Handle::Pipe(fd)) | Some(Handle::Unix(fd)) => Some(fd.as_raw_fd()),
+                        _ => None,
+                    },
+                };
+                Some(match fd {
+                    Some(fd) => crate::tty::execute(fd, &op),
+                    None => Reply::Bool(false),
+                })
+            }
             Op::Launch { cwd, argv, env, reset_env, stdin, stdout, stderr, join_err } => {
                 Some(self.launch(cwd, argv, env, reset_env, stdin, stdout, stderr, join_err))
             }
@@ -135,22 +209,131 @@ impl Platform {
         }
     }
 
+    fn connect(&mut self, id: u64, address: &str, port: u16) -> Option<Reply> {
+        let s = match net::connect_tcp(address, port) {
+            Ok(s) => s,
+            Err(e) => return Some(Reply::Error(e)),
+        };
+        if let Ok(Some(e)) = s.take_error() {
+            return Some(Reply::Error(reason(&e)));
+        }
+        if s.peer_addr().is_ok() {
+            return Some(Reply::Handle(self.add(Handle::Tcp(s))));
+        }
+        let handle = self.add(Handle::Tcp(s));
+        self.waits.entry(handle).or_default().connect = Some(id);
+        self.register_handle(handle);
+        None
+    }
+
+    fn accept(&mut self, id: u64, handle: u64) -> Option<Reply> {
+        let Some(Handle::Listener(l)) = self.handles.get(&handle) else {
+            return Some(Reply::Error("Bad file descriptor".into()));
+        };
+        loop {
+            match l.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nodelay(true);
+                    return Some(Reply::Handle(self.add(Handle::Tcp(stream))));
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    self.waits.entry(handle).or_default().read = Some(id);
+                    self.register_handle(handle);
+                    return None;
+                }
+                Err(e) => return Some(Reply::Error(reason(&e))),
+            }
+        }
+    }
+
+    fn sendto(&self, handle: u64, host: &str, port: u16, bytes: &[u8]) -> Reply {
+        let Some(Handle::Udp(sock)) = self.handles.get(&handle) else {
+            return Reply::Error("Bad file descriptor".into());
+        };
+        let local = match sock.local_addr() {
+            Ok(a) => a,
+            Err(e) => return Reply::Error(reason(&e)),
+        };
+        let target = match net::resolve_udp_target(local, host, port) {
+            Ok(a) => a,
+            Err(e) => return Reply::Error(e),
+        };
+        match sock.send_to(bytes, target) {
+            Ok(_) => Reply::Done,
+            Err(e) => Reply::Error(reason(&e)),
+        }
+    }
+
+    fn recvfrom(&mut self, id: u64, handle: u64) -> Option<Reply> {
+        let Some(Handle::Udp(sock)) = self.handles.get(&handle) else {
+            return Some(Reply::Error("Bad file descriptor".into()));
+        };
+        let mut buf = vec![0u8; 65535];
+        loop {
+            match sock.recv_from(&mut buf) {
+                Ok((n, peer)) => {
+                    buf.truncate(n);
+                    return Some(Reply::Datagram { bytes: buf, ip: peer.ip().to_string(), port: peer.port() });
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    self.waits.entry(handle).or_default().read = Some(id);
+                    self.register_handle(handle);
+                    return None;
+                }
+                Err(e) => return Some(Reply::Error(reason(&e))),
+            }
+        }
+    }
+
+    fn socket_addr(&self, handle: u64, peer: bool) -> Reply {
+        match self.handles.get(&handle) {
+            Some(Handle::Tcp(s)) => net::addr_reply(if peer { s.peer_addr() } else { s.local_addr() }),
+            Some(Handle::Listener(l)) => {
+                if peer {
+                    Reply::Error("Socket is not connected".into())
+                } else {
+                    net::addr_reply(l.local_addr())
+                }
+            }
+            Some(Handle::Udp(u)) => net::addr_reply(if peer { u.peer_addr() } else { u.local_addr() }),
+            _ => Reply::Error("Socket operation on non-socket".into()),
+        }
+    }
+
     fn read(&mut self, id: u64, handle: u64) -> Option<Reply> {
         let Some(h) = self.handles.get_mut(&handle) else { return Some(Reply::Error("Bad file descriptor".into())) };
-        let fd = match h {
+        match h {
             Handle::Null => return Some(Reply::Bytes(vec![])),
             Handle::Text(t) => return Some(Reply::Bytes(std::mem::take(t))),
             Handle::File(f) => return Some(read_from(f)),
-            Handle::Stdin => 0,
-            Handle::Pipe(fd) => fd.as_raw_fd(),
-        };
-        if ready(fd, libc::POLLIN) {
-            if let Some(r) = self.read_now(handle) {
-                return Some(r);
+            Handle::Tcp(_) => {
+                if let Some(r) = self.read_now(handle) {
+                    return Some(r);
+                }
+                self.waits.entry(handle).or_default().read = Some(id);
+                self.register_handle(handle);
+                return None;
+            }
+            Handle::Listener(_) | Handle::Udp(_) => return Some(Reply::Error("Operation not supported on socket".into())),
+            Handle::Stdin => {
+                if ready(0, libc::POLLIN) {
+                    if let Some(r) = self.read_now(handle) {
+                        return Some(r);
+                    }
+                }
+            }
+            Handle::Pipe(fd) | Handle::Unix(fd) => {
+                if ready(fd.as_raw_fd(), libc::POLLIN) {
+                    if let Some(r) = self.read_now(handle) {
+                        return Some(r);
+                    }
+                }
             }
         }
         self.waits.entry(handle).or_default().read = Some(id);
-        self.register(handle, fd);
+        self.register_handle(handle);
         None
     }
 
@@ -158,45 +341,99 @@ impl Platform {
     fn read_now(&mut self, handle: u64) -> Option<Reply> {
         match self.handles.get_mut(&handle) {
             Some(Handle::Stdin) => read_fd(0),
-            Some(Handle::Pipe(fd)) => read_fd(fd.as_raw_fd()),
+            Some(Handle::Pipe(fd)) | Some(Handle::Unix(fd)) => read_fd(fd.as_raw_fd()),
+            Some(Handle::Tcp(s)) => {
+                if let Ok(Some(e)) = s.take_error() {
+                    return Some(Reply::Error(reason(&e)));
+                }
+                let mut buf = vec![0u8; READ_SIZE];
+                loop {
+                    match s.read(&mut buf) {
+                        Ok(n) => {
+                            buf.truncate(n);
+                            return Some(Reply::Bytes(buf));
+                        }
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) if net::is_pending_connect(&e) => return None,
+                        Err(e) => return Some(Reply::Error(reason(&e))),
+                    }
+                }
+            }
             Some(Handle::File(f)) => Some(read_from(f)),
             Some(Handle::Text(t)) => Some(Reply::Bytes(std::mem::take(t))),
-            Some(Handle::Null) | None => Some(Reply::Bytes(vec![])),
+            Some(Handle::Null) | Some(Handle::Listener(_)) | Some(Handle::Udp(_)) | None => Some(Reply::Bytes(vec![])),
         }
     }
 
     fn write(&mut self, id: u64, handle: u64, bytes: Vec<u8>) -> Option<Reply> {
-        let fd = match self.handles.get_mut(&handle) {
+        match self.handles.get_mut(&handle) {
             None if handle == 1 => return Some(done(write_all(&mut std::io::stdout(), &bytes))),
             None if handle == 2 => return Some(done(std::io::stderr().write_all(&bytes))),
-            None | Some(Handle::Stdin) => return Some(Reply::Error("Bad file descriptor".into())),
+            Some(Handle::Stdin) => return Some(done(write_all_fd(0, &bytes))),
+            None | Some(Handle::Listener(_)) | Some(Handle::Udp(_)) => {
+                return Some(Reply::Error("Bad file descriptor".into()))
+            }
             Some(Handle::Null) | Some(Handle::Text(_)) => return Some(Reply::Done),
             Some(Handle::File(f)) => return Some(done(f.write_all(&bytes))),
-            Some(Handle::Pipe(fd)) => fd.as_raw_fd(),
-        };
-        match write_some(fd, &bytes) {
-            Err(e) => Some(Reply::Error(reason(&e))),
-            Ok(n) if n == bytes.len() => Some(Reply::Done),
-            Ok(n) => {
-                self.waits.entry(handle).or_default().write = Some((id, bytes[n..].to_vec()));
-                self.register(handle, fd);
-                None
+            Some(Handle::Tcp(s)) => {
+                if let Ok(Some(e)) = s.take_error() {
+                    return Some(Reply::Error(reason(&e)));
+                }
+                match write_tcp_some(s, &bytes) {
+                    Err(e) if net::is_pending_connect(&e) => {
+                        self.waits.entry(handle).or_default().write = Some((id, bytes));
+                        self.register_handle(handle);
+                        return None;
+                    }
+                    Err(e) => return Some(Reply::Error(reason(&e))),
+                    Ok(n) if n == bytes.len() => return Some(Reply::Done),
+                    Ok(n) => {
+                        self.waits.entry(handle).or_default().write = Some((id, bytes[n..].to_vec()));
+                        self.register_handle(handle);
+                        return None;
+                    }
+                }
+            }
+            Some(Handle::Pipe(fd)) | Some(Handle::Unix(fd)) => {
+                let fd = fd.as_raw_fd();
+                match write_some(fd, &bytes) {
+                    Err(e) => return Some(Reply::Error(reason(&e))),
+                    Ok(n) if n == bytes.len() => return Some(Reply::Done),
+                    Ok(n) => {
+                        self.waits.entry(handle).or_default().write = Some((id, bytes[n..].to_vec()));
+                        self.register_handle(handle);
+                        return None;
+                    }
+                }
             }
         }
     }
 
     fn close(&mut self, handle: u64) {
+        let is_non_byte = matches!(self.handles.get(&handle), Some(Handle::Listener(_) | Handle::Udp(_)));
         if let Some(w) = self.waits.remove(&handle) {
-            let fd = match self.handles.get(&handle) {
-                Some(Handle::Pipe(fd)) => Some(fd.as_raw_fd()),
-                Some(Handle::Stdin) => Some(0),
-                _ => None,
-            };
-            if let (true, Some(fd)) = (w.registered, fd) {
-                let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
+            if w.registered {
+                match self.handles.get_mut(&handle) {
+                    Some(Handle::Pipe(fd)) | Some(Handle::Unix(fd)) => {
+                        let _ = self.poll.registry().deregister(&mut SourceFd(&fd.as_raw_fd()));
+                    }
+                    Some(Handle::Stdin) => {
+                        let _ = self.poll.registry().deregister(&mut SourceFd(&0));
+                    }
+                    Some(Handle::Tcp(s)) => {
+                        let _ = self.poll.registry().deregister(s);
+                    }
+                    Some(Handle::Listener(l)) => {
+                        let _ = self.poll.registry().deregister(l);
+                    }
+                    Some(Handle::Udp(u)) => {
+                        let _ = self.poll.registry().deregister(u);
+                    }
+                    _ => {}
+                }
             }
             if let Some(r) = w.read {
-                self.done.push((r, Reply::Bytes(vec![])));
+                self.done.push((r, if is_non_byte { Reply::Done } else { Reply::Bytes(vec![]) }));
             }
             if let Some((w, _)) = w.write {
                 self.done.push((w, Reply::Error("Bad file descriptor".into())));
@@ -207,43 +444,103 @@ impl Platform {
         }
     }
 
-    /// (re)register fd of handle for what its waiting commands need
-    fn register(&mut self, handle: u64, fd: RawFd) {
+    /// (re)register handle for what its waiting commands need
+    fn register_handle(&mut self, handle: u64) {
         let w = self.waits.entry(handle).or_default();
-        let interest = match (w.read.is_some(), w.write.is_some()) {
-            (true, true) => Interest::READABLE | Interest::WRITABLE,
-            (true, false) => Interest::READABLE,
-            (false, true) => Interest::WRITABLE,
-            (false, false) => {
-                if w.registered {
-                    w.registered = false;
-                    let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
+        let interest = match (w.read.is_some(), w.write.is_some() || w.connect.is_some()) {
+            (true, true) => Some(Interest::READABLE | Interest::WRITABLE),
+            (true, false) => Some(Interest::READABLE),
+            (false, true) => Some(Interest::WRITABLE),
+            (false, false) => None,
+        };
+        let registered = w.registered;
+        let token = Token(handle as usize);
+        let reg_res = match self.handles.get_mut(&handle) {
+            Some(Handle::Tcp(s)) => match interest {
+                Some(i) if registered => self.poll.registry().reregister(s, token, i),
+                Some(i) => self.poll.registry().register(s, token, i),
+                None => {
+                    if registered {
+                        let _ = self.poll.registry().deregister(s);
+                    }
+                    self.waits.get_mut(&handle).unwrap().registered = false;
+                    return;
                 }
-                return;
+            },
+            Some(Handle::Listener(l)) => match interest {
+                Some(i) if registered => self.poll.registry().reregister(l, token, i),
+                Some(i) => self.poll.registry().register(l, token, i),
+                None => {
+                    if registered {
+                        let _ = self.poll.registry().deregister(l);
+                    }
+                    self.waits.get_mut(&handle).unwrap().registered = false;
+                    return;
+                }
+            },
+            Some(Handle::Udp(u)) => match interest {
+                Some(i) if registered => self.poll.registry().reregister(u, token, i),
+                Some(i) => self.poll.registry().register(u, token, i),
+                None => {
+                    if registered {
+                        let _ = self.poll.registry().deregister(u);
+                    }
+                    self.waits.get_mut(&handle).unwrap().registered = false;
+                    return;
+                }
+            },
+            Some(Handle::Pipe(fd)) | Some(Handle::Unix(fd)) => {
+                let raw = fd.as_raw_fd();
+                match interest {
+                    Some(i) if registered => self.poll.registry().reregister(&mut SourceFd(&raw), token, i),
+                    Some(i) => self.poll.registry().register(&mut SourceFd(&raw), token, i),
+                    None => {
+                        if registered {
+                            let _ = self.poll.registry().deregister(&mut SourceFd(&raw));
+                        }
+                        self.waits.get_mut(&handle).unwrap().registered = false;
+                        return;
+                    }
+                }
             }
+            Some(Handle::Stdin) => match interest {
+                Some(i) if registered => self.poll.registry().reregister(&mut SourceFd(&0), token, i),
+                Some(i) => self.poll.registry().register(&mut SourceFd(&0), token, i),
+                None => {
+                    if registered {
+                        let _ = self.poll.registry().deregister(&mut SourceFd(&0));
+                    }
+                    self.waits.get_mut(&handle).unwrap().registered = false;
+                    return;
+                }
+            },
+            _ => return,
         };
-        let r = if w.registered {
-            self.poll.registry().reregister(&mut SourceFd(&fd), Token(handle as usize), interest)
-        } else {
-            self.poll.registry().register(&mut SourceFd(&fd), Token(handle as usize), interest)
-        };
-        match r {
-            Ok(()) => w.registered = true,
+        match reg_res {
+            Ok(()) => self.waits.get_mut(&handle).unwrap().registered = true,
             // not something to wait for (epoll refuses regular files): it is ready
             Err(_) => {
+                let w = self.waits.get_mut(&handle).unwrap();
                 w.registered = false;
                 let (read, write) = (w.read.take(), w.write.take());
                 if let Some(r) = read {
-                    // a blocking read: there is no way to wait for it here
                     let reply = self.read_now(handle).unwrap_or(Reply::Bytes(vec![]));
                     self.done.push((r, reply));
                 }
-                if let Some((w, bytes)) = write {
-                    let r = match write_all_fd(fd, &bytes) {
-                        Ok(()) => Reply::Done,
-                        Err(e) => Reply::Error(reason(&e)),
+                if let Some((wid, bytes)) = write {
+                    let fd = match self.handles.get(&handle) {
+                        Some(Handle::Pipe(fd)) | Some(Handle::Unix(fd)) => Some(fd.as_raw_fd()),
+                        Some(Handle::Stdin) => Some(0),
+                        _ => None,
                     };
-                    self.done.push((w, r));
+                    let r = match fd {
+                        Some(fd) => match write_all_fd(fd, &bytes) {
+                            Ok(()) => Reply::Done,
+                            Err(e) => Reply::Error(reason(&e)),
+                        },
+                        None => Reply::Error("Bad file descriptor".into()),
+                    };
+                    self.done.push((wid, r));
                 }
             }
         }
@@ -368,6 +665,7 @@ impl Platform {
     /// wait for events, at most timeout (None: until there is one); the replies of the commands
     /// that waited for them
     pub fn wait(&mut self, timeout: Option<Duration>) -> Vec<(u64, Reply)> {
+        self.drain_async();
         if self.done.is_empty() {
             let mut timeout = timeout;
             let unwatched = self.procs.values().any(|p| p.exit.is_none() && !p.watched && !p.waiters.is_empty());
@@ -385,7 +683,9 @@ impl Platform {
                 .map(|e| (e.token().0, e.is_readable() || e.is_read_closed() || e.is_error(), e.is_writable() || e.is_write_closed() || e.is_error()))
                 .collect();
             for (token, readable, writable) in tokens {
-                if token == KQUEUE_TOKEN {
+                if token == WAKER_TOKEN {
+                    self.drain_async();
+                } else if token == KQUEUE_TOKEN {
                     let kq = self.kqueue.as_ref().map(|k| k.as_raw_fd()).unwrap();
                     for process in kqueue_exits(kq) {
                         self.reap(process);
@@ -396,6 +696,7 @@ impl Platform {
                     self.handle_ready(token as u64, readable, writable);
                 }
             }
+            self.drain_async();
             if unwatched {
                 let ps: Vec<u64> = self.procs.keys().copied().collect();
                 for p in ps {
@@ -406,31 +707,141 @@ impl Platform {
         std::mem::take(&mut self.done)
     }
 
+    fn drain_async(&mut self) {
+        let mut q = self.async_done.lock().unwrap();
+        if !q.is_empty() {
+            self.done.extend(q.drain(..));
+        }
+    }
+
     fn handle_ready(&mut self, handle: u64, readable: bool, writable: bool) {
-        let fd = match self.handles.get(&handle) {
-            Some(Handle::Pipe(fd)) => fd.as_raw_fd(),
-            Some(Handle::Stdin) => 0,
-            _ => return,
-        };
         let Some(w) = self.waits.get_mut(&handle) else { return };
-        let read = if readable { w.read.take() } else { None };
-        if writable {
-            if let Some((id, bytes)) = w.write.take() {
-                match write_some(fd, &bytes) {
-                    Err(e) => self.done.push((id, Reply::Error(reason(&e)))),
-                    Ok(n) if n == bytes.len() => self.done.push((id, Reply::Done)),
-                    Ok(n) => self.waits.get_mut(&handle).unwrap().write = Some((id, bytes[n..].to_vec())),
+        if writable || readable {
+            if let Some(id) = w.connect.take() {
+                let outcome = match self.handles.get(&handle) {
+                    Some(Handle::Tcp(s)) => match s.take_error() {
+                        Ok(Some(e)) => Err(reason(&e)),
+                        Err(e) => Err(reason(&e)),
+                        Ok(None) => match s.peer_addr() {
+                            Ok(_) => Ok(true),
+                            Err(e) if net::is_pending_connect(&e) => Ok(false),
+                            Err(e) => Err(reason(&e)),
+                        },
+                    },
+                    _ => Err("Bad file descriptor".into()),
+                };
+                match outcome {
+                    Ok(true) => {
+                        self.register_handle(handle);
+                        self.done.push((id, Reply::Handle(handle)));
+                    }
+                    Ok(false) => {
+                        self.waits.get_mut(&handle).unwrap().connect = Some(id);
+                        self.register_handle(handle);
+                    }
+                    Err(e) => {
+                        self.close(handle);
+                        self.done.push((id, Reply::Error(e)));
+                    }
                 }
+                return;
+            }
+        }
+        let read = if readable { w.read.take() } else { None };
+        let write = if writable { w.write.take() } else { None };
+        if let Some((id, bytes)) = write {
+            match self.handles.get_mut(&handle) {
+                Some(Handle::Tcp(s)) => {
+                    if let Ok(Some(e)) = s.take_error() {
+                        self.done.push((id, Reply::Error(reason(&e))));
+                    } else {
+                        match write_tcp_some(s, &bytes) {
+                            Err(e) if net::is_pending_connect(&e) => {
+                                self.waits.get_mut(&handle).unwrap().write = Some((id, bytes));
+                            }
+                            Err(e) => self.done.push((id, Reply::Error(reason(&e)))),
+                            Ok(n) if n == bytes.len() => self.done.push((id, Reply::Done)),
+                            Ok(n) => self.waits.get_mut(&handle).unwrap().write = Some((id, bytes[n..].to_vec())),
+                        }
+                    }
+                }
+                Some(Handle::Pipe(fd)) | Some(Handle::Unix(fd)) => {
+                    match write_some(fd.as_raw_fd(), &bytes) {
+                        Err(e) => self.done.push((id, Reply::Error(reason(&e)))),
+                        Ok(n) if n == bytes.len() => self.done.push((id, Reply::Done)),
+                        Ok(n) => self.waits.get_mut(&handle).unwrap().write = Some((id, bytes[n..].to_vec())),
+                    }
+                }
+                _ => self.done.push((id, Reply::Error("Bad file descriptor".into()))),
             }
         }
         if let Some(id) = read {
-            match self.read_now(handle) {
-                Some(reply) => self.done.push((id, reply)),
-                None => self.waits.get_mut(&handle).unwrap().read = Some(id),
+            match self.handles.get(&handle) {
+                Some(Handle::Listener(_)) => {
+                    if let Some(reply) = self.accept(id, handle) {
+                        self.done.push((id, reply));
+                    }
+                }
+                Some(Handle::Udp(_)) => {
+                    if let Some(reply) = self.recvfrom(id, handle) {
+                        self.done.push((id, reply));
+                    }
+                }
+                _ => match self.read_now(handle) {
+                    Some(reply) => self.done.push((id, reply)),
+                    None => self.waits.get_mut(&handle).unwrap().read = Some(id),
+                },
             }
         }
-        self.register(handle, fd);
+        self.register_handle(handle);
     }
+}
+
+fn write_tcp_some(s: &mut TcpStream, bytes: &[u8]) -> std::io::Result<usize> {
+    let mut at = 0;
+    while at < bytes.len() {
+        match s.write(&bytes[at..]) {
+            Ok(0) => return Err(std::io::Error::new(ErrorKind::WriteZero, "write zero")),
+            Ok(n) => at += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if net::is_pending_connect(&e) => {
+                if at > 0 {
+                    return Ok(at);
+                }
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(at)
+}
+
+fn connect_unix(path: &str, dgram: bool) -> Result<OwnedFd, String> {
+    let mut sa: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    sa.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let bytes = path.as_bytes();
+    if bytes.len() >= sa.sun_path.len() {
+        return Err(format!("unix path too long, max={}", sa.sun_path.len()));
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        sa.sun_path[i] = b as libc::c_char;
+    }
+    let kind = if dgram { libc::SOCK_DGRAM } else { libc::SOCK_STREAM };
+    let fd = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
+    if fd < 0 {
+        return Err(format!("failed: {}", reason(&std::io::Error::last_os_error())));
+    }
+    nonblock(fd);
+    let len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    let r = unsafe { libc::connect(fd, &sa as *const _ as *const libc::sockaddr, len) };
+    if r < 0 {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::EINPROGRESS) {
+            unsafe { libc::close(fd) };
+            return Err(format!("connect failed: {}", reason(&e)));
+        }
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 fn open(path: &str, flags: i64) -> std::io::Result<File> {

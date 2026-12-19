@@ -4,6 +4,7 @@
 pub mod hotel;
 pub mod json;
 pub mod meta;
+pub mod xml;
 
 use crate::args::Args;
 use crate::heap::Gc;
@@ -33,6 +34,24 @@ pub fn parse_json(text: &str) -> Result<Value, String> {
 pub fn json_parse(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Str(text)) = args.get(0) else { return vm.fail("expected a String") };
     match parse_json(text.as_str()) {
+        Ok(v) => v.into(),
+        Err(e) => vm.fail(e),
+    }
+}
+
+/// the value of an XML/HTML text as a stream of tokens (see hotelparser/xml.tlg)
+pub fn parse_xml(text: &str) -> Result<Value, String> {
+    let mut p = meta::Parser::new(text);
+    if p.parse(xml::parse_start) {
+        return Ok(std::mem::replace(&mut p.value, Value::Null));
+    }
+    Err(format!("parse error: {} at: {}:{}", p.error_msg.as_deref().unwrap_or("(null)"), p.error_line, p.error_char))
+}
+
+/// _xml_parse(text)
+pub fn xml_parse(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(Value::Str(text)) = args.get(0) else { return vm.fail("expected a String") };
+    match parse_xml(text.as_str()) {
         Ok(v) => v.into(),
         Err(e) => vm.fail(e),
     }

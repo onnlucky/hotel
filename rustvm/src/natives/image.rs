@@ -336,7 +336,7 @@ pub fn png(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// writePNG(buffer): write the image as a PNG (not compressed) into a Buffer
+/// writePNG(file_or_buffer): write the image as a PNG into a Buffer or file
 pub fn image_write_png(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let img = img!(vm, args);
     match args.get(0) {
@@ -344,7 +344,15 @@ pub fn image_write_png(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             downcast_opaque::<Buffer>(o).unwrap().write(&png(img.width, img.height, &img.rgba()));
             Value::Null.into()
         }
-        Some(Value::Str(_)) => vm.fail("writePNG to a file is not in the Rust VM yet, write into a Buffer"),
+        Some(Value::Str(s)) => {
+            let path = vm.host_path(s.as_str());
+            let bytes = png(img.width, img.height, &img.rgba());
+            vm.host_request(crate::host::Op::WriteFile { path, bytes }, |vm, reply| match reply {
+                crate::host::Reply::Done => Ok(Value::Null),
+                crate::host::Reply::Error(e) => Err(vm.error(format!("writePNG: {}", e))),
+                _ => Err(vm.error("writePNG: not supported on this platform")),
+            })
+        }
         _ => vm.fail("writePNG: expected a file name or a Buffer"),
     }
 }
