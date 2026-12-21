@@ -217,14 +217,13 @@ _mean = default ->
     if this.size == 0: return _defaultOf(args)
     this.sum / this.size
 
-#. List.median: return the middle element
+#. List.median: return the middle element once sorted; of an even number, the mean of the middle two
 _median = default ->
     if this.size == 0: return _defaultOf(args)
-    if this.size == 1: return this[1]
     sorted = this.sort
-    half = this.size / 2
-    if half.floor == half: return sorted[half]
-    (sorted[half.floor] + sorted[half.ceil]) / 2
+    mid = this.size // 2 + 1
+    if this.size % 2 == 1: return sorted[mid]
+    (sorted[mid - 1] + sorted[mid]) / 2
 
 innerqsort = list, smallerfn, b, e ->
     if e - b < 1: return

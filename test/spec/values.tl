@@ -58,6 +58,20 @@ test "min on mixed array":
     res = ["hello", 4, 1, 2, 3, "zzz", "world"].min
     assert res == 1
 
+test "sum, mean and median":
+    assert [1, 2, 3].sum == 6 and [].sum == 0
+    assert [1, 2, 3, 4].mean == 2.5 and [5].mean == 5
+    assert [1, 2, 3].median == 2
+    assert [3, 1, 2].median == 2
+    assert [1, 2, 3, 4].median == 2.5
+    assert [4, 1, 3, 2].median == 2.5
+    assert [7].median == 7 and [7, 9].median == 8
+    assert [1, 1, 5, 100, 100].median == 5
+    assert [|5, 1, 3|].median == 3
+    assert List.mutable(10, 30, 20).median == 20
+    assert isUndefined([].median) and [].median(0) == 0
+    assert isUndefined([].mean) and [].mean(0) == 0
+
 test "number constructor":
     assert Number(1) == 1
     assert Number("1") == 1
