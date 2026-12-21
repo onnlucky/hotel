@@ -342,7 +342,7 @@ class Hotel {
   request(url, body = "") {
     const id = this.x.hotel_request(...this.put(url), ...this.put(body))
     if (id < 0) return Promise.reject(new Error("the hotel VM is not running"))
-    const p = new Promise(resolve => this.waiting.set(id, resolve))
+    const p = new Promise((resolve, reject) => this.waiting.set(id, { resolve, reject }))
     this.wake()
     return p
   }
@@ -366,6 +366,7 @@ class Hotel {
     if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
     if (this.raf !== null) { cancelAnimationFrame(this.raf); this.raf = null }
     if (this.channel) { this.channel.port1.close(); this.channel.port2.close(); this.channel = null }
+    for (const w of this.waiting.values()) w.reject(new Error("the hotel VM stopped"))
     this.waiting.clear()
   }
 
@@ -433,9 +434,9 @@ class Hotel {
       const id = view.getUint32(at, true), len = view.getUint32(at + 4, true)
       const text = this.decoder.decode(buf.subarray(at + 8, at + 8 + len))
       at += 8 + len
-      const resolve = this.waiting.get(id)
+      const entry = this.waiting.get(id)
       this.waiting.delete(id)
-      if (resolve) resolve(text)
+      if (entry) entry.resolve(text)
     }
     return any
   }

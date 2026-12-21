@@ -210,6 +210,7 @@ parts.add(
     "Hotel.dedent = dedent;\n",
     "Hotel.editor = (parent, opts = {}) => mountEditor({ mode: 'embed', parent, ...opts });\n",
     "Hotel.page = (opts = {}) => mountEditor({ mode: 'page', wasm: true, ...opts });\n",
+    "Hotel.cm = __m;\n",
     "globalThis.Hotel = Hotel;\n",
     "})();\n"
 )

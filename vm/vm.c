@@ -554,29 +554,101 @@ static uint64_t rngNext(tlTask* task) {
 
 int tlRngRange(tlTask* task, int upto) {
     if (upto <= 0) return 0;
-    return (int)((rngNext(task) >> 16) % (uint64_t)upto);
+    uint64_t bound = (uint64_t)upto;
+    uint64_t threshold = (-bound) % bound;
+    for (;;) {
+        uint64_t r = rngNext(task);
+        if (r >= threshold) return (int)(r % bound);
+    }
 }
+
+typedef struct {
+    tlFrame frame;
+    tlHandle offset;
+} randomPauseFrame;
 
 static tlHandle resumeRandomPause(tlTask* task, tlFrame* _frame, tlHandle value, tlHandle error) {
     if (!value) return null;
+    randomPauseFrame* rf = (randomPauseFrame*)_frame;
+    tlHandle offset = rf->offset;
     tlTaskPopFrame(task, _frame);
+    if (offset && offset != tlZero) return tlNumberAdd(task, offset, value, false);
     return value;
 }
 
-//. random(n):
-//. return number between 0 upto n (including 0, but not including n)
-static tlHandle _random(tlTask* task, tlArgs* args) {
-    // TODO fix this when we have floating point ...
-    int upto = tl_int_or(tlArgsGet(args, 0), 0x3FFFFFFF);
-    if (upto <= 0) return tlINT(0);
-    if (tlSchedulerShouldPauseRandom(task)) {
-        tlTaskPushResume(task, resumeRandomPause, tlINT(upto));
-        tlSchedulerPauseRandom(task, upto);
-        return null;
+static tlHandle randomFloat(tlTask* task, double lo, double hi) {
+    if (!isfinite(lo) || !isfinite(hi)) TL_THROW("random: expected finite numbers");
+    if (lo > hi) TL_THROW("random: min must be <= max");
+    if (lo == hi) return tlFLOAT(lo);
+    double u = (double)(rngNext(task) >> 11) * (1.0 / 9007199254740992.0);
+    double diff = hi - lo;
+    double r = isfinite(diff)? lo + u * diff : lo * (1.0 - u) + hi * u;
+    if (r >= hi) {
+        r = nextafter(hi, lo);
+        if (r < lo) r = lo;
     }
-    int res = (int)((rngNext(task) >> 16) % (uint64_t)upto);
-    trace("RND: %d", res);
-    return tlINT(res);
+    return tlFLOAT(r);
+}
+
+static bool isIntLike(tlHandle v) {
+    return tlIntIs(v) || tlNumIs(v);
+}
+
+//. random(): a Decimal from 0 up to 1 (not 1), at Decimal.precision digits
+//. random(n): a number from 0 up to n (not n); Int for Int, Decimal for Decimal, Float for Float
+//. random(a, b): a number between a and b; inclusive Int for Ints, else [a, b) Decimal or Float
+static tlHandle _random(tlTask* task, tlArgs* args) {
+    int n = tlArgsSize(args);
+    if (n == 0) {
+        return tlNumberRandomDecimal(task, tlZero, tlINT(1), rngNext);
+    }
+    if (n == 1) {
+        tlHandle v = tlArgsGet(args, 0);
+        if (!tlNumberIs(v)) TL_THROW("random: expected a number");
+        if (tlFloatIs(v)) {
+            double hi = tl_double(v);
+            if (!isfinite(hi)) TL_THROW("random: expected a finite number");
+            if (hi < 0.0) TL_THROW("random: min must be <= max");
+            return randomFloat(task, 0.0, hi);
+        }
+        if (isIntLike(v)) {
+            int pauseUpto = 0;
+            tlHandle res = tlNumberRandomInt(task, tlZero, v, false, rngNext,
+                tlSchedulerShouldPauseRandom(task)? &pauseUpto : null);
+            if (!res && pauseUpto > 0) {
+                randomPauseFrame* rf = (randomPauseFrame*)tlFrameAlloc(resumeRandomPause, sizeof(randomPauseFrame));
+                rf->offset = null;
+                tlTaskPushFrame(task, (tlFrame*)rf);
+                tlSchedulerPauseRandom(task, pauseUpto);
+                return null;
+            }
+            return res;
+        }
+        return tlNumberRandomDecimal(task, tlZero, v, rngNext);
+    }
+    if (n == 2) {
+        tlHandle a = tlArgsGet(args, 0);
+        tlHandle b = tlArgsGet(args, 1);
+        if (!tlNumberIs(a) || !tlNumberIs(b)) TL_THROW("random: expected numbers");
+        if (tlFloatIs(a) || tlFloatIs(b)) {
+            return randomFloat(task, tl_double(a), tl_double(b));
+        }
+        if (isIntLike(a) && isIntLike(b)) {
+            int pauseUpto = 0;
+            tlHandle res = tlNumberRandomInt(task, a, b, true, rngNext,
+                tlSchedulerShouldPauseRandom(task)? &pauseUpto : null);
+            if (!res && pauseUpto > 0) {
+                randomPauseFrame* rf = (randomPauseFrame*)tlFrameAlloc(resumeRandomPause, sizeof(randomPauseFrame));
+                rf->offset = a;
+                tlTaskPushFrame(task, (tlFrame*)rf);
+                tlSchedulerPauseRandom(task, pauseUpto);
+                return null;
+            }
+            return res;
+        }
+        return tlNumberRandomDecimal(task, a, b, rngNext);
+    }
+    TL_THROW("random: expected 0, 1 or 2 arguments");
 }
 
 //. _random_seed(n?): start random numbers from seed n, or from the time if no n is given

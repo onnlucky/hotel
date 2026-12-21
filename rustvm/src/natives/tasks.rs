@@ -799,14 +799,14 @@ fn scheduler_step(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         }
     };
     let other = sched.ready.borrow()[idx].clone();
-    let (is_random, upto) = {
+    let (is_random, upto, rand_offset) = {
         let inner = other.inner.borrow();
         let is_r = inner.pending_kind == Some("random");
         let u = match &inner.pending_target {
             Some(Value::Int(n)) => *n,
             _ => 0,
         };
-        (is_r, u)
+        (is_r, u, inner.pending_random_offset.clone())
     };
     let random_val = if is_random {
         match args.get(1) {
@@ -829,6 +829,7 @@ fn scheduler_step(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         inner.pending_kind = None;
         inner.pending_target = None;
         inner.pending_immutable = false;
+        inner.pending_random_offset = None;
         inner.step_granted = true;
     }
     *sched.active.borrow_mut() = Some(other.clone());
@@ -839,7 +840,15 @@ fn scheduler_step(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
     let _ = vm.wait_for(None);
     if let Some(c) = random_val {
-        vm.ready(&other, Ok(Value::Int(c)));
+        let res = match rand_offset {
+            Some(Value::Int(off)) => match off.checked_add(c) {
+                Some(sum) => Value::Int(sum),
+                None => crate::number::int_from_big(num_bigint::BigInt::from(off) + num_bigint::BigInt::from(c)),
+            },
+            Some(Value::Big(off)) => crate::number::int_from_big(&*off + num_bigint::BigInt::from(c)),
+            _ => Value::Int(c),
+        };
+        vm.ready(&other, Ok(res));
     } else {
         vm.requeue(&other);
     }

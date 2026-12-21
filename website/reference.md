@@ -443,7 +443,7 @@ b, e = r.find("id: x=42")       # 5, 8 (or null)
 - `Decimal.precision(n): ...` and `Decimal.rounding(mode): ...` scope precision and rounding (`"half"`, `"even"`, `"floor"`, `"ceil"`, `"trunc"`) to a block or the current task.
 - **Methods**: `abs`, `round(digits=0, rounding)`, `floor`, `ceil`, `trunc`, `precision`, `toChar`, `times`, `to`.
 - **Conversions**: `Number(s)` (parses string, returns `null` on failure), `Decimal(x, digits?, rounding?)`, `Float(x)`.
-- **Math globals**: `sqrt`, `gcd(*ns)`, `lcm(*ns)`, `min(a, b)`, `max(a, b)`, `random(n)` (`0` to `n - 1`), `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`.
+- **Math globals**: `sqrt`, `gcd(*ns)`, `lcm(*ns)`, `min(a, b)`, `max(a, b)`, `random()` (`[0, 1)` Decimal), `random(n)` (`[0, n)` matching the type of `n`), `random(a, b)` (inclusive `[a, b]` for Ints, `[a, b)` Decimal or Float otherwise), `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`.
 
 ## Bytes & buffers
 

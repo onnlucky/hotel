@@ -1188,6 +1188,112 @@ tlHandle tlNumberFromMath(tlTask* task, tlHandle v, double d) {
     return res;
 }
 
+static uint64_t rngU64(tlTask* task, uint64_t bound, uint64_t (*next)(tlTask*)) {
+    if (bound <= 1) return 0;
+    uint64_t threshold = (-bound) % bound;
+    for (;;) {
+        uint64_t r = next(task);
+        if (r >= threshold) return r % bound;
+    }
+}
+
+// uniform mp_int in [0, bound) for bound > 0; out must be mp_init'ed
+static void rngBig(tlTask* task, mp_int* bound, uint64_t (*next)(tlTask*), mp_int* out) {
+    int bits = mp_count_bits(bound);
+    if (bits <= 62) {
+        uint64_t b = (uint64_t)mp_get_signed(bound);
+        uint64_t k = rngU64(task, b, next);
+        mp_set_signed(out, (intptr_t)k);
+        return;
+    }
+    int words = (bits + 31) / 32;
+    int topBits = bits % 32;
+    uint32_t topMask = topBits == 0? 0xFFFFFFFFu : ((1u << topBits) - 1u);
+    mp_int cand; mp_init(&cand);
+    for (;;) {
+        mp_zero(&cand);
+        int i = words - 1;
+        while (i >= 0) {
+            uint64_t r = next(task);
+            uint32_t hi = (uint32_t)(r >> 32);
+            uint32_t lo = (uint32_t)(r & 0xFFFFFFFFu);
+            if (i == words - 1) hi &= topMask;
+            mp_mul_2d(&cand, 32, &cand);
+            mp_add_d(&cand, hi, &cand);
+            i--;
+            if (i >= 0) {
+                mp_mul_2d(&cand, 32, &cand);
+                mp_add_d(&cand, lo, &cand);
+                i--;
+            }
+        }
+        if (mp_cmp(&cand, bound) == MP_LT) {
+            mp_copy(&cand, out);
+            mp_clear(&cand);
+            return;
+        }
+    }
+}
+
+tlHandle tlNumberRandomDecimal(tlTask* task, tlHandle lo, tlHandle hi, uint64_t (*next)(tlTask*)) {
+    mp_int a, b; mp_init(&a); mp_init(&b);
+    int sa = exactParts(lo, &a);
+    int sb = exactParts(hi, &b);
+    int prec = tlTaskPrecision(task);
+    int maxS = imax(sa, sb);
+    int scale = imax(maxS, prec);
+    int floor = scale == 0? 0 : imax(maxS, 1);
+    mulPow10(&a, scale - sa, &a);
+    mulPow10(&b, scale - sb, &b);
+    if (mp_cmp(&a, &b) == MP_GT) {
+        mp_clear(&a); mp_clear(&b);
+        TL_THROW("random: min must be <= max");
+    }
+    mp_int span; mp_init(&span);
+    mp_sub(&b, &a, &span);
+    if (mp_iszero(&span)) {
+        mp_clear(&b); mp_clear(&span);
+        int rs = trimTo(&a, scale, floor);
+        return decimalFrom(a, rs);
+    }
+    mp_int k; mp_init(&k);
+    rngBig(task, &span, next, &k);
+    mp_add(&a, &k, &a);
+    mp_clear(&b); mp_clear(&span); mp_clear(&k);
+    int rs = trimTo(&a, scale, floor);
+    return decimalFrom(a, rs);
+}
+
+tlHandle tlNumberRandomInt(tlTask* task, tlHandle lo, tlHandle hi, bool inclusive, uint64_t (*next)(tlTask*), int* pauseUpto) {
+    mp_int a, b; mp_init(&a); mp_init(&b);
+    exactParts(lo, &a);
+    exactParts(hi, &b);
+    if (mp_cmp(&a, &b) == MP_GT) {
+        mp_clear(&a); mp_clear(&b);
+        TL_THROW("random: min must be <= max");
+    }
+    mp_int span; mp_init(&span);
+    mp_sub(&b, &a, &span);
+    if (inclusive) mp_add_d(&span, 1, &span);
+    if (mp_iszero(&span)) {
+        mp_clear(&b); mp_clear(&span);
+        return tlNumberFrom(a);
+    }
+    if (pauseUpto && mp_count_bits(&span) <= 31) {
+        intptr_t s = mp_get_signed(&span);
+        if (s > 0 && s <= INT_MAX) {
+            mp_clear(&a); mp_clear(&b); mp_clear(&span);
+            *pauseUpto = (int)s;
+            return null;
+        }
+    }
+    mp_int k; mp_init(&k);
+    rngBig(task, &span, next, &k);
+    mp_add(&a, &k, &a);
+    mp_clear(&b); mp_clear(&span); mp_clear(&k);
+    return tlNumberFrom(a);
+}
+
 tlHandle tlNumberNeg(tlHandle v) {
     if (tlIntIs(v)) return tlNUM(-tlIntToInt(v));
     if (tlFloatIs(v)) return tlFLOAT(-tl_double(v));

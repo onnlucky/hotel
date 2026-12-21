@@ -117,6 +117,7 @@ pub struct TaskInner {
     pub pending_kind: Option<&'static str>,
     pub pending_target: Option<Value>,
     pub pending_immutable: bool,
+    pub pending_random_offset: Option<Value>,
 }
 
 /// Controller for deterministic / systematic scheduling of a group of tasks (inherited by children).
@@ -650,6 +651,7 @@ impl Task {
                 pending_kind: None,
                 pending_target: None,
                 pending_immutable: false,
+                pending_random_offset: None,
             }),
             owners: Default::default(),
             more_owners: RefCell::new(Vec::new()),
@@ -771,7 +773,7 @@ impl Vm {
         self.scheduler_park(&sched, &me);
     }
 
-    pub fn scheduler_pause_random(&mut self, upto: i64) -> crate::vm::Flow {
+    pub fn scheduler_pause_random(&mut self, upto: i64, offset: Option<Value>) -> crate::vm::Flow {
         let sched = self.scheduler.clone().expect("scheduler_pause_random without scheduler");
         let me = self.task.clone();
         {
@@ -779,6 +781,7 @@ impl Vm {
             inner.pending_kind = Some("random");
             inner.pending_target = Some(Value::Int(upto));
             inner.pending_immutable = false;
+            inner.pending_random_offset = offset;
             inner.wait_for = None;
         }
         *sched.event.borrow_mut() = Some("random");
@@ -1297,6 +1300,9 @@ impl crate::heap::Trace for Task {
         if let Some(v) = i.pending_target.as_ref() {
             t.value(v);
         }
+        if let Some(v) = i.pending_random_offset.as_ref() {
+            t.value(v);
+        }
     }
     fn clear_cells(&self) {
         let Ok(mut i) = self.inner.try_borrow_mut() else { return };
@@ -1318,6 +1324,7 @@ impl crate::heap::Trace for Task {
         i.yields = None;
         i.scheduler = None;
         i.pending_target = None;
+        i.pending_random_offset = None;
     }
 }
 

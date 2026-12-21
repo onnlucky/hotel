@@ -24,6 +24,8 @@ tlHandle tlNumberSqrt(tlTask* task, tlHandle v);
 tlHandle tlNumberNeg(tlHandle v);
 tlHandle tlNumberCompare(tlHandle l, tlHandle r);
 tlHandle tlNumberFromMath(tlTask* task, tlHandle v, double d);
+tlHandle tlNumberRandomDecimal(tlTask* task, tlHandle lo, tlHandle hi, uint64_t (*next)(tlTask*));
+tlHandle tlNumberRandomInt(tlTask* task, tlHandle lo, tlHandle hi, bool inclusive, uint64_t (*next)(tlTask*), int* pauseUpto);
 tlHandle tlDecimalParse(const char* s, int len);
 tlHandle tlDecimalFromDouble(double d);
 tlHandle tlDecimalFromDoubleRounded(double d, int digits);

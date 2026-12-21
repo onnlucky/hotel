@@ -30,7 +30,7 @@ new = name ->
 
     genid = ->
         loop:
-            id = random()
+            id = random(1_000_000_000)
             if not ids.has(id): return id
 
     object_new = id, silent ->

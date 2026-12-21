@@ -1,6 +1,7 @@
 //! The math globals of vm.c: sin and friends, gcd, lcm, random, _int_parse
 
 use num_bigint::BigInt;
+use num_traits::Zero;
 use num_integer::Integer;
 
 use crate::args::Args;
@@ -102,26 +103,179 @@ fn rng_next(vm: &mut Vm) -> u64 {
     s.wrapping_mul(2685821657736338717)
 }
 
+fn rng_u64(vm: &mut Vm, bound: u64) -> u64 {
+    if bound <= 1 {
+        return 0;
+    }
+    let threshold = bound.wrapping_neg() % bound;
+    loop {
+        let r = rng_next(vm);
+        if r >= threshold {
+            return r % bound;
+        }
+    }
+}
+
+fn rng_big(vm: &mut Vm, bound: &BigInt) -> BigInt {
+    use num_traits::ToPrimitive;
+    if let Some(b) = bound.to_u64() {
+        return BigInt::from(rng_u64(vm, b));
+    }
+    let bits = bound.bits() as usize;
+    let words = (bits + 63) / 64;
+    let top_bits = bits % 64;
+    let top_mask = if top_bits == 0 { u64::MAX } else { (1u64 << top_bits) - 1 };
+    let mut digits = vec![0u32; words * 2];
+    loop {
+        for w in 0..words {
+            let mut v = rng_next(vm);
+            if w == words - 1 {
+                v &= top_mask;
+            }
+            digits[w * 2] = v as u32;
+            digits[w * 2 + 1] = (v >> 32) as u32;
+        }
+        let cand = BigInt::from_slice(num_bigint::Sign::Plus, &digits);
+        if cand < *bound {
+            return cand;
+        }
+    }
+}
+
+fn rng_unit_f64(vm: &mut Vm) -> f64 {
+    ((rng_next(vm) >> 11) as f64) * (1.0 / 9007199254740992.0)
+}
+
+fn next_down_f64(x: f64) -> f64 {
+    if x.is_nan() || x == f64::NEG_INFINITY {
+        return x;
+    }
+    if x == 0.0 {
+        return -f64::from_bits(1);
+    }
+    let bits = x.to_bits();
+    if x > 0.0 { f64::from_bits(bits - 1) } else { f64::from_bits(bits + 1) }
+}
+
 pub fn rng_range(vm: &mut Vm, upto: i64) -> i64 {
     if upto <= 0 {
         return 0;
     }
-    ((rng_next(vm) >> 16) % upto as u64) as i64
+    rng_u64(vm, upto as u64) as i64
 }
 
-/// random(n): a number from 0 up to n (not n)
-fn random(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let upto = match args.get(0) {
-        Some(v) if v.is_number() => number::to_i64(v) as i32 as i64,
-        _ => 0x3FFFFFFF,
-    };
-    if upto <= 0 {
-        return Value::Int(0).into();
+fn random_float(vm: &mut Vm, lo: f64, hi: f64) -> Flow {
+    if !lo.is_finite() || !hi.is_finite() {
+        return vm.fail("random: expected finite numbers");
+    }
+    if lo > hi {
+        return vm.fail("random: min must be <= max");
+    }
+    if lo == hi {
+        return Value::Float(lo).into();
+    }
+    let u = rng_unit_f64(vm);
+    let diff = hi - lo;
+    let mut r = if diff.is_finite() { lo + u * diff } else { lo * (1.0 - u) + hi * u };
+    if r >= hi {
+        r = next_down_f64(hi).max(lo);
+    }
+    Value::Float(r).into()
+}
+
+fn random_decimal(vm: &mut Vm, lo: &Value, hi: &Value) -> Flow {
+    let Some((a, sa)) = number::exact_parts(lo) else { return vm.fail("random: expected numbers") };
+    let Some((b, sb)) = number::exact_parts(hi) else { return vm.fail("random: expected numbers") };
+    let prec = vm.num.precision;
+    let max_s = sa.max(sb);
+    let scale = max_s.max(prec);
+    let floor = if scale == 0 { 0 } else { max_s.max(1) };
+    let a_s = a * number::pow10(scale - sa);
+    let b_s = b * number::pow10(scale - sb);
+    if a_s > b_s {
+        return vm.fail("random: min must be <= max");
+    }
+    let span = &b_s - &a_s;
+    if span.is_zero() {
+        return number::decimal_trimmed(a_s, scale, floor).into();
+    }
+    let k = rng_big(vm, &span);
+    number::decimal_trimmed(a_s + k, scale, floor).into()
+}
+
+fn random_int(vm: &mut Vm, lo: BigInt, hi: BigInt, inclusive: bool) -> Flow {
+    use num_traits::ToPrimitive;
+    if lo > hi {
+        return vm.fail("random: min must be <= max");
+    }
+    let span = if inclusive { &hi - &lo + BigInt::from(1) } else { &hi - &lo };
+    if span.is_zero() {
+        return number::int_from_big(lo).into();
     }
     if vm.scheduler_should_pause_random() {
-        return vm.scheduler_pause_random(upto);
+        if let Some(upto) = span.to_i64() {
+            let offset = if lo.is_zero() { None } else { Some(number::int_from_big(lo)) };
+            return vm.scheduler_pause_random(upto, offset);
+        }
     }
-    Value::Int(((rng_next(vm) >> 16) % upto as u64) as i64).into()
+    let k = rng_big(vm, &span);
+    number::int_from_big(lo + k).into()
+}
+
+fn is_int(v: &Value) -> bool {
+    matches!(v, Value::Int(_) | Value::Big(_))
+}
+
+fn to_big(v: &Value) -> BigInt {
+    match v {
+        Value::Int(i) => BigInt::from(*i),
+        Value::Big(b) => (**b).clone(),
+        _ => BigInt::zero(),
+    }
+}
+
+/// random(): Decimal in [0, 1) at Decimal.precision
+/// random(n): Int in [0, n), Decimal in [0, n), or Float in [0, n)
+/// random(a, b): Int in [a, b] (inclusive), Decimal in [a, b), or Float in [a, b)
+fn random(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match args.size() {
+        0 => random_decimal(vm, &Value::Int(0), &Value::Int(1)),
+        1 => {
+            let v = args.get(0).unwrap();
+            if !v.is_number() {
+                return vm.fail("random: expected a number");
+            }
+            if matches!(v, Value::Float(_)) {
+                let hi = number::to_f64(v);
+                if !hi.is_finite() {
+                    return vm.fail("random: expected a finite number");
+                }
+                if hi < 0.0 {
+                    return vm.fail("random: min must be <= max");
+                }
+                random_float(vm, 0.0, hi)
+            } else if is_int(v) {
+                random_int(vm, BigInt::zero(), to_big(v), false)
+            } else {
+                random_decimal(vm, &Value::Int(0), v)
+            }
+        }
+        2 => {
+            let a = args.get(0).unwrap();
+            let b = args.get(1).unwrap();
+            if !a.is_number() || !b.is_number() {
+                return vm.fail("random: expected numbers");
+            }
+            if matches!(a, Value::Float(_)) || matches!(b, Value::Float(_)) {
+                random_float(vm, number::to_f64(a), number::to_f64(b))
+            } else if is_int(a) && is_int(b) {
+                random_int(vm, to_big(a), to_big(b), true)
+            } else {
+                random_decimal(vm, a, b)
+            }
+        }
+        _ => vm.fail("random: expected 0, 1 or 2 arguments"),
+    }
 }
 
 /// _random_seed(n?): start random numbers from seed n, or from the time

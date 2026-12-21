@@ -86,6 +86,23 @@ static tlHandle _trace_stop(tlTask* task, tlArgs* args) {
     return tlNull;
 }
 
+//. _trace_active(t, [on]): get or set whether trace t records runs
+static tlHandle _trace_active(tlTask* task, tlArgs* args) {
+    tlTrace* trace = tlTraceCast(tlArgsGet(args, 0));
+    if (!trace) TL_THROW("expect a trace");
+    if (tlArgsSize(args) >= 2) trace->active = tl_bool(tlArgsGet(args, 1));
+    return tlBOOL(trace->active);
+}
+
+//. _trace_clear(t): drop all recorded runs from trace t
+static tlHandle _trace_clear(tlTask* task, tlArgs* args) {
+    tlTrace* trace = tlTraceCast(tlArgsGet(args, 0));
+    if (!trace) TL_THROW("expect a trace");
+    trace->top = tlHashMapNew();
+    trace->returned = false;
+    return tlNull;
+}
+
 //. _trace_returned(t): whether a `return` returned from the main code of a module (a statement of
 //. the live editor) in a task that has trace t
 static tlHandle _trace_returned(tlTask* task, tlArgs* args) {
@@ -773,6 +790,8 @@ void trace_init() {
     tl_register_global("_trace_new", tlNativeNew(_trace_new, tlSYM("_trace_new")));
     tl_register_global("_trace_runs", tlNativeNew(_trace_runs, tlSYM("_trace_runs")));
     tl_register_global("_trace_stop", tlNativeNew(_trace_stop, tlSYM("_trace_stop")));
+    tl_register_global("_trace_active", tlNativeNew(_trace_active, tlSYM("_trace_active")));
+    tl_register_global("_trace_clear", tlNativeNew(_trace_clear, tlSYM("_trace_clear")));
     tl_register_global("_trace_returned", tlNativeNew(_trace_returned, tlSYM("_trace_returned")));
     tl_register_global("_trace_value", tlNativeNew(_trace_value, tlSYM("_trace_value")));
     tl_register_global("_trace_seq", tlNativeNew(_trace_seq, tlSYM("_trace_seq")));

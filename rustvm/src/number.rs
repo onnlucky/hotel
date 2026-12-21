@@ -145,6 +145,12 @@ pub fn decimal_from(c: BigInt, scale: i64) -> Value {
     Value::Dec(gc(Decimal { coef: c, scale }))
 }
 
+/// a number from c / 10^scale, dropping trailing zeros down to floor
+pub fn decimal_trimmed(mut c: BigInt, scale: i64, floor: i64) -> Value {
+    let scale = trim_to(&mut c, scale, floor);
+    decimal_from(c, scale)
+}
+
 fn decimal_result(c: BigInt, scale: i64, floor: i64, ctx: NumCtx) -> Value {
     let cap = floor.max(ctx.precision);
     let (mut c, mut scale) = (c, scale);

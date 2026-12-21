@@ -660,6 +660,8 @@ pub fn install(vm: &mut Vm) {
         ("_trace_new", trace_new),
         ("_trace_runs", trace_runs),
         ("_trace_stop", trace_stop),
+        ("_trace_active", trace_active),
+        ("_trace_clear", trace_clear),
         ("_trace_returned", trace_returned),
         ("_trace_value", trace_value),
         ("_trace_seq", trace_seq),
@@ -705,6 +707,21 @@ fn trace_runs(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 fn trace_stop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(t) = trace_of(args.get(0)) else { return vm.fail("expect a trace") };
     t.active.set(false);
+    Value::Null.into()
+}
+
+fn trace_active(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(t) = trace_of(args.get(0)) else { return vm.fail("expect a trace") };
+    if let Some(v) = args.get(1) {
+        t.active.set(v.truthy());
+    }
+    Value::Bool(t.active.get()).into()
+}
+
+fn trace_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(t) = trace_of(args.get(0)) else { return vm.fail("expect a trace") };
+    t.top.table.borrow_mut().clear();
+    t.returned.set(false);
     Value::Null.into()
 }
 
