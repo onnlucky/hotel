@@ -71,15 +71,41 @@ The choice is yours. But hotel's default choices are immutable. Like in this
 example, `String.split` returns a `List` which is an immutable. Just like
 strings themselves, which are immutable in most languages.
 
-As a last example:
+
+Hotel makes it easy to interface with the outside world:
 
 ```
 page = html.parse(http.get("https://en.wikipedia.org/wiki/Hotel"))
-print(page.find("p").text)
+print page.findAll("p").filter(p -> not p.text.isEmpty).first.text
 ```
 
 Which will print the first paragraph of the Wikipedia article on hotels. (Not this
 language, haha).
+
+
+Hotel is also good at running many tasks in parallel:
+
+```
+# Simulating slow server where each request takes a second.
+server = http.listen(8123)
+!server.serve: req ->
+    sleep(1)
+    req.write("hello from $(req.url.path)")
+
+# Do five requests at once, each in its own task.
+start = time()
+pages = Task.waitAll(1.to(5).map(i -> !http.get("http://localhost:8123/page$i")))
+print pages
+print "5 requests in", (time() - start).round(1), "seconds"
+server.close
+```
+
+Outputs:
+
+```
+["hello from /page1", "hello from /page2", …, "hello from /page5"]
+5 requests in 1.0 seconds
+```
 
 
 ## Hotel - The Name
@@ -104,16 +130,18 @@ Hotel is written in Rust; building it needs a Rust toolchain (https://rustup.rs)
 
 ```
 make
-sudo make PREFIX=/usr install
+sudo make install
 ```
 
-That will install a `tl` command, the interpreter, with its modules in `PREFIX/lib/tl`.
+That will install a `tl` command, the interpreter, with its modules in `/usr/local/lib/tl`. To
+install somewhere else, give both the same prefix: `make PREFIX=/usr` and
+`sudo make PREFIX=/usr install`.
 `make test` runs the tests, `make web` builds the editor for the browser (the VM in wasm, needs
 `rustup target add wasm32-unknown-unknown`) into `target/web`.
 
-Run the editor:
+Run the editor so it can also load and save:
 ```
-./tl --editor
+./tl --editor [file.tl]
 ```
 
 
