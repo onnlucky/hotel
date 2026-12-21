@@ -18,10 +18,6 @@ Graphics: drop it, the native tl gets the Canvas API the browser has.
 `io.Path(".").toString` fails: a Path has no toString.
 Piped stdin (`echo x | tl`) runs as lines of REPL input, now it errors.
 
-## release
-
-Add a LICENSE file.
-
 ## v2
 
 Types: `x(@Number)` checks nothing now, make annotations into asserts.
