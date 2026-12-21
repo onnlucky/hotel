@@ -50,6 +50,10 @@ test "map":
     assert "hello".map(l, n -> l) == ['h','e','l','l','o']
     assert "hello".map(l, n -> n) == [1,2,3,4,5]
 
+test "isEmpty, as an empty string is true":
+    assert "".isEmpty and not "a".isEmpty
+    assert ("" and true)
+
 test "map external function":
     test = l, n -> n
     assert "hello".map(test) == [1, 2, 3, 4, 5]

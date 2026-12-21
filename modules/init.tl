@@ -527,6 +527,9 @@ _install_method(String, "times", (times = (n ->
     n.times: arr.add(this)
     arr.join("")
 )))
+#. String.isEmpty: true for "", which is not falsy, so use this
+#. > "".isEmpty and not "a".isEmpty
+_install_method(String, "isEmpty", (isEmpty = -> this.size == 0))
 _install_method(String, "each", _each)
 _install_method(String, "map", _map)
 _install_method(String, "random", _get_random)
