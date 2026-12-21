@@ -37,6 +37,7 @@ all: tl $(TLG_MODULES) $(BIN_MODULES) modules/tldoc.txt
 tl: FORCE
 	TL_PREFIX=$(PREFIX) $(CARGO) build $(CARGOFLAGS) --bin tl
 	@cmp -s $(TARGET)/tl tl || (rm -f tl && cp $(TARGET)/tl tl)
+	@echo $(PREFIX) > target/tl.prefix
 FORCE:
 
 # the meta parser (writes hotel), and the modules made with it
@@ -90,7 +91,11 @@ web:
 
 BINDIR := $(DESTDIR)$(PREFIX)/bin
 MODDIR := $(DESTDIR)$(PREFIX)/lib/tl
-install: all $(TLMETA)
+# install only copies what make built, so `sudo make install` needs no Rust; tl looks for its
+# modules under the PREFIX it was built with, so build and install with the same PREFIX
+install:
+	@test -x tl -a -x $(TLMETA) -a -f modules/tldoc.txt || { echo "nothing built yet: run make PREFIX=$(PREFIX) first"; exit 1; }
+	@test "$$(cat target/tl.prefix 2>/dev/null)" = "$(PREFIX)" || { echo "tl was built for $$(cat target/tl.prefix 2>/dev/null), not $(PREFIX): run make PREFIX=$(PREFIX) first"; exit 1; }
 	mkdir -p $(BINDIR)
 	rm -rf $(MODDIR)
 	mkdir -p $(MODDIR)
