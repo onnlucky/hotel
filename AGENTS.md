@@ -14,14 +14,14 @@ the history of master, up to `2f40c1a`).
 ```bash
 make                     # ./tl (cargo build --release, copied to the root), modules/*.tlb, modules/tldoc.txt
 make tl                  # just the interpreter
-make test                # cargo test, spec/*.tl, tests/*.tl, test/noboot, test/*.tl
-./runspec.sh string      # run one spec file: spec/string.tl
-make pregen              # recompile boot/init.tlb and boot/compiler.tlb, after changing modules/init.tl or compiler.tl
-make parsers             # regenerate src/parser/*.rs from hotelparser/*.tlg
+make test                # cargo test, test/spec/*.tl, test/noboot, test/scripts/*.tl
+test/runspec.sh string   # run one spec file: test/spec/string.tl
+make pregen              # recompile src/boot/init.tlb and compiler.tlb, after changing modules/init.tl or compiler.tl
+make parsers             # regenerate src/parser/*.rs from tools/parser/*.tlg
 make web                 # the editor in the browser (VM in wasm) into target/web
 make install             # installs to /usr/local (bin/tl, bin/tlmeta, lib/tl/*.tl, *.tlb, tldoc.txt, live/)
 make BUILD=debug         # cargo's dev profile (target/debug) instead of --release
-./tl bench/controlflow.tl  # benchmarks control flow, calls and sorting; bench/run.sh the --init ones
+./tl test/bench/controlflow.tl  # benchmarks control flow, calls and sorting; test/bench/run.sh the --init ones
 ```
 
 - `./tl` is a copy of `target/release/tl`; `target/release/tl` itself also finds the checkout's modules
@@ -50,7 +50,7 @@ make BUILD=debug         # cargo's dev profile (target/debug) instead of --relea
 - Module loading prefers `name.tlb` (compiled) if it is not older than `name.tl`, else
   compiles `name.tl`. After editing a module either rebuild (`make`) or just rely on the newer `.tl`
   being picked up.
-- Bootstrap: `boot/init.tlb` and `boot/compiler.tlb` are built into `tl` (`include_bytes!`).
+- Bootstrap: `src/boot/init.tlb` and `src/boot/compiler.tlb` are built into `tl` (`include_bytes!`).
   `make pregen` compiles the sources with `tl`, then again with the compiler that gave; a second
   `make pregen` changes nothing. The compiler writes an Object's keys sorted and tlmeta walks the rules
   by name, so the output does not depend on hash order.
@@ -62,28 +62,28 @@ make BUILD=debug         # cargo's dev profile (target/debug) instead of --relea
 | Path | What |
 |---|---|
 | `src/` | The VM in Rust: values (`value.rs`, `collections.rs`, `number.rs`), bytecode loader and interpreter (`code.rs`, `vm.rs`, `ops.rs`), tasks and locks (`task.rs`), tracing (`trace.rs`), journals (`journal.rs`), the event loop of the native host (`native_host.rs`, `posix.rs`, `net.rs`) and the wasm one (`host.rs`), the globals and methods (`natives/`), `main.rs` = `tl` |
-| `src/parser/` | The parsers (hotel, json, xml), generated from `hotelparser/*.tlg` by `make parsers`, and their runtime `meta.rs` |
-| `boot/` | `init.tlb` and `compiler.tlb`, the compiled `modules/init.tl` and `modules/compiler.tl` that `tl` boots (`make pregen`) |
+| `src/parser/` | The parsers (hotel, json, xml), generated from `tools/parser/*.tlg` by `make parsers`, and their runtime `meta.rs` |
+| `src/boot/` | `init.tlb` and `compiler.tlb`, the compiled `modules/init.tl` and `modules/compiler.tl` that `tl` boots (`make pregen`) |
 | `modules/init.tl` | Boot script: defines the std lib in hotel itself (`if`, `while`, `try`, `List.map/filter/sort/…`, `String.split`, `toString`, module resolution, `eval`) then runs the main script or the REPL |
 | `modules/compiler.tl` | Compiler from parse tree to bytecode (written in hotel) |
 | `modules/io.tl`, `json.tl`, `http.tl`, `html.tl`, `log.tl`, … | Std modules, auto-loaded on first reference by name (`io.File(...)` just works) |
 | `modules/commandline.tl` | The interactive REPL: line editor, history (`~/.tlhistory`), tab completion, `/help` `/modules` `/doc` `/vars` `/quit` |
 | `modules/completion.tl` | Names, members (`membersOf`) and docs (`tldoc.txt`) for completion, shared by the REPL and the live editor |
-| `docindex.tl` | Builds `modules/tldoc.txt` (installed next to the modules) from the doc comments; the REPL reads it for `/doc` and completion |
-| `hotelparser/hotel.tlg` | **The grammar** (PEG, tlmeta). Source of truth for syntax; `tlmeta.tlg` is the generator (`tlmeta.tl`), `rustabstract.tl` its Rust backend |
-| `wasm/`, `web/` | The VM as a wasm module and its JavaScript host (`web/hotel.js`), the browser build of the editor and the website (`web/build.tl`) |
-| `spec/*.tl` | Behaviour specs, the best reference for how built-ins behave |
-| `tests/*.tl` | Specs of what the C VM did not have: `Canvas`, `crypto`, locks, networking (`./tl runspec.tl ../tests/crypto`) |
-| `test/`, `test/noboot/` | More tests; `noboot` compares output against `.ref` files |
+| `tools/parser/hotel.tlg` | **The grammar** (PEG, tlmeta). Source of truth for syntax; `tlmeta.tlg` there is the generator (`tlmeta.tl`), `rustabstract.tl` its Rust backend |
+| `tools/` | What builds hotel: `tlcompiler`, `docindex.tl` (builds `modules/tldoc.txt`, installed next to the modules, from the doc comments; the REPL reads it for `/doc` and completion), `release.sh`; `tlmeta/` the parser generator that writes hotel (`tlmeta`, installed, makes `modules/sizzle.tl`), `editors/` vim and sublime syntax |
+| `wasm/`, `web/` | The VM as a wasm module and its JavaScript host (`web/hotel.js`), the browser build of the editor and the website (`web/build.tl`, the pages in `web/site/`) |
+| `test/spec/*.tl` | Behaviour specs, the best reference for how built-ins behave (`test/runspec.sh [name...]`) |
+| `test/scripts/`, `test/noboot/` | More tests: scripts that assert (`net/` needs the network, not run by `make test`); `noboot` compares output against `.ref` files |
+| `test/bench/` | Benchmarks |
 | `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value, and the values inside functions and blocks (one of the first three or last three runs), and completes names, members and keys from the current values; `edits.js` formats, re-indents pastes and translates Python/JavaScript/Rust/Go to hotel (Cmd-K palette); see `modules/live/README.md` |
 
-Not kept from the C VM: `Graphics` (`spec/graphics.tl` fails: "Class.new is not in the Rust VM
+Not kept from the C VM: `Graphics` (`test/spec/graphics.tl` fails: "Class.new is not in the Rust VM
 yet"); `Canvas` is the drawing API, in the browser only for now, and gtl and the native modules for
 audio and sdl are gone with it.
 
 Doc comments: `//.` in the Rust sources, above the native that implements it, `#.` in hotel, e.g.
-`//. String.split(on): …` or `#. List.map([fn]): …`. `make doc` turns them into `doc.html`, and `make` turns them into
-`modules/tldoc.txt` for the REPL. How `docindex.tl` names entries:
+`//. String.split(on): …` or `#. List.map([fn]): …`. `make` turns them into `modules/tldoc.txt` for
+the REPL. How `tools/docindex.tl` names entries:
 - In Rust sources each block of `//.` lines stands alone and names a method in full
   (`//. Bytes.size: …`); `//. object String: …` (above its table in `src/natives/tables.rs`)
   documents the object. A second entry on one function follows a line `//`.
@@ -113,7 +113,7 @@ start (`_trace_seq()` gives the last). An error that unwinds a frame in a run is
 errors where they were thrown, caught ones too. The run of a call is on its env (`env->run`) and in
 `trace.frame(n).run`; `_trace_here()` gives the run and print site of the code calling the function
 that calls it, `_values_of(x)` all values of a lazy `x` (`[1, 2]` for `return 1, 2`). Spec:
-`spec/trace.tl`; design: `docs/op-stmt-tracing.md`.
+`test/spec/trace.tl`.
 Breakpoints (one stopped task at a time): `_code_break(code, stmts)` marks statements (from 1) of a
 traced code (one more than it has: its end), `_break_set(0)` arms them, `_break_set(1)` /
 `_break_set(2, depth)` / `_break_set(3, depth)` step into / over / out, `_break_set()` disarms. Only
@@ -182,7 +182,7 @@ continued (an open bracket, an operator line) or the line is a comment; so is a 
 no block is at. A whole file or `"…".eval` may be indented, its first statement sets the column.
 Inside `( )` this holds when the first statement starts a line; one on the line of the `(` leaves
 the layout free (`v = (catch: e -> return 0` then `risky())` lined up under `catch`). The check is
-`body`/`bodyst` in `hotelparser/hotel.tlg`, `linestart` is a built-in rule in `src/parser/meta.rs`.
+`body`/`bodyst` in `tools/parser/hotel.tlg`, `linestart` is a built-in rule in `src/parser/meta.rs`.
 
 ### Values
 ```hotel
@@ -258,7 +258,7 @@ Buffer.new  Regex("[0-9]+")               # misc; a Buffer is a stream: write at
   (`x(=undefined)`), or is one it only has in `args` (more than it declares, like `print`); natives by their `undef` mask (`allow_undefineds` in `src/natives/core.rs`: operators,
   `print`, `repr`, `isX`, ...). How it works: an undefined records a step (frame, pc) where it is
   made and in each frame it is returned to (`Undef::step` in `src/undefined.rs`, hooks in `Vm::exec`),
-  and works out its origin only when an error needs it (`Vm::undefined_origin`). Spec: `spec/null.tl`.
+  and works out its origin only when an error needs it (`Vm::undefined_origin`). Spec: `test/spec/null.tl`.
 
 ### Operators
 `+ - * / // /. % ** << >> >>> & | ^ ~` · `== != < <= > >=` · `and or xor not` · `isa`
@@ -356,7 +356,7 @@ Elsewhere the `{ }:` lines must line up; in parentheses holding only guards they
 `if`, `and`, `or` and `while` are ordinary functions taking lazy arguments and blocks, but native
 (`lazy(vm, "if", ...)` in `src/natives/core.rs`): an `if` costs 2 calls (itself and its block), guards about
 2, which counts against a `Task.new(limit)` quota. Their hotel versions are in
-`test/controlflow-hotel.tl`; `./tl bench/controlflow.tl` benchmarks them against the natives.
+`test/scripts/controlflow-hotel.tl`; `./tl test/bench/controlflow.tl` benchmarks them against the natives.
 
 ### Errors
 ```hotel
@@ -462,7 +462,7 @@ A field read waits too, and gives the field as it is once the lock is free (`res
 `src/task.rs`: the member is looked up again after the wait); `_locked_by_other(v)` tells, without
 waiting, that another task holds v (the live editor shows it as `🔒<MutableList>`).
 `_with_lock(a, b): ...` holds several locks for several steps (`Lock` in
-`src/task.rs`). Spec: `spec/lock.tl`.
+`src/task.rs`). Spec: `test/spec/lock.tl`.
 A lock is one word: null, or the `LockOwner` of the task holding it, with the tasks waiting in
 line behind it (the last one's `next` is a marker naming the lock, so joining
 and letting go change the same word). A task has a `LockOwner` per lock it holds or waits for: two in
@@ -552,14 +552,14 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   10, 10)` (returns `c`), `c.beginPath`, `c.measureText("hi").width`, `Path2D`, gradients, patterns, an
   `Image` as ImageData. A canvas keeps its first 1000 commands so the live editor's re-runs skip what
   was drawn before and redraw from where a run differs (`_canvas_settle` after a run); past that it
-  just draws. `HOTEL_TEST_CANVAS=1 ./tl runspec.tl ../tests/canvas` tests it with a recording host.
+  just draws. `test/runspec.sh canvas` tests it with a recording host (`HOTEL_TEST_CANVAS=1`).
 - `crypto` (`src/natives/crypto.rs`, the RustCrypto crates, the same in wasm):
   `crypto.sha256(x)` gives Bytes (`.toHex`), also `md5 sha1 sha224 sha384 sha512` and
   `crypto.hash(name, x)`; x is a String (utf8), Bytes, MutableBytes or a Buffer (not read).
   `h = crypto.Hash("sha256")`, `h.add(x)` (returns h, journaled), `h.addAll(stream)` (its readInto
   to the end), `h.digest` (h goes on after), `crypto.hmac(name, key, x)`, `crypto.Hmac(name, key)`,
   `crypto.randomBytes(n)` (an effect on the tape), `crypto.equal(a, b)` (constant time).
-  `openssl.md5`/`openssl.sha1` too. `./tl runspec.tl ../tests/crypto` tests it.
+  `openssl.md5`/`openssl.sha1` too. `test/runspec.sh crypto` tests it.
 - `Regex` is **POSIX ERE** — no `\d`/`\w`; use `[0-9]`, `[a-z]`. `Regex("([0-9]+)").match(s)[1]`, `.find(s)`.
   A regex prints as `<Regex(2) "([a-z]+) (.+)">` (`r.size` groups, `r.pattern`), a match as
   `<Match(2) ["x", "hello"]>` (the main match when there are no groups); `toString(width)` on either
@@ -580,11 +580,11 @@ Operators that do not apply say `'*' is not an operator for: "ab" and 3`.
 
 ## Conventions for changes
 - Rust natives: `fn name(vm: &mut Vm, args: &Gc<Args>) -> Flow`, registered with `vm.native("name", f)`
-  in an `install` of `src/natives/`; fail with `vm.fail("...")`. Document it with a `//.` line (in
-  `docs/natives.txt` for now).
+  in an `install` of `src/natives/`; fail with `vm.fail("...")`. Document it with a `//.` line just
+  above it.
 - Hotel std lib additions usually go in `modules/init.tl` via `_install_method(Class, "name", fn)`.
-- Add or extend a `spec/*.tl` test (`test "name": assert …`) for behaviour changes; run it
-  with `./runspec.sh <name>`.
+- Add or extend a `test/spec/*.tl` test (`test "name": assert …`) for behaviour changes; run it
+  with `test/runspec.sh <name>`.
 - Changing `modules/init.tl` or `modules/compiler.tl` only takes effect after
   regenerating the boot files with `make pregen` (it uses the checkout's own `./tl`, then rebuilds
-  `tl`); a change to `hotelparser/*.tlg` needs `make parsers`.
+  `tl`); a change to `tools/parser/*.tlg` needs `make parsers`.

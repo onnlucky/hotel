@@ -1,5 +1,5 @@
 # statements that do almost nothing, the worst case for what OP_STMT costs per statement
-# run: ./tl bench/statements.tl [scale]
+# run: ./tl test/bench/statements.tl [scale]
 # prints the best of 3 runs of each benchmark, in milliseconds
 
 scale = Number(args[1] or "1")

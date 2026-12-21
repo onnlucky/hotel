@@ -1,4 +1,4 @@
-// The parsers of the Rust VM, generated from the grammars of hotelparser/ by tlmeta.tl with
+// The parsers of the Rust VM, generated from the grammars of tools/parser/ by tlmeta.tl with
 // rustabstract.tl; `make parsers` regenerates them.
 
 pub mod hotel;
@@ -20,7 +20,7 @@ pub fn parse_hotel(code: &str) -> Result<Value, String> {
     Err(format!("parse error: {} at: {}:{}", p.error_msg.as_deref().unwrap_or("(null)"), p.error_line, p.error_char))
 }
 
-/// the value of a JSON text (a bit more lenient than JSON: see hotelparser/json.tlg)
+/// the value of a JSON text (a bit more lenient than JSON: see tools/parser/json.tlg)
 pub fn parse_json(text: &str) -> Result<Value, String> {
     let mut p = meta::Parser::new(text);
     if p.parse(json::parse_start) {
@@ -38,7 +38,7 @@ pub fn json_parse(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-/// the value of an XML/HTML text as a stream of tokens (see hotelparser/xml.tlg)
+/// the value of an XML/HTML text as a stream of tokens (see tools/parser/xml.tlg)
 pub fn parse_xml(text: &str) -> Result<Value, String> {
     let mut p = meta::Parser::new(text);
     if p.parse(xml::parse_start) {

@@ -3,12 +3,12 @@
 #   hotel.js         one self-contained JS bundle (Hotel VM host + CodeMirror 6 + live editor)
 #   hotel.css        one scoped stylesheet for full-page and embedded editors
 #   index.html       the full-page live editor
-#   *.html           rendered from website/*.md via modules/markdown.tl + dom.tl
+#   *.html           rendered from web/site/*.md via modules/markdown.tl + dom.tl
 #   hotel.html       single-file offline standalone editor (skipped if HOTEL_WEB_QUICK=1)
 #
 # Usage:
 #   ./tl web/build.tl                 full build
-#   ./tl web/build.tl --website-only  only re-render website/*.md
+#   ./tl web/build.tl --website-only  only re-render web/site/*.md
 
 io.chdir(".")
 WEB = (
@@ -64,7 +64,7 @@ if not websiteOnly:
     # 2. compile modules/live/server.tl ahead of time into a temp directory
     tmp = io.shell("mktemp -d").trim
     io.File("$tmp/server.tl").write(io.File("$HOTEL/modules/live/server.tl").read)
-    outCompile, code = io.shell('TL_MODULE_PATH="$0" "$1" "$2" server.tl', "$HOTEL/modules", TL, "$HOTEL/tlcompiler", dir=tmp, allowerror=true)
+    outCompile, code = io.shell('TL_MODULE_PATH="$0" "$1" "$2" server.tl', "$HOTEL/modules", TL, "$HOTEL/tools/tlcompiler", dir=tmp, allowerror=true)
     if code != 0:
         io.shell('rm -rf "$0"', tmp, allowerror=true)
         throw "modules/live/server.tl failed to compile:\n$outCompile"
@@ -145,8 +145,8 @@ if not websiteOnly:
         """ + "\n"
     io.File("$OUT/index.html").write(indexHtml)
 
-# 6. build website/*.md -> target/web/*.html
-siteBuild = "$HOTEL/website/build.tl"
+# 6. build web/site/*.md -> target/web/*.html
+siteBuild = "$WEB/site/build.tl"
 if io.Path(siteBuild).isFile:
     siteOut = io.shell('TL_MODULE_PATH="$0" "$1" "$2" "$3" "$4"', "$HOTEL/modules", TL, siteBuild, OUT, VER)
     if siteOut.trim != "": print siteOut.trim

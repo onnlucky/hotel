@@ -3270,7 +3270,7 @@ server.serve: conn ->
         ref = "$here/../../target/web/reference.html"
         if io.Path(ref).isFile: return reply(conn, "text/html; charset=utf-8", io.File(ref).readString)
         if io.Path("$here/reference.html").isFile: return reply(conn, "text/html; charset=utf-8", io.File("$here/reference.html").readString)
-        return reply(conn, "text/plain", "reference.html not built yet (run ./tl website/build.tl)")
+        return reply(conn, "text/plain", "reference.html not built yet (run ./tl web/site/build.tl)")
     { url == "/editor.css" }: return reply(conn, "text/css; charset=utf-8", io.File("$here/editor.css").readString)
     { url == "/editor.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/editor.js").readString)
     { url == "/graphics.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/graphics.js").readString)

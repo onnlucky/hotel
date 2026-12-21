@@ -34,7 +34,7 @@ If you hit an error, you click it and edit the problem area. The editor keeps
 rerunning that code with the parameters and environment that caused the
 problem, which makes it very easy to fix.
 
-![The hotel editor showing values next to the code and an error with its stack](screenshot.png)
+![The hotel editor showing values next to the code and an error with its stack](web/screenshot.png)
 
 This is editing a solution for: https://adventofcode.com/2026/day/9 . The
 error in this code is that the `baseTime` function receives a `#` in the 5th

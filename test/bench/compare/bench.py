@@ -1,5 +1,5 @@
 # the same small programs as bench.tl; prints ms per benchmark
-# run: python3 bench/compare/bench.py [name]
+# run: python3 test/bench/compare/bench.py [name]
 import sys, time
 only = sys.argv[1] if len(sys.argv) > 1 else None
 

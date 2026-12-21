@@ -1,5 +1,5 @@
 # the same small programs as bench.py, bench.rb and bench.lua; prints ms per benchmark
-# run: ./tl bench/compare/bench.tl [name]
+# run: ./tl test/bench/compare/bench.tl [name]
 
 only = args[1]
 bench = name, fn ->

@@ -1,18 +1,14 @@
 /tl
-/tlmeta
+/tools/tlmeta/tlmeta
 /target
 /wasm/target
-docgen.tl
-doc.html
+.DS_Store
 
 *.tlb
-!/boot/*.tlb
-*.o
-*.dSYM
+!/src/boot/*.tlb
 
 test/noboot/*.log
 test/noboot/*.err
-hotelparser/tlmeta.tl
-modules/*.h
+tools/parser/tlmeta.tl
 modules/sizzle.tl
 modules/tldoc.txt

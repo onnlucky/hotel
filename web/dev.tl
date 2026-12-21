@@ -28,11 +28,11 @@ WATCH = [
     [".", ["Cargo.toml", "build.rs"], false],
     ["wasm/src", [".rs"], true],
     ["wasm", ["Cargo.toml"], false],
-    ["boot", [".tlb"], false],
+    ["src/boot", [".tlb"], false],
     ["modules", [".tl", ".tlb", ".txt"], false],
     ["modules/live", [".tl", ".html", ".js", ".css"], false],
     ["web", [".js", ".tl", ".sh"], false],
-    ["website", [".md", ".tl", ".css", ".html", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif", ".ico"], true]
+    ["web/site", [".md", ".tl", ".css", ".html", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif", ".ico"], true]
 ]
 # build.sh compiles server.tl itself; tl --editor may write this
 IGNORE = [|"modules/live/server.tlb"|]
@@ -80,7 +80,7 @@ build = files ->
     shown = files[:4].join(", ") + more
     print "dev: building ($shown)"
     started = time()
-    siteOnly = not files.isEmpty and files.all(f -> f.startsWith("website/")) and io.Path("$OUT/index.html").isFile
+    siteOnly = not files.isEmpty and files.all(f -> f.startsWith("web/site/")) and io.Path("$OUT/index.html").isFile
     flag = { siteOnly }: "--website-only"
            {          }: ""
     output, code = io.shell('HOTEL_WEB_QUICK=1 exec "$0" $1', "$WEB/build.sh", flag, allowerror=true)

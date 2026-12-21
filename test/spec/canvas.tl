@@ -1,5 +1,5 @@
 # Canvas on the Rust VM, with a host that keeps what is drawn as text (see natives/canvas.rs):
-# HOTEL_TEST_CANVAS=1 target/release/tl runspec.tl ../tests/canvas
+# test/runspec.sh canvas
 
 # run f in a task with journal j
 inJournal = j, f ->

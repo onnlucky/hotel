@@ -1,5 +1,5 @@
 # benchmarks for if, and, or, while and friends
-# run: ./tl bench/controlflow.tl [scale]
+# run: ./tl test/bench/controlflow.tl [scale]
 # prints the best of 3 runs of each benchmark, in milliseconds
 
 scale = Number(args[1] or "1")
@@ -107,7 +107,7 @@ bench "each/map/filter", ->
 bench "sort", ->
     list[:N // 10].sort.size
 
-# side by side: the hotel versions init.tl used to define (see test/controlflow-hotel.tl) and the
+# side by side: the hotel versions init.tl used to define (see test/scripts/controlflow-hotel.tl) and the
 # natives that replaced them; the loops exit with a guard so only the thing measured differs
 print ""
 hif = cond, &t, &f -> bool(cond, args.get("block", t), args.get("else", f))()

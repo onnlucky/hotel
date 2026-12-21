@@ -1,4 +1,4 @@
-// The runtime of the parsers tlmeta generates (hotelparser/rustabstract.tl): the parser state, its
+// The runtime of the parsers tlmeta generates (tools/parser/rustabstract.tl): the parser state, its
 // memo, error tracking, the primitive rules, and the functions the actions of a grammar call
 // (`m_` and the name in the grammar: `process_expr(l, rs)` in hotel.tlg is m_process_expr here).
 //

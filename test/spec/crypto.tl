@@ -1,5 +1,5 @@
 # crypto on the Rust VM (see natives/crypto.rs); the expected hashes are from Python's hashlib:
-# target/release/tl runspec.tl ../tests/crypto
+# test/runspec.sh crypto
 
 inJournal = j, block ->
     t = Task.new(journal=j)
