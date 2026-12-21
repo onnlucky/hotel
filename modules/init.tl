@@ -1211,7 +1211,7 @@ _module_paths = Array.new
 # next to it, like ./tl in the repo) uses that checkout's modules; else the installed modules
 _default_module_path = ->
     dir = system.exe and dirname(system.exe)
-    if dir and _Path_stat("$dir/modules/init.tl").ino != 0: return "$dir/modules:$dir/cmodules"
+    if dir and _Path_stat("$dir/modules/init.tl").ino != 0: return "$dir/modules"
     return "$(system.prefix)/lib/tl"
 (_io_getenv("TL_MODULE_PATH") or _default_module_path()).split(":").each(p -> _module_paths.add(p))
 
@@ -1279,12 +1279,6 @@ resolve2 = name, path ->
         mod = compiler.load(_stringFromFile(file), name=file, _env, (name -> resolve(name, path)))
         catch: e -> return null, "Unable to run module '$name': $(e.msg)"
         res = mod.run()
-        return _modules.set(name, res)
-    file = fileFromModulePath("$name.mod", path)
-    if file:
-        #print("loading native module", file)
-        catch: e -> return null, "Unable to load compiled module '$name': $(e.msg)"
-        res = dlopen(file)
         return _modules.set(name, res)
     return null
     return null, "Unable to read module '$name': no module found"

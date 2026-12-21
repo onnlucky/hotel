@@ -2,5 +2,5 @@
 set -e
 make clean
 BUILD=release make
-TL_MODULE_PATH=./modules:./cmodules ./tl rect_bench.tl --publish
+TL_MODULE_PATH=./modules ./tl rect_bench.tl --publish
 

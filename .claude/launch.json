@@ -151,7 +151,7 @@
         "-m",
         "http.server",
         "-d",
-        "rustvm/target/web",
+        "target/web",
         "8018"
       ],
       "port": 8018
@@ -160,7 +160,7 @@
       "name": "webdev",
       "runtimeExecutable": "./tl",
       "runtimeArgs": [
-        "rustvm/web/dev.tl",
+        "web/dev.tl",
         "8029"
       ],
       "port": 8029

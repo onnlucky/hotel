@@ -1,5 +1,5 @@
-# The live editor on GitHub Pages: the hotel VM in wasm (rustvm/) with the editor page, as
-# rustvm/web/build.sh writes it to rustvm/target/web (index.html with its files, and hotel.html, the
+# The live editor on GitHub Pages: the hotel VM in wasm (wasm/) with the editor page, as
+# web/build.sh writes it to target/web (index.html with its files, and hotel.html, the
 # same page as one file). Needs Settings > Pages > Source: GitHub Actions.
 #
 # It builds on macOS, where the C tl (which build.sh uses to compile the editor ahead) is developed.
@@ -39,22 +39,22 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            rustvm/wasm/target
-          key: wasm-${{ runner.os }}-${{ hashFiles('rustvm/Cargo.lock', 'rustvm/wasm/Cargo.lock') }}
+            wasm/target
+          key: wasm-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'wasm/Cargo.lock') }}
 
       - uses: actions/cache@v4
         with:
-          path: rustvm/target/web-vendor
+          path: target/web-vendor
           key: web-vendor-${{ hashFiles('modules/live/index.html') }}
 
       - name: Build the editor for the browser
-        run: sh rustvm/web/build.sh
+        run: sh web/build.sh
 
       - uses: actions/configure-pages@v5
 
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: rustvm/target/web
+          path: target/web
 
   deploy:
     needs: build

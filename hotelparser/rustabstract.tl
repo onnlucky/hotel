@@ -1,6 +1,6 @@
-# the Rust backend of tlmeta: a parser in Rust for the Rust VM (rustvm/src/parser/), the same as
+# the Rust backend of tlmeta: a parser in Rust for the Rust VM (src/parser/), the same as
 # abstract.tl makes in C; its actions, C calls like `process_expr(l, rs)`, are translated to the
-# functions of rustvm/src/parser/meta.rs
+# functions of src/parser/meta.rs
 
 rustabstract = (grammar ->
 

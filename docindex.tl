@@ -82,6 +82,14 @@ processFile = file ->
             $inblock = false
             continue
 
+        # `//. file: name` in a file that holds the docs of several (docs/natives.txt): start anew
+        if t.startsWith("file:"):
+            $module = ""
+            $object = ""
+            $current = null
+            $inblock = false
+            continue
+
         if t == "module" or t.startsWith("module ") or t.startsWith("module:"):
             parts = t[7:].split(":", limit=2)
             m = parts[1].trim

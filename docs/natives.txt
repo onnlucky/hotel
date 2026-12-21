@@ -1,0 +1,1044 @@
+# The doc comments of the natives, from the C VM (vm/*.c) they were written for; docindex.tl reads
+# them for modules/tldoc.txt, each `//. file: name` starts a file. They move to the Rust natives
+# (src/natives/) over time.
+
+//. file: vm/args.c
+//. object Args
+
+//. size: returns how many arguments were passed in, count does not inlude named params
+
+//. first: returns the first argument, does not include named params
+
+//. last: returns the last argument, does not include named params
+
+//. has[at|name]: returns true if there is an argument at position #at or with name #name
+
+//. get(at|name): returns the argument at position #at or with name #name
+
+//. this: returns the target of these arguments
+
+//. msg: returns the message (the method) name of these arguments
+
+//. block: returns the block passed into these arguments, will not invoke the block, equivalent to
+//. `args["block"]` or `args.get("block")`
+
+//. lhs: returns the lhs, useful for the args to an operator method
+//. `args["lhs"]`
+
+//. rhs: returns the rhs, useful for the args to an operator method
+//. `args["rhs"]`
+
+//. names: return all the named arguments as an #Object
+
+//. namesmap: return all the named arguments as a #Map
+
+//. slice(begin, end): return a range of the unnamed arguments in a list, equivalent to
+//. `args.toList[begin:end]`
+
+//. Args(): returns an new arguments object representing what you passed in
+
+//. Args.from(list, object): returns an new arguments object, created from the list and object you
+//. passed in
+
+//. args.invoke(fn): invoke the function with these arguments
+//. these two are the same: `print(1, 2)` and `Args(1, 2).invoke(print)`
+
+//. file: vm/array.c
+//. object MutableList: a mutable list, made by `List.mutable(1, 2)` or `[1, 2].mutable`
+//. #toList gives an immutable #List of it; `Array` is its old name, deprecated
+//. filter, sort, reverse and randomize change it in place and return it; map, slice and
+//. flatten give a new list
+
+//. MutableList.new(*ls): deprecated, use `List.mutable(*values)`; a new #MutableList with the
+//. elements of all lists given, as `Array.new([1, 2], [3])`
+
+//. size: return the count of the elements in this array
+
+//. clear: remove all elements from this array
+
+//. toList: turn this array into an immutable #List
+
+//. toSet: a #Set of the elements, the first of equal ones kept
+
+//. has(element): true if element is in this list; #contains is the same
+
+//. first: the first element, undefined if empty
+
+//. last: the last element, undefined if empty
+
+//. mutable: a new #MutableList with the same elements
+
+//. get(at, default): return the element at index at, will return #default (or
+//. #undefined) if at is outside of the size of the array
+//. [wrap] if true, wrap index continuously around 1..size (so size+1 is 1, 0 is size, -1 is size-1)
+
+//. set(at, value): set the element at index at to a certain value
+//. if the array is currently too small, it will grow to include at, all new
+//. elements will be set to #null
+
+//. add(*values): add the values at the end of this list; returns the list, and as a second
+//. result the index of the last value added
+//. > xs = List.mutable(1); xs.add(2).add(3).toList == [1, 2, 3]
+//. > xs = List.mutable("a"); _, at = xs.add("b"); at == 2
+
+//. cat(*ls): add all contents of all lists or arrays to this array
+
+//. pop: remove the last value of the array and return that
+
+//. reverse: a new #List of the elements in reverse order; the list itself does not change (see
+//. #reverseInPlace)
+//. > xs = List.mutable(1, 2, 3); xs.reverse == [3, 2, 1] and xs.toList == [1, 2, 3]
+
+//. reverseInPlace: reverse the order of the elements in place; returns this list
+
+//. insert(at, value): insert a value at a certain position, the element there and after will move by one spot
+
+//. remove(at): remove a value at a certain position, all elements after will move back by one spot
+
+//. splice(from, to, *ls): cut out a range in this array, replacing it by all elements in lists given
+//. when no lists are given, the elements are simply removed
+
+//. slice(left, right): a new #List of the elements from position left to right; also `xs[2:4]`
+
+//. toChar: the #String of the code points in the list, see List.toChar
+
+//. file: vm/bcode.c
+//. object Frame: a context for executing code, like from eval
+
+//. run: run the current frame, once running, you cannot reuse this frame
+
+//. locals: return the names stored in this frame and their values, as an #Object, like
+//. #get, also those of the frames it continues from (`eval(frame=...)`)
+//. > f = "x = 10".eval(frame=true); f.run; f.locals.x == 10
+
+//. size: the amount of values stored in this frame
+
+//. get(at): return the value stored at position #at, returning four things: value, name, type, position
+
+//. allStored: a property set to true if the last statement of the code is an assignment
+//. > "x = 10".eval(frame=true).allStored == true
+
+//. _module_code_at(module, offset): the code of the function or block of module that starts at
+//. offset in its source (see the debuginfo the compiler writes), or null
+
+//. _module_codes(module): the code of all functions and blocks of a module (compiler.load(...).module),
+//. as [[code, offset, statements, main]]: offset where it starts in the source, statements how many
+//. it has (OP_STMTs), main true for the code of the module itself
+
+//. _closure_with_code(fn, code): a function that runs code (see _module_code_at) in the scope fn
+//. runs in: the names around it are those of fn; code must be compiled in a scope laid out the
+//. same (the live editor recompiles the statement a function is in, changed only inside it)
+
+//. _call_with_args(fn, args): call fn with args, an Args as a function gets it (its `args`), with
+//. its names, block and this
+
+//. file: vm/bin.c
+//. size: the number of bytes
+
+//. get(at, default): the byte at position #at, a number from 0 to 255; #default (or undefined)
+//. when there is none; also `b[at]`, `b[-1]` is the last
+
+//. slice(from, to): the bytes from position #from to #to (inclusive) as #Bytes; also `b[2:4]`
+
+//. find(bytes, from): the position where #bytes (a byte, String, Bytes or MutableBytes) first is,
+//. or null; [from] start looking at this position
+//. > Bytes("a\r\nb").find("\r\n") == 2
+
+//. startsWith(bytes): true when these bytes begin with #bytes (a byte, String or Bytes)
+
+//. endsWith(bytes): true when these bytes end with #bytes (a byte, String or Bytes)
+
+//. reverse: the bytes in reverse order, as #Bytes
+
+//. toList: the bytes as a #List of numbers
+
+//. toBytes: the bytes as (immutable) #Bytes
+
+//. mutable: a new #MutableBytes with these bytes
+
+//. toHex: the bytes as a #String of hex digits, two for each byte: `Bytes(1, 255).toHex == "01ff"`
+
+//. toString: the bytes written as code, `Bytes(0x01, "text")`; to read them as text, use `String(b)`
+
+//. object Bytes: an immutable list of bytes, numbers from 0 to 255, compared by value
+//. `Bytes(0x48, "i", [1, 2])` takes numbers, text (as utf8), lists and other bytes; `"€".bytes`
+//. gives the bytes of a #String, and `String(b)` reads bytes as utf8 text; `b[1]` is the first byte,
+//. `b[2:3]` a slice; `.mutable` gives a #MutableBytes. `Bin` is its old name, deprecated.
+//. > Bytes(0xE2, 0x82, 0xAC) == "€".bytes
+//. > String(Bytes(104, 105)) == "hi"
+
+//. Bytes(*values): the bytes of all values: numbers from 0 to 255, Strings (as utf8), Bytes,
+//. MutableBytes, Buffers and lists of those; nulls add nothing
+
+//. Bytes.mutable(*values): a new #MutableBytes with the bytes of all values, as Bytes() takes them
+
+//. file: vm/buffer.c
+//. object Buffer: a mutable object containing bytes to which you can write and read from
+//. while reading the buffer temporarily keeps the read bytes until any write operation
+
+//. size: return the current amount of bytes that can be read
+
+//. compact: discard any temporarily bytes already read
+
+//. clear: reset the buffer, discarding any read and unread bytes
+
+//. rewind: undo the read operations by rewinding the read position back to the bytes already read
+
+//. read(max): read #max bytes from the buffer returning them as #Bytes
+//. if no #max is not given, read all bytes from the buffer
+
+//. readByte: read a single byte from the buffer, returns a number between 0-255
+
+//. write(bytes*): write the bytes of all arguments: numbers from 0 to 255 (others throw), Strings
+//. as utf8, Bytes, MutableBytes, other Buffers (read empty) and lists of those; nulls are ignored
+
+//. find(bytes): find the position of the bytes passed in, or null if no matching sequence is found
+//. [from] start here instead of beginning
+//. [upto] search no further than this posision
+
+//. startsWith(bytes): returns true if buffer starts with this sequence of bytes
+
+//. new(bytes*): create a new buffer filled with bytes
+
+//. file: vm/controlflow.c
+//. if(cond, [then], [else]): if #cond is true, run the block or evaluate #then, else run the else
+//. block or evaluate #else; #then and #else are lazy, only one of them is ever evaluated
+//. > if(1 > 0, "yes", "no") == "yes"
+//. > x = "big" if n > 100
+
+//. and(left, right): `left and right`, if #left is false, return it, else evaluate and return #right
+
+//. or(left, right): `left or right`, if #left is true, return it, else evaluate and return #right
+
+//. xor(left, right): `left xor right`, true if exactly one of #left and #right is true, else false;
+//. unlike `and` and `or` it always evaluates both
+//. > (true xor false) == true
+
+//. while(cond): run the block as long as #cond is true, #cond is lazy and evaluated before each run
+//. > while n < 10: n += 1
+
+//. file: vm/error.c
+//. get(n): the file, function and line of frame n (1 is where it was thrown) as three values
+
+//. frame(n): frame n (1 is where it was thrown) as an object {file, function, line, offset,
+//. locals, lazy, fn, args, run}: fn the function it runs and args what it was called with (its `args`),
+//. offset is the position in the source of the call it was at (or null), lazy true
+//. when the frame evaluates a lazy argument of a call in the frame below it, locals a
+//. #HashMap of the locals of its function or block, as they were when it was thrown (when the
+//. frame is done; a frame that caught the error goes on changing them). Null for frames left out
+//. of a deep stack and for native frames, apart from their file, function and line.
+
+//. file: vm/evio.c
+//. module io:
+
+//. readlink(path, otherwise?): see man 2 readlink, will return the target file of a symbolic link
+//. if not a link, will return otherwise (null if not passed in)
+//. if errors occur, will throw that error
+
+//. file: vm/graphics.c
+//. object Graphics: a drawing; in the live editor (tl --editor) hovering one shows it. It records
+//. what is drawn, it draws nothing itself: #Graphics.writeHTML writes a page that draws it. The same
+//. methods as the Graphics of gtl, except those that read back (measureText, fontSize).
+//. Coordinates start at 0, 0 top left. Every method returns the Graphics.
+//. > g = Graphics.new(200, 100); g.color("tomato"); g.rectangle(10, 10, 50, 50); g.fill
+
+//. save: keep the current state (color, line, font, transform, clip), until #restore
+
+//. restore: go back to the state of the last #save
+
+//. newPath: start a new path, forget the current one
+
+//. closePath: a line back to the start of the current part of the path
+
+//. resetClip: draw everywhere again (see #clip)
+
+//. moveTo(x, y): start a new part of the path at x, y
+
+//. lineTo(x, y): a line from the current point to x, y
+
+//. curveTo(x1, y1, x2, y2, x3, y3): a bezier curve to x3, y3 with control points x1, y1 and x2, y2
+
+//. moveToRel(dx, dy): #moveTo relative to the current point
+
+//. lineToRel(dx, dy): #lineTo relative to the current point
+
+//. curveToRel(dx1, dy1, dx2, dy2, dx3, dy3): #curveTo relative to the current point
+
+//. rectangle(x, y, w, h): a rectangle as a part of the path
+
+//. translate(x, y): move the origin to x, y
+
+//. rotate(angle): rotate what is drawn after this by angle (in radians) around the origin
+
+//. setLineWidth(width=2): the width of lines #stroke draws
+
+//. setMiterLimit(limit=10): how far a sharp corner of a line may stick out (see #setLineJoin)
+
+//. scale(x, y=x): scale what is drawn after this; scale(10) makes a unit 10 pixels
+
+//. arc(x, y, r, from=0, to=2π, negative=false): a circle or a part of one, around x, y with radius
+//. r, from angle from to to (radians, clockwise from the x axis); negative goes the other way
+
+//. fill(preserve=false): fill the path with the current color, and start a new path unless preserve
+
+//. stroke(preserve=false): draw the lines of the path with the current color and line width (see
+//. #setLineWidth), and start a new path unless preserve
+
+//. clip(preserve=false): from now on only draw inside the path (until #restore or #resetClip), and
+//. start a new path unless preserve
+
+//. color(r, g, b, a=1): the color to draw with, from 0 to 1; or color([r, g, b, a]), or color("#ff8800"),
+//. color("#f80"), color("#ff880080") (with alpha) or a name: color("tomato")
+
+//. setOperator(op): how what is drawn mixes with what is there: Graphics.over (the default),
+//. source, clear, in, out, atop, dest_over, xor, add, multiply, screen, darken, lighten, difference, ...
+
+//. setFillRule(rule): what is inside a path that crosses itself: Graphics.winding (the default) or
+//. Graphics.even_odd
+
+//. setLineCap(cap): the ends of lines: Graphics.butt (the default), round or square
+
+//. setLineJoin(join): the corners of lines: Graphics.miter (the default), round or bevel
+
+//. setFont(name, size=16, italic=false, bold=false): the font #fillText and #text use, like
+//. "sans-serif", "serif", "monospace" or "Helvetica"
+
+//. fillText(text): draw text at the current point (see #moveTo) with the current color and font,
+//. the point is where the text starts on its baseline; the current point moves to its end
+
+//. text(text): text at the current point as a part of the path, to #fill or #stroke
+
+//. flush: does nothing, for gtl's Graphics
+
+//. width: the width of the drawing, in pixels
+
+//. height: the height of the drawing, in pixels
+
+//. image(image, x=0, y=0, w=image.width, h=image.height, ix=0, iy=0, iw, ih): draw an #Image (or
+//. another Graphics) into the rectangle x, y, w, h, scaled to fit; ix, iy, iw, ih is the part of the
+//. image to draw, all of it by default. It draws the image as it is now, changing it after does not
+//. change this drawing.
+//. [opt] smooth: when scaled, blend the pixels; by default only when it is made smaller, so pixels
+//. drawn larger stay sharp squares
+
+//. toJSON(upto): the drawing as JSON, for drawing it in a browser (modules/live/graphics.js);
+//. upto: only the first upto operations, the drawing as it was then
+
+//. new(width=250, height=width): a new empty drawing (transparent)
+
+//. object Image: pixels to set, to draw with #Graphics.image, or to write as a PNG. Coordinates start
+//. at 0, 0 top left. In the live editor hovering one shows it.
+//. > img = Image.new(3, 2); img.set(0, 0, "red"); img.set(2, 1, 0, 0, 1)
+
+//. width: the width in pixels
+
+//. height: the height in pixels
+
+//. set(x, y, color): set the pixel at x, y to color: r, g, b, a=1 from 0 to 1, a list [r, g, b, a],
+//. "#ff8800", "#f80" or a name ("tomato"), like #Graphics.color; pixels outside the image are ignored
+
+//. clear(color=transparent): set all pixels to color (see #set)
+
+//. put(bytes, x=0, y=0, w=width-x, h): put pixels from bytes (a Buffer) at x, y: w pixels wide, h
+//. rows (as many as bytes has); bytes are 8 bits a channel, rows top to bottom
+//. [opt] format: "rgba" (the default, 4 bytes a pixel, not premultiplied, like the ImageData of a
+//. browser canvas), "rgb" (3 bytes) or "gray" (1 byte)
+
+//. data: the pixels as a Buffer: 4 bytes a pixel (r, g, b, a), rows top to bottom
+
+//. writePNG(file): write the image as a PNG file (not compressed); or into a Buffer
+
+//. toJSON: the image as JSON for drawing it in a browser, a drawing of just the image, sharp when
+//. shown larger, blended when smaller (see
+//. #Graphics.toJSON)
+
+//. new(width, height): a new image, all pixels transparent
+//. [opt] alpha: false for an image of black pixels instead
+
+//. fromData(bytes, width, height): a new image of the pixels in bytes (a Buffer), see #Image.put
+//. [opt] format: "rgba" (the default), "rgb" or "gray"
+
+//. fromGrid(lines, colors): an image of a grid of characters, a pixel per character: lines a List of
+//. Strings (or one String of lines), colors a Map of a character to its color (see #Image.set);
+//. characters not in colors are transparent. Draw it larger with #Graphics.image.
+//. > Image.fromGrid(["#.", ".#"], ["#"="black", "."="white"])
+
+//. file: vm/hashmap.c
+//. Map.mutable(*maps, default=value, **entries): a new #MutableMap; `map.mutable` gives a new
+//. #MutableMap with the entries of a map, like `[1=true, "a"=false].mutable`
+//. filled with the entries of the #Maps, #Objects, #MutableMaps and [key, value] #Lists given,
+//. then the named arguments, except default
+//. [default] returned by #get (so also `map[key]`) for a missing key; it is not stored, so it
+//. cannot be mutable (a #MutableList, #MutableSet, #MutableMap or #Buffer): use a #block for those
+//. [block] called as `block(key)` for a missing key, the result is stored and returned
+//. > counts = Map.mutable(default=0); counts["a"] += 1; counts["a"] == 1
+//. > groups = Map.mutable: List.mutable; groups["a"].add(1); groups["a"].size == 1
+
+//. object MutableMap: a mutable map from keys to values, made by `Map.mutable(default=0)` or
+//. `[a=1].mutable`; #toMap gives an immutable #Map of it; `HashMap` is its old name, deprecated
+//. filter changes it in place and returns it; its keys are in hash order, so sort gives a
+//. new #Map
+
+//. MutableMap.new(*maps, default=value): deprecated, use #Map.mutable; as `HashMap.new(default=0)`
+
+//. mutable: a new #MutableMap with the same entries, and the same default or block
+
+//. setAll: set many keys at once, takes in a any amount of #Objects #Maps or #HashMaps
+
+//. size: return a count of how many mappings this hashmap has
+
+//. clear: clear all entries from this hashmap
+
+//. get(key, default): get a value from the map
+//. for a missing key returns #default if given, else the default of the map (see
+//. #HashMap.new), else undefined
+//. > HashMap.new.get("a", 0) == 0
+
+//. set(key, value): set a key in the map to a certain value
+//. if the key already exists, its mapping is simply overwritten
+//. the key must be hashable
+//. the value may not be undefined
+
+//. has(key): check if a key exist in the map
+//. will return true even if the value is null or false
+
+//. del(key): delete (remote) a key from this map
+
+//. keys: a #Set of all keys
+
+//. values: a #List of all values, in the order of #keys
+
+//. file: vm/journal.c
+//. _tape_new(): a new tape, give it to a task with Task.new(tape=t) to record and replay the outside
+//. effects the task does (see #io.effect)
+
+//. _tape_get(key): before doing effect key: the recorded result to replay ([value] or [null, error]),
+//. true to just do it (no tape, or inside another recorded effect), or undefined to do it and pass
+//. the result to #_tape_put
+
+//. _tape_put(key, result): record the result of an effect, after #_tape_get returned undefined
+
+//. _journal_exempt(value): never record changes to value (an Array, HashMap or MutableSet) in a journal, for
+//. state that is not the script's, like the cache of loaded modules; returns value
+
+//. _unique(): a number that was not returned before; to tell objects apart in effect keys
+
+//. _journal_stats(journal): what the tasks of journal did that depends on the outside:
+//. {replayed, live, random}: effects replayed from the tape, effects done for real, random numbers
+
+//. _journal_new(): a new undo journal; give it to a task with Task.new(journal=j), and the
+//. task (and the tasks it starts) records the var slots, Arrays and HashMaps it changes
+//. [readonly] true: record nothing, instead changing a var slot, MutableList, MutableMap or
+//. MutableSet made before the journal throws, and so do mutable fields, outside effects (#io.effect)
+//. and random numbers; for running code of the script that should not change anything (toString)
+
+//. _journal_readonly(): whether the current task runs with a read-only journal (see #_journal_new)
+
+//. _journal_undo(journal): put back all var slots, Arrays and HashMaps the journal recorded,
+//. to how they were before the first change; returns how many values were put back
+
+//. _journal_size(journal): how many values the journal recorded
+
+//. _journal_pause(journal): stop the tasks of journal (those the task it was given to started)
+//. where they next run, until #_journal_resume
+
+//. _journal_resume(journal): let the tasks of journal run on; returns how many were stopped
+
+//. _journal_limit_pause(journal, on): when on is true, tasks under journal pause instead of
+//. throwing when they hit their call quota or time limit (see #_journal_wait, #_journal_grant)
+
+//. _journal_wait(journal, task): wait until task finishes ("done") or a task under journal pauses
+//. on a limit ("quota" or "time")
+
+//. _journal_grant(journal, calls, time): add calls (or null to remove call quota) and time to
+//. all unfinished tasks under journal, clear any limit pause, and resume parked tasks; returns
+//. how many tasks were resumed
+
+//. _journal_tasks(journal): immutable #List of all #Task values started under journal
+
+//. _journal_abort(journal): abort all unfinished tasks started under journal (resuming any
+//. parked by #_journal_pause so they unwind); returns how many tasks were aborted
+
+//. _journal_parked(journal): how many tasks of journal are stopped now
+
+//. file: vm/list.c
+//. object List: a list containing elements, immutable
+//. `[1, 2, 3]` is a #List literal, `[]` the empty list; `list.mutable` gives a #MutableList
+
+//. List(*values): a #List of the values
+//. > List(1, 2) == [1, 2]
+
+//. List.mutable(*values): a new #MutableList of the values; `list.mutable` gives a new
+//. #MutableList with the elements of a list
+//. > List.mutable(1, 2).size == 2
+//. > [1, 2].mutable.addAll([3]).toList == [1, 2, 3]
+
+//. toSet: a #Set of the elements, the first of equal ones kept
+
+//. size: returns amount of elements in the list
+
+//. hash: traverse all elements for a hash, then calculate a final hash
+//. throws an exception if elements could not be hashed
+
+//. get(index, default): return the element from the list at index
+//. or #default (or undefined) if index is outside of the list
+//. [wrap] if true, wrap index continuously around 1..size (so size+1 is 1, 0 is size, -1 is size-1)
+
+//. set(index, element): return a new list, replacing or adding element at index
+//. will pad the list with elements set to null index is beyond the end of the current list
+
+//. add(element): return a new list, with element added to the end
+
+//. prepend(element): return a new list, with element added to the front of the list
+
+//. cat(list): return a new list, concatenating this with list
+
+//. slice(left, right): return a new list, from the range between left and right
+
+//. toChar: the #String of the code points in the list: `[104, 0x20AC].toChar == "h€"`; throws for an
+//. element that is no code point (see Number.toChar)
+
+//. contains(element): returns true if element is found in the list, false otherwise
+//. has(element): true if the list contains element, the same as #contains
+
+//. remove(at): return a new list with the item at index #at removed
+
+//. file: vm/lock.c
+//. _locked_by_other(v): true when another task holds the lock of v (it is in a call on v, which
+//. this task would wait for), so the live editor shows v without calling it
+
+//. _peek_locks(on): while on, this task calls values (reads fields, runs methods) that another
+//. task holds the lock of without waiting for it, and without taking it; for the live editor, to
+//. show values as they are while the tasks holding them are paused (at a breakpoint); returns
+//. whether it was on
+
+//. file: vm/map.c
+//. object Map: an immutable map from keys to values, its entries in the order they were added
+//. keys are compared by value: 1 and 1.0 are the same key, and so are [1, 2] and another [1, 2]
+//. `[a=1, 2="two", "x y"=3]` is a #Map literal, `[=]` the empty map; `map.mutable` gives a
+//. #MutableMap
+
+//. Map(*maps, **entries): a #Map of the named arguments and the entries of each argument: a
+//. #Map, #Object, #HashMap or [key, value] #List
+//. > Map(a=1, b=2) == [a=1, b=2]
+//. > Map([1, "one"], [a=1]) == [1="one", a=1]
+
+//. hash: the hash of this #Map, the same for maps with the same entries in another order
+
+//. size: the count of entries
+
+//. keys: a #Set of all keys, in order
+
+//. values: a #List of all values, in order
+
+//. get(key, default): the value for key, or #default (or undefined) if it is missing
+
+//. has(key): true if this #Map has an entry for key
+
+//. set(key, value): a new #Map with key mapping to value
+
+//. del(*keys): a new #Map without those keys
+
+//. toObject: an #Object with the same entries, all keys must be Strings
+
+//. toMap: this #Map
+
+//. Map.each([fn]): for every key,value pair in the map call the passed in block or #fn
+//. [block] block to call using `block(key, value, at)`
+
+//. Map.map([fn]): return a list with the results of calling the passed in block or #fn
+//. [block] block to call using `block(key, value, at)`
+
+//. file: vm/mutablebytes.c
+//. object MutableBytes: bytes that can change, made by `Bytes.mutable(1, 2)` or `bytes.mutable`;
+//. compared by identity, like a #MutableList; `b[1] = 0xFF` sets a byte, #add adds bytes at the end
+//. methods it shares with #Bytes give #Bytes (`slice`, `reverse`); `toBytes` gives all of them
+
+//. set(at, byte): set the byte at position #at (a number from 0 to 255); past the end it grows
+//. with zeros; also `b[at] = byte`; returns the bytes
+
+//. add(*values): add the bytes of the values at the end (numbers from 0 to 255, Strings as utf8,
+//. Bytes, lists of those); returns the bytes
+//. > Bytes.mutable().add(104, "i").toBytes == Bytes("hi")
+
+//. insert(at, *values): insert the bytes of the values before position #at; past the end adds them
+//. at the end; returns the bytes
+
+//. remove(at): remove the byte at position #at and return it; undefined if there is none
+
+//. splice(from, to, *values): replace the bytes from position #from to #to (inclusive) by the bytes
+//. of the values, or remove them when there are none; returns the bytes
+//. > b = Bytes.mutable("hello"); b.splice(2, 4, "ipp"); String(b) == "hippo"
+
+//. pop: remove the last byte and return it; undefined when empty
+
+//. clear: remove all bytes; returns the bytes
+
+//. reverseInPlace: reverse the order of the bytes; returns the bytes
+
+//. file: vm/mutableset.c
+//. Set.mutable(*values): a new #MutableSet of the values; `set.mutable` gives a new #MutableSet
+//. with the elements of a set
+//. > Set.mutable(1, 2).add(3).toSet == [|1, 2, 3|]
+//. > [|1, 2|].mutable.add(3).toSet == [|1, 2, 3|]
+
+//. object MutableSet: a mutable set of values, in the order they were added
+//. made by `Set.mutable(1, 2)` or `Set(1, 2).mutable`; #toSet gives an immutable #Set of it
+//. filter, sort, union, intersect and difference change it in place and return it; the
+//. operators `|`, `&` and `-` give a new set, so `s |= other` works on a Set and a MutableSet
+
+//. size: the count of elements
+
+//. has(value): true if the value is an element of this set
+
+//. find(value): the position of value in this set, or null
+
+//. get(at, default): the element at position at, in the order added; #default (or undefined)
+//. if at is outside the set
+
+//. add(*values): add the values not in this set yet, at the end; returns this set
+
+//. addAll(values): add the elements of a #List, #Array, #Set or #MutableSet; returns this set
+
+//. del(*values): remove the values; returns this set
+
+//. clear: remove all elements; returns this set
+
+//. union(other): a new #Set of the elements of this set and then those of other, like `set | other`;
+//. this set does not change (see #unionInPlace). other can be a #List, #MutableList, #Set or
+//. #MutableSet
+//. > s = Set.mutable(1, 2); s.union([2, 3]) == [|1, 2, 3|] and s.size == 2
+
+//. intersect(other): a new #Set of the elements also in other, like `set & other`; this set does
+//. not change (see #intersectInPlace)
+
+//. difference(other): a new #Set of the elements not in other, like `set - other`; this set does
+//. not change (see #differenceInPlace)
+
+//. unionInPlace(other): add the elements of other not in this set yet, at the end; returns this set
+//. > s = Set.mutable(1, 2); s.unionInPlace([2, 3]); s.toList == [1, 2, 3]
+
+//. intersectInPlace(other): remove the elements that are not in other; returns this set
+
+//. differenceInPlace(other): remove the elements that are in other; returns this set
+
+//. slice(first, last): a new #Set of the elements from position first to last
+
+//. toSet: an immutable #Set of the elements
+
+//. toList: an immutable #List of the elements, in order
+
+//. mutable: a new #MutableSet with the same elements
+
+//. file: vm/number.c
+//. toChar: the one character String of this code point: `97.toChar == "a"`, see String.code; throws
+//. for a number that is no code point (below 0, past 0x10FFFF, or a surrogate 0xD800 to 0xDFFF)
+
+//. Number.round(digits=0, rounding): the number rounded to #digits after the point; half away from
+//. zero, unless the task's rounding (Decimal.rounding) or [rounding] says otherwise
+//. without digits it is a whole number; with them it has exactly that many digits (it keeps them)
+//. [rounding] "half" (2.5 is 3, -2.5 is -3), "even" (2.5 is 2, 3.5 is 4), "floor", "ceil" or "trunc"
+//. > 2.5.round == 3
+//. > 3.14159.round(2) == 3.14
+//. > toString(5.round(2)) == "5.00"
+//. > 0.125.round(2, rounding="even") == 0.12
+
+//. Number.precision: the digits after the point this number has: 0 for whole numbers, 2 for 0.10,
+//. null for a Float
+
+//. object Float: a binary floating point number (a double); only made when asked for: Float(x)
+//. Float(x): x as a Float; x can be a number or a String; `1.5f` is a Float literal
+//. a Float prints plain (`print 1.5f` writes 1.5), and as code in collections and repr: `[1.5f]`
+//. > Float(0.1) + Float(0.2) != 0.3
+
+//. object Decimal: an exact decimal number, like 0.1 or 2.50, its digits after the point are its
+//. precision; results of operations keep the digits of the most precise number, and are exact up
+//. to the precision of the task (6 by default, see Decimal.precision), beyond that rounded
+//. Decimal(x, digits, rounding): x as an exact number; a Float becomes the shortest decimal that
+//. reads as it, with digits it is rounded to that many digits after the point (see round)
+//. > Decimal(Float(0.1)) == 0.1
+//. > Decimal(1, 2) == 1.00
+
+//. Decimal.precision(digits, [block]): the digits that results of `/`, `*`, `**`, sqrt, sin, ...
+//. get at most (unless an operand has more); 6 by default
+//. without arguments it gives the current precision; with digits and a block, the block runs with
+//. that precision; with only digits it sets it for the rest of the task (returns the old one)
+//. > Decimal.precision == 6
+//. > Decimal.precision(2): 10.00 / 3 == 3.33
+
+//. Decimal.rounding(mode, [block]): how results that get less digits are rounded: by `/`, `*`,
+//. `**`, sqrt, sin, ..., and by round and Decimal(x, digits); "half" by default
+//. [mode] "half": half away from zero (2.5 is 3, -2.5 is -3, 0.125 is 0.13 at 2 digits)
+//. [mode] "even": half to even, unbiased (2.5 is 2, 3.5 is 4, 0.125 is 0.12)
+//. [mode] "floor" towards minus infinity, "ceil" towards infinity, "trunc" towards zero; with
+//. "floor" the leftover of `/` by a positive number is never negative
+//. without arguments it gives the current mode; with a mode and a block, the block runs with
+//. that mode; with only a mode it sets it for the rest of the task (returns the old one)
+//. > Decimal.rounding == "half"
+//. > Decimal.rounding("floor"): 20.00 / 3 == 6.666666
+
+//. file: vm/object.c
+//. object Object: contains some utility methods to deal with value objects
+
+//. call(in): turn #in into an object
+
+//. hash(object): return the hash of the object
+
+//. size(object): return the size of the object (the count of key/value pairs)
+
+//. keys(object): return a #Set of its keys
+
+//. values(object): return a list of its values
+
+//. toMap(object): turn an object into a #Map
+
+//. has(object, key): returns true if an object contains a key
+
+//. get(object, key): returns the value set under the key, undefined if it doesn't have such a mapping
+
+//. set(object, ((key, value)|object)*): set keys to values, returns a new #Object
+//. can also pass in one or more #Objects, they will all be merged into a final #Object
+//. > Object.set({x=10,y=10},{x=42},{x=100}) #> {x=100,y=10}
+
+//. del(*keys): delete all keys passed in and return a new object
+
+//. merge(*objects): merge all the objects recursively
+//. > Object.merge({a={x=10}},{a={y=20}})
+//. >> {a={x=10,y=20}}
+
+//. _constructor_args(args): the args a constructor got (its `args`: the class first, this the
+//. object it builds), with a new object of that class as this, for the live editor to run the
+//. constructor again (the object it built is sealed); other args as they are
+
+//. isMutableObject(value): whether value is a mutable class (`mutable class`) or an object of one,
+//. which compares by identity and locks on calls; plain classes are values, compared by their fields
+//. > isMutableObject(mutable { -> var n = 0 }()) == true
+
+//. file: vm/regex.c
+//. object Regex: create posix compatible regular expressions to match strings
+
+//. call(pattern): create a regex using #pattern
+//. > Regex("[^ ]+")
+
+//. find(input): match a regex against #input and return the begin position and end position of the pattern, or null if not found
+//. > s, e = Regex("[^ ]+").find("test more")
+//. > assert s == 1 and e == 4
+
+//. match(string): match a regex against an input returns a #Match object or null if not a match
+//. > Regex("[^ ]+").match("test more").main == "test"
+
+//. pattern: the #String the regex was made from
+
+//. size: how many subexpressions (groups) the regex has, the size of its matches
+
+//. toString(width): the regex as `<Regex(2) "([a-z]+) (.+)">`: how many subexpressions it has and
+//. its pattern; with #width the pattern is cut to fit in #width characters, but never to less than 10
+
+//. object Match: a #Regex result
+
+//. main: the main result of the match, the part of the input string that actually matched the #Regex
+
+//. size: the amount of regex subexpressions matched
+
+//. get(at): get a subexpression
+//. > m = Regex("\\[([^]]+)\\]\s*(.*)").match("[2014-01-01] hello world")
+//. > m[1] == "2014-01-01"
+//. > m[2] == "hello world"
+
+//. group(at): get begin and end of a subexpression, group(0) will return the begin and end of the whole (main) match
+//. > m = Regex("\\[([^]]+)\\]\s*(.*)").match("[2014-01-01] hello world")
+//. > b, e = m.group(1)
+//. > assert b == 2 and e == 11
+
+//. toString(width): the match as `<Match(2) ["x", "hello"]>`: how many subexpressions matched and
+//. what they matched (the main match when there are none); with #width, what they matched is cut
+//. to fit the text in #width characters, but never to less than 10: `<Match(2) ["x", "hello...>`
+
+//. file: vm/set.c
+//. object Set: an immutable set of values, in the order they were added
+//. two values that are == are the same element: 1 and 1.0, or [1, 2] and another [1, 2]
+//. `[|1, 2, 3|]` is a #Set literal, `[||]` the empty set; mutable values cannot be in a set
+//. `a | b`, `a & b` and `a - b` are the #union, #intersect and #difference of two sets
+
+//. Set(*values): a #Set of the values, the first of equal ones kept
+//. > Set(1, 2, 1).size == 2
+//. > Set(1, 2) == [|1, 2|]
+
+//. size: the count of elements
+
+//. has(value): true if the value is an element of this #Set
+
+//. find(value): the position of value in this #Set, or null
+
+//. get(at, default): the element at position at, in the order added; #default (or undefined)
+//. if at is outside the set
+
+//. slice(first, last): a #Set of the elements from position first to last
+
+//. add(*values): a new #Set with the values added at the end, those not already in it
+
+//. del(*values): a new #Set without the values
+
+//. union(other): a #Set of all elements of this one, then those of other not in it
+//. other can be a #List, #MutableList, #Set or #MutableSet; `set | other` does the same for sets
+
+//. intersect(other): a #Set of the elements of this one that are also in other
+//. `set & other` does the same for sets
+
+//. difference(other): a #Set of the elements of this one that are not in other
+//. `set - other` does the same for sets
+
+//. toList: a #List of the elements, in order
+
+//. toSet: this #Set
+
+//. hash: the hash of this #Set, the same for sets with the same elements in another order
+
+//. file: vm/string.c
+//. object String: represents a series of characters
+//. toString: returns itself
+
+//. size: return the amount of characters in the #String
+
+//. bytes: the utf8 bytes of the #String, as #Bytes: `"€".bytes == Bytes(0xE2, 0x82, 0xAC)`
+
+//. byteSize: the number of bytes of the #String in utf8, at least its size: `"€".byteSize == 3`
+
+//. hash: return the hashcode for this #String
+
+//. find(s): find #s in #String, returns the position or #null if nothing was found
+//. [from] start searching from this position
+//. [upto] stop searching when reaching this position
+//. [backward] if backward is true, search from the end of the #String
+//. when #s is a #String find will return the first occurance of that string
+//. when #s is a #Number it finds that code point: `"hello".find(111) == 5`
+//. > "hello world".find('o') == 5
+//. > "hello world".find("o", backward=true) == 8
+
+//. cat: concatenate multiple #"String"s together
+
+//. get(at): the character at position at (1 based, from the end when negative) as a String of one
+//. character; undefined past the end: `"hello"[1] == "h"`, `"hello"[-1] == "o"`
+
+//. code(at): the code point (a Number) of the character at position at, the first without at;
+//. undefined past the end: `"a".code == 97`, `"hi".code(2) == 105`; `97.toChar` is the reverse
+
+//. lower: the #String in lower case: `"ÉCOLE".lower == "école"`; one character becomes one
+//. character (unicode's simple case mapping)
+
+//. upper: the #String in upper case: `"straße".upper == "STRAßE"`; one character becomes one
+//. character (unicode's simple case mapping, so ß stays ß)
+
+//. slice: return a subsection of the #String withing bounds of args[1], args[2]
+
+//. escape: return a #String that has all special characters escaped by a '\'
+
+//. trim([chars]): the #String without whitespace at its start and end (spaces, tabs, new lines,
+//. other control characters and unicode spaces like U+00A0); with #chars without those characters
+//. > " hi\n".trim == "hi"
+//. > "--hi-".trim("-") == "hi"
+
+//. startsWith(s, from): true when the #String begins with #s, or has it at position #from
+//. > "hello".startsWith("he")
+//. > "h€llo".startsWith("llo", 3)
+
+//. endsWith: return true when this #String ends with the #String in args[1]
+
+//. "+"(other): concatenate the string and toString(other) together, returning a new string
+
+//. "*"(n): returns a new string, with the string repeated n times
+
+//. file: vm/task.c
+//. object Task: all code is executed on a task, you can get to this task by calling #Task.current
+
+//. new(limit, depth, time): create a new task
+//. [limit] how many calls the task may make before it throws "Out of quota", default unlimited
+//. [time] how many seconds the task may run before it throws "Out of time", default unlimited;
+//. only the time it runs counts, not the time it waits (for io, or other tasks)
+//. [depth] how deep its function calls may recurse before it throws "Out of recursion",
+//. 0 is unlimited, default is the depth limit of the current task
+//. [journal] a journal from #_journal_new that records the changes the task makes to var slots,
+//. Arrays and HashMaps, so #_journal_undo can put them back; default is that of the current task,
+//. null records nothing
+//. [tape] a tape from #_tape_new that records outside effects (io, time), to replay them when the
+//. task does them again (see #io.effect); default is that of the current task, null records nothing
+//. [trace] a trace from #_trace_new that records what the functions and blocks the live editor
+//. registered did (see vm/trace.c); default is that of the current task, null records nothing
+//. [swap] a list of pairs [code, to]: in the task (and the tasks it starts) a call of a function
+//. whose code is code (or that of a function) runs to instead, new code in the scope of the function
+//. (compiled in a scope laid out the same, see #_closure_with_code); undefined returns undefined
+//. without running anything, a String throws it. The live editor runs a focused call with the code
+//. as edited; default is that of the current task, null swaps nothing
+//. > t = Task.new(100_000, depth=1000)
+//. > t.run: loop: 1 + 1
+//. > t.value  #. throws "Out of quota"
+
+//. run: run some code on a new task
+//. > Task.new.run: print "hello"
+
+//. current: return the current #Task
+
+//. id: return the current #Task id
+
+//. errorStack: the #StackTrace of the last value this task threw (or got from a task it waited
+//. for), also for values that are not an Error (`throw "boom"`); null when it threw nothing
+
+//. stacktrace: return a #StackTrace representing the call stack of the current task
+
+//. yield: put this task at the end of the scheduling queue
+
+//. locals: return an object with the task local state
+
+//. isDone: return true if the task is done
+
+//. id: return the tasks id
+
+//. abort: immediately halt the task, it will unwind its stack and release all locks, but without calling any catch handlers
+//. quite unsafe to call from a data integrity point
+
+//. wait: wait for a task to complete, will return its result or throw its error
+
+//. result: wait for a task to complete and return either its value or whatever it threw, without throwing
+
+//. add: post a result to the task, will block until Task.get is called
+
+//. get: receive a value from the task, blocking for it until #Task.add is called
+
+//. poll: receive a value from the task, returning null if no value is available
+
+//. background:
+//. returns true if task is a background task, that is, not hold off the vm from exiting
+//. set by calling with a boolean, `Task.current.background(true)`
+
+//. file: vm/time.c
+//. localtime([timestamp]): returns an object which has fields like hour/min/sec representing the timestamp interpreted as the computers local timezone. If no timestamp is given, it uses current time. Also see unix manual "man 3 ctime".
+
+//. gmtime([timestmap]): like #localtime() but interpreting the timestamp as UTC (GMT).
+
+//. time([object]): returns a timestamp (a Decimal) from a time object (see #locatime()), if no such object is given, it will return the current time with microsecond precision (as localtime). A timestamp is the number of seconds since 1970. See unix manual "man 2 time".
+
+//. strptime(format, input): returns a time object (see #localtime()) based on a #format string and an #input.
+//. See unix manual "man 3 strptime" for exact format.
+//. returns a time object and the amount of characters consumed from the input, or #null on any error.
+
+//. strftime(format, [timestamp|object]): returns a time string formatted according to #format.
+//. It uses the passed in #timestamp or time #object or the current local time. See unix manual "man 3 strftime" for exact format.
+//. > strftime("%c", 1406703361) == "Wed Jul 30 08:56:01 2014"
+
+//. file: vm/trace.c
+//. _trace_new(breaks): a trace, for Task.new(trace=t): the tasks that have it record the runs of
+//. the bodies registered with _code_trace; _trace_runs(t) gives them. Only the tasks of a trace made
+//. with breaks true stop at breakpoints and step (see _break_set)
+
+//. _trace_runs(t): the runs of the bodies that ran outside any other traced run: a #HashMap body ->
+//. runs (see vm/trace.c)
+
+//. _trace_stop(t): the tasks that have trace t record nothing more (a task the script started goes
+//. on after its statement ended)
+
+//. _trace_active(t, [on]): get or set whether trace t records runs
+
+//. _trace_clear(t): drop all recorded runs from trace t
+
+//. _trace_returned(t): whether a `return` returned from the main code of a module (a statement of
+//. the live editor) in a task that has trace t
+
+//. _trace_trap(path): stop at a run as it starts: when the run at path starts, a #List of [body, n]
+//. from a run at the top (n counted in the runs of its trace) to the run itself, the task throws,
+//. unwinding past all its catch handlers (a task waiting for it can catch it, `task.value`). Its
+//. errorStack then has the frame of that call, and the state is what it was when the call started;
+//. _trace_trapped() gives the run. _trace_trap(null) takes the trap away. The live editor replays a
+//. statement up to a run with it.
+
+//. _trace_trapped(): the run the trap of _trace_trap caught, or null; once
+
+//. _trace_seq(): the number the last traced run got when it started; a run with a higher number
+//. started after now
+
+//. _trace_value(run, point, value): record value for point in run (as a statement's value is), and
+//. return it; the live editor records what a print printed at its site with it
+
+//. _code_trace(code, body, values, modes, errors, sites, params): trace the runs of code (see
+//. _module_codes) as body, an id (null: no runs, only print sites). Per statement (in order, as its
+//. OP_STMTs) values the point its value is recorded at, modes what is recorded (1 the first value,
+//. 2 all values, 3 what a return in it returns, 0 nothing), errors the point an error that unwinds it
+//. is recorded at, sites the print site of the print in it (see _trace_here); 0 or null for none.
+//. params [[name, point]] the parameters, recorded when the first statement starts. quiet the
+//. statements (numbers from 1) not in the source, which stepping never stops in front of (the one the
+//. compiler adds before a constructor seals its object). ends true: stepping stops at the end of a
+//. run of it, before it returns (a function, see _break_set). False when the lists do not have a
+//. value for each statement of code (nothing is traced then)
+
+//. _trace_here(): where the code that called the function calling this is, when that code has a
+//. trace (see _code_trace): [run, site], run the run it is in (or null), site the print site of the
+//. statement it is at (or null); null when it has none. The live editor's print uses it
+
+//. _values_of(value): all values value has, a #List (`f()` returning `1, 2`: [1, 2]); value is lazy
+
+//. _code_break(code, statements): stop in front of these statements of code (registered with
+//. _code_trace; a #List of their numbers, from 1; one more than it has: at its end, after the last
+//. ran, before it returns), when a task with a trace runs them and breakpoints are armed
+//. (_break_set); null or [] for none
+
+//. _break_set(step, depth): arm breakpoints (see _code_break), and step: 0 (no stepping, only at a
+//. breakpoint), 1 (in: at the next statement), 2 (over: the next statement no deeper than depth), 3
+//. (out: less deep than depth); into and over also stop at the end of a function and at a return
+//. (see _code_trace); _break_set() or _break_set(null) disarms, no task stops
+
+//. _break_stopped(): where a task stopped, [task, run, body, statement, depth, kind, values], or
+//. null: run the run of the frame (null for code without runs, a module's main code), body its id,
+//. statement the one it stopped in front of (from 1), depth how deep it is (see _break_set); kind
+//. null there, `end` at the end of a body (statement one more than it has), `return` at a return
+//. (the statement returning; depth that of the function it returns from), values a #List of what
+//. it returns; `deadlock` where it found it would wait for itself (values [the DeadlockError], it
+//. throws that when it runs on; see tlBreakAtDeadlock)
+
+//. _break_resume(): let the stopped task run on; false if none was stopped
+
+//. _break_wait(): wait until a task stops, or _break_signal is called (once for each)
+
+//. _break_signal(): wake the task in _break_wait (the live editor's run of the statements ended)
+
+//. _break_stack(): the #StackTrace of the stopped task, its frames as they are now
+
+//. file: vm/vm.c
+//. bool(v, t=true, f=false): return #t unless v is null or false or undefined
+
+//. compare: compare two values, and always return a ordering, order will be runtime dependent sometimes
+
+//. div(l, r): `l / r`, the quotient and the leftover `l - q * r` as a second result
+//. the quotient keeps the digits of the most precise of l and r, and is exact up to the task's
+//. precision (Decimal.precision, 6 by default), beyond that rounded (Decimal.rounding, half away
+//. from zero by default); a Float on either side gives a Float (and no leftover)
+//. > 1 / 4 == 0.25
+//. > 1 / 3 == 0.333333
+//. > share, left = 10.00 / 3   # with Decimal.precision(2): 3.33 and 0.01
+
+//. gcd(numbers*): the greatest common divisor of whole numbers, never negative
+//. gcd(0, n) is n (also negative n made positive), and gcd() is 0; works on numbers of any size
+//. > gcd(12, 18) == 6
+//. > gcd(12, 18, 8) == 2
+
+//. lcm(numbers*): the least common multiple of whole numbers, never negative
+//. lcm with a 0 is 0, and lcm() is 1; works on numbers of any size
+//. > lcm(4, 6) == 12
+//. > lcm(4, 6, 10) == 60
+
+//. random(): a Decimal from 0 up to 1 (not 1), at Decimal.precision digits
+//. random(n): a number from 0 up to n (not n); Int for Int, Decimal for Decimal, Float for Float
+//. random(a, b): a number between a and b; inclusive Int for Ints, else [a, b) Decimal or Float
+
+//. _random_seed(n?): start random numbers from seed n, or from the time if no n is given
+
+//. print(values*): print values separated by a space, followed by a newline
+//. [sep=" "] separator between values
+//. [begin=""] text before the values
+//. [end="\n"] text after the values
+//. values are written as toString(value) gives them: `print [1, "a"]` prints `[1, "a"]`
+//. > print "x", [1, 2], sep=": "
+//. show(values*): in the live editor, opens an inspector for the values (or draws a Canvas/Graphics directly);
+//. outside the live editor, an alias for #print
+
+//. assert(conditions...): throws "Assertion Failed" with the code of the condition when one is false
+//. a block is an error: in `assert f x: block == y` the block goes to assert, not to f (a block
+//. after a call without parentheses goes to the outer call); write `assert(f(x): block) == y`

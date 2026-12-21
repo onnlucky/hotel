@@ -1,26 +1,18 @@
-tl
-graphics/gtl
-tlmeta
+/tl
+/tlmeta
+/target
+/wasm/target
 docgen.tl
 doc.html
 
 *.tlb
+!/boot/*.tlb
 *.o
-*.lo
-*.a
-*.la
-*.so
-*.dylib
 *.dSYM
-boot/*.c
-boot/*.h
 
 test/noboot/*.log
 test/noboot/*.err
-cmodules/*.mod
-hotelparser/*parser.c
 hotelparser/tlmeta.tl
-vm/*_test
 modules/*.h
 modules/sizzle.tl
 modules/tldoc.txt

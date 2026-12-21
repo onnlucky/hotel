@@ -185,8 +185,9 @@ if not rules["jucode"]:
 if not rules["start"] and ast.rules.size > 0:
     rules["start"] = { name="start", term={ type="and", terms=[{ type="call", target=ast.rules.first.name }]}, spec=null}
 
-rules.each: name, rule ->
-    to_sub(rule.term, null, name)
+# by name: a HashMap's order differs between VMs, sorted the parser comes out the same on any of them
+rules.keys.sort.each: name ->
+    to_sub(rules[name].term, null, name)
 
 # a .rs output is a parser in Rust for the Rust VM (rustabstract.tl), without the C before and after
 if args[2].endsWith(".rs"):

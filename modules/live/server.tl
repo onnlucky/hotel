@@ -3196,7 +3196,7 @@ autosave = req ->
 # ---- what the page asks ----
 
 # a canvas shows what statements drew, also those undone since; after a run it shows what the
-# statements that ran drew (see rustvm/src/natives/canvas.rs). Not after a run up to an edit, or
+# statements that ran drew (see src/natives/canvas.rs). Not after a run up to an edit, or
 # one that stopped at its deadline: the page runs the rest soon after, and what that draws again is
 # not drawn twice.
 settleFn = vmNative("_canvas_settle")
@@ -3228,7 +3228,7 @@ handle = url, body ->
     null
 
 # in the browser (the Rust VM in wasm) the page asks through the host instead of http (see
-# rustvm/src/host.rs and rustvm/web/hotel.js): each request in a task of its own, as http does
+# src/host.rs and web/hotel.js): each request in a task of its own, as http does
 if system?platform == "web":
     loop:
         req = _host_request()
@@ -3267,7 +3267,7 @@ server.serve: conn ->
     if not url: return # a connection without a request, like a port check
     { url == "/"        }: return reply(conn, "text/html; charset=utf-8", io.File("$here/index.html").readString)
     { url == "/reference.html" }:
-        ref = "$here/../../rustvm/target/web/reference.html"
+        ref = "$here/../../target/web/reference.html"
         if io.Path(ref).isFile: return reply(conn, "text/html; charset=utf-8", io.File(ref).readString)
         if io.Path("$here/reference.html").isFile: return reply(conn, "text/html; charset=utf-8", io.File("$here/reference.html").readString)
         return reply(conn, "text/plain", "reference.html not built yet (run ./tl website/build.tl)")

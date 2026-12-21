@@ -100,41 +100,20 @@ noun
 
 ## Building
 
-(Please ignore the CMakeLists.txt, it is a project description for IDEs.)
-
-requires libgc (aka boehmgc or bdw-gc)
-optionally libopenssl, portaudio, cairo + libjpeg
-and for a graphics environment, either gtk or cocoa
+Hotel is written in Rust; building it needs a Rust toolchain (https://rustup.rs) and make.
 
 ```
 make
 sudo make PREFIX=/usr install
 ```
 
-That will install a `tl` command, the main interpreter. Also a `gtl` command,
-that last one is for opening windows in a desktop environment.
-
-To disable building certain parts, you can use: `NO_PORTAUDIO=1`, `NO_CAIRO=1`,
-`NO_OPENSSL=1`, `NO_GRAPHICS=1`.
-
-A headless install:
-
-```
-make NO_PORTAUDIO=1 NO_GRAPHICS=1
-sudo make NO_PORTAUDIO=1 NO_GRAPHICS=1 PREFIX=/usr install
-```
+That will install a `tl` command, the interpreter, with its modules in `PREFIX/lib/tl`.
+`make test` runs the tests, `make web` builds the editor for the browser (the VM in wasm, needs
+`rustup target add wasm32-unknown-unknown`) into `target/web`.
 
 Run the editor:
 ```
 ./tl --editor
-```
-
-## macOS
-
-```
-xcode-select --install
-brew install bdw-gc libatomic_ops cairo portaudio
-make BUILD=release install
 ```
 
 

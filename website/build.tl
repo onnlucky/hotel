@@ -1,6 +1,6 @@
 # Build website/*.md into HTML pages using modules/markdown.tl and modules/dom.tl.
 #
-#   ./tl website/build.tl [out_dir]      (defaults to rustvm/target/web)
+#   ./tl website/build.tl [out_dir]      (defaults to target/web)
 #
 # Pages containing ```hotel code blocks automatically include hotel.css, hotel.js, and
 # Hotel.upgrade("pre.hotel", { shared: true }) so multiple code blocks on a page share one scope.
@@ -16,7 +16,7 @@ SITE = (
     {                      }: dirname("$cwd/$file")
 )
 HOTEL = dirname(SITE)
-OUT = args.get(1, "$HOTEL/rustvm/target/web")
+OUT = args.get(1, "$HOTEL/target/web")
 VER = (
     arg = args.get(2, null)
     { arg != null }: arg

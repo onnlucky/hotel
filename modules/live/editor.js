@@ -1713,7 +1713,7 @@ if (statusEl) statusEl.onclick = () => setStatus("")
 let unreachable = false
 
 // ---- talking to the server ----
-// the server is `tl --editor` over http, or, in the browser build (rustvm/web/build.sh), the
+// the server is `tl --editor` over http, or, in the browser build (web/build.sh), the
 // hotel VM in this page: the same server.tl, asked through hotel.js. There the scratch text starts
 // from what this browser kept of it (see keep), or in a browser that kept nothing, from the demo
 // (modules/live/demo.tl, which build.sh puts in the modules); the file system is in memory
@@ -3876,7 +3876,7 @@ if (isPage && !wasm && upgradeEl) buildTimer = setInterval(async () => {
   upgradeEl.hidden = !n
   upgradeEl.title = n ? `tl or the editor changed (${res.changed.slice(0, 3).join(", ")}${n > 3 ? ` and ${n - 3} more` : ""}): save and reload the editor to upgrade` : ""
 }, 1000)
-// the browser build served by rustvm/web/dev.tl, which builds it again when a source changes: the
+// the browser build served by web/dev.tl, which builds it again when a source changes: the
 // page knows its build (HOTEL_BUILD), dev.json says the newest, what changed in each build since,
 // and whether one is building or failed
 if (isPage && wasm && window.HOTEL_BUILD && upgradeEl) {

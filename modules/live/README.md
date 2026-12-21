@@ -173,7 +173,7 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   A minute after the page opens, what was kept more than a month (30 days) ago is removed.
   The browser build (on the Rust VM in wasm) has no file system to keep the scratch file in: it
   starts from what the browser kept, or in a browser that kept nothing, from a short demo,
-  `demo.tl` (in the modules the page loads, see `rustvm/web/build.sh`): values, runs of a function, and
+  `demo.tl` (in the modules the page loads, see `web/build.sh`): values, runs of a function, and
   a `Row` of `Rect`s that lays out and draws the fibonacci numbers on a `Canvas`. `?demo=actors`
   opens another demo, `actors.tl`, as a file of its own (`/home/actors.tl`, kept apart from the
   scratch text): tasks and mutable values that work like actors, in three steps (counting words

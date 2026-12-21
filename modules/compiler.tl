@@ -1097,7 +1097,7 @@ compile = (text, ast(=null) ->
     dataKey = v ->
         { isDecimal(v) }: ["Decimal", v.toString] # 0.5 and 0.50 are == but print differently
         { isList(v)   }: ["List"] + v.map(x -> dataKey(x))
-        { isObject(v) }: ["Object"] + Object.map(v, (k, x -> [k, dataKey(x)]))
+        { isObject(v) }: ["Object"] + Object.keys(v).sort.map(k -> [k, dataKey(Object.get(v, k))])
         {             }: [_type_name(v), v]
     builder_new = functions -> {
         functions = functions
@@ -1114,7 +1114,9 @@ compile = (text, ast(=null) ->
             ref = this.dataIndex[key]
             if ref: return ref
             bin = { isList(v)   }: encodeList(v.map(v -> this.data(v)))
-                  { isObject(v) }: encodeMap(Object.map(v, (k, v -> [this.data(k), this.data(v)])).flatten)
+                  # keys sorted: an Object keeps the order it was made in, here a HashMap's, which
+                  # differs between VMs; sorted, any VM writes the same bytes
+                  { isObject(v) }: encodeMap(Object.keys(v).sort.map(k -> [this.data(k), this.data(Object.get(v, k))]).flatten)
                   { isString(v) }: encodeString(v)
                   { isFloat(v)  }: encodeFloat(v)
                   { isDecimal(v) }: encodeDecimal(v)
