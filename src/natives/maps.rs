@@ -184,7 +184,8 @@ pub fn map_mutable(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. then the named arguments, except default
 //. [default] returned by #get (so also `map[key]`) for a missing key; it is not stored, so it
 //. cannot be mutable (a #MutableList, #MutableSet, #MutableMap or #Buffer): use a #block for those
-//. [block] called as `block(key)` for a missing key, the result is stored and returned
+//. [block] called as `block(key)` for a missing key, the result is stored and returned; a function
+//. given as an argument does the same
 //. > counts = Map.mutable(default=0); counts["a"] += 1; counts["a"] == 1
 //. > groups = Map.mutable: List.mutable; groups["a"].add(1); groups["a"].size == 1
 //
@@ -208,16 +209,22 @@ pub fn map_mutable_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             ));
         }
     }
-    if let Some(b) = args.block() {
+    // the block, or a function given as an argument: `Map.mutable(k -> List.mutable)`
+    let mut positional = args.positional();
+    let factory = match args.block() {
+        Some(b) => Some(b.clone()),
+        None => positional.iter().position(|v| matches!(v, Value::Closure(_))).map(|i| positional.remove(i)),
+    };
+    if let Some(b) = factory {
         if deflt.is_some() {
             return vm.fail("expected a default or a block, not both");
         }
-        m.factory = Some(b.clone());
+        m.factory = Some(b);
     }
     m.default = deflt;
     {
         let mut table = m.table.borrow_mut();
-        if let Err(f) = add_all(vm, &mut table, &args.positional(), "expected an Object, Map, MutableMap or [key, value] List") {
+        if let Err(f) = add_all(vm, &mut table, &positional, "expected an Object, Map, MutableMap or [key, value] List") {
             return f;
         }
         let block = crate::args::s_block();

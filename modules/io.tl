@@ -216,8 +216,8 @@ Server = {
             if this.file.isClosed: return
             _io.close(this.file)
         )
-        serve = (->
-            block = args.block; if not block: throw "serve expects a block"
+        serve = (fn ->
+            block = args.block or fn; if not block: throw "serve expects a block"
             loop:
                 client = this.accept
                 block(client)

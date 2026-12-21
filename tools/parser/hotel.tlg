@@ -213,11 +213,10 @@ coperand: e=bitwise &cbound                                                  -> 
    ntail: pos=pos o=met m=method " ". !met !"(" !":" !postif a=coperandv      -> process_method(o, m, tlListFrom1(a), tlNull, pos)
         | pos=pos o=met m=method t=ntail                                     -> process_method(o, m, tlListEmpty(), t, pos)
         | pos=pos                " ". !met !"(" !":" !postif a=coperandv      -> process_call(tlListFrom1(a), tlNull, pos)
-    args: e=fnarg                                                            -> tlListFrom1(e)
-        | e=arg es=(eov.. arg)* p=pos b=block?                               -> process_arg_block(prepend(es, e), b, p)
+// a function in ( ) is an argument like any other, `f(x -> x + 1)`; only a ':' passes a block
+    args: e=arg es=(eov.. arg)* p=pos b=block?                               -> process_arg_block(prepend(es, e), b, p)
         | ""                                                                 -> tlListEmpty()
 mcallarg: v=mcall
-   fnarg: v=mfunction n=<block>
      arg: v=opassign
         | n=name ."="!"=".@"a value" v=mexpr
         | v=expr

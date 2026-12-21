@@ -295,7 +295,7 @@ impl NativeFrame for LoopFrame {
     }
 }
 fn loop_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let Some(block) = args.block().cloned() else { return vm.fail("loop requires a block") };
+    let Some(block) = args.block().cloned().or_else(|| args.get(0).cloned()) else { return vm.fail("loop requires a block") };
     Flow::Push(Box::new(LoopFrame { block }))
 }
 
@@ -343,7 +343,7 @@ impl NativeFrame for WhileFrame {
 //. while(cond): run the block as long as #cond is true, #cond is lazy and evaluated before each run
 //. > while n < 10: n += 1
 fn while_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let Some(block) = args.block().cloned() else { return vm.fail("while expects a block") };
+    let Some(block) = args.block().cloned().or_else(|| args.get(1).cloned()) else { return vm.fail("while expects a block") };
     Flow::Push(Box::new(WhileFrame { cond: arg(args, 0), block, incond: false }))
 }
 

@@ -27,11 +27,12 @@ test "function":
 test "block":
     res = ["hello", "foo", "bar"].find: e -> e == "foo"
     assert res == 2
-test "function element":
+test "a function is the predicate, indexOf finds a function itself":
     var $called = false
     target = x -> $called = true
-    assert ["hello", "foo", target].find(target) == 3
+    assert ["hello", "foo", target].indexOf(target) == 3
     assert not $called
+    assert ["hello", "foo"].find(x -> x.size == 3) == 2
 
 test "array":
     test = Array.new([1,2,3,4,5,6,7,8,9,10,"hello"])

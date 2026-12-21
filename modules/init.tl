@@ -48,10 +48,10 @@ _get_random = -> this.get(1 + random(this.size))
 
 #. List.each([fn]): apply a function to all elements, returns nothing
 #. [block] the block to call, it is passed in the element and the position as `block(e, at)`
-#. if no block is given, #fn will be called, but without the position, `fn(e)`
+#. or #fn, called the same way; a native function (print, Number) is called as `fn(e)`
 #. > [1,2,3].each(e -> print(e)) == null # will print 1, 2 and 3 each on their own line
 _each = fn ->
-    block = args.block
+    block = _blockOr(args.block, fn)
     if not (block or fn): throw "each expects a block or fn"
 
     size = this.size
@@ -63,10 +63,10 @@ _each = fn ->
 
 #. List.map([fn]): apply a function to all elements, return a list of the results
 #. [block] the block to call, it is passed in the element and position as `block(e, at)`
-#. if no block is given, #fn will be called, but without the position, `fn(e)`
+#. or #fn, called the same way; a native function (print, Number) is called as `fn(e)`
 #. > [1,2,3].map(e -> e * 3) == [3,6,9]
 _map = fn ->
-    block = args.block
+    block = _blockOr(args.block, fn)
     if not (block or fn): throw "map expects a block or fn"
 
     size = this.size
@@ -92,9 +92,9 @@ _find = element (#, [Number from=0] #) ->
     var $at = args["from"] or 1
     if $at < 0: $at = size + 1 + $at
     if $at < 1: $at = 1
-    if args.size == 0:
-        # passed in a block
-        block = args.block
+    if args.size == 0 or isFunction(element):
+        # passed in a block or a function: the predicate
+        block = _blockOr(args.block, element)
         if not block: throw "find expects an element or a block"
         while $at <= this.size:
             e = this[$at]
@@ -108,6 +108,13 @@ _find = element (#, [Number from=0] #) ->
     return
 
 # the elements of coll for which block(e, at), or else fn(e), is true, as a MutableList
+# the block, or a function given as the argument: called like a block, `block(e, at)`; a native
+# function given (print, Number) is not, it is called with the element only
+_blockOr = block, fn(=undefined) ->
+    if block: return block
+    if isFunction(fn): return fn
+    null
+
 _kept = coll, block, fn ->
     arr = Array.new
     len = coll.size
@@ -127,7 +134,7 @@ _kept = coll, block, fn ->
 #. > [1,2,3,4,5,6].filter(e -> e % 3 == 0) == [3,6]
 #. > ["hello",null].filter == ["hello"]
 _filter = predicate ->
-    arr = _kept(this, args.block, predicate or asBool)
+    arr = _kept(this, _blockOr(args.block, predicate), predicate or asBool)
     { isSet(this) or isMutableSet(this) }: arr.toSet
     {                                   }: arr.toList
 
@@ -143,7 +150,7 @@ _filter = predicate ->
 #. if called without arguments and without a block, all falsy values are removed
 #. > xs = List.mutable(1, 2, 3); xs.filterInPlace(e -> e > 1); xs.toList == [2, 3]
 _mutablelist_filter = predicate ->
-    arr = _kept(this, args.block, predicate or asBool)
+    arr = _kept(this, _blockOr(args.block, predicate), predicate or asBool)
     if arr.size == this.size: return this
     this.clear
     this.addAll(arr)
@@ -153,7 +160,7 @@ _mutablelist_filter = predicate ->
 #. [block] the predicate, called as `block(e, at)`
 #. > s = Set.mutable(1, 2, 3); s.filterInPlace(e -> e > 1); s.toSet == [|2, 3|]
 _mutableset_filter = predicate ->
-    arr = _kept(this, args.block, predicate or asBool)
+    arr = _kept(this, _blockOr(args.block, predicate), predicate or asBool)
     if arr.size == this.size: return this
     this.intersectInPlace(arr)
 
@@ -587,7 +594,7 @@ _indexOf = element ->
     null
 
 # if e (at position at) passes the predicate of any, all or count: a block called as
-# block(e, at), a fn as fn(e), or e itself when neither is given
+# block(e, at), a native fn as fn(e), or e itself when neither is given
 _passes = block, fn, e, at ->
     { block }: block(e, at)
     { fn    }: fn(e)
@@ -598,7 +605,7 @@ _passes = block, fn, e, at ->
 #. without a predicate, true if at least one element is truthy
 #. > [1, 2, 3].any(x -> x > 2)
 _any = fn(=null) ->
-    block = args.block
+    block = _blockOr(args.block, fn)
     size = this.size
     var $at = 0
     while $at < size:
@@ -611,7 +618,7 @@ _any = fn(=null) ->
 #. without a predicate, true if every element is truthy
 #. > [1, 2, 3].all(x -> x > 0)
 _all = fn(=null) ->
-    block = args.block
+    block = _blockOr(args.block, fn)
     size = this.size
     var $at = 0
     while $at < size:
@@ -624,7 +631,7 @@ _all = fn(=null) ->
 #. without a predicate, the number of truthy elements
 #. > [1, 2, 3, 4].count(x -> x % 2 == 0) == 2
 _count = fn(=null) ->
-    block = args.block
+    block = _blockOr(args.block, fn)
     size = this.size
     var $n = 0
     var $at = 0
@@ -703,7 +710,7 @@ _map_count = fn(=null) ->
 #. > [a=1, b=2].find(2) == "b"
 #. > k, v = [a=1, b=2].find(k, v -> v > 1); assert k == "b" and v == 2
 _map_find = value ->
-    block = args.block
+    block = _blockOr(args.block, value)
     if not block and args.size == 0: throw "find expects a value or a block"
     keys = this.keys
     var $at = 0

@@ -39,18 +39,21 @@ test "iterate fn":
     "hello".each(l, n -> assert n >= 1 and n <= 5)
 
 test "iterate external function":
+    var $at = 0
     test = l, n ->
         assert l == 'x'
-        assert not n
+        $at = n
     "xxx".each(test)
+    assert $at == 3
 
 test "map":
     assert "hello".map(l, n -> l) == ['h','e','l','l','o']
     assert "hello".map(l, n -> n) == [1,2,3,4,5]
 
 test "map external function":
-    test = l, n -> isUndefined(n)
-    assert "hello".map(test) == [true, true, true, true, true]
+    test = l, n -> n
+    assert "hello".map(test) == [1, 2, 3, 4, 5]
+    assert "hello".map(String) == ["h", "e", "l", "l", "o"]
 
 test "from various constructors":
     assert String(Bytes("hello")) == "hello"

@@ -67,13 +67,14 @@ test "iterate fn":
     [1,2,3,4,5].each(e, n -> assert e == n)
 
 test "iterate external function":
+    # a function is called like a block, with the position; a native only with the element
     var $called = false
     test = e, n ->
         $called = true
-        assert not n
-        assert e >= 1 and e <= 5
+        assert e == n
     [1,2,3,4,5].each(test)
     assert $called
+    assert ["1", "2"].map(Number) == [1, 2]
 
 test "break":
     var $count = 0

@@ -317,6 +317,35 @@ test "a block after the last argument belongs to that argument, not to the call 
     # the block of a call with parentheses is still the outer call's
     assert isFunction(first(1, 2): 3)
 
+test "a function in parentheses is an argument, only a ':' passes a block":
+    call = f -> f(1)
+    assert call(x -> x + 1) == 2
+    assert call((x -> x + 1)) == 2
+    assert call(-> 5) == 5
+    gotBlock = (-> args.block)
+    assert gotBlock(x -> x) == null
+    assert isFunction(gotBlock: x -> x)
+    two = a, b -> b(a)
+    assert two(3, x -> x * 2) == 6
+    # built-ins take either, a function is called like a block: with the position too
+    assert [1, 2].map(x -> x * 2) == [2, 4]
+    assert [1, 2].map(x, i -> x * i) == [1, 4]
+    assert ([1, 2].map: x, i -> x * i) == [1, 4]
+    assert ["1", "2"].map(Number) == [1, 2]
+    assert [1, 2, 3].filter(x -> x > 1) == [2, 3]
+    assert [1, 2, 3].count(x, i -> i > 1) == 2
+    assert [1, 2, 3].any(x -> x > 2) and [1, 2, 3].all(x -> x > 0)
+    pos, e = [1, 2, 4].find(x -> x > 1)
+    assert pos == 2 and e == 2
+    k, v = [a=1, b=2].find(k, v -> v > 1)
+    assert k == "b" and v == 2
+    var $seen = 0
+    [1, 2].each(x, i -> $seen += i)
+    assert $seen == 3
+    m = Map.mutable(k -> List.mutable)
+    m["a"].add(1)
+    assert m["a"].toList == [1]
+
 test "default argument values are values, also null, true, false and strings":
     a = (x(=null) -> x)
     b = (x(=true) -> x)

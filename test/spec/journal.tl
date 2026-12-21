@@ -293,9 +293,9 @@ test "a paused journal stops its tasks until resumed":
     _journal_pause(j) # leave it stopped
 
 # runs the block in a task with a read-only journal: its value, or "threw"
-readOnly = ->
+readOnly = fn ->
     t = Task.new(100_000, journal=_journal_new(readonly=true))
-    t.run(args.block)
+    t.run(fn)
     try(t.value, "threw")
 
 test "a read-only journal lets a task change only what it made itself":

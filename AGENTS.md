@@ -324,6 +324,10 @@ solve(lines.map: l ->             # (after an operator, the call right before th
     {     }: 2                    # line or after the last line
 )
 ```
+A function in `( )` is an argument like any other (`f(x -> x + 1)` gives f the function); only
+a `:` passes a block. Built-ins that take a block take a function argument too, and call a hotel
+function like a block, `fn(e, at)` (`xs.map(x, i -> x * i)`); a native one (`Number`, `print`)
+only gets the element. `find(fn)` takes a function as the predicate (`indexOf` finds one).
 `return` takes guards or an `if` with a block like an assignment does (`return { x > 0 }: "pos"`
 with `{ }: "neg"` lined up below); `return if done` without a block is a postfix if.
 `return` inside a block returns from the *enclosing function* (non-local return), or from the

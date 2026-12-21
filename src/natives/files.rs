@@ -555,7 +555,7 @@ fn dir_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 fn dir_each(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(d) = of::<Dir>(args.this()) else { return vm.fail("expected a Dir") };
-    let Some(block) = args.block().cloned() else { return Value::Null.into() };
+    let Some(block) = args.block().cloned().or_else(|| args.get(0).cloned()) else { return Value::Null.into() };
     Flow::Push(Box::new(DirEach { dir: d, block }))
 }
 struct DirEach {
