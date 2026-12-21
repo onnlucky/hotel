@@ -1,4 +1,4 @@
-//! The math globals of vm.c: sin and friends, gcd, lcm, random, _int_parse
+//! The math globals: sin and friends, gcd, lcm, random, _int_parse
 
 use num_bigint::BigInt;
 use num_traits::Zero;
@@ -75,9 +75,17 @@ fn gcd_lcm(vm: &mut Vm, args: &Gc<Args>, lcm: bool) -> Flow {
     }
     number::int_from_big(res).into()
 }
+//. gcd(numbers*): the greatest common divisor of whole numbers, never negative
+//. gcd(0, n) is n (also negative n made positive), and gcd() is 0; works on numbers of any size
+//. > gcd(12, 18) == 6
+//. > gcd(12, 18, 8) == 2
 fn gcd(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     gcd_lcm(vm, args, false)
 }
+//. lcm(numbers*): the least common multiple of whole numbers, never negative
+//. lcm with a 0 is 0, and lcm() is 1; works on numbers of any size
+//. > lcm(4, 6) == 12
+//. > lcm(4, 6, 10) == 60
 fn lcm(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     gcd_lcm(vm, args, true)
 }
@@ -234,9 +242,9 @@ fn to_big(v: &Value) -> BigInt {
     }
 }
 
-/// random(): Decimal in [0, 1) at Decimal.precision
-/// random(n): Int in [0, n), Decimal in [0, n), or Float in [0, n)
-/// random(a, b): Int in [a, b] (inclusive), Decimal in [a, b), or Float in [a, b)
+//. random(): a Decimal from 0 up to 1 (not 1), at Decimal.precision digits
+//. random(n): a number from 0 up to n (not n); Int for Int, Decimal for Decimal, Float for Float
+//. random(a, b): a number between a and b; inclusive Int for Ints, else [a, b) Decimal or Float
 fn random(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match args.size() {
         0 => random_decimal(vm, &Value::Int(0), &Value::Int(1)),
@@ -278,7 +286,7 @@ fn random(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-/// _random_seed(n?): start random numbers from seed n, or from the time
+//. _random_seed(n?): start random numbers from seed n, or from the time if no n is given
 fn random_seed(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let seed = match args.get(0) {
         Some(Value::Int(n)) => *n as u64,

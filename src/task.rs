@@ -1,4 +1,4 @@
-// Tasks: lightweight threads of hotel code (vm/task.c), run one at a time by a single worker.
+// Tasks: lightweight threads of hotel code, run one at a time by a single worker.
 //
 // A task owns a stack of frames. The VM runs the current task's stack (Vm::stack); switching tasks
 // swaps the stack and the state that belongs to a task (its depth limit, number settings and last
@@ -7,7 +7,7 @@
 // resumed with what it waited for (a value, or an error to throw), delivered to that frame.
 //
 // Tasks are scheduled in order: a task made ready goes to the end of the run queue. The program
-// ends when the main task is done, as in C, whatever other tasks still have to do.
+// ends when the main task is done, whatever other tasks still have to do.
 
 use std::cell::{Cell, RefCell};
 
@@ -206,7 +206,7 @@ impl crate::heap::Trace for Scheduler {
 // ---- locks ----
 //
 // Every mutable value (a MutableList, MutableMap, MutableSet, MutableBytes, Buffer, an object of a
-// class with var fields) has a lock, so that it works as an actor (lock.c): a call on it is a
+// class with var fields) has a lock, so that it works as an actor: a call on it is a
 // message, run to completion before the next one starts, also when it yields, waits or runs out of
 // ticks halfway. A call made while another task holds the lock waits its turn: the task is queued
 // on the lock, never the worker. A task that holds the lock calls the value as often as it likes.
@@ -217,7 +217,7 @@ impl crate::heap::Trace for Scheduler {
 // which runs again from where it stopped.
 //
 // A lock is one word: null when it is free, else the LockOwner of the task that holds it. The tasks
-// waiting for it are a line behind that LockOwner (lqueue.c): each LockOwner's `next` is the one
+// waiting for it are a line behind that LockOwner: each LockOwner's `next` is the one
 // after it, the last one's is END(lock), a marker that names the lock; the owner's `last` is a hint
 // of where the line ends. A task joins the line by walking from that hint to the LockOwner whose
 // next is END(lock) and swapping in its own; the owner lets go by swapping END(lock) for 0 in its
@@ -525,7 +525,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     /// a call that waited for the lock of a user object: what the send found before (a var field)
-    /// may have changed since, so a field read gives the value as it is now (resumeInvoke in C)
+    /// may have changed since, so a field read gives the value as it is now
     fn resolve_again(&mut self, call: Gc<Args>) -> Gc<Args> {
         let (Some(target @ Value::UObject(o)), Some(m)) = (&call.target, &call.method) else { return call };
         let Some(fn_) = crate::natives::classes::resolve(o, m) else { return call };
@@ -560,10 +560,10 @@ impl Vm {
     }
 }
 
-/// how many calls a task makes before it lets the other tasks run (as C)
+/// how many calls a task makes before it lets the other tasks run
 pub const START_TICKS: i64 = 10_000;
 
-/// what a call may do, by the task's ticks (tlTaskTick)
+/// what a call may do, by the task's ticks
 pub enum Tick {
     Go,
     /// let the other tasks run first
@@ -1099,7 +1099,7 @@ impl Vm {
     }
 
     /// a call: count it against the quota and time limit of the task; every START_TICKS calls the
-    /// task lets the others run (tlTaskTick)
+    /// task lets the others run
     #[inline]
     pub fn tick(&mut self) -> Tick {
         self.ticks -= 1;
@@ -1115,7 +1115,7 @@ impl Vm {
     }
 
     /// a tick of `loop`, whose body may make no calls: it never yields itself, the call of its
-    /// body does (so it counts twice per round, as in C)
+    /// body does (so it counts twice per round)
     pub fn tick_loop(&mut self) -> LimitCheck {
         if self.ticks > 1 {
             self.ticks -= 1;

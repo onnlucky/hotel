@@ -1,4 +1,4 @@
-// The io natives (evio.c, eval.c and time.c of the C VM), on the host interface of host.rs: the
+// The io natives, on the host interface of host.rs: the
 // file system and the network are commands for the host, timers are the VM's own.
 
 use crate::args::Args;
@@ -27,7 +27,7 @@ pub fn install(vm: &mut Vm) {
     install_modules(vm);
 }
 
-/// the system global: what the host and the build are (vm_init in vm.c)
+/// the system global: what the host and the build are
 pub fn system_object(exe: Option<String>, prefix: &str) -> Value {
     let pairs = vec![
         (Str::sym("prefix"), Value::str(prefix)),
@@ -152,7 +152,7 @@ fn host_reply(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
-/// time(): seconds since the epoch, to the microsecond
+//. time([object]): returns a timestamp (a Decimal) from a time object (see #locatime()), if no such object is given, it will return the current time with microsecond precision (as localtime). A timestamp is the number of seconds since 1970. See unix manual "man 2 time".
 fn time(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if let Some(v) = args.get(0) {
         return super::time::time_of(vm, &v.clone());
@@ -179,7 +179,7 @@ pub fn now(vm: &mut Vm) -> Result<f64, Flow> {
     })
 }
 
-// ---- modules: compiled code, loaded, linked and run (bcode.c) ----
+// ---- modules: compiled code, loaded, linked and run ----
 
 pub fn install_modules(vm: &mut Vm) {
     vm.natives(&[

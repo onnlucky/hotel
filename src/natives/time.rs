@@ -1,4 +1,4 @@
-// Time and dates (time.c): localtime, gmtime, time(object), strftime and strptime.
+// Time and dates: localtime, gmtime, time(object), strftime and strptime.
 //
 // A time object has the fields of a C struct tm: sec, min, hour, mday, month (from 0), year (since
 // 1900), wday (from Sunday, 0), yday (from 0), isdst, zone and gmtoff. strftime and strptime are
@@ -584,6 +584,7 @@ fn now(vm: &mut Vm) -> Result<i64, Flow> {
     Ok(super::io::now(vm)?.trunc() as i64)
 }
 
+//. localtime([timestamp]): returns an object which has fields like hour/min/sec representing the timestamp interpreted as the computers local timezone. If no timestamp is given, it uses current time. Also see unix manual "man 3 ctime".
 fn localtime(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let t = match args.get(0) {
         Some(v) => number::to_f64(v).trunc() as i64,
@@ -595,6 +596,7 @@ fn localtime(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     local(t).to_value().into()
 }
 
+//. gmtime([timestmap]): like #localtime() but interpreting the timestamp as UTC (GMT).
 fn gmtime(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let t = match args.get(0) {
         Some(v) => number::to_f64(v).trunc() as i64,
@@ -614,6 +616,9 @@ pub fn time_of(vm: &mut Vm, v: &Value) -> Flow {
     }
 }
 
+//. strftime(format, [timestamp|object]): returns a time string formatted according to #format.
+//. It uses the passed in #timestamp or time #object or the current local time. See unix manual "man 3 strftime" for exact format.
+//. > strftime("%c", 1406703361) == "Wed Jul 30 08:56:01 2014"
 fn strftime(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Str(fmt)) = args.get(0) else { return vm.fail("strftime requires a format string arg[1]") };
     let fmt = fmt.as_str().to_string();
@@ -636,6 +641,9 @@ fn strftime(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(s).into()
 }
 
+//. strptime(format, input): returns a time object (see #localtime()) based on a #format string and an #input.
+//. See unix manual "man 3 strptime" for exact format.
+//. returns a time object and the amount of characters consumed from the input, or #null on any error.
 fn strptime(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Str(fmt)) = args.get(0) else { return vm.fail("strptime requires a format string arg[1]") };
     let Some(Value::Str(input)) = args.get(1) else { return vm.fail("strptime requires a time string as arg[2]") };

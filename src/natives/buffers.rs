@@ -1,4 +1,4 @@
-// Buffer (buffer.c of the C VM) and a first Bytes (bin.c): immutable bytes compared by value.
+// Buffer, and Bytes: immutable bytes compared by value.
 
 use std::any::Any;
 use std::cmp::Ordering;
@@ -58,7 +58,7 @@ fn is_text_byte(c: u8) -> bool {
 
 /// bytes written as hotel code, `Bytes(0x01, "text\n", 0xFF)`: a run of 4 or more printable ascii
 /// characters is written as text, as are all bytes when all are; past max characters it ends with
-/// `...)` (tlBytesCode)
+/// `...)`
 pub fn bytes_code_max(d: &[u8], max: usize) -> String {
     let mut out = String::from("Bytes(");
     let mut i = 0;
@@ -146,7 +146,7 @@ pub fn mutable_bytes_of(v: &Value) -> Option<Gc<MutableBytes>> {
     }
 }
 
-/// the bytes of a Bytes or MutableBytes (tlBytesData)
+/// the bytes of a Bytes or MutableBytes
 pub fn bytes_data(v: &Value) -> Option<Vec<u8>> {
     if let Some(b) = bytes_of(v) {
         return Some(b.0.to_vec());
@@ -154,7 +154,7 @@ pub fn bytes_data(v: &Value) -> Option<Vec<u8>> {
     mutable_bytes_of(v).map(|m| m.data.borrow().clone())
 }
 
-/// the byte a number is, or None when it is no whole number from 0 to 255 (tlByteOf)
+/// the byte a number is, or None when it is no whole number from 0 to 255
 pub fn byte_of(v: &Value) -> Option<u8> {
     match v {
         Value::Int(n) => (0..=255).contains(n).then_some(*n as u8),
@@ -252,6 +252,7 @@ macro_rules! target_data {
         }
     };
 }
+//. Bytes.size: the number of bytes
 pub fn bytes_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if let Some(m) = args.target.as_ref().and_then(mutable_bytes_of) {
         return Value::Int(m.data.borrow().len() as i64).into();
@@ -259,6 +260,8 @@ pub fn bytes_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(b) = target_bytes(args) else { return vm.fail("expected Bytes") };
     Value::Int(b.0.len() as i64).into()
 }
+//. Bytes.get(at, default): the byte at position #at, a number from 0 to 255; #default (or undefined)
+//. when there is none; also `b[at]`, `b[-1]` is the last
 pub fn bytes_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let d = target_data!(vm, args);
     match super::kinds::at_offset(args.get(0), d.len()) {
@@ -271,6 +274,7 @@ pub fn bytes_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         }
     }
 }
+//. Bytes.slice(from, to): the bytes from position #from to #to (inclusive) as #Bytes; also `b[2:4]`
 pub fn bytes_slice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let d = target_data!(vm, args);
     let first = int_or(args.get(0), 1);
@@ -289,6 +293,9 @@ fn needle_of(v: Option<&Value>) -> Option<Vec<u8>> {
     }
     bytes_data(v)
 }
+//. Bytes.find(bytes, from): the position where #bytes (a byte, String, Bytes or MutableBytes) first is,
+//. or null; [from] start looking at this position
+//. > Bytes("a\r\nb").find("\r\n") == 2
 pub fn bytes_find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let d = target_data!(vm, args);
     let Some(needle) = needle_of(args.get(0)) else {
@@ -305,25 +312,30 @@ pub fn bytes_find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Null.into()
 }
+//. Bytes.startsWith(bytes): true when these bytes begin with #bytes (a byte, String or Bytes)
 pub fn bytes_starts_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let d = target_data!(vm, args);
     let Some(n) = needle_of(args.get(0)) else { return vm.fail("startsWith: expected a byte, String or Bytes") };
     Value::Bool(d.starts_with(&n)).into()
 }
+//. Bytes.endsWith(bytes): true when these bytes end with #bytes (a byte, String or Bytes)
 pub fn bytes_ends_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let d = target_data!(vm, args);
     let Some(n) = needle_of(args.get(0)) else { return vm.fail("endsWith: expected a byte, String or Bytes") };
     Value::Bool(d.ends_with(&n)).into()
 }
+//. Bytes.reverse: the bytes in reverse order, as #Bytes
 pub fn bytes_reverse(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut d = target_data!(vm, args);
     d.reverse();
     bytes_value(d).into()
 }
+//. Bytes.toList: the bytes as a #List of numbers
 pub fn bytes_to_list(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let d = target_data!(vm, args);
     Value::list(d.iter().map(|x| Value::Int(*x as i64)).collect()).into()
 }
+//. Bytes.toBytes: the bytes as (immutable) #Bytes
 pub fn bytes_to_bytes(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if let Some(t) = args.target.as_ref().filter(|t| bytes_of(t).is_some()) {
         return t.clone().into();
@@ -331,10 +343,13 @@ pub fn bytes_to_bytes(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let d = target_data!(vm, args);
     bytes_value(d).into()
 }
+//. Bytes.mutable: a new #MutableBytes with these bytes
+//. Bytes.mutable(*values): a new #MutableBytes with the bytes of all values, as Bytes() takes them
 pub fn bytes_mutable(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let d = target_data!(vm, args);
     mutable_bytes_value(d).into()
 }
+//. Bytes.toHex: the bytes as a #String of hex digits, two for each byte: `Bytes(1, 255).toHex == "01ff"`
 pub fn bytes_to_hex(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let d = target_data!(vm, args);
     Value::string(d.iter().map(|b| format!("{:02x}", b)).collect::<String>()).into()
@@ -359,6 +374,8 @@ fn mb_at(v: Option<&Value>, size: usize) -> Option<usize> {
     }
     super::kinds::at_offset(v, size)
 }
+//. MutableBytes.set(at, byte): set the byte at position #at (a number from 0 to 255); past the end it grows
+//. with zeros; also `b[at] = byte`; returns the bytes
 pub fn mb_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let m = target_mb!(vm, args);
     let size = m.data.borrow().len();
@@ -381,6 +398,9 @@ pub fn mb_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     drop(d);
     args.target.clone().unwrap().into()
 }
+//. MutableBytes.add(*values): add the bytes of the values at the end (numbers from 0 to 255, Strings as utf8,
+//. Bytes, lists of those); returns the bytes
+//. > Bytes.mutable().add(104, "i").toBytes == Bytes("hi")
 pub fn mb_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let m = target_mb!(vm, args);
     let b = match bytes_of_args(vm, &args.positional(), "add") {
@@ -393,6 +413,8 @@ pub fn mb_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     m.data.borrow_mut().extend_from_slice(&b);
     args.target.clone().unwrap().into()
 }
+//. MutableBytes.insert(at, *values): insert the bytes of the values before position #at; past the end adds them
+//. at the end; returns the bytes
 pub fn mb_insert(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let m = target_mb!(vm, args);
     let size = m.data.borrow().len();
@@ -411,6 +433,7 @@ pub fn mb_insert(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     m.data.borrow_mut().splice(at..at, b);
     args.target.clone().unwrap().into()
 }
+//. MutableBytes.remove(at): remove the byte at position #at and return it; undefined if there is none
 pub fn mb_remove(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let m = target_mb!(vm, args);
     if args.get(0).is_none() {
@@ -424,6 +447,9 @@ pub fn mb_remove(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = m.data.borrow_mut().remove(at);
     Value::Int(b as i64).into()
 }
+//. MutableBytes.splice(from, to, *values): replace the bytes from position #from to #to (inclusive) by the bytes
+//. of the values, or remove them when there are none; returns the bytes
+//. > b = Bytes.mutable("hello"); b.splice(2, 4, "ipp"); String(b) == "hippo"
 pub fn mb_splice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let m = target_mb!(vm, args);
     let size = m.data.borrow().len();
@@ -442,6 +468,7 @@ pub fn mb_splice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     m.data.borrow_mut().splice(from..to, b);
     args.target.clone().unwrap().into()
 }
+//. MutableBytes.pop: remove the last byte and return it; undefined when empty
 pub fn mb_pop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let m = target_mb!(vm, args);
     if let Some(f) = vm.change(&m) {
@@ -453,6 +480,7 @@ pub fn mb_pop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => Value::undef().into(),
     }
 }
+//. MutableBytes.clear: remove all bytes; returns the bytes
 pub fn mb_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let m = target_mb!(vm, args);
     if let Some(f) = vm.change(&m) {
@@ -461,6 +489,7 @@ pub fn mb_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     m.data.borrow_mut().clear();
     args.target.clone().unwrap().into()
 }
+//. MutableBytes.reverseInPlace: reverse the order of the bytes; returns the bytes
 pub fn mb_reverse_in_place(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let m = target_mb!(vm, args);
     if let Some(f) = vm.change(&m) {
@@ -483,7 +512,7 @@ impl Buffer {
     pub fn did_read(&self, n: usize) {
         *self.read.borrow_mut() += n;
     }
-    /// writing drops what was read (it can no longer be rewound), as tlBufferBeforeWrite does
+    /// writing drops what was read (it can no longer be rewound)
     pub fn write(&self, b: &[u8]) {
         self.compact();
         self.data.borrow_mut().extend_from_slice(b);
@@ -551,7 +580,7 @@ fn offset_max(v: Option<&Value>, size: usize) -> Option<usize> {
     Some(if at <= 0 { 0 } else if at > size { size as usize } else { at as usize })
 }
 
-/// Buffer.new(*values)
+//. Buffer.new(bytes*): create a new buffer filled with bytes
 pub fn buffer_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut out = vec![];
     for v in args.positional() {
@@ -561,22 +590,27 @@ pub fn buffer_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     buffer_value(Buffer::from_bytes(out)).into()
 }
+//. Buffer.compact: discard any temporarily bytes already read
 pub fn compact(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = buf!(vm, args);
     b.compact();
     args.target.clone().unwrap().into()
 }
+//. Buffer.clear: reset the buffer, discarding any read and unread bytes
 pub fn clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = buf!(vm, args);
     b.data.borrow_mut().clear();
     *b.read.borrow_mut() = 0;
     args.target.clone().unwrap().into()
 }
+//. Buffer.rewind: undo the read operations by rewinding the read position back to the bytes already read
 pub fn rewind(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = buf!(vm, args);
     *b.read.borrow_mut() = 0;
     args.target.clone().unwrap().into()
 }
+//. Buffer.read(max): read #max bytes from the buffer returning them as #Bytes
+//. if no #max is not given, read all bytes from the buffer
 pub fn read(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = buf!(vm, args);
     let max = b.size() as i64;
@@ -606,6 +640,7 @@ pub fn read_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     b.did_read(keep);
     Value::string(s).into()
 }
+//. Buffer.readByte: read a single byte from the buffer, returns a number between 0-255
 pub fn read_byte(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = buf!(vm, args);
     if b.size() == 0 {
@@ -613,6 +648,8 @@ pub fn read_byte(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Int(b.take(1)[0] as i64).into()
 }
+//. Buffer.write(bytes*): write the bytes of all arguments: numbers from 0 to 255 (others throw), Strings
+//. as utf8, Bytes, MutableBytes, other Buffers (read empty) and lists of those; nulls are ignored
 pub fn write(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = buf!(vm, args);
     let mut out = vec![];
@@ -633,6 +670,9 @@ pub fn write(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     b.write(&out);
     Value::Int(out.len() as i64).into()
 }
+//. Buffer.find(bytes): find the position of the bytes passed in, or null if no matching sequence is found
+//. [from] start here instead of beginning
+//. [upto] search no further than this posision
 pub fn find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = buf!(vm, args);
     let size = b.size();
@@ -669,6 +709,7 @@ pub fn find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => Value::Null.into(),
     }
 }
+//. Buffer.startsWith(bytes): returns true if buffer starts with this sequence of bytes
 pub fn starts_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = buf!(vm, args);
     let Some(Value::Str(start)) = args.get(0) else { return vm.fail("arg must be a String") };
@@ -684,6 +725,7 @@ pub fn starts_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let data = b.bytes();
     Value::Bool(size - from >= s.len() && &data[from..from + s.len()] == s).into()
 }
+//. Bytes.toString: the bytes written as code, `Bytes(0x01, "text")`; to read them as text, use `String(b)`
 pub fn bytes_to_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let d = target_data!(vm, args);
     Value::string(bytes_code(&d)).into()

@@ -1,4 +1,4 @@
-// Processes (_io_launch and Child of evio.c in the C VM), on the host interface of host.rs: a host
+// Processes (_io_launch and Child), on the host interface of host.rs: a host
 // that can (HostInfo::processes) starts them with Op::Launch; their stdin, stdout and stderr are
 // Files over host handles, and their end comes as the reply to an Op::Wait sent when they start.
 
@@ -199,7 +199,7 @@ impl crate::heap::Trace for Child {
     }
 }
 
-// ---- what the process is: host and domain name, resource use, exec (evio.c) ----
+// ---- what the process is: host and domain name, resource use, exec ----
 
 pub fn install_system(vm: &mut Vm) {
     vm.natives(&[

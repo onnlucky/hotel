@@ -1,11 +1,11 @@
 # init.tl
-# 1. initialize into full std lib (some of it is in controlflow.c)
+# 1. initialize into full std lib (some of it is native, in src/natives/)
 # 2. run the requests file(s) or start a repl
 # 3. drop into the io runloop, exiting when no tasks are left
 
 catch: e -> print "init exception: $(e.toString)"
 
-# `if`, `and`, `or` and `while` are natives with lazy arguments (vm/controlflow.c), the hotel
+# `if`, `and`, `or` and `while` are natives with lazy arguments (src/natives/core.rs), the hotel
 # versions they replaced are in test/controlflow-hotel.tl, which shows they still work
 
 # the compiler turns `x[k] op= v` into `_setindexop(x, k, <op>, v)`: x and k are evaluated once,
@@ -889,11 +889,15 @@ _task_waitAll = ->
     values.toList
 _install(Task, "waitAll", _task_waitAll)
 
+#. Map.each([fn]): for every key,value pair in the map call the passed in block or #fn
+#. [block] block to call using `block(key, value, at)`
 _install_method(Map, "each", (each = (fn ->
     block = args.block or fn
     if not block: throw "each expects a block or fn"
     this.keys.each: k, n -> block(k, this[k], n)
 )))
+#. Map.map([fn]): return a list with the results of calling the passed in block or #fn
+#. [block] block to call using `block(key, value, at)`
 _install_method(Map, "map", (map = (fn ->
     block = args.block or fn
     if not block: throw "map expects a block or fn"

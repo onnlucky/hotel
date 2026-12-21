@@ -1,4 +1,4 @@
-// The natives of user classes (object.c of the C VM): `_class` makes one from what the compiler
+// The natives of user classes: `_class` makes one from what the compiler
 // gives it, `_extend`, `_setfield` and `_seal` build an object in its constructor, `_super`,
 // `_isa`, and what the live editor and the REPL ask of classes and objects.
 
@@ -49,7 +49,7 @@ pub fn is_immutable_field(o: &Gc<UserObject>, name: &Sym, vm: &Vm) -> bool {
     o.get(i).is_some_and(|v| !vm.is_callable(&v))
 }
 
-/// a method or field of a user object: methods first (tlUserObjectResolve)
+/// a method or field of a user object: methods first
 pub fn resolve(o: &Gc<UserObject>, name: &Sym) -> Option<Value> {
     if let Some(m) = o.cls.method(name) {
         return Some(m);
@@ -293,6 +293,9 @@ fn is_user_object(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(matches!(args.get(0), Some(Value::UObject(_)))).into()
 }
 
+//. isMutableObject(value): whether value is a mutable class (`mutable class`) or an object of one,
+//. which compares by identity and locks on calls; plain classes are values, compared by their fields
+//. > isMutableObject(mutable { -> var n = 0 }()) == true
 fn is_mutable_object(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let r = match args.get(0) {
         Some(Value::UClass(c)) => c.mutable,
@@ -357,7 +360,9 @@ fn fields_of(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::list(items).into()
 }
 
-/// _constructor_args(args): the args a constructor got with a new object of its class as this
+//. _constructor_args(args): the args a constructor got (its `args`: the class first, this the object
+//. it builds), with a new object of that class as this, for the live editor to run the
+//. constructor again (the object it built is sealed); other args as they are
 fn constructor_args(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Args(from)) = args.get(0) else { return vm.fail("expect args as args[1]") };
     let (Some(Value::UClass(cls)), Some(Value::UObject(_))) = (from.get(0), from.target.as_ref()) else {
@@ -394,8 +399,8 @@ fn uobj_unset(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     vm.fail(format!("{}.{} is not set yet", cls, name))
 }
 
-/// _call_with_args(fn, args): call fn with an Args as a function gets it (its `args`), with this
-/// and the names it has
+//. _call_with_args(fn, args): call fn with args, an Args as a function gets it (its `args`), with
+//. its names, block and this
 fn call_with_args(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f @ Value::Closure(_)) = args.get(0) else { return vm.fail("expect a function as args[1]") };
     let Some(Value::Args(from)) = args.get(1) else { return vm.fail("expect args as args[2]") };

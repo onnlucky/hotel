@@ -1,4 +1,4 @@
-// Equality, hashing and ordering of values (tlHandleEquals, tlHandleHash, tlHandleCompare).
+// Equality, hashing and ordering of values.
 //
 // Immutable values compare by value; mutable ones (MutableList, MutableMap, ..., functions,
 // objects of a class with var fields) by identity, and hash by identity too.
@@ -219,9 +219,9 @@ pub fn value_cmp(a: &Value, b: &Value) -> Option<Ordering> {
     }
 }
 
-/// the sort index of a kind, for compare() of values that do not compare (C kind->index)
+/// the sort index of a kind, for compare() of values that do not compare
 pub fn kind_index(v: &Value) -> i32 {
-    // the .index of the C VM's kinds
+    // the order of the kinds
     match v {
         Value::Null => -1,
         Value::Bool(_) => -2,

@@ -1,5 +1,5 @@
 // The natives the boot script (modules/init.tl) needs to build the std lib: installing globals and
-// methods, the fallbacks of print and "$x", and the is* checks (eval.c, value.c and vm.c of the C VM).
+// methods, the fallbacks of print and "$x", and the is* checks.
 
 use crate::args::Args;
 use crate::heap::{gc, Gc};
@@ -144,7 +144,7 @@ fn set_exitcode(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
-/// written natively by print and "$x" (tlTextIsPlain); anything else goes to the hotel fallback
+/// written natively by print and "$x"; anything else goes to the hotel fallback
 pub fn is_plain(v: &Value) -> bool {
     matches!(
         v,
@@ -157,7 +157,15 @@ pub fn fallback_call(f: &Value, args: &Args) -> Flow {
     Flow::Call(gc(Args::from(args, f.clone(), None, None)))
 }
 
-/// print(values*, sep=" ", begin="", end="\n")
+//. print(values*): print values separated by a space, followed by a newline
+//. [sep=" "] separator between values
+//. [begin=""] text before the values
+//. [end="\n"] text after the values
+//. values are written as toString(value) gives them: `print [1, "a"]` prints `[1, "a"]`
+//. > print "x", [1, 2], sep=": "
+//
+//. show(values*): in the live editor, opens an inspector for the values (or draws a Canvas/Graphics directly);
+//. outside the live editor, an alias for #print
 fn print_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let opts = [args.named("sep").cloned(), args.named("begin").cloned(), args.named("end").cloned()];
     if let Some(f) = vm.print_fallback.clone() {

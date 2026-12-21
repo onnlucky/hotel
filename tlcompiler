@@ -4,18 +4,3 @@ code = io.File(args[1]).readString
 bytes = compiler.compile(code, name=args[1])
 io.File(args[1] + "b").write(bytes)
 print(args[1] + "b", "written:", bytes.size, "bytes", "time:", (time() - start))
-
-if args[2] == "-c":
-    start = time()
-    name = args[1][:-4].replace("/", "_").replace(".", "_")
-    buf = Buffer.new
-    buf.write "const char $(name)[] = {"
-    var at = 0
-    while at < bytes.size:
-        at += 1
-        buf.write "0x", bytes[at].toString(16), ","
-    buf.write "};\n"
-    buf.write "const int ", name, "_len = ", bytes.size.toString, ";\n"
-    len = io.File(args[1] + "b.h").write(buf)
-    print(args[1] + "b.h", "written:", len, "bytes", "time:", (time() - start))
-

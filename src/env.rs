@@ -68,7 +68,7 @@ impl Env {
     }
 
 
-    /// link this env to an earlier one, taking its values (tlEnvLink_)
+    /// link this env to an earlier one, taking its values
     pub fn link_to(&self, link: &Gc<Env>, localvars: Option<&Gc<List>>) {
         let size = link.size();
         let mut mustlink = false;
@@ -90,7 +90,7 @@ impl Env {
 }
 
 impl Env {
-    /// a mutable variable, following links (tlEnvGetVar); borrows, so a read counts nothing
+    /// a mutable variable, following links; borrows, so a read counts nothing
     #[inline]
     pub fn get_var(&self, at: usize) -> Option<Value> {
         if let Some(v) = self.get(at) {

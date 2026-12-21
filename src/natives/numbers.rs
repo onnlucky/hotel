@@ -1,5 +1,4 @@
-// The methods of the numbers and of Bool that are not operators of core.rs (number.c and value.c
-// of the C VM): toString in a base, precision, hash, the operator methods, Float(), Decimal() and
+// The methods of the numbers and of Bool that are not operators of core.rs: toString in a base, precision, hash, the operator methods, Float(), Decimal() and
 // Decimal.precision/rounding.
 
 use num_bigint::BigInt;
@@ -58,6 +57,8 @@ pub fn decimal_to_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(number::to_string(&this(args))).into()
 }
 
+//. Number.precision: the digits after the point this number has: 0 for whole numbers, 2 for 0.10,
+//. null for a Float
 pub fn number_precision(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = this(args);
     if let Value::Float(_) = v {
@@ -72,7 +73,7 @@ pub fn hash(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 pub fn int_bytes(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let n = number::to_i64(&this(args));
-    // past the C VM's small ints (62 bits) a number is a bignum there, with the bytes of one
+    // past 62 bits (the small ints the compiler writes) a number is a bignum, with the bytes of one
     if !(-0x4000_0000_0000_0000..=0x3FFF_FFFF_FFFF_FFFF).contains(&n) {
         return num_bytes(vm, args);
     }
@@ -204,6 +205,12 @@ fn setting_run(block: Value, old: number::NumCtx, rounding: bool) -> Flow {
     Flow::Push(Box::new(SettingFrame { old, block: Some(block), rounding }))
 }
 
+//. Decimal.precision(digits, [block]): the digits that results of `/`, `*`, `**`, sqrt, sin, ...
+//. get at most (unless an operand has more); 6 by default
+//. without arguments it gives the current precision; with digits and a block, the block runs with
+//. that precision; with only digits it sets it for the rest of the task (returns the old one)
+//. > Decimal.precision == 6
+//. > Decimal.precision(2): 10.00 / 3 == 3.33
 pub fn decimal_precision(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let old = vm.num;
     let n = args.get(0).cloned().unwrap_or(Value::Null);
@@ -224,6 +231,16 @@ pub fn decimal_precision(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
+//. Decimal.rounding(mode, [block]): how results that get less digits are rounded: by `/`, `*`,
+//. `**`, sqrt, sin, ..., and by round and Decimal(x, digits); "half" by default
+//. [mode] "half": half away from zero (2.5 is 3, -2.5 is -3, 0.125 is 0.13 at 2 digits)
+//. [mode] "even": half to even, unbiased (2.5 is 2, 3.5 is 4, 0.125 is 0.12)
+//. [mode] "floor" towards minus infinity, "ceil" towards infinity, "trunc" towards zero; with
+//. "floor" the leftover of `/` by a positive number is never negative
+//. without arguments it gives the current mode; with a mode and a block, the block runs with
+//. that mode; with only a mode it sets it for the rest of the task (returns the old one)
+//. > Decimal.rounding == "half"
+//. > Decimal.rounding("floor"): 20.00 / 3 == 6.666666
 pub fn decimal_rounding(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let old = vm.num;
     let name = args.get(0).cloned().unwrap_or(Value::Null);
@@ -248,7 +265,7 @@ pub fn decimal_rounding(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 
 /// Num.bytes: the bytes of a bignum: 7 bits of its magnitude and the sign, then the rest of the
-/// magnitude in 8 bit digits, the least first (as _num_bytes of the C VM, for the compiler)
+/// magnitude in 8 bit digits, the least first (for the compiler)
 pub fn num_bytes(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     use num_bigint::Sign;
     let n = match this(args) {

@@ -1,5 +1,4 @@
-// User classes and their objects: `class Point(x, y): ...` (tlUserClass, tlUserObject in object.c
-// of the C VM).
+// User classes and their objects: `class Point(x, y): ...`.
 //
 // The compiler turns a class into `_class(name, mutable, constructor, extends, fields, methods,
 // classfields, varfields, hidden)`. Calling the class makes an object with no field set, then runs

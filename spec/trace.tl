@@ -1,4 +1,4 @@
-# tracing (vm/trace.c): a task with a trace records the runs of the bodies registered with
+# tracing (src/trace.rs): a task with a trace records the runs of the bodies registered with
 # _code_trace, the live editor's view of what the functions and blocks of a script did
 
 # load source; trace each body given as offset -> [body, values, modes, errors, params] (see

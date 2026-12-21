@@ -1,4 +1,4 @@
-# `if`, `and`, `or` and `while` are natives with lazy arguments (vm/controlflow.c), for speed. They
+# `if`, `and`, `or` and `while` are natives with lazy arguments (src/natives/core.rs), for speed. They
 # used to be defined in modules/init.tl, in hotel itself. Those definitions are here, renamed, to
 # show that they still work: lazy arguments, blocks and non-local return are all the language needs.
 

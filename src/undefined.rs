@@ -1,6 +1,6 @@
 // undefined: "no value possible here".
 //
-// As in the C VM (vm/error.c) an undefined is "open": it records where it was made and each frame
+// An undefined is "open": it records where it was made and each frame
 // it was returned to, one immutable node per step, and only when it causes an error is its origin
 // worked out (see Vm::undefined_origin).
 

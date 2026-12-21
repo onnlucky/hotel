@@ -54,7 +54,7 @@ impl Str {
     pub fn new(s: &str) -> Str {
         Str::new_plain(s)
     }
-    /// the String of one character; for ascii always the same one (tlStringFromCode)
+    /// the String of one character; for ascii always the same one
     pub fn of_char(c: char) -> Str {
         thread_local! {
             static ASCII: Vec<Str> = (0..128u8).map(|b| Str::new(std::str::from_utf8(&[b]).unwrap())).collect();
@@ -257,7 +257,7 @@ pub enum Value {
     UObject(Gc<crate::userclass::UserObject>),
     /// all other kinds of values: Buffer, StackTrace, ...
     Opaque(Gc<dyn Opaque>),
-    /// a global the linker could not find (tlUnknown)
+    /// a global the linker could not find
     Unknown,
 }
 

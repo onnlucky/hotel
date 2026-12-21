@@ -1,4 +1,4 @@
-// The String methods not in kinds.rs (string.c of the C VM). Positions count characters (code
+// The String methods not in kinds.rs. Positions count characters (code
 // points), from 1.
 
 use crate::args::Args;
@@ -57,13 +57,23 @@ pub fn intern(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Str(s.intern()).into()
 }
+//. String.byteSize: the number of bytes of the #String in utf8, at least its size: `"€".byteSize == 3`
 pub fn byte_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(target(args).byte_len() as i64).into()
 }
+//. String.hash: return the hashcode for this #String
 pub fn hash(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int((value_hash(&Value::Str(target(args))) & 0xFFFF_FFFF) as i64).into()
 }
 
+//. String.find(s): find #s in #String, returns the position or #null if nothing was found
+//. [from] start searching from this position
+//. [upto] stop searching when reaching this position
+//. [backward] if backward is true, search from the end of the #String
+//. when #s is a #String find will return the first occurance of that string
+//. when #s is a #Number it finds that code point: `"hello".find(111) == 5`
+//. > "hello world".find('o') == 5
+//. > "hello world".find("o", backward=true) == 8
 /// find(what, from, upto, backward=false): the position of a String or a code point, or null.
 /// Searches the bytes (utf8 is self-synchronizing: a match of valid text starts and ends on
 /// characters), and turns positions into bytes and back through the string's index (Str::index)
@@ -129,6 +139,7 @@ pub fn find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
+//. String.escape: return a #String that has all special characters escaped by a '\'
 pub fn escape(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = target(args);
     let cstr = args.get(0).map(|v| v.truthy()).unwrap_or(false);
@@ -139,7 +150,7 @@ pub fn reverse(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(target(args).as_str().chars().rev().collect::<String>()).into()
 }
 
-/// upper and lower map one character to one (as C: "ß".upper == "ß")
+/// upper and lower map one character to one ("ß".upper == "ß")
 fn map_chars(s: &str, upper: bool) -> String {
     s.chars()
         .map(|c| {
@@ -152,9 +163,13 @@ fn map_chars(s: &str, upper: bool) -> String {
         })
         .collect()
 }
+//. String.upper: the #String in upper case: `"straße".upper == "STRAßE"`; one character becomes one
+//. character (unicode's simple case mapping, so ß stays ß)
 pub fn upper(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(map_chars(target(args).as_str(), true)).into()
 }
+//. String.lower: the #String in lower case: `"ÉCOLE".lower == "école"`; one character becomes one
+//. character (unicode's simple case mapping)
 pub fn lower(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(map_chars(target(args).as_str(), false)).into()
 }
@@ -189,6 +204,7 @@ pub fn cat(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(s).into()
 }
 
+//. String.bytes: the utf8 bytes of the #String, as #Bytes: `"€".bytes == Bytes(0xE2, 0x82, 0xAC)`
 /// String.bytes: the utf8 of the text as Bytes
 pub fn to_bytes(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = match &args.target {

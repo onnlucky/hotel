@@ -171,15 +171,15 @@ if not rules["wsnl"]:
 # linestart matches nothing, where only spaces and tabs come before it on its line
 if not rules["linestart"]:
     rules["linestart"] = { name="linestart", term={ type="and", terms=[{ type="prim", target="linestart" }]}, spec=null}
-# mlindent and rlindent: the indentation of a line of a text of several lines (see tlmeta.c)
+# mlindent and rlindent: the indentation of a line of a text of several lines (prim_mlindent in src/parser/meta.rs)
 if not rules["mlindent"]:
     rules["mlindent"] = { name="mlindent", term={ type="and", terms=[{ type="prim", target="mlindent" }]}, spec=null}
 if not rules["rlindent"]:
     rules["rlindent"] = { name="rlindent", term={ type="and", terms=[{ type="prim", target="rlindent" }]}, spec=null}
-# ucode: a `\u{1F600}` or `\u20AC` escape in a text (see tlmeta.c)
+# ucode: a `\u{1F600}` or `\u20AC` escape in a text (prim_ucode in src/parser/meta.rs)
 if not rules["ucode"]:
     rules["ucode"] = { name="ucode", term={ type="and", terms=[{ type="prim", target="ucode" }]}, spec=null}
-# jucode: a `\u20AC` escape in JSON, with surrogate pairs (see tlmeta.c)
+# jucode: a `\u20AC` escape in JSON, with surrogate pairs (prim_jucode in src/parser/meta.rs)
 if not rules["jucode"]:
     rules["jucode"] = { name="jucode", term={ type="and", terms=[{ type="prim", target="jucode" }]}, spec=null}
 if not rules["start"] and ast.rules.size > 0:
@@ -189,10 +189,6 @@ if not rules["start"] and ast.rules.size > 0:
 rules.keys.sort.each: name ->
     to_sub(rules[name].term, null, name)
 
-# a .rs output is a parser in Rust for the Rust VM (rustabstract.tl), without the C before and after
-if args[2].endsWith(".rs"):
-    io.File(args[2]).write(rustabstract(subs))
-else:
-    lines = abstract(subs)
-    io.File(args[2]).write(ast.before + lines + ast.after)
+# the output is a parser in Rust (rustabstract.tl); what the grammar has before and after it is not used
+io.File(args[2]).write(rustabstract(subs))
 

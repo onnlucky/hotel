@@ -1,5 +1,4 @@
-// The core globals: control flow, operators, literals, errors and output (vm.c, controlflow.c,
-// bcode.c and error.c of the C VM).
+// The core globals: control flow, operators, literals, errors and output.
 
 use std::cmp::Ordering;
 
@@ -113,7 +112,7 @@ pub fn install(vm: &mut Vm) {
 
 }
 
-/// the natives that take an undefined (tl_allow_undefined in vm.c); assert throws its own error
+/// the natives that take an undefined; assert throws its own error
 pub fn allow_undefineds(vm: &mut Vm) {
     for name in [
         "add", "sub", "mul", "div", "idiv", "fdiv", "mod", "pow", "neg", "bnot", "band", "bor", "bxor", "lsh",
@@ -142,7 +141,7 @@ pub fn allow_undefined(vm: &mut Vm, name: &str, mask: u32) {
 
 // ---- helpers ----
 
-/// call a block: lazy arguments and functions are called, any other value is itself (tlCallBlock)
+/// call a block: lazy arguments and functions are called, any other value is itself
 pub fn call_block(vm: &mut Vm, v: Value) -> Flow {
     match &v {
         Value::Lazy(_) | Value::LazyData(_) | Value::Closure(_) | Value::Native(_) => Flow::Call(vm.make_args(Args::new(v, vec![]))),
@@ -151,7 +150,7 @@ pub fn call_block(vm: &mut Vm, v: Value) -> Flow {
     }
 }
 
-/// the value of a lazy argument (tlForce)
+/// the value of a lazy argument
 pub fn force(v: Value) -> Flow {
     match &v {
         Value::Lazy(_) => Flow::Call(gc(Args::new(v, vec![]))),
@@ -184,6 +183,7 @@ fn str_(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 // ---- control flow ----
 
+//. bool(v, t=true, f=false): return #t unless v is null or false or undefined
 fn bool_(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if arg(args, 0).truthy() {
         args.get(1).cloned().unwrap_or(Value::Bool(true)).into()
@@ -194,9 +194,16 @@ fn bool_(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 fn not(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(!arg(args, 0).truthy()).into()
 }
+//. xor(left, right): `left xor right`, true if exactly one of #left and #right is true, else false;
+//. unlike `and` and `or` it always evaluates both
+//. > (true xor false) == true
 fn xor(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(arg(args, 0).truthy() != arg(args, 1).truthy()).into()
 }
+//. if(cond, [then], [else]): if #cond is true, run the block or evaluate #then, else run the else
+//. block or evaluate #else; #then and #else are lazy, only one of them is ever evaluated
+//. > if(1 > 0, "yes", "no") == "yes"
+//. > x = "big" if n > 100
 fn if_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if arg(args, 0).truthy() {
         let then = args.block().cloned().or_else(|| args.get(1).cloned()).unwrap_or(Value::Null);
@@ -205,6 +212,7 @@ fn if_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let els = args.get_named(&vm.syms.else_.clone()).cloned().or_else(|| args.get(2).cloned()).unwrap_or(Value::Null);
     call_block(vm, els)
 }
+//. and(left, right): `left and right`, if #left is false, return it, else evaluate and return #right
 fn and(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let left = arg(args, 0);
     if !left.truthy() {
@@ -212,6 +220,7 @@ fn and(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     force(arg(args, 1))
 }
+//. or(left, right): `left or right`, if #left is true, return it, else evaluate and return #right
 fn or(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let left = arg(args, 0);
     if left.truthy() {
@@ -331,6 +340,8 @@ impl NativeFrame for WhileFrame {
         Step::Pass(error)
     }
 }
+//. while(cond): run the block as long as #cond is true, #cond is lazy and evaluated before each run
+//. > while n < 10: n += 1
 fn while_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(block) = args.block().cloned() else { return vm.fail("while expects a block") };
     Flow::Push(Box::new(WhileFrame { cond: arg(args, 0), block, incond: false }))
@@ -402,7 +413,11 @@ fn goto(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-/// _with_lock(values...): block: run the block holding the locks of values (lock.c), taken in
+//. _peek_locks(on): while on, this task calls values (reads fields, runs methods) that another
+//. task holds the lock of without waiting for it, and without taking it; for the live editor, to
+//. show values as they are while the tasks holding them are paused (at a breakpoint); returns
+//. whether it was on
+/// _with_lock(values...): block: run the block holding the locks of values, taken in
 /// order, waiting while another task holds one; so several steps on a mutable value are one
 /// message. A value without a lock is only marked as held, for _has_lock and Task.holdsLock
 /// _peek_locks(on): while on, this task calls values (reads fields, runs methods) that another task
@@ -413,8 +428,8 @@ fn peek_locks(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(was).into()
 }
 
-/// _locked_by_other(v): true when another task holds the lock of v (it is in a call on v, which
-/// this task would wait for), so the live editor shows v without calling it
+//. _locked_by_other(v): true when another task holds the lock of v (it is in a call on v, which
+//. this task would wait for), so the live editor shows v without calling it
 fn locked_by_other(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let held = match args.get(0).and_then(crate::task::lock_of) {
         Some(l) => !l.is_free() && !l.owned_by(&vm.task),
@@ -709,7 +724,7 @@ impl NativeFrame for EnvFrame {
     }
 }
 
-/// whether the current task holds the lock of v (tlLockIsOwner)
+/// whether the current task holds the lock of v
 pub fn holds_lock(vm: &Vm, v: &Value) -> bool {
     vm.holds_lock(v)
 }
@@ -762,7 +777,7 @@ fn set_literal(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Set(gc(Set { table })).into()
 }
 
-/// the locals of a running function as an object (tlEnvLocalObject)
+/// the locals of a running function as an object
 pub fn env_local_object(vm: &Vm, env: &Gc<Env>) -> Gc<Object> {
     let mut pairs: Vec<(crate::value::Sym, Value)> = vec![];
     let mut put = |k: crate::value::Sym, v: Value| match pairs.iter_mut().find(|(pk, _)| pk.ptr_eq(&k)) {
@@ -815,13 +830,14 @@ fn compare_or_throw(vm: &mut Vm, args: &Gc<Args>, op: &str) -> Result<Ordering, 
     }
 }
 
+//. compare: compare two values, and always return a ordering, order will be runtime dependent sometimes
 fn compare(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let l = arg(args, 0);
     let r = arg(args, 1);
     match value_cmp(&l, &r) {
         Some(o) => Value::Int(o as i64).into(),
         None => {
-            // a total order (as the C VM): by kind index, the higher first, then kind name; values
+            // a total order: by kind index, the higher first, then kind name; values
             // of one kind that do not compare give 1
             let _ = vm;
             let (a, b) = (crate::ops::kind_index(&l), crate::ops::kind_index(&r));
@@ -935,6 +951,13 @@ fn mul(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     not_op(vm, "*", &l, &r)
 }
 
+//. div(l, r): `l / r`, the quotient and the leftover `l - q * r` as a second result
+//. the quotient keeps the digits of the most precise of l and r, and is exact up to the task's
+//. precision (Decimal.precision, 6 by default), beyond that rounded (Decimal.rounding, half away
+//. from zero by default); a Float on either side gives a Float (and no leftover)
+//. > 1 / 4 == 0.25
+//. > 1 / 3 == 0.333333
+//. > share, left = 10.00 / 3   # with Decimal.precision(2): 3.33 and 0.01
 fn div(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let l = arg(args, 0);
     let r = arg(args, 1);
@@ -1123,7 +1146,7 @@ fn to_repr(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 
 fn from_repr(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    // a Buffer gives up only what the value took (tlBuffer reads as it parses), the rest stays
+    // a Buffer gives up only what the value took (it reads as it parses), the rest stays
     let (bytes, buffer) = match &arg(args, 0) {
         Value::Opaque(o) => match crate::vm::downcast_opaque::<crate::natives::kinds::Buffer>(o) {
             Some(b) => (b.bytes(), Some(b)),
@@ -1315,7 +1338,7 @@ fn bytes_of(v: &Value) -> Option<Vec<u8>> {
 }
 
 fn base64encode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    // a String, Bytes or MutableBytes, as in C; a Buffer too
+    // a String, Bytes or MutableBytes; a Buffer too
     let v = arg(args, 0);
     let Some(data) = bytes_of(&v).or_else(|| super::buffers::bytes_data(&v)) else {
         return vm.fail("expected a String or Bytes");
@@ -1350,7 +1373,7 @@ fn b64_value(c: u8) -> u8 {
     }
 }
 
-/// _base64decode(text): as the C VM, groups of 4, padding only at the end
+/// _base64decode(text): groups of 4, padding only at the end
 fn base64decode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(data) = bytes_of(&arg(args, 0)) else { return vm.fail("expect a String") };
     let len = data.len();
@@ -1420,7 +1443,7 @@ fn urldecode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             break;
         }
         let (Some(h), Some(l)) = (hex(d[i + 1]), hex(d[i + 2])) else {
-            // as the C VM: the % is dropped, what follows is read as is
+            // the % is dropped, what follows is read as is
             i += 1;
             continue;
         };
@@ -1438,6 +1461,9 @@ pub fn tl_text(v: &Value) -> String {
     tl_str(v)
 }
 
+//. assert(conditions...): throws "Assertion Failed" with the code of the condition when one is false
+//. a block is an error: in `assert f x: block == y` the block goes to assert, not to f (a block
+//. after a call without parentheses goes to the outer call); write `assert(f(x): block) == y`
 fn assert(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let text = match args.named("string") {
         Some(Value::Str(s)) => s.to_string(),

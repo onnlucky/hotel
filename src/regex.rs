@@ -1,4 +1,4 @@
-//! POSIX extended regular expressions, as the C VM gets them from macOS's regcomp and regexec in
+//! POSIX extended regular expressions, as macOS's regcomp and regexec do them in
 //! the C locale: bytes, not characters; the leftmost longest match; subexpressions leftmost longest
 //! in order; an escaped character is that character (`\s` is `s`); `[[:<:]]` and `[[:>:]]` are
 //! word boundaries. The match is found with an NFA (no backtracking), the subexpressions only when

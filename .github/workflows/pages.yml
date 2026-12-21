@@ -2,7 +2,7 @@
 # web/build.sh writes it to target/web (index.html with its files, and hotel.html, the
 # same page as one file). Needs Settings > Pages > Source: GitHub Actions.
 #
-# It builds on macOS, where the C tl (which build.sh uses to compile the editor ahead) is developed.
+# build.sh uses tl to compile the editor ahead, so tl and the modules are built first.
 name: Pages
 
 on:
@@ -24,9 +24,6 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install the Boehm garbage collector and atomic_ops (for the C tl)
-        run: brew install bdw-gc libatomic_ops
 
       - name: Build tl and the modules
         run: make -j4

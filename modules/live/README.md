@@ -528,17 +528,19 @@ For completion, tracing also records the names each body defines, and keeps the 
 parameters and of functions defined in a body in hidden points (not shown). A statement that
 fails before it is traced (a half-typed `v.` does not parse) keeps the bodies and names of its
 last traced run, so its locals still complete.
-Undo journals are `_journal_new`, `_journal_undo` and `Task.new(journal=j)`, in `vm/journal.c`:
+Undo journals are `_journal_new`, `_journal_undo` and `Task.new(journal=j)`, in `src/journal.rs`:
 a mutable value carries the epoch it was created or last recorded in, and a task records a value
 (a copy of its contents) only the first time it changes it during a newer journal.
-Replaying effects is a tape (`_tape_new`, `Task.new(tape=t)`, `vm/journal.c`): results are kept
+Replaying effects is a tape (`_tape_new`, `Task.new(tape=t)`, `src/journal.rs`): results are kept
 by key, and how many of each key were used is a HashMap recorded in the statement's journal, so
 undoing a statement rewinds the tape to before it. `io.effect` in `modules/io.tl` wraps the io
-operations; `time()` and `localtime()` use the tape in C, and `random` keeps its state in the
+operations; `time()` and `localtime()` use the tape, and `random` keeps its state in the
 journal. `_journal_stats(j)` tells the server what a statement replayed, for the gutter marks.
 The module caches (`_modules` of init.tl, the server's own) are `_journal_exempt`: undoing the
 statement that first used a module does not unload it.
-Drawings: `Graphics` and `Image` are natives in `vm/graphics.c`. A Graphics keeps its operations as
+Drawings: `Image` is a native in `src/natives/image.rs`, `Canvas` in `src/natives/canvas.rs` (in the
+browser). `Graphics` was a native of the C VM; what follows of it stays until the native tl draws
+on a Canvas too. A Graphics keeps its operations as
 Lists `[name, args...]` that only grow, its arguments checked and filled in; `_mutable_version(g)` is
 their number, which tracing keeps with a traced value (as for a MutableList), and `keep(v, version)`
 keeps for the page (`drawnUpto`). `/graphics` gives `g.toJSON(upto)`: `{width, height, ops, images}`,
@@ -551,7 +553,7 @@ print call has a print site, a point of its own (see `analyze`), which `_code_tr
 the statement it is in, and `scriptPrint` asks `_trace_here()` for the run and site of its caller. It
 adds `{seq, site, text}` to the log of the statement running (`PRINTING`) and traces the entry at its
 site; the log also counts the calls of each site, which `traced` sends as `prints` for the sites that
-ran. A run (see `vm/trace.c`) is
+ran. A run (see `src/trace.rs`) is
 `[values, children, n, parent, body, runs, seq, versions, errors, stmt]`, seq numbering all runs in the order they started
 (`_trace_seq()` is the last one); a print walks up from its run to record the path of
 `[body, n]` to it (`keepRuns`), and keeps those runs in `runs[8]` (n -> run), which `summarize` sends
@@ -561,11 +563,11 @@ that run too (`traceRanIn`), for the first three runs the body ran in, counted p
 gives the value of a variable for hovering it, `/eval` the value of a member
 expression (`evalHover`). `print` used as a value is logged without a site, unless the statement
 calling it has a print call too. `/prints` sends the logs of the statements, in order.
-Errors inside bodies: when an error unwinds a frame of the bytecode (`resumeBFrame`, `vm/bcode.c`),
-`tlTraceUnwind` (`vm/trace.c`) takes the run of the frame's env, finds the statement it was at from
-its pc (`tlBCodeStmtAt`), and records the error in the run's 9th element, a HashMap of the error
+Errors inside bodies: when an error unwinds a frame of the bytecode (`Vm::code_error`),
+`Vm::trace_unwind` (`src/trace.rs`) takes the run of the frame's env, finds the statement it was at
+from its pc (`Code::stmt_at`), and records the error in the run's 9th element, a HashMap of the error
 point of that statement -> `[error, origin]`; origin is true for the first traced frame since it was
-thrown (`task->errorTraced`, reset by `tlTaskError` unless the handler that caught it throws it
+thrown (`error_traced` of the task, reset by `Vm::throw` unless the handler that caught it throws it
 again). It keeps the run like `keepRuns` does. A lazy frame (`try(f(x))`) records in the run of the
 body it is in. `analyze` gives each statement an error point (a point of its own for a statement
 that has no value, `ERROR_ONLY`); `summarize` puts an error at that point, unless that statement
@@ -579,10 +581,10 @@ and keeps it (and the runs around it) with `keepRuns`; `stackFor` sends them as
 span of runs of each frame (`seq` of its run, `until` the seq of the run it called), which the page
 uses to pick the runs of the bodies not on the stack. `/run`
 with mode `error` undoes the statements below the one on `line` and pauses the journals of all
-statements (`_journal_pause`, `vm/journal.c`: a task of a paused journal is parked where it would
+statements (`_journal_pause`, `src/journal.rs`: a task of a paused journal is parked where it would
 next run); any other run resumes them first.
 Focus (`/run` mode `focus`, see `focusEnter`): the run's path `[[body, n]]` finds the statement it
-ran in; that statement is undone and runs again with `_trace_trap(path)` (`vm/trace.c`), which
+ran in; that statement is undone and runs again with `_trace_trap(path)` (`src/trace.rs`), which
 makes the task throw when that run starts, past the script's catch handlers. The
 frame of the call is the first in its `errorStack`; `frame(n)` gives its function and args. Mode
 `focusEdit` (`focusRerun`) gets the changes since focusing (CodeMirror's ChangeSet as JSON;
@@ -591,14 +593,14 @@ the outermost functions that changed (and the focused body, but not the function
 put as written now into the statement as it was, which is compiled again (the compiler records
 where each function starts, `_module_code_at` finds the new code). Old and new code pair up by the
 line a body moved to and its place on that line; the call runs with the old args
-(`_call_with_args`) in a task with `Task.new(swap=[[old code, new code], ...])` (`vm/bcode.c`
-`eval_args`: a call of the old code runs the new in the closure's scope; `undefined` for code that
+(`_call_with_args`) in a task with `Task.new(swap=[[old code, new code], ...])` (`Vm::push_code_frame`
+in `src/vm.rs`: a call of the old code runs the new in the closure's scope; `undefined` for code that
 does not compile, a String to throw for code that is gone) under a journal of its own, summarizes
 the runs, and undoes it; `traced` puts that run in place of the focused one, the functions that
 changed and ran as compiled now, the rest as they ran before, on the lines they are on now.
 For tracing, `server.tl` compiles each statement as written: the compiler puts an `OP_STMT` before
 each statement of the source, and the statement runs in a task with a trace (`_trace_new`,
-`Task.new(trace=t)`, see `vm/trace.c`). `analyze` walks the parse tree for the bodies, their
+`Task.new(trace=t)`, see `src/trace.rs`). `analyze` walks the parse tree for the bodies, their
 statements and points; `registerCodes` finds the code of each body (`_module_codes`: where it starts
 and how many statements it has) and gives it the points with `_code_trace`. The VM records the value
 each statement left when the next one starts (or the body ends): its first value, all of them (a
@@ -610,7 +612,7 @@ statements on the asked line (of a body, or a top-level statement), and the scri
 the top by a runner task (`breakRunner`), each statement under a trace made to break
 (`_trace_new(true)`). Before a statement runs, `_code_break(code, stmts)` marks the statements to
 stop in front of in its code; `_break_set(0)` arms them. A task of that trace that comes to a marked
-`OP_STMT` parks (`tlBreakAt`, `vm/trace.c`); `_break_wait()` waits for that, `_break_stopped()` gives
+`OP_STMT` parks (`break_at`, `src/trace.rs`); `_break_wait()` waits for that, `_break_stopped()` gives
 `[task, run, body, statement, depth, kind, values]` and `_break_stack()` its stack: kind `end` at
 the end of a body (statement one more than it has: `_code_break` takes that for a breakpoint at
 its end, `breakArmEnd`), `return` at a return, values what it returns; stepping stops at those only

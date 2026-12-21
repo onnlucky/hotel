@@ -1,4 +1,4 @@
-// The VM: the frame stack, the run loop, calling (tlInvoke) and the bytecode interpreter (beval).
+// The VM: the frame stack, the run loop, calling and the bytecode interpreter.
 //
 // Hotel code never runs on the host stack: all frames live in `Vm::stack`, and one loop
 // (`run_until`) resumes the top frame with the value (or error) of what it waited for. A code frame
@@ -79,7 +79,7 @@ fn fast_op(op: u8, l: &Value, r: &Value) -> Option<Value> {
     })
 }
 
-/// a class of native values (tlClass): methods for its values, statics for the class itself
+/// a class of native values: methods for its values, statics for the class itself
 pub struct Class {
     pub name: Sym,
     pub constructor: RefCell<Option<Value>>,
@@ -367,7 +367,7 @@ pub struct Vm {
     /// `_envstore`, that a store to a var calls while another task holds the lock of its env
     pub envstore_native: Option<Gc<Native>>,
     pub exit_code: Option<i32>,
-    /// the state of random numbers (xorshift64*, as the C VM)
+    /// the state of random numbers (xorshift64*)
     pub rng: u64,
     pub out: Vec<u8>,
     /// the hotel functions init.tl sets for `"$x"` and `print` of values that are not plain
@@ -376,7 +376,7 @@ pub struct Vm {
     /// the boot module: _install_global also sets its link of that name
     pub init_module: Option<Gc<Module>>,
     /// the modules loaded by _Module_new: their code refers to them weakly, and a function of a
-    /// module may outlive any value holding it (as C's garbage collector would keep it); kept until
+    /// module may outlive any value holding it (a garbage collector would keep it); kept until
     /// the cycle collector can do this
     pub modules: Vec<Gc<Module>>,
     /// the compiled compiler (modules/compiler.tlb), for _vm_get_compiler
@@ -647,7 +647,7 @@ impl Vm {
     /// {name, text, task, waitsFor, stack, threw}: what it waits for in words, the value or task it
     /// waits for, its StackTrace, and whether it is the current one, that throws; the message has
     /// the texts in one line
-    /// (tlDeadlockErrorThrow). `stacks` are the stacks alone, each StackTrace's `task` the task of it
+    /// `stacks` are the stacks alone, each StackTrace's `task` the task of it
     pub fn deadlock_error(&self, tasks: &[Gc<crate::task::Task>], on: &Value) -> Value {
         let s = &self.syms;
         let sym = crate::value::Str::sym;
@@ -725,7 +725,7 @@ impl Vm {
     }
 
     /// throw: an Error gets the stack it is thrown from; any other value but break and continue
-    /// gets one kept in error_stack (tlTaskError)
+    /// gets one kept in error_stack
     pub fn throw(&mut self, error: Value) -> Delivery {
         let mut stack = None;
         if let Some(o) = self.is_error_object(&error) {
@@ -818,7 +818,7 @@ impl Vm {
     }
 
     /// where an undefined came from: its steps, then the frames below the newest step when that
-    /// frame is still on the stack (tlUndefinedOrigin)
+    /// frame is still on the stack
     pub fn undefined_origin(&self, u: &Undef) -> Gc<StackTrace> {
         if let Some(o) = &u.0.origin {
             return o.clone();
@@ -974,7 +974,7 @@ impl Vm {
         self.main = Some(main);
     }
 
-    /// link the globals of a module (tlBModuleLink)
+    /// link the globals of a module
     pub fn link(&mut self, module: &Gc<Module>) {
         let mut linked = module.linked.borrow_mut();
         for (i, name) in module.links.iter().enumerate() {
@@ -1214,7 +1214,7 @@ impl Vm {
         }
     }
 
-    /// make a call (tlInvoke); a function of hotel or a native frame is pushed (it then runs
+    /// make a call; a function of hotel or a native frame is pushed (it then runs
     /// from the loop), a native runs now
     pub fn invoke(&mut self, call: Gc<Args>) -> Delivery {
         let mut call = call;
@@ -1543,7 +1543,7 @@ impl Vm {
         }
     }
 
-    /// is argument `at` (2..) of the call being built passed lazily (tlBCallIsLazy)
+    /// is argument `at` (2..) of the call being built passed lazily
     fn call_is_lazy(&self, call: &CallEntry) -> bool {
         if call.at < 2 {
             return false;
@@ -1580,7 +1580,7 @@ impl Vm {
         }
     }
 
-    /// may argument `arg` (0 based) of a call be undefined (tlBCallTakesUndefined)
+    /// may argument `arg` (0 based) of a call be undefined
     fn call_takes_undefined(&self, call: &CallEntry, arg: usize) -> bool {
         match &call.fn_ {
             Value::Native(n) => {
@@ -1609,7 +1609,7 @@ impl Vm {
         }
     }
 
-    /// the bytecode interpreter: run frame f, which waited for `input` (beval)
+    /// the bytecode interpreter: run frame f, which waited for `input`
     fn exec(&mut self, f: &mut CodeFrame, input: Value) -> Step {
         let code = f.code.clone();
         let ops: &[u8] = &code.ops;
@@ -2155,7 +2155,7 @@ impl Vm {
         }
     }
 
-    /// the call of an operator method of a value, for the legacy BCALL (tlInvokeBinop)
+    /// the call of an operator method of a value, for the legacy BCALL
     fn binop_call(&self, call: &Gc<Args>, lhs: bool) -> Option<Gc<Args>> {
         let name = call.fn_.as_sym()?;
         let target = if lhs { call.arg(0) } else { call.arg(1) };
@@ -2209,7 +2209,7 @@ impl Vm {
         Ok(())
     }
 
-    /// the value of parameter `at` of a call to code (tlBCallGetExtra)
+    /// the value of parameter `at` of a call to code
     pub fn arg_value(&self, call: &Args, at: usize) -> Value {
         let Value::Closure(c) = &call.fn_ else { return Value::Null };
         let code = &c.code;

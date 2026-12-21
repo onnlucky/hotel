@@ -1,5 +1,5 @@
-// TLS client codec backed by rustls + Mozilla root certificates (webpki-roots), matching the
-// buffer-to-buffer BIO codec interface of cmodules/openssl.c for modules/ssl.tl.
+// TLS client codec backed by rustls + Mozilla root certificates (webpki-roots): the
+// buffer-to-buffer codec interface modules/ssl.tl uses.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};

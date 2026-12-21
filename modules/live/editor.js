@@ -738,8 +738,8 @@ function valuesFor(state, res) {
 // around it (ups, see eachShown) that b ran in, during one of them, as [[body, n]] from that body
 // down to the one b is in (a run of b's parent, or a run of its grandparent and a run of the
 // parent in that, …), at most RAN_IN of them, and free: whether those can be picked in focus (else
-// picking them leaves focus). The server keeps the first three runs a body ran in (see traceRanIn
-// in vm/object.c), besides the first three and the last three
+// picking them leaves focus). The server keeps the first three runs a body ran in (see ran_in
+// in src/trace.rs), besides the first three and the last three
 const RAN_IN = 5
 function ranIn(b, ups) {
   for (let i = ups.length - 1; i >= 0; i--) {

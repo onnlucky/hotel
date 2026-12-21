@@ -1,6 +1,6 @@
 // Numbers: Int (i64, a bignum when needed), Decimal (exact, a coefficient and a scale), Float.
 //
-// Port of the arithmetic in vm/number.c: Int, Num (bignum) and Decimal are exact, a Float on either
+// The arithmetic: Int, Num (bignum) and Decimal are exact, a Float on either
 // side makes an operation a Float operation. A Decimal result keeps the digits of its most precise
 // operand, is exact up to the precision (6 by default), and is rounded beyond that.
 
@@ -208,7 +208,7 @@ pub fn is_zero(v: &Value) -> bool {
     }
 }
 
-// ---- operations; both sides are numbers (or null, as 0, as C does) ----
+// ---- operations; both sides are numbers (or null, as 0) ----
 
 pub fn compare(l: &Value, r: &Value) -> Option<Ordering> {
     if any_float(l, r) {
@@ -617,7 +617,7 @@ fn format_g(d: f64, p: usize) -> String {
     }
 }
 
-/// the shortest %g text that reads back as d (tlFloatFormat)
+/// the shortest %g text that reads back as d
 pub fn format_float(d: f64) -> String {
     let mut s = String::new();
     for p in 1..=17 {
@@ -649,7 +649,7 @@ pub fn to_string(v: &Value) -> String {
     }
 }
 
-/// the integer value of a number, truncated, saturating (tl_int)
+/// the integer value of a number, truncated, saturating
 pub fn to_i64(v: &Value) -> i64 {
     match v {
         Value::Int(i) => *i,

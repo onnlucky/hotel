@@ -1,4 +1,4 @@
-// Tracing for the live editor (trace.c of the C VM): what the functions and blocks of a script did.
+// Tracing for the live editor: what the functions and blocks of a script did.
 //
 // The compiler puts an OP_STMT before every statement that came from the source. The live editor
 // registers the bodies it wants traced on their code (_code_trace): an id for the body, and per
@@ -113,7 +113,7 @@ const STEP_NONE: i64 = 0;
 const STEP_OVER: i64 = 2;
 const STEP_OUT: i64 = 3;
 
-/// the state of tracing shared by all tasks (the statics of trace.c)
+/// the state of tracing shared by all tasks
 pub struct TraceGlobals {
     pub seq: i64,
     /// the path of the trap of _trace_trap, and the run it caught
@@ -534,7 +534,7 @@ impl Vm {
     /// instead, as at one (kind "deadlock", values [e]), in its innermost frame of traced code, so
     /// all tasks are as they were when the circle closed; it throws e when it continues
     /// (_break_resume). False when it does not stop: the caller throws e. Breakpoints need only be
-    /// armed, no statement marked (tlBreakAtDeadlock)
+    /// armed, no statement marked
     pub fn deadlock_stop(&mut self, e: &Value) -> bool {
         if !self.tr.armed || !self.may_break() {
             return false;
@@ -688,7 +688,9 @@ pub fn trace_of(v: Option<&Value>) -> Option<Gc<Trace>> {
     }
 }
 
-/// _trace_new(breaks): a trace, for Task.new(trace=t)
+//. _trace_new(breaks): a trace, for Task.new(trace=t): the tasks that have it record the runs of
+//. the bodies registered with _code_trace; _trace_runs(t) gives them. Only the tasks of a trace made
+//. with breaks true stop at breakpoints and step (see _break_set)
 fn trace_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let t = Trace {
         top: gc(MMap::new()),
@@ -699,17 +701,22 @@ fn trace_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Opaque(crate::heap::gc_opaque(t)).into()
 }
 
+//. _trace_runs(t): the runs of the bodies that ran outside any other traced run: a #HashMap body ->
+//. runs (see src/trace.rs)
 fn trace_runs(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(t) = trace_of(args.get(0)) else { return vm.fail("expect a trace") };
     Value::MMap(t.top.clone()).into()
 }
 
+//. _trace_stop(t): the tasks that have trace t record nothing more (a task the script started goes
+//. on after its statement ended)
 fn trace_stop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(t) = trace_of(args.get(0)) else { return vm.fail("expect a trace") };
     t.active.set(false);
     Value::Null.into()
 }
 
+//. _trace_active(t, [on]): get or set whether trace t records runs
 fn trace_active(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(t) = trace_of(args.get(0)) else { return vm.fail("expect a trace") };
     if let Some(v) = args.get(1) {
@@ -718,6 +725,7 @@ fn trace_active(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(t.active.get()).into()
 }
 
+//. _trace_clear(t): drop all recorded runs from trace t
 fn trace_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(t) = trace_of(args.get(0)) else { return vm.fail("expect a trace") };
     t.top.table.borrow_mut().clear();
@@ -725,12 +733,15 @@ fn trace_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
+//. _trace_returned(t): whether a `return` returned from the main code of a module (a statement of
+//. the live editor) in a task that has trace t
 fn trace_returned(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(t) = trace_of(args.get(0)) else { return vm.fail("expect a trace") };
     Value::Bool(t.returned.get()).into()
 }
 
-/// _trace_value(run, point, value): record value for point in run, and return it
+//. _trace_value(run, point, value): record value for point in run (as a statement's value is), and
+//. return it; the live editor records what a print printed at its site with it
 fn trace_value(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = args.get(2).cloned().unwrap_or_else(Value::undef);
     if let (Some(run), Some(Value::Int(point))) = (args.get(0).and_then(as_mlist), args.get(1)) {
@@ -739,11 +750,18 @@ fn trace_value(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     v.into()
 }
 
+//. _trace_seq(): the number the last traced run got when it started; a run with a higher number
+//. started after now
 fn trace_seq(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Value::Int(vm.tr.seq).into()
 }
 
-/// _trace_trap(path): when the run at path starts, the task throws past all its catch handlers
+//. _trace_trap(path): stop at a run as it starts: when the run at path starts, a #List of [body, n]
+//. from a run at the top (n counted in the runs of its trace) to the run itself, the task throws,
+//. unwinding past all its catch handlers (a task waiting for it can catch it, `task.value`). Its
+//. errorStack then has the frame of that call, and the state is what it was when the call started;
+//. _trace_trapped() gives the run. _trace_trap(null) takes the trap away. The live editor replays a
+//. statement up to a run with it.
 fn trace_trap(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     vm.tr.trap = match args.get(0) {
         Some(Value::List(l)) => Some(l.clone()),
@@ -753,12 +771,14 @@ fn trace_trap(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
+//. _trace_trapped(): the run the trap of _trace_trap caught, or null; once
 fn trace_trapped(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     vm.tr.trapped.take().unwrap_or(Value::Null).into()
 }
 
-/// _trace_here(): [run, site] of the code that called the function calling this, when that code
-/// has a trace; null when it has none
+//. _trace_here(): where the code that called the function calling this is, when that code has a
+//. trace (see _code_trace): [run, site], run the run it is in (or null), site the print site of the
+//. statement it is at (or null); null when it has none. The live editor's print uses it
 fn trace_here(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     let mut seen = 0;
     for f in vm.stack.iter().rev() {
@@ -785,8 +805,16 @@ fn ints(v: Option<&Value>, size: usize) -> Vec<i64> {
     (0..size).map(|i| items.get(i).and_then(|v| v.as_int()).unwrap_or(0)).collect()
 }
 
-/// _code_trace(code, body, values, modes, errors, sites, params, quiet, ends): trace the runs of
-/// code as body; false when the lists do not have a value for each statement
+//. _code_trace(code, body, values, modes, errors, sites, params): trace the runs of code (see
+//. _module_codes) as body, an id (null: no runs, only print sites). Per statement (in order, as its
+//. OP_STMTs) values the point its value is recorded at, modes what is recorded (1 the first value,
+//. 2 all values, 3 what a return in it returns, 0 nothing), errors the point an error that unwinds it
+//. is recorded at, sites the print site of the print in it (see _trace_here); 0 or null for none.
+//. params [[name, point]] the parameters, recorded when the first statement starts. quiet the
+//. statements (numbers from 1) not in the source, which stepping never stops in front of (the one the
+//. compiler adds before a constructor seals its object). ends true: stepping stops at the end of a
+//. run of it, before it returns (a function, see _break_set). False when the lists do not have a
+//. value for each statement of code (nothing is traced then)
 fn code_trace(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Code(code)) = args.get(0) else { return vm.fail("expect code as args[1]") };
     let size = code.nstmts();
@@ -845,8 +873,10 @@ fn code_trace(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(true).into()
 }
 
-/// _code_break(code, statements): stop in front of these statements of code (from 1; one more
-/// than it has: at its end)
+//. _code_break(code, statements): stop in front of these statements of code (registered with
+//. _code_trace; a #List of their numbers, from 1; one more than it has: at its end, after the last
+//. ran, before it returns), when a task with a trace runs them and breakpoints are armed
+//. (_break_set); null or [] for none
 fn code_break(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let info = match args.get(0) {
         Some(Value::Code(c)) => c.trace.borrow().clone(),
@@ -871,8 +901,10 @@ fn code_break(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
-/// _break_set(step, depth): arm breakpoints, and step: 0 none, 1 in, 2 over, 3 out; _break_set()
-/// disarms
+//. _break_set(step, depth): arm breakpoints (see _code_break), and step: 0 (no stepping, only at a
+//. breakpoint), 1 (in: at the next statement), 2 (over: the next statement no deeper than depth), 3
+//. (out: less deep than depth); into and over also stop at the end of a function and at a return
+//. (see _code_trace); _break_set() or _break_set(null) disarms, no task stops
 fn break_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let step = args.get(0).and_then(|v| v.as_int());
     vm.tr.armed = step.is_some();
@@ -885,11 +917,18 @@ fn break_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
+//. _break_stopped(): where a task stopped, [task, run, body, statement, depth, kind, values], or null:
+//. run the run of the frame (null for code without runs, a module's main code), body its id,
+//. statement the one it stopped in front of (from 1), depth how deep it is (see _break_set); kind
+//. null there, `end` at the end of a body (statement one more than it has), `return` at a return
+//. (the statement returning; depth that of the function it returns from), values a #List of what
+//. it returns; `deadlock` where it found it would wait for itself (values [the DeadlockError], it
+//. throws that when it runs on)
 fn break_stopped(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     vm.tr.at.clone().unwrap_or(Value::Null).into()
 }
 
-/// _break_resume(): let the stopped task run on; false if none was stopped
+//. _break_resume(): let the stopped task run on; false if none was stopped
 fn break_resume(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     let Some(stopped) = vm.tr.stopped.take() else { return Value::Bool(false).into() };
     vm.tr.at = None;
@@ -902,7 +941,7 @@ fn break_resume(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Value::Bool(true).into()
 }
 
-/// _break_wait(): wait until a task stops, or _break_signal is called
+//. _break_wait(): wait until a task stops, or _break_signal is called (once for each)
 fn break_wait(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     if vm.tr.signaled {
         vm.tr.signaled = false;
@@ -913,12 +952,13 @@ fn break_wait(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Flow::Wait
 }
 
+//. _break_signal(): wake the task in _break_wait (the live editor's run of the statements ended)
 fn break_signal(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     vm.break_signal();
     Value::Null.into()
 }
 
-/// _break_stack(): the StackTrace of the stopped task, its frames as they are now
+//. _break_stack(): the #StackTrace of the stopped task, its frames as they are now
 fn break_stack(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     let Some(t) = vm.tr.stopped.clone() else { return Value::Null.into() };
     let task: Gc<dyn Opaque> = t.clone().into_opaque();
@@ -926,7 +966,7 @@ fn break_stack(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Value::Opaque(trace.into_opaque()).into()
 }
 
-/// _values_of(&value): all values value has, a List (`f()` returning `1, 2`: [1, 2])
+//. _values_of(value): all values value has, a #List (`f()` returning `1, 2`: [1, 2]); value is lazy
 fn values_of(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Flow::Push(Box::new(ValuesOfFrame { lazy: Some(args.arg(0)) }))
 }

@@ -4,6 +4,11 @@ Status: tracing and breakpoints built on branch `op-stmt`, 2026-12-14 (focus v2 
 the live editor's parse-tree rewrite (`instrument` in `modules/live/server.tl`) with one opcode the
 VM checks between statements, and moves the trace state from globals to the task.
 
+This was designed and built in the C VM, whose files and functions (`vm/trace.c`, `tlBreakAt`,
+`beval`, ...) it names; that VM is in the history of master up to `2f40c1a`. The Rust VM does the
+same in `src/trace.rs` (`Vm::trace_unwind`, `break_at`, `break_at_end`, `break_at_return`), with
+`Code::stmt_at` (`src/code.rs`) for `tlBCodeStmtAt` and `Vm::exec` (`src/vm.rs`) for `beval`.
+
 What was built, and where it differs from the design below:
 - `vm/trace.c`: `_trace_new`, `Task.new(trace=t)`, `_trace_runs`, `_trace_stop`, `_trace_returned`,
   `_code_trace`, `_trace_here`, `_values_of`, and the old `_trace_value`, `_trace_seq`,

@@ -35,7 +35,7 @@ impl Vm {
                     let mut replied = false;
                     for c in self.take_commands() {
                         if let Op::Write { handle: 2, .. } = c.op {
-                            self.flush(); // stdout first, as the C VM writes it
+                            self.flush(); // stdout first
                         }
                         if let Some(reply) = platform.execute(c.id, c.op) {
                             self.complete(c.id, reply);

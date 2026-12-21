@@ -1,4 +1,4 @@
-// Mutable (mutable.c): the old objects of dom, sizzle and http. _Mutable_new(object) makes one
+// Mutable: the old objects of dom, sizzle and http. _Mutable_new(object) makes one
 // holding object as its fields. A message finds a field in them or along their `class` chain: a
 // function is called with the Mutable as `this`, anything else is the answer. `m.x = v` (a call of
 // _set) sets a field, unless the chain has a `_set` of its own; a message nothing has goes to a

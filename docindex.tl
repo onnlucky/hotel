@@ -1,4 +1,4 @@
-# docindex.tl: collect the `//.` (C) and `#.` (hotel) doc comments into a doc index
+# docindex.tl: collect the `//.` (Rust) and `#.` (hotel) doc comments into a doc index
 # usage: tl docindex.tl <out-file> <source files...>
 #
 # The output is read by the repl (modules/commandline.tl) for /doc and completion:
@@ -76,19 +76,17 @@ processFile = file ->
     if file.endsWith(".tl") and not file.endsWith("init.tl"):
         $module = file.split("/").last[:-4]
 
+    # in Rust sources each block of `//.` lines stands alone, above the function it documents:
+    # methods are named in full (`//. String.split(on): ...`), an object by `//. object String: ...`
+    alone = file.endsWith(".rs")
     io.File(file).readString.split("\n").each: line ->
         t = docText(line)
         if t == null:
             $inblock = false
             continue
-
-        # `//. file: name` in a file that holds the docs of several (docs/natives.txt): start anew
-        if t.startsWith("file:"):
+        if alone and not $inblock:
             $module = ""
             $object = ""
-            $current = null
-            $inblock = false
-            continue
 
         if t == "module" or t.startsWith("module ") or t.startsWith("module:"):
             parts = t[7:].split(":", limit=2)

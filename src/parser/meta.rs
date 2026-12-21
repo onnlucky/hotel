@@ -1,8 +1,8 @@
-// The runtime of the generated parsers (hotelparser/tlmeta.c of the C VM): the parser state, its
+// The runtime of the parsers tlmeta generates (hotelparser/rustabstract.tl): the parser state, its
 // memo, error tracking, the primitive rules, and the functions the actions of a grammar call
-// (`m_` and the C name: `process_expr(l, rs)` in hotel.tlg is m_process_expr here).
+// (`m_` and the name in the grammar: `process_expr(l, rs)` in hotel.tlg is m_process_expr here).
 //
-// Positions are byte offsets in the text, as in the C VM; a value of `pos` is one too.
+// Positions are byte offsets in the text; a value of `pos` is one too.
 
 #![allow(non_snake_case)]
 
@@ -75,7 +75,7 @@ impl Parser {
         }
     }
 
-    /// the byte at pos, 0 at (and past) the end, as the C string has it
+    /// the byte at pos, 0 at (and past) the end
     #[inline]
     pub fn at(&self, pos: usize) -> u8 {
         *self.input.get(pos).unwrap_or(&0)
@@ -219,7 +219,7 @@ pub fn object_of(pairs: &[(&str, Value)]) -> Value {
 
 // ---- primitive rules ----
 
-/// a byte as the C VM's char: signed
+/// a byte as a signed char, as the grammars' actions expect
 fn byte_value(c: u8) -> Value {
     Value::Int(c as i8 as i64)
 }

@@ -1,5 +1,4 @@
-// The object natives of object.c of the C VM that do not need user classes (those are not in
-// the Rust VM yet: nothing is a user object or user class).
+// The natives of value objects that do not need user classes (those are in classes.rs).
 
 use crate::args::Args;
 use crate::heap::Gc;
@@ -14,7 +13,7 @@ pub fn install(vm: &mut Vm) {
     ]);
 }
 
-/// the name C gives a kind of value
+/// the name of a kind of value
 pub fn type_name_of(v: &Value) -> &'static str {
     match v.kind_name() {
         "Symbol" => "String",

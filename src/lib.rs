@@ -1,4 +1,4 @@
-// hotel: a bytecode VM for the hotel language, a port of the C VM (../vm) to Rust.
+// hotel: a bytecode VM for the hotel language.
 
 pub mod args;
 pub mod code;

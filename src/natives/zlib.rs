@@ -1,4 +1,4 @@
-// zlib: deflate and inflate (zlib and gzip framing), matching cmodules/zlib.c of the C VM.
+// zlib: deflate and inflate (zlib and gzip framing).
 // Built on flate2's pure-Rust miniz_oxide backend so it works identically on POSIX, Windows and wasm.
 
 use std::io::{Read, Write};

@@ -11,8 +11,7 @@ use crate::heap::Gc;
 use crate::value::Value;
 use crate::vm::{Flow, Vm};
 
-/// the parse tree of hotel code, as the C VM's parser gives it to the compiler; the error as it
-/// says it: "parse error: <expected> at: <line>:<char>"
+/// the parse tree of hotel code, as the compiler takes it; the error as "parse error: <expected> at: <line>:<char>"
 pub fn parse_hotel(code: &str) -> Result<Value, String> {
     let mut p = meta::Parser::new(code);
     if p.parse(hotel::parse_start) {

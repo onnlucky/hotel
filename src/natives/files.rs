@@ -1,6 +1,6 @@
-// Files, directories and their streams (evio.c, var.c and journal.c of the C VM), on the host
-// interface of host.rs: a File is a handle of the host; reading and writing are commands, and a
-// task that would block waits in io.tl's io loop (_io_waitread, _io_waitwrite) as with the C VM.
+// Files, directories and their streams, on the host interface of host.rs: a File is a handle of
+// the host; reading and writing are commands, and a task that would block waits in io.tl's io loop
+// (_io_waitread, _io_waitwrite).
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -621,6 +621,9 @@ fn io_rename(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     })
 }
 
+//. io.readlink(path, otherwise?): see man 2 readlink, will return the target file of a symbolic link
+//. if not a link, will return otherwise (null if not passed in)
+//. if errors occur, will throw that error
 fn io_readlink(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(name) = str_arg(args, 0) else { return vm.fail("expected a String") };
     let otherwise = args.get(1).cloned().filter(|v| !v.is_undef()).unwrap_or(Value::Null);
@@ -736,6 +739,7 @@ fn tty_setup(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 thread_local! {
     static UNIQUE: Cell<i64> = Cell::new(0);
 }
+//. _unique(): a number that was not returned before; to tell objects apart in effect keys
 fn unique(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Value::Int(UNIQUE.with(|u| {
         u.set(u.get() + 1);

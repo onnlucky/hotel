@@ -1,5 +1,5 @@
-# locks of the mutable values the C VM cannot lock (MutableMap, MutableSet), see task.rs:
-# target/release/tl runspec.tl ../tests/lock
+# locks of MutableMap and MutableSet, which the C VM could not lock, see src/task.rs:
+# ./tl runspec.tl ../tests/lock
 
 runAll = n, fn ->
     ts = List.mutable

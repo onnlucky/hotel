@@ -1,5 +1,5 @@
-// Previews: a value written short, as hotel code, for error messages (tl_preview); and "did you
-// mean" suggestions for names that are not known (tlSuggest*). Both as in vm/object.c.
+// Previews: a value written short, as hotel code, for error messages; and "did you mean"
+// suggestions for names that are not known.
 
 use crate::collections::Object;
 use crate::heap::Gc;
@@ -335,7 +335,6 @@ fn names_add_userclass(res: &mut Vec<(Str, &'static str)>, cls: &crate::userclas
 }
 
 /// what can follow `v.`: name and "field", "method" or "static", without calling anything
-/// (tl_names_of)
 pub fn names_of(vm: &Vm, v: &Value) -> Vec<(Str, &'static str)> {
     let mut res = vec![];
     match v {

@@ -26,7 +26,7 @@
 // _host_request() (waiting while there are none) and answers with _host_reply(id, text), which
 // the host gets from `take_replies`.
 //
-// Timers are the VM's own: io.wait sends "wait" to the io loop of io.tl (the protocol of the C VM),
+// Timers are the VM's own: io.wait sends "wait" to the io loop of io.tl,
 // whose _io_wait sets a timer here and whose _io_block hands control to the host when it has
 // nothing else to do.
 
@@ -132,7 +132,7 @@ pub enum TtyOp {
     Setup { rate: i64, bytesize: i64, parity: i64, stopbits: i64 },
 }
 
-/// the flags of Op::Open (the values of macOS, as the C VM gives them to scripts)
+/// the flags of Op::Open (the values of macOS, as io.tl has them)
 pub mod open_flags {
     pub const RDONLY: i64 = 0;
     pub const WRONLY: i64 = 1;
@@ -399,7 +399,7 @@ impl Vm {
     }
 
     /// the current task waits for an event a native keeps track of itself (a process to end): it
-    /// counts as one for the io loop, as the C VM's waitevent, unless the task is in the
+    /// counts as one for the io loop, unless the task is in the
     /// background; event_done when it is over (with what this returned)
     pub fn event_wait(&mut self) -> bool {
         let counts = !self.task.inner.borrow().background;
@@ -542,7 +542,7 @@ impl Vm {
         format!("{}/{}", cwd.trim_end_matches(['/', '\\']), name)
     }
 
-    /// the working directory of the current task (Task.locals.cwd, as the C VM)
+    /// the working directory of the current task (Task.locals.cwd)
     pub fn cwd(&self) -> String {
         match self.locals.as_ref().and_then(|l| l.get_str("cwd")) {
             Some(Value::Str(s)) => s.to_string(),

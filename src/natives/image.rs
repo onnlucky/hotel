@@ -1,4 +1,4 @@
-// Image (graphics.c): pixels to set, to draw on a Canvas, or to write as a PNG; also what a Canvas
+// Image: pixels to set, to draw on a Canvas, or to write as a PNG; also what a Canvas
 // gives for getImageData, as ImageData is in a browser. 4 bytes a pixel (r, g, b, a, not
 // premultiplied), rows top to bottom; coordinates start at 0, 0 top left. The pixels are a
 // MutableBytes, so an undo journal records and undoes changes to them.
@@ -150,10 +150,12 @@ fn writable(vm: &mut Vm, img: &Image) -> Option<Flow> {
     vm.change(&img.pixels)
 }
 
+//. Image.width: the width in pixels
 pub fn image_width(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(img!(vm, args).width as i64).into()
 }
 
+//. Image.height: the height in pixels
 pub fn image_height(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(img!(vm, args).height as i64).into()
 }
@@ -162,7 +164,8 @@ fn int_at(args: &Args, at: usize) -> Option<i64> {
     args.get(at).filter(|v| v.is_number()).map(|v| number::to_f64(v).floor() as i64)
 }
 
-/// set(x, y, color): set the pixel at x, y; pixels outside the image are ignored
+//. Image.set(x, y, color): set the pixel at x, y to color: r, g, b, a=1 from 0 to 1, a list [r, g, b, a],
+//. "#ff8800", "#f80" or a name ("tomato"), like #Graphics.color; pixels outside the image are ignored
 pub fn image_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let img = img!(vm, args);
     let (Some(x), Some(y)) = (int_at(args, 0), int_at(args, 1)) else {
@@ -182,7 +185,7 @@ pub fn image_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     args.target.clone().unwrap().into()
 }
 
-/// clear(color=transparent): set all pixels to color
+//. Image.clear(color=transparent): set all pixels to color (see #set)
 pub fn image_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let img = img!(vm, args);
     let c = match args.get(0).filter(|v| !v.is_undef()) {
@@ -249,8 +252,10 @@ fn put_pixels(img: &Image, data: &[u8], bpp: usize, x0: i64, y0: i64, w: i64, h:
     }
 }
 
-/// put(bytes, x=0, y=0, w=width-x, h): put pixels from bytes at x, y, w pixels wide, h rows
-/// [opt] format: "rgba" (the default), "rgb" or "gray"
+//. Image.put(bytes, x=0, y=0, w=width-x, h): put pixels from bytes (a Buffer) at x, y: w pixels wide, h
+//. rows (as many as bytes has); bytes are 8 bits a channel, rows top to bottom
+//. [opt] format: "rgba" (the default, 4 bytes a pixel, not premultiplied, like the ImageData of a
+//. browser canvas), "rgb" (3 bytes) or "gray" (1 byte)
 pub fn image_put(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let img = img!(vm, args);
     let Some(data) = bytes_arg(args.get(0)) else { return vm.fail("put: expected a Buffer") };
@@ -276,7 +281,7 @@ pub fn image_put(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     args.target.clone().unwrap().into()
 }
 
-/// data: the pixels as a Buffer: 4 bytes a pixel (r, g, b, a), rows top to bottom
+//. Image.data: the pixels as a Buffer: 4 bytes a pixel (r, g, b, a), rows top to bottom
 pub fn image_data(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let img = img!(vm, args);
     super::buffers::buffer_value(Buffer::from_bytes(img.rgba())).into()
@@ -336,7 +341,7 @@ pub fn png(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// writePNG(file_or_buffer): write the image as a PNG into a Buffer or file
+//. Image.writePNG(file): write the image as a PNG file (not compressed); or into a Buffer
 pub fn image_write_png(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let img = img!(vm, args);
     match args.get(0) {
@@ -357,7 +362,9 @@ pub fn image_write_png(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-/// toJSON: the image as a drawing of just the image, for the live editor (graphics.js)
+//. Image.toJSON: the image as JSON for drawing it in a browser, a drawing of just the image, sharp when
+//. shown larger, blended when smaller (see
+//. #Graphics.toJSON)
 pub fn image_to_json(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let img = img!(vm, args);
     let (w, h) = (img.width, img.height);
@@ -370,7 +377,8 @@ pub fn image_to_json(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 // ---- making one ----
 
-/// Image.new(width, height): all pixels transparent; [opt] alpha: false for black pixels
+//. Image.new(width, height): a new image, all pixels transparent
+//. [opt] alpha: false for an image of black pixels instead
 pub fn image_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let (Some(w), Some(h)) = (args.get(0).and_then(|v| v.as_int()), args.get(1).and_then(|v| v.as_int())) else {
         return vm.fail(format!("Image.new: expected a width and height (at most {} pixels)", MAX_PIXELS));
@@ -385,7 +393,8 @@ pub fn image_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     image_value(w as usize, h as usize, data).into()
 }
 
-/// Image.fromData(bytes, width, height): [opt] format: "rgba" (the default), "rgb" or "gray"
+//. Image.fromData(bytes, width, height): a new image of the pixels in bytes (a Buffer), see #Image.put
+//. [opt] format: "rgba" (the default), "rgb" or "gray"
 pub fn image_from_data(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(data) = bytes_arg(args.get(0)) else { return vm.fail("Image.fromData: expected a Buffer") };
     let (Some(w), Some(h)) = (args.get(1).and_then(|v| v.as_int()), args.get(2).and_then(|v| v.as_int())) else {
@@ -406,8 +415,10 @@ pub fn image_from_data(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Opaque(crate::heap::gc_opaque(img)).into()
 }
 
-/// Image.fromGrid(lines, colors): a pixel per character, colors a Map of a character to its color;
-/// characters not in colors are transparent
+//. Image.fromGrid(lines, colors): an image of a grid of characters, a pixel per character: lines a List of
+//. Strings (or one String of lines), colors a Map of a character to its color (see #Image.set);
+//. characters not in colors are transparent. Draw it larger with #Graphics.image.
+//. > Image.fromGrid(["#.", ".#"], ["#"="black", "."="white"])
 pub fn image_from_grid(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let colors: Table = match args.get(1) {
         Some(Value::Map(m)) => m.table.clone(),

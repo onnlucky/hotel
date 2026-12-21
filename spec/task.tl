@@ -31,7 +31,7 @@ test "task time counts running, not waiting, and cannot be caught away":
     assert errorOf(c) == "Out of time"
     assert try(Task.new(time=-1), "error") == "error"
 
-test "deep recursion does not overflow the C stack":
+test "deep recursion does not overflow the stack":
     f = n ->
         if n == 0: return 0
         f(n - 1) + 1

@@ -1,4 +1,4 @@
-// The methods of functions, lazy arguments and natives (bcode.c and call.c of the C VM).
+// The methods of functions, lazy arguments and natives.
 
 use crate::args::Args;
 use crate::heap::{gc, Gc};

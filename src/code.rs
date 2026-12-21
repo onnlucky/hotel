@@ -1,6 +1,6 @@
 // Bytecode: modules, code, closures and lazy arguments, and the loader of `.tlb` files.
 //
-// The format is the one the hotel compiler (modules/compiler.tl) writes and vm/bcode.c reads:
+// The format is the one the hotel compiler (modules/compiler.tl) writes:
 // "tl01", then a count and that many values; a module ends with its list of global names (links)
 // and its main code. Values refer back to earlier ones by index.
 
@@ -14,7 +14,7 @@ use crate::heap::{gc, Gc};
 use crate::number;
 use crate::value::{Str, Sym, Value};
 
-// ---- opcodes (vm/bcode.h) ----
+// ---- opcodes (as modules/compiler.tl writes them) ----
 
 pub const OP_END: u8 = 0;
 pub const OP_TRUE: u8 = 0xC0;
@@ -215,7 +215,7 @@ impl Code {
     pub fn stmt_at(&self, pc: usize) -> usize {
         self.stmts.borrow().partition_point(|s| *s <= pc)
     }
-    /// how many CALLs or GLOBALs are before pc, counting bytes as the C VM does (tlBCodePosOpsForPc)
+    /// how many CALLs or GLOBALs are before pc, counting bytes
     pub fn pos_ops_for_pc(&self, pc: usize) -> usize {
         let mut pos = 0;
         for p in 0..pc.min(self.ops.len()) {
@@ -519,7 +519,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// the call depth and statements of code, and whether it is well formed (tlBCodeVerify)
+/// the call depth and statements of code, and whether it is well formed
 fn scan(ops: &[u8]) -> LoadResult<(usize, Vec<usize>)> {
     let (mut depth, mut maxdepth) = (0usize, 0usize);
     let mut stmts = vec![];

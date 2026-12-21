@@ -115,7 +115,7 @@ test "equal":
     assert not crypto.equal(Bytes("abc"), Bytes("abd"))
     assert not crypto.equal("abc", "ab")
 
-test "openssl, as in the C VM":
+test "openssl.sha1 and openssl.md5":
     assert openssl.sha1("abc") == crypto.sha1("abc")
     assert openssl.md5("abc") == crypto.md5("abc")
     # the websocket handshake (http.tl), the example of RFC 6455

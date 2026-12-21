@@ -45,7 +45,7 @@ impl Args {
         Args { fn_, target: Some(target), method: Some(method), names: None, data, nnamed: 0, setter: false }
     }
 
-    /// a copy with fn, method and target replaced (tlArgsFrom)
+    /// a copy with fn, method and target replaced
     pub fn from(call: &Args, fn_: Value, method: Option<Sym>, target: Option<Value>) -> Args {
         let mut a = call.clone();
         a.fn_ = fn_;

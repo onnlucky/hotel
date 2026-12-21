@@ -9,8 +9,8 @@
 # Every statement runs in its own Task with a quota and a recursion limit, so endless loops and
 # endless recursion are stopped and shown, instead of hanging the editor. The frame after each
 # statement is cached; editing a statement re-runs it from the frame of the statement above.
-# Each statement's Task has an undo journal (vm/journal.c) that records the var slots, Arrays and
-# HashMaps it changes; before a statement runs again, the journals of it and the statements
+# Each statement's Task has an undo journal (src/journal.rs) that records the var slots, MutableLists
+# and MutableMaps it changes; before a statement runs again, the journals of it and the statements
 # below it are undone, newest first, so `m[k] += 1` does not count twice.
 #
 # Inside functions and blocks, the value of each statement is traced: for every body the first
@@ -448,7 +448,7 @@ copy = req ->
     {text=t.value}
 
 # ---- tracing: the values inside functions and blocks ----
-# The compiler puts an OP_STMT before each statement, and a task with a trace (vm/trace.c) records
+# The compiler puts an OP_STMT before each statement, and a task with a trace (src/trace.rs) records
 # the runs of the bodies registered with _code_trace: per statement the point its value shows at.
 # analyze walks the parse tree of a statement for its bodies (functions, blocks, guards, ( ) scopes,
 # classes), their statements and the points those show at; compileStatement registers the code of
@@ -1143,7 +1143,7 @@ summarize = all ->
             if not run: continue
             shown = Array.new
             run[1].each: key, x ->
-                # several values are kept as a list, with -point -> how many (see vm/trace.c)
+                # several values are kept as a list, with -point -> how many (see src/trace.rs)
                 if key < 0 and isNumber(x): continue
                 v = { key < 0 }: undefined
                     {         }: x
@@ -1186,7 +1186,7 @@ errorText = e ->
 
 # ---- running statements ----
 
-isLimit = msg -> msg == "Out of quota" or msg == "Out of time" or msg == "Out of recursion" or msg == "Out of C stack"
+isLimit = msg -> msg == "Out of quota" or msg == "Out of time" or msg == "Out of recursion"
 
 # ---- the frames of an error ----
 # A statement that fails keeps the stack of where it threw (Task.errorStack of its task, for any
@@ -2104,7 +2104,7 @@ focusResponse = statements, error ->
 # ---- breakpoints: running up to a line, then stepping ----
 # Mode "break" runs the script up to req.line: the statements above the statement the line is in as
 # always, then from that statement on in a task of their own (the runner), with a breakpoint in
-# front of the statements on that line (see _code_break in vm/trace.c): the task that gets there
+# front of the statements on that line (see _code_break in src/trace.rs): the task that gets there
 # first stops in front of it, and the page gets what ran so far, traced as always, with the stack
 # where it stopped (as for an error, see errorFrames). A line where a function or block starts (its
 # statements below it) stops in front of its first statement, when a call of it starts; a line in a
@@ -2288,7 +2288,7 @@ breakCancel = ->
 # at; they run on with the stopped one, when stepping
 var $brkPaused = null
 # a task that stops pauses the tasks of its journal (the statement's), where they next run (see
-# breakStop in vm/trace.c); they go on when it does
+# break_stop in src/trace.rs); they go on when it does
 breakPause = ->
     j = LIVE[3] and LIVE[3].get("journal", null)
     if not j or not JOURNALS or not isDefined(_env.get("_journal_pause")): return
@@ -3148,7 +3148,7 @@ saveAs = req ->
 
 # save and reload (while working on the editor or tl itself): write the source, reply, then replace
 # this process with a fresh `tl --editor` of the same binary, file and port. An exec keeps the pid,
-# the terminal and Ctrl-C, and closes every fd above 2 first (vm/evio.c launch), so the port is free
+# the terminal and Ctrl-C, and closes every fd above 2 (tl opens them close-on-exec), so the port is free
 # for the new one at once (SO_REUSEADDR). The page polls /boot until the id changes, then reloads
 BOOT = "$(io.pid())-$(time())"
 reload = req ->

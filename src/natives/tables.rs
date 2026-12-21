@@ -1,6 +1,6 @@
-// The method tables of the kinds, from the tlCLASS and tlClassObjectFrom tables of the C VM (same
-// names, same order). `todo` throws: that native is not in the Rust VM yet. A None is a method
-// modules/init.tl installs.
+// The method tables of the kinds: name and native. `todo` throws: that native is not there (yet).
+// A None is a method modules/init.tl installs. An object's doc comment (`//. object ...`) is on its
+// table, the doc of each method on the function that implements it.
 
 use super::buffers;
 use super::functions;
@@ -17,7 +17,9 @@ use super::strings;
 use super::todo;
 use crate::vm::NativeFn;
 
-// Args (args.c), constructor _Args_call
+//. object Args
+//. has[at|name]: returns true if there is an argument at position #at or with name #name
+//. Args(): returns an new arguments object representing what you passed in
 pub const ARGS: &[(&str, Option<NativeFn>)] = &[
     ("this", Some(kinds::args_this)),
     ("msg", Some(kinds::args_msg)),
@@ -48,7 +50,10 @@ pub const ARGS_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("from", Some(kinds::args_from)),
 ];
 
-// MutableList (array.c)
+//. object MutableList: a mutable list, made by `List.mutable(1, 2)` or `[1, 2].mutable`
+//. #toList gives an immutable #List of it; `Array` is its old name, deprecated
+//. filter, sort, reverse and randomize change it in place and return it; map, slice and
+//. flatten give a new list
 pub const MUTABLELIST: &[(&str, Option<NativeFn>)] = &[
     ("toList", Some(kinds::mlist_to_list)),
     ("toSet", Some(lists::to_set)),
@@ -104,17 +109,17 @@ pub const MUTABLELIST_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("new", Some(kinds::array_new)),
 ];
 
-// klass:BLazy (bcode.c)
+// BLazy
 pub const K_BLAZY: &[(&str, Option<NativeFn>)] = &[
     ("call", Some(functions::lazy_call)),
 ];
 
-// klass:BLazyData (bcode.c)
+// BLazyData
 pub const K_BLAZYDATA: &[(&str, Option<NativeFn>)] = &[
     ("call", Some(functions::lazy_call)),
 ];
 
-// klass:BClosure (bcode.c)
+// BClosure
 pub const K_BCLOSURE: &[(&str, Option<NativeFn>)] = &[
     ("call", Some(functions::closure_call)),
     ("file", Some(functions::closure_file)),
@@ -125,7 +130,7 @@ pub const K_BCLOSURE: &[(&str, Option<NativeFn>)] = &[
     ("bytecode", Some(functions::closure_bytecode)),
 ];
 
-// klass:Frame (bcode.c)
+//. object Frame: a context for executing code, like from eval
 pub const K_FRAME: &[(&str, Option<NativeFn>)] = &[
     ("run", Some(frames::frame_run)),
     ("size", Some(frames::frame_size)),
@@ -134,7 +139,14 @@ pub const K_FRAME: &[(&str, Option<NativeFn>)] = &[
     ("allStored", Some(frames::frame_all_stored)),
 ];
 
-// Bytes (bin.c), constructor _Bytes_new
+//. object Bytes: an immutable list of bytes, numbers from 0 to 255, compared by value
+//. `Bytes(0x48, "i", [1, 2])` takes numbers, text (as utf8), lists and other bytes; `"€".bytes`
+//. gives the bytes of a #String, and `String(b)` reads bytes as utf8 text; `b[1]` is the first byte,
+//. `b[2:3]` a slice; `.mutable` gives a #MutableBytes. `Bin` is its old name, deprecated.
+//. > Bytes(0xE2, 0x82, 0xAC) == "€".bytes
+//. > String(Bytes(104, 105)) == "hi"
+//. Bytes(*values): the bytes of all values: numbers from 0 to 255, Strings (as utf8), Bytes,
+//. MutableBytes, Buffers and lists of those; nulls add nothing
 pub const BYTES: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(buffers::bytes_size)),
     ("get", Some(buffers::bytes_get)),
@@ -164,7 +176,8 @@ pub const BYTES_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("mutable", Some(buffers::bytes_mutable_new)),
 ];
 
-// klass:Buffer (buffer.c)
+//. object Buffer: a mutable object containing bytes to which you can write and read from
+//. while reading the buffer temporarily keeps the read bytes until any write operation
 pub const K_BUFFER: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(kinds::buffer_size)),
     ("compact", Some(buffers::compact)),
@@ -180,17 +193,17 @@ pub const K_BUFFER: &[(&str, Option<NativeFn>)] = &[
     ("hexdump", Some(kinds::buffer_hexdump)),
 ];
 
-// klass:BufferStatic (buffer.c)
+// BufferStatic
 pub const K_BUFFERSTATIC: &[(&str, Option<NativeFn>)] = &[
     ("new", Some(buffers::buffer_new)),
 ];
 
-// klass:Native (call.c)
+// Native
 pub const K_NATIVE: &[(&str, Option<NativeFn>)] = &[
     ("call", Some(functions::native_call)),
 ];
 
-// klass:Debugger (debugger.c)
+// Debugger
 pub const K_DEBUGGER: &[(&str, Option<NativeFn>)] = &[
     ("attach", Some(todo)), // _debugger_attach
     ("detach", Some(todo)), // _debugger_detach
@@ -203,7 +216,7 @@ pub const K_DEBUGGER: &[(&str, Option<NativeFn>)] = &[
     ("locals", Some(todo)), // _debugger_locals
 ];
 
-// klass:constructor (object.c)
+//. object Object: contains some utility methods to deal with value objects
 pub const K_CONSTRUCTOR: &[(&str, Option<NativeFn>)] = &[
     ("call", Some(maps::object_from)),
     ("hash", Some(kinds::object_hash)),
@@ -222,7 +235,7 @@ pub const K_CONSTRUCTOR: &[(&str, Option<NativeFn>)] = &[
     ("filter", None),
 ];
 
-// klass:StackTrace (error.c)
+// StackTrace
 pub const K_STACKTRACE: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(kinds::stacktrace_size)),
     ("get", Some(kinds::stacktrace_get)),
@@ -230,7 +243,7 @@ pub const K_STACKTRACE: &[(&str, Option<NativeFn>)] = &[
     ("task", Some(kinds::stacktrace_task)),
 ];
 
-// klass:Reader (evio.c)
+// Reader
 pub const K_READER: &[(&str, Option<NativeFn>)] = &[
     ("read", Some(todo)), // _reader_read
     ("accept", Some(todo)), // _reader_accept
@@ -238,14 +251,14 @@ pub const K_READER: &[(&str, Option<NativeFn>)] = &[
     ("close", Some(todo)), // _reader_close
 ];
 
-// klass:Writer (evio.c)
+// Writer
 pub const K_WRITER: &[(&str, Option<NativeFn>)] = &[
     ("write", Some(todo)), // _writer_write
     ("isClosed", Some(todo)), // _writer_isClosed
     ("close", Some(todo)), // _writer_close
 ];
 
-// klass:File (evio.c)
+// File
 pub const K_FILE: &[(&str, Option<NativeFn>)] = &[
     ("port", Some(todo)), // _file_port
     ("ip", Some(todo)), // _file_ip
@@ -257,14 +270,14 @@ pub const K_FILE: &[(&str, Option<NativeFn>)] = &[
     ("writer", Some(todo)), // _file_writer
 ];
 
-// klass:Dir (evio.c)
+// Dir
 pub const K_DIR: &[(&str, Option<NativeFn>)] = &[
     ("read", Some(todo)), // _dir_read
     ("each", Some(todo)), // _dir_each
     ("close", Some(todo)), // _dir_close
 ];
 
-// klass:Child (evio.c)
+// Child
 pub const K_CHILD: &[(&str, Option<NativeFn>)] = &[
     ("isRunning", Some(process::child_running)),
     ("wait", Some(process::child_wait)),
@@ -273,7 +286,7 @@ pub const K_CHILD: &[(&str, Option<NativeFn>)] = &[
     ("err", Some(process::child_err)),
 ];
 
-// Graphics (graphics.c)
+// Graphics
 pub const GRAPHICS: &[(&str, Option<NativeFn>)] = &[
     ("width", Some(todo)), // _graphics_width
     ("height", Some(todo)), // _graphics_height
@@ -317,7 +330,9 @@ pub const GRAPHICS_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("new", Some(todo)), // _Graphics_new
 ];
 
-// Image (graphics.c)
+//. object Image: pixels to set, to draw with #Graphics.image, or to write as a PNG. Coordinates start
+//. at 0, 0 top left. In the live editor hovering one shows it.
+//. > img = Image.new(3, 2); img.set(0, 0, "red"); img.set(2, 1, 0, 0, 1)
 pub const IMAGE: &[(&str, Option<NativeFn>)] = &[
     ("width", Some(image::image_width)),
     ("height", Some(image::image_height)),
@@ -335,7 +350,10 @@ pub const IMAGE_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("fromGrid", Some(image::image_from_grid)),
 ];
 
-// MutableMap (hashmap.c)
+//. object MutableMap: a mutable map from keys to values, made by `Map.mutable(default=0)` or
+//. `[a=1].mutable`; #toMap gives an immutable #Map of it; `HashMap` is its old name, deprecated
+//. filter changes it in place and returns it; its keys are in hash order, so sort gives a
+//. new #Map
 pub const MUTABLEMAP: &[(&str, Option<NativeFn>)] = &[
     ("mutable", Some(maps::mmap_mutable)),
     ("size", Some(kinds::mmap_size)),
@@ -371,7 +389,7 @@ pub const MUTABLEMAP_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("new", Some(maps::map_mutable_new)),
 ];
 
-// IdentitySet (idset.c)
+// IdentitySet
 pub const IDENTITYSET: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(sets::idset_size)),
     ("has", Some(sets::idset_has)),
@@ -389,7 +407,10 @@ pub const IDENTITYSET_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("new", Some(sets::idset_new)),
 ];
 
-// List (list.c), constructor _List_call
+//. object List: a list containing elements, immutable
+//. `[1, 2, 3]` is a #List literal, `[]` the empty list; `list.mutable` gives a #MutableList
+//. List(*values): a #List of the values
+//. > List(1, 2) == [1, 2]
 pub const LIST: &[(&str, Option<NativeFn>)] = &[
     ("hash", Some(lists::hash)),
     ("toList", Some(lists::to_list)),
@@ -438,7 +459,14 @@ pub const LIST_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("mutable", Some(lists::list_mutable_new)),
 ];
 
-// Map (map.c), constructor _Map_call
+//. object Map: an immutable map from keys to values, its entries in the order they were added
+//. keys are compared by value: 1 and 1.0 are the same key, and so are [1, 2] and another [1, 2]
+//. `[a=1, 2="two", "x y"=3]` is a #Map literal, `[=]` the empty map; `map.mutable` gives a
+//. #MutableMap
+//. Map(*maps, **entries): a #Map of the named arguments and the entries of each argument: a
+//. #Map, #Object, #HashMap or [key, value] #List
+//. > Map(a=1, b=2) == [a=1, b=2]
+//. > Map([1, "one"], [a=1]) == [1="one", a=1]
 pub const MAP: &[(&str, Option<NativeFn>)] = &[
     ("hash", Some(maps::map_hash)),
     ("size", Some(kinds::map_size)),
@@ -475,7 +503,9 @@ pub const MAP_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("mutable", Some(maps::map_mutable_new)),
 ];
 
-// MutableBytes (mutablebytes.c)
+//. object MutableBytes: bytes that can change, made by `Bytes.mutable(1, 2)` or `bytes.mutable`;
+//. compared by identity, like a #MutableList; `b[1] = 0xFF` sets a byte, #add adds bytes at the end
+//. methods it shares with #Bytes give #Bytes (`slice`, `reverse`); `toBytes` gives all of them
 pub const MUTABLEBYTES: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(buffers::bytes_size)),
     ("get", Some(buffers::bytes_get)),
@@ -509,7 +539,10 @@ pub const MUTABLEBYTES: &[(&str, Option<NativeFn>)] = &[
     ("reverseInPlace", Some(buffers::mb_reverse_in_place)),
 ];
 
-// MutableSet (mutableset.c)
+//. object MutableSet: a mutable set of values, in the order they were added
+//. made by `Set.mutable(1, 2)` or `Set(1, 2).mutable`; #toSet gives an immutable #Set of it
+//. filter, sort, union, intersect and difference change it in place and return it; the
+//. operators `|`, `&` and `-` give a new set, so `s |= other` works on a Set and a MutableSet
 pub const MUTABLESET: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(sets::mset_size)),
     ("has", Some(sets::mset_has)),
@@ -555,7 +588,7 @@ pub const MUTABLESET: &[(&str, Option<NativeFn>)] = &[
     ("disjoint", None),
 ];
 
-// klass:Int (number.c)
+// Int
 pub const K_INT: &[(&str, Option<NativeFn>)] = &[
     ("hash", Some(numbers::hash)),
     ("bytes", Some(numbers::int_bytes)),
@@ -585,12 +618,15 @@ pub const K_INT: &[(&str, Option<NativeFn>)] = &[
     (">=", Some(kinds::number_gte)),
 ];
 
-// klass:intStatic (number.c)
+// intStatic
 pub const K_INTSTATIC: &[(&str, Option<NativeFn>)] = &[
     ("_methods", None),
 ];
 
-// klass:Float (number.c)
+//. object Float: a binary floating point number (a double); only made when asked for: Float(x)
+//. Float(x): x as a Float; x can be a number or a String; `1.5f` is a Float literal
+//. a Float prints plain (`print 1.5f` writes 1.5), and as code in collections and repr: `[1.5f]`
+//. > Float(0.1) + Float(0.2) != 0.3
 pub const K_FLOAT: &[(&str, Option<NativeFn>)] = &[
     ("hash", Some(numbers::hash)),
     ("bytes", Some(numbers::float_bytes)),
@@ -617,7 +653,7 @@ pub const K_FLOAT: &[(&str, Option<NativeFn>)] = &[
     (">=", Some(kinds::number_gte)),
 ];
 
-// klass:Num (number.c)
+// Num
 pub const K_NUM: &[(&str, Option<NativeFn>)] = &[
     ("toString", Some(numbers::int_to_string)),
     ("abs", Some(kinds::number_abs)),
@@ -643,19 +679,25 @@ pub const K_NUM: &[(&str, Option<NativeFn>)] = &[
     (">=", Some(kinds::number_gte)),
 ];
 
-// klass:nconstructor (number.c)
+// nconstructor
 pub const K_NCONSTRUCTOR: &[(&str, Option<NativeFn>)] = &[
     ("fromBytes", Some(todo)), // _Num_fromBytes
     ("_methods", None),
 ];
 
-// klass:fconstructor (number.c)
+// fconstructor
 pub const K_FCONSTRUCTOR: &[(&str, Option<NativeFn>)] = &[
     ("call", Some(numbers::float_new)),
     ("_methods", None),
 ];
 
-// klass:Decimal (number.c)
+//. object Decimal: an exact decimal number, like 0.1 or 2.50, its digits after the point are its
+//. precision; results of operations keep the digits of the most precise number, and are exact up
+//. to the precision of the task (6 by default, see Decimal.precision), beyond that rounded
+//. Decimal(x, digits, rounding): x as an exact number; a Float becomes the shortest decimal that
+//. reads as it, with digits it is rounded to that many digits after the point (see round)
+//. > Decimal(Float(0.1)) == 0.1
+//. > Decimal(1, 2) == 1.00
 pub const K_DECIMAL: &[(&str, Option<NativeFn>)] = &[
     ("hash", Some(numbers::hash)),
     ("toString", Some(numbers::decimal_to_string)),
@@ -681,7 +723,7 @@ pub const K_DECIMAL: &[(&str, Option<NativeFn>)] = &[
     (">=", Some(kinds::number_gte)),
 ];
 
-// klass:dconstructor (number.c)
+// dconstructor
 pub const K_DCONSTRUCTOR: &[(&str, Option<NativeFn>)] = &[
     ("call", Some(numbers::decimal_new)),
     ("precision", Some(numbers::decimal_precision)),
@@ -689,33 +731,33 @@ pub const K_DCONSTRUCTOR: &[(&str, Option<NativeFn>)] = &[
     ("_methods", None),
 ];
 
-// Class (object.c)
+// Class
 pub const CLASS: &[(&str, Option<NativeFn>)] = &[
     ("name", Some(todo)), // _Class_name
     ("class", Some(todo)), // _Class_class
 ];
 
-// UserClass (object.c), constructor _UserClass_call
+// UserClass
 pub const USERCLASS: &[(&str, Option<NativeFn>)] = &[
     ("name", Some(todo)), // _userclass_name
     ("call", Some(todo)), // _userclass_call
 ];
 
-// klass:Queue (queue.c)
+// Queue
 pub const K_QUEUE: &[(&str, Option<NativeFn>)] = &[
     ("add", Some(todo)), // _queue_add
     ("get", Some(todo)), // _queue_get
     ("poll", Some(todo)), // _queue_poll
 ];
 
-// klass:MsgQueue (queue.c)
+// MsgQueue
 pub const K_MSGQUEUE: &[(&str, Option<NativeFn>)] = &[
     ("input", Some(todo)), // _msg_queue_input
     ("get", Some(todo)), // _msg_queue_get
     ("poll", Some(todo)), // _msg_queue_poll
 ];
 
-// klass:Message (queue.c)
+// Message
 pub const K_MESSAGE: &[(&str, Option<NativeFn>)] = &[
     ("reply", Some(todo)), // _message_reply
     ("throw", Some(todo)), // _message_throw
@@ -723,7 +765,7 @@ pub const K_MESSAGE: &[(&str, Option<NativeFn>)] = &[
     ("get", Some(todo)), // _message_get
 ];
 
-// klass:Regex (regex.c)
+//. object Regex: create posix compatible regular expressions to match strings
 pub const K_REGEX: &[(&str, Option<NativeFn>)] = &[
     ("find", Some(regex::regex_find)),
     ("match", Some(regex::regex_match)),
@@ -732,12 +774,12 @@ pub const K_REGEX: &[(&str, Option<NativeFn>)] = &[
     ("toString", Some(regex::regex_to_string)),
 ];
 
-// klass:RegexStatic (regex.c)
+// RegexStatic
 pub const K_REGEXSTATIC: &[(&str, Option<NativeFn>)] = &[
     ("call", Some(regex::regex_new)),
 ];
 
-// klass:Match (regex.c)
+//. object Match: a #Regex result
 pub const K_MATCH: &[(&str, Option<NativeFn>)] = &[
     ("main", Some(regex::match_main)),
     ("size", Some(regex::match_size)),
@@ -746,7 +788,13 @@ pub const K_MATCH: &[(&str, Option<NativeFn>)] = &[
     ("toString", Some(regex::match_to_string)),
 ];
 
-// Set (set.c), constructor _Set_from
+//. object Set: an immutable set of values, in the order they were added
+//. two values that are == are the same element: 1 and 1.0, or [1, 2] and another [1, 2]
+//. `[|1, 2, 3|]` is a #Set literal, `[||]` the empty set; mutable values cannot be in a set
+//. `a | b`, `a & b` and `a - b` are the #union, #intersect and #difference of two sets
+//. Set(*values): a #Set of the values, the first of equal ones kept
+//. > Set(1, 2, 1).size == 2
+//. > Set(1, 2) == [|1, 2|]
 pub const SET: &[(&str, Option<NativeFn>)] = &[
     ("hash", Some(sets::hash)),
     ("size", Some(sets::set_size)),
@@ -792,7 +840,9 @@ pub const SET_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("mutable", Some(sets::set_mutable_new)),
 ];
 
-// String (string.c)
+//. object String: represents a series of characters
+//. "+"(other): concatenate the string and toString(other) together, returning a new string
+//. "*"(n): returns a new string, with the string repeated n times
 pub const STRING: &[(&str, Option<NativeFn>)] = &[
     ("toString", Some(kinds::self_)),
     ("toSym", Some(strings::to_sym)),
@@ -830,7 +880,7 @@ pub const STRING_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("cat", Some(strings::cat)),
 ];
 
-// klass:Task (task.c)
+// Task
 pub const K_TASK: &[(&str, Option<NativeFn>)] = &[
     ("id", Some(todo)), // _task_id
     ("run", Some(todo)), // _task_run
@@ -846,19 +896,19 @@ pub const K_TASK: &[(&str, Option<NativeFn>)] = &[
     ("background", Some(todo)), // _task_background
 ];
 
-// klass:Bool (value.c)
+// Bool
 pub const K_BOOL: &[(&str, Option<NativeFn>)] = &[
     ("hash", Some(numbers::hash)),
     ("toString", Some(numbers::bool_to_string)),
 ];
 
-// klass:Var (var.c)
+// Var
 pub const K_VAR: &[(&str, Option<NativeFn>)] = &[
     ("get", Some(todo)), // _var_get
     ("set", Some(todo)), // _var_set
 ];
 
-// WeakMap (weakmap.c)
+// WeakMap
 pub const WEAKMAP: &[(&str, Option<NativeFn>)] = &[
     ("get", Some(todo)), // _weakmap_get
     ("call", Some(todo)), // _weakmap_get

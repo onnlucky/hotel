@@ -47,9 +47,10 @@ modules/sizzle.tl: modules/sizzle.tlg tlmeta
 modules/%.tlb: modules/%.tl boot/compiler.tlb tlcompiler | tl
 	$(RUN) ./tl ./tlcompiler $< $@
 
-# doc index for the repl (/doc and completion), from the //. and #. doc comments
-modules/tldoc.txt: docindex.tl docs/natives.txt $(MODULES) | tl
-	$(RUN) ./tl docindex.tl $@ docs/natives.txt $(MODULES)
+# doc index for the repl (/doc and completion), from the //. (Rust) and #. (hotel) doc comments
+RUST_SOURCES := $(sort $(shell find src -name '*.rs' -not -path 'src/parser/*'))
+modules/tldoc.txt: docindex.tl $(RUST_SOURCES) $(MODULES) | tl
+	$(RUN) ./tl docindex.tl $@ $(RUST_SOURCES) $(MODULES)
 
 # boot/init.tlb and boot/compiler.tlb, built into tl: the sources compiled by the compiler tl has,
 # then again by the compiler that gave (booted with `tl --init`, which takes the compiler.tlb next to
@@ -87,7 +88,7 @@ web:
 docgen.tl: docgen.tlg tlmeta
 	$(RUN) ./tl tlmeta docgen.tlg docgen.tl
 doc: all docgen.tl
-	$(RUN) ./tl docgen.tl docs/natives.txt modules/init.tl modules/io.tl
+	$(RUN) ./tl docgen.tl $(RUST_SOURCES) modules/init.tl modules/io.tl
 .PHONY: doc
 
 BINDIR := $(DESTDIR)$(PREFIX)/bin

@@ -136,7 +136,7 @@ fn run(init: &[u8], name: &str, compiler: Vec<u8>, module_path: Option<String>, 
 /// the tools that look at a module or a source without running it
 fn tool(mode: &str, file: &str) {
     if mode == "--parse" {
-        // the parse tree of a hotel source, to compare with the C VM's `parse`
+        // the parse tree of a hotel source, as `parse` gives it
         let text = std::fs::read_to_string(file).unwrap_or_else(|e| {
             eprintln!("unable to read: {}: {}", file, e);
             exit(1)

@@ -1,4 +1,4 @@
-// Undo journals and tapes (journal.c of the C VM), for the live editor.
+// Undo journals and tapes, for the live editor.
 //
 // A journal records the state of mutable values (var slots, MutableLists, MutableMaps,
 // MutableSets, MutableBytes, the random state) the first time a task that has it changes them, so

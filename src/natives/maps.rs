@@ -1,4 +1,4 @@
-// The methods of Map and MutableMap not in kinds.rs (map.c and hashmap.c of the C VM).
+// The methods of Map and MutableMap not in kinds.rs.
 
 use crate::args::Args;
 use crate::collections::{MMap, Map, Object, Table};
@@ -24,7 +24,7 @@ fn target_mmap(args: &Args) -> Option<Gc<MMap>> {
     }
 }
 
-/// undefined is stored as null (tlMapSet)
+/// undefined is stored as null
 fn stored(v: Value) -> Value {
     if v.is_undef() {
         Value::Null
@@ -63,7 +63,7 @@ fn add_all(vm: &mut Vm, table: &mut Table, from: &[Value], expected: &str) -> Re
     Ok(())
 }
 
-/// an Object of a table with only String keys (tlObjectFromMap)
+/// an Object of a table with only String keys
 fn object_of(table: &Table) -> Option<Value> {
     let mut pairs: Vec<(Sym, Value)> = Vec::with_capacity(table.len());
     for (k, v) in &table.entries {
@@ -73,6 +73,7 @@ fn object_of(table: &Table) -> Option<Value> {
     Some(Value::Object(Object::from_pairs(pairs)))
 }
 
+//. Object.call(in): turn #in into an object
 /// Object(x): an Object of a Map or MutableMap with only String keys, or the Object itself
 pub fn object_from(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match args.get(0) {
@@ -89,7 +90,7 @@ pub fn object_from(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-/// Object.toMap(object): a Map of its fields, by name
+//. Object.toMap(object): turn an object into a #Map
 pub fn object_to_map(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let mut table = Table::new();
@@ -120,9 +121,11 @@ pub fn map_call(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     map_of(table).into()
 }
+//. Map.hash: the hash of this #Map, the same for maps with the same entries in another order
 pub fn map_hash(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     hash_of(&args.target.clone().unwrap_or(Value::Null)).into()
 }
+//. Map.set(key, value): a new #Map with key mapping to value
 pub fn map_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_map(args) else { return vm.fail("set expects a Map") };
     let Some(key) = args.get(0).cloned() else { return vm.fail("expected a key") };
@@ -130,6 +133,7 @@ pub fn map_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     table.set(key, stored(args.arg(1)));
     map_of(table).into()
 }
+//. Map.del(*keys): a new #Map without those keys
 pub fn map_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_map(args) else { return vm.fail("del expects a Map") };
     let keys = args.positional();
@@ -142,14 +146,17 @@ pub fn map_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     map_of(table).into()
 }
+//. Map.keys: a #Set of all keys, in order
 pub fn map_keys(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let keys = target_map(args).map(|m| m.table.entries.iter().map(|e| e.0.clone()).collect()).unwrap_or_default();
     set_from(keys).into()
 }
+//. Map.values: a #List of all values, in order
 pub fn map_values(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let vals = target_map(args).map(|m| m.table.entries.iter().map(|e| e.1.clone()).collect()).unwrap_or_default();
     Value::list(vals).into()
 }
+//. Map.toObject: an #Object with the same entries, all keys must be Strings
 pub fn map_to_object(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_map(args) else { return vm.fail("toObject expects a Map") };
     match object_of(&m.table) {
@@ -157,6 +164,7 @@ pub fn map_to_object(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => vm.fail("only a Map with all String keys can be an Object"),
     }
 }
+//. Map.toMap: this #Map
 pub fn map_to_map(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     args.target.clone().unwrap_or(Value::Null).into()
 }
@@ -170,7 +178,17 @@ pub fn map_mutable(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 // ---- MutableMap ----
 
-/// Map.mutable(*maps, default=value, **entries) and a block: a new MutableMap
+//. Map.mutable(*maps, default=value, **entries): a new #MutableMap; `map.mutable` gives a new
+//. #MutableMap with the entries of a map, like `[1=true, "a"=false].mutable`
+//. filled with the entries of the #Maps, #Objects, #MutableMaps and [key, value] #Lists given,
+//. then the named arguments, except default
+//. [default] returned by #get (so also `map[key]`) for a missing key; it is not stored, so it
+//. cannot be mutable (a #MutableList, #MutableSet, #MutableMap or #Buffer): use a #block for those
+//. [block] called as `block(key)` for a missing key, the result is stored and returned
+//. > counts = Map.mutable(default=0); counts["a"] += 1; counts["a"] == 1
+//. > groups = Map.mutable: List.mutable; groups["a"].add(1); groups["a"].size == 1
+//
+//. MutableMap.new(*maps, default=value): deprecated, use #Map.mutable; as `HashMap.new(default=0)`
 pub fn map_mutable_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut m = MMap::new();
     let deflt = args.named("default").cloned().filter(|d| !d.is_undef());
@@ -213,6 +231,7 @@ pub fn map_mutable_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::MMap(gc(m)).into()
 }
 
+//. MutableMap.mutable: a new #MutableMap with the same entries, and the same default or block
 pub fn mmap_mutable(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut m = MMap::new();
     if let Some(from) = target_mmap(args) {
@@ -222,6 +241,7 @@ pub fn mmap_mutable(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::MMap(gc(m)).into()
 }
+//. MutableMap.clear: clear all entries from this hashmap
 pub fn mmap_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_mmap(args) else { return vm.fail("clear expects a MutableMap") };
     if let Some(f) = vm.change(&m) {
@@ -230,6 +250,7 @@ pub fn mmap_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     m.table.borrow_mut().clear();
     Value::MMap(m).into()
 }
+//. MutableMap.setAll: set many keys at once, takes in a any amount of #Objects #Maps or #HashMaps
 pub fn mmap_set_all(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_mmap(args) else { return vm.fail("setAll expects a MutableMap") };
     let res = {
@@ -244,10 +265,12 @@ pub fn mmap_set_all(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Err(f) => f,
     }
 }
+//. MutableMap.keys: a #Set of all keys
 pub fn mmap_keys(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let keys = target_mmap(args).map(|m| m.table.borrow().entries.iter().map(|e| e.0.clone()).collect()).unwrap_or_default();
     set_from(keys).into()
 }
+//. MutableMap.values: a #List of all values, in the order of #keys
 pub fn mmap_values(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let vals = target_mmap(args).map(|m| m.table.borrow().entries.iter().map(|e| e.1.clone()).collect()).unwrap_or_default();
     Value::list(vals).into()
@@ -265,8 +288,10 @@ pub fn mmap_to_object(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-/// get(key, default): a missing key gives default, the map's default, or calls its factory and
-/// stores the result
+//. MutableMap.get(key, default): get a value from the map
+//. for a missing key returns #default if given, else the default of the map (see
+//. #HashMap.new), else undefined
+//. > HashMap.new.get("a", 0) == 0
 pub fn mmap_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_mmap(args) else { return Value::undef().into() };
     let Some(key) = args.get(0).cloned() else { return vm.fail("expected a key") };

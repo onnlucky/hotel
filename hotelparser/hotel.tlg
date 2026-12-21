@@ -27,8 +27,8 @@ mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
 
 // "text" embeds values with `$`, 'text' does not; both end on their line. `"""` and `'''` start a
 // text of several lines: the lines after it up to the line that starts with the closing `"""` or
-// `'''`, without the indentation of that line (mlindent and rlindent are in tlmeta.c). In all of
-// them `\u{1F600}` and `\u20AC` write a character by its code point (ucode in tlmeta.c)
+// `'''`, without the indentation of that line (prim_mlindent and prim_rlindent in src/parser/meta.rs). In all of
+// them `\u{1F600}` and `\u20AC` write a character by its code point (prim_ucode in src/parser/meta.rs)
   escape: "\\\""      -> tlINT('"')
         | "\\'"       -> tlINT('\'')
         | "\\n"       -> tlINT('\n')
@@ -358,7 +358,7 @@ selfref*: pos=pos !opname !reserved name=("return"|"goto"|"break"|"continue") !l
 // a body (the top level, `( )`) whose first statement starts a line lines its statements up with
 // it: a line that starts deeper or less deep is an error, as only a `:` or `->` opens a block (a ':'
 // missing, see bodyend); one that starts on the line of its `(` is free: `(catch: e -> return 0`
-// then `risky())` on the next line (linestart is in tlmeta.c)
+// then `risky())` on the next line (prim_linestart in src/parser/meta.rs)
    body*: CI b=bodyl                           -> b
         | ""                                   -> tlListEmpty()
    bodyl: linestart b=bodyst                   -> b
@@ -376,21 +376,3 @@ hashbang: "#!" (!nl _)*
  mustend: .. end
    start: .. hashbang? .. pos=pos body=body mustend type=<function>
 }
-
-#ifndef NO_VALUE
-static tlHandle _parser_parse(tlTask* task, tlArgs* args) {
-    tlString* code = tlStringCast(tlArgsGet(args, 0));
-    if (!code) TL_THROW("expected a String");
-    Parser* p = parser_new(tlStringData(code), tlStringSize(code));
-    bool r = parser_parse(p, r_start);
-    if (!r) {
-        TL_THROW("parse error: %s at: %d:%d", p->error_msg, p->error_line, p->error_char);
-    }
-    return p->value;
-}
-
-void hotelparser_init() {
-    tl_register_global("parse", tlNATIVE(_parser_parse, "parse"));
-}
-#endif
-

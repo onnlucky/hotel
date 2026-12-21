@@ -70,36 +70,37 @@ make BUILD=debug         # cargo's dev profile (target/debug) instead of --relea
 | `modules/commandline.tl` | The interactive REPL: line editor, history (`~/.tlhistory`), tab completion, `/help` `/modules` `/doc` `/vars` `/quit` |
 | `modules/completion.tl` | Names, members (`membersOf`) and docs (`tldoc.txt`) for completion, shared by the REPL and the live editor |
 | `docindex.tl` | Builds `modules/tldoc.txt` (installed next to the modules) from the doc comments; the REPL reads it for `/doc` and completion |
-| `docs/natives.txt` | The `//.` doc comments of the natives, kept from the C VM until they are on the Rust natives |
 | `hotelparser/hotel.tlg` | **The grammar** (PEG, tlmeta). Source of truth for syntax; `tlmeta.tlg` is the generator (`tlmeta.tl`), `rustabstract.tl` its Rust backend |
 | `wasm/`, `web/` | The VM as a wasm module and its JavaScript host (`web/hotel.js`), the browser build of the editor and the website (`web/build.tl`) |
 | `spec/*.tl` | Behaviour specs, the best reference for how built-ins behave |
-| `tests/*.tl` | Specs of what only the Rust VM has: `Canvas`, `crypto`, locks, networking (`./tl runspec.tl ../tests/crypto`) |
+| `tests/*.tl` | Specs of what the C VM did not have: `Canvas`, `crypto`, locks, networking (`./tl runspec.tl ../tests/crypto`) |
 | `test/`, `test/noboot/` | More tests; `noboot` compares output against `.ref` files |
 | `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value, and the values inside functions and blocks (one of the first three or last three runs), and completes names, members and keys from the current values; `edits.js` formats, re-indents pastes and translates Python/JavaScript/Rust/Go to hotel (Cmd-K palette); see `modules/live/README.md` |
 
-Not ported from the C VM yet: `Graphics` and `Image` (`spec/graphics.tl` fails: "Class.new is not in
-the Rust VM yet"; `Canvas` is the Rust VM's drawing API), and gtl and the native modules for audio
-and sdl are gone with it. Notes below that name a file in `vm/` or a C function (`tlTraceUnwind`,
-`tl_preview`, ...) describe the C VM: the Rust VM does the same in `src/` under its own names.
+Not kept from the C VM: `Graphics` (`spec/graphics.tl` fails: "Class.new is not in the Rust VM
+yet"); `Canvas` is the drawing API, in the browser only for now, and gtl and the native modules for
+audio and sdl are gone with it.
 
-Doc comments: `//.` in `docs/natives.txt` (and Rust sources, as they move there), `#.` in hotel, e.g. `//. split(on): …` or
-`#. List.map([fn]): …`. `make doc` turns them into `doc.html`, and `make` turns them into
+Doc comments: `//.` in the Rust sources, above the native that implements it, `#.` in hotel, e.g.
+`//. String.split(on): …` or `#. List.map([fn]): …`. `make doc` turns them into `doc.html`, and `make` turns them into
 `modules/tldoc.txt` for the REPL. How `docindex.tl` names entries:
-- `//. object String: …` / `#. object File: …` sets the current object; following
-  `name(args): text` lines become `String.name` (in a module file: `io.File.name`).
+- In Rust sources each block of `//.` lines stands alone and names a method in full
+  (`//. Bytes.size: …`); `//. object String: …` (above its table in `src/natives/tables.rs`)
+  documents the object. A second entry on one function follows a line `//`.
+- In hotel files `#. object File: …` sets the current object; following `name(args): text` lines
+  become `File.name` (in a module file: `io.File.name`).
 - `#. module: one line description` describes a module file (shown by `/modules`).
 - In hotel files an *unindented* `#. name(...)` is a module-level function (`try`,
   `io.run`); indented ones are methods of the current object.
 - `#. List.map(...)` with a dot is always taken literally.
 - Lines starting with `[opt]` document options, `>` lines are examples.
 
-REPL introspection natives (in `vm/object.c`): `_names_of(value)` returns a MutableMap
+REPL introspection natives (`src/natives/maps.rs`, `objects.rs`, `classes.rs`): `_names_of(value)` returns a MutableMap
 name → `"field"|"method"|"static"` without calling anything; `_type_name(value)`
 returns `"String"`, `"List"`, a user class name, etc.; `_fields_of(obj)` returns a user
 object's fields as `[[name, value], …]` in the order declared (not inner classes, an unset one
 as undefined), without calling getters.
-Tracing (`vm/trace.c`, for the live editor): the compiler puts an `OP_STMT` before each statement that
+Tracing (`src/trace.rs`, for the live editor): the compiler puts an `OP_STMT` before each statement that
 came from the source (not before what it adds itself; a constructor has one more before its seal).
 A task with a trace (`t = _trace_new()`, `Task.new(trace=t)`, inherited by the tasks it starts)
 records the runs of the code registered with `_code_trace(code, body, values, modes, errors, sites,
@@ -108,7 +109,7 @@ a module): a run starts at its first statement, then each `OP_STMT` records the 
 before it left. `_trace_runs(t)` gives them, `_trace_stop(t)` ends recording, `_trace_returned(t)`
 tells a `return` from a module's main code. A run's 7th element numbers it among all runs as they
 start (`_trace_seq()` gives the last). An error that unwinds a frame in a run is recorded in that run
-(its 9th element: error point -> `[error, origin]`, see `tlTraceUnwind`), so the live editor shows
+(its 9th element: error point -> `[error, origin]`, see `Vm::trace_unwind`), so the live editor shows
 errors where they were thrown, caught ones too. The run of a call is on its env (`env->run`) and in
 `trace.frame(n).run`; `_trace_here()` gives the run and print site of the code calling the function
 that calls it, `_values_of(x)` all values of a lazy `x` (`[1, 2]` for `return 1, 2`). Spec:
@@ -116,8 +117,8 @@ that calls it, `_values_of(x)` all values of a lazy `x` (`[1, 2]` for `return 1,
 Breakpoints (one stopped task at a time): `_code_break(code, stmts)` marks statements (from 1) of a
 traced code (one more than it has: its end), `_break_set(0)` arms them, `_break_set(1)` /
 `_break_set(2, depth)` / `_break_set(3, depth)` step into / over / out, `_break_set()` disarms. Only
-tasks of a `_trace_new(true)` stop, in front of the statement (`tlBreakAt`), at the end of a body
-(`tlBreakAtEnd`, after its last statement) or at a `return` (`tlBreakAtReturn`); into and over stop
+tasks of a `_trace_new(true)` stop, in front of the statement (`break_at`), at the end of a body
+(`break_at_end`, after its last statement) or at a `return` (`break_at_return`); into and over stop
 at an end or return only of code registered with `ends` (`_code_trace`'s last argument: functions).
 `_break_wait()` waits for it, `_break_stopped()` gives `[task, run, body, statement, depth, kind,
 values]` (kind null, `"end"` or `"return"`, values what it returns), `_break_stack()` its stack,
@@ -134,7 +135,7 @@ thrown), so a focused call runs with all the code as edited; `_constructor_args(
 the args of a constructor run with a new object as `this` (the one it built is sealed), so a focused
 constructor runs again. A class body is traced as its constructor, its methods
 and statics are bodies of the body around the class (the scope they are compiled in).
-Undo journals (`vm/journal.c`): `j = _journal_new()`, `Task.new(journal=j)` (inherited by tasks it
+Undo journals (`src/journal.rs`): `j = _journal_new()`, `Task.new(journal=j)` (inherited by tasks it
 starts), `_journal_undo(j)`; they record `var` slots, MutableLists, MutableSets and MutableMaps the first
 time a task changes them, so the live editor can put values back before re-running a statement.
 Tapes (`_tape_new`, `Task.new(tape=t)`) record outside effects so a re-run replays them:
@@ -254,10 +255,10 @@ Buffer.new  Regex("[0-9]+")               # misc; a Buffer is a stream: write at
   undefined came from (printed as "undefined from:"): `<` and the other comparisons, `assert`,
   passing it to a function, a method call on it, storing it in a collection or object. Test with `isUndefined(x)`, `x == undefined`, `m.has(k)`, `m.get(k, null)`.
   A function takes it when the argument is lazy (`&x`), has undefined as default
-  (`x(=undefined)`), or is one it only has in `args` (more than it declares, like `print`); natives by their `undef` mask (`tl_allow_undefined` in `vm/vm.c`: operators,
+  (`x(=undefined)`), or is one it only has in `args` (more than it declares, like `print`); natives by their `undef` mask (`allow_undefineds` in `src/natives/core.rs`: operators,
   `print`, `repr`, `isX`, ...). How it works: an undefined records a step (frame, pc) where it is
-  made and in each frame it is returned to (`tlUndefinedStep`, hooks in `beval`), and works out its
-  origin only when an error needs it (`tlUndefinedOrigin`, `vm/error.c`). Spec: `spec/null.tl`.
+  made and in each frame it is returned to (`Undef::step` in `src/undefined.rs`, hooks in `Vm::exec`),
+  and works out its origin only when an error needs it (`Vm::undefined_origin`). Spec: `spec/null.tl`.
 
 ### Operators
 `+ - * / // /. % ** << >> >>> & | ^ ~` · `== != < <= > >=` · `and or xor not` · `isa`
@@ -353,7 +354,7 @@ call argument. With no `{}` branch and nothing true their value is `null`.
 Elsewhere the `{ }:` lines must line up; in parentheses holding only guards they need not
 (`xs + ({ c }: a` then `{ }: b)` on the next line at any column).
 `if`, `and`, `or` and `while` are ordinary functions taking lazy arguments and blocks, but native
-(`vm/controlflow.c`, `tlNativeNewLazy`): an `if` costs 2 calls (itself and its block), guards about
+(`lazy(vm, "if", ...)` in `src/natives/core.rs`): an `if` costs 2 calls (itself and its block), guards about
 2, which counts against a `Task.new(limit)` quota. Their hotel versions are in
 `test/controlflow-hotel.tl`; `./tl bench/controlflow.tl` benchmarks them against the natives.
 
@@ -444,9 +445,8 @@ Task.new(time=0.5)                  # "Out of time" after running 0.5 s (waiting
 t.abort                             # stop it from another task
 ```
 Default recursion depth is 1,000,000 calls per task (~400MB of frames); `!` and
-`Task.new` inherit the current task's depth, `depth=0` is unlimited. Calls nest on the C
-stack and are unwound into heap frames when it gets deep (`vm/stack.c`), so deep recursion
-does not crash.
+`Task.new` inherit the current task's depth, `depth=0` is unlimited. Hotel code never runs on the host stack (its frames are in
+`Vm::stack`, `src/vm.rs`), so deep recursion does not crash.
 
 A mutable value works as if one lock is around it, like an actor: a call on it (a method of a
 `mutable class`, a native of a MutableList, ...) is a message that runs to completion,
@@ -457,22 +457,22 @@ It names the circle, numbered from the task started first: `deadlock: task 1 wai
 held by task 2; task 2 waits for the result of task 1`; its `cycle` has `{name, text, task, waitsFor,
 stack, threw}` for each (one task threw it, the others go on once it lets go of its locks), and the
 live editor shows the summary with a line per task, where it waits (`deadlockOf` in
-`modules/live/server.tl`). Built by `tlDeadlockErrorThrow` (`vm/error.c`) and `Vm::deadlock_error`.
-A field read waits too, and gives the field as it is once the lock is free (C `resumeInvoke`, Rust
-`resolve_again`: the member is looked up again after the wait); `_locked_by_other(v)` tells, without
+`modules/live/server.tl`). Built by `Vm::deadlock_error`.
+A field read waits too, and gives the field as it is once the lock is free (`resolve_again` in
+`src/task.rs`: the member is looked up again after the wait); `_locked_by_other(v)` tells, without
 waiting, that another task holds v (the live editor shows it as `🔒<MutableList>`).
-`_with_lock(a, b): ...` holds several locks for several steps (`vm/lock.c`; Rust VM: `Lock` in
-`src/task.rs`, which also locks MutableMap and MutableSet, as C does not). Spec: `spec/lock.tl`.
-A Rust VM lock is one word: null, or the `LockOwner` of the task holding it, with the tasks waiting in
-line behind it as in `llib/lqueue.c` (the last one's `next` is a marker naming the lock, so joining
+`_with_lock(a, b): ...` holds several locks for several steps (`Lock` in
+`src/task.rs`). Spec: `spec/lock.tl`.
+A lock is one word: null, or the `LockOwner` of the task holding it, with the tasks waiting in
+line behind it (the last one's `next` is a marker naming the lock, so joining
 and letting go change the same word). A task has a `LockOwner` per lock it holds or waits for: two in
 the task, more boxed in a list that only grows. Unit tests: `cargo test lock_tests`.
 An op-assign is one message too: its value is evaluated first, then the target is read, combined and
 written with no other task's write in between. `o.f op= v` and `x[k] op= v` hold the lock of o or x
-(`_with_lock`; `_setindexop` in `modules/init.tl`, the Rust VM does a MutableList or MutableMap in a
+(`_with_lock`; `_setindexop` in `modules/init.tl`, the VM does a MutableList or MutableMap in a
 native of that name); `x op= v` on a var is `_opassign(env, at, op, v)`, the env from `OP_VENV` /
-`OP_EVENV` (an Int op is done inline in the Rust VM). The vars closures share make an env an actor too
-(Rust VM: `Env.lock`): an operator of hotel code runs holding the lock of the env, and a store to a var
+`OP_EVENV` (an Int op is done inline). The vars closures share make an env an actor too
+(`Env.lock`): an operator of hotel code runs holding the lock of the env, and a store to a var
 of it waits while another task holds it (`_envstore`, `EnvFrame` in `src/natives/core.rs`).
 Several steps on a var (`$n = $n + 1`, or reading it, yielding, writing it) are not one message.
 
@@ -494,11 +494,11 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   write a value as `toString(x)` gives it: hotel code for collections (`[1, "a"]`, `[a=1]`, `[|1|]`),
   `{x=1, y=2}` for a value object (fields by name), `Point(x=1, y=2)` for an object of a class, or
   what a `toString` method of its own returns. Strings, numbers, booleans and null are written
-  natively (`vm/string.c` `_String_text`, `vm/vm.c` `_print`), anything else via hotel's `toString`.
+  natively (`string_text` in `src/natives/core.rs`, `print_` in `boot.rs`), anything else via hotel's `toString`.
   `repr(x)` gives the VM's own text (`<Point@0x..>`).
   A Float is plain on its own (`print 1.5f` writes `1.5`) and code where values are written as code:
   in collections, `repr`, error messages and the live editor (`[1.5f, 2f]`, `Float("1e+20")` when
-  it has no literal); `tlFloatCode` in `vm/number.c`.
+  it has no literal); `float_code` in `src/number.rs`.
 - Type checks: `isNumber isString isList isSet isMap isObject isFunction isDefined isUndefined`,
   `isMutableList isMutableSet isMutableMap` (`isArray`/`isHashMap` are the old names).
 - `Number("42")` parses (returns `null` on failure), `Number("0.10")` is a Decimal. `String(x)`,
@@ -532,8 +532,7 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   without i) gives a code point, `n.toChar` and `[104, 0x20AC].toChar` the reverse, throwing for a
   number that is no code point (a surrogate, past 0x10FFFF). `"\u{1F600}"` and `"€"` escape one.
   A position in ascii text is its byte; in a String of 256 bytes or more past ascii, the first lookup
-  makes an index of where every 64th character starts (`stringIndex` in `vm/string.c`, `Str::index`
-  in `src/value.rs`), so `find`, slices and `s[i]` cost at most 64 steps there, in any order.
+  makes an index of where every 64th character starts (`Str::index` in `src/value.rs`), so `find`, slices and `s[i]` cost at most 64 steps there, in any order.
   Bytes become a String (`String(bytes)`, `readString`) with each invalid utf8 part as U+FFFD; a Buffer
   leaves a character cut short at its end for the next read. A String may hold a zero byte. `upper`
   and `lower` map all of unicode (one character to one: `"ß".upper == "ß"`), `trim` takes unicode
@@ -544,26 +543,23 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   A Bytes never equals a String (`Bytes("a") != "a"`); `toString` writes code, `Bytes(0x01, "text")`,
   printable runs as text. MutableBytes `b[i] = byte` (past the end grows with zeros), `add insert
   remove splice pop clear reverseInPlace`, `toBytes`; File `read` and Buffer `read` give Bytes.
-- Drawing: `g = Graphics.new(w, h)` has the drawing methods of gtl's Graphics (`color moveTo lineTo arc
-  rectangle fill stroke fillText image ...`, each returns `g`) but records them instead of drawing,
-  nothing reads back; the live editor draws it in an overlay, `g.writeHTML(file)` writes a page.
-  `Image.new(w, h)`, `img.set(x, y, color)`, `Image.fromData(buffer, w, h, format="rgba")`,
-  `Image.fromGrid(lines, ["#"="black"])`, `img.writePNG(file)`; draw one with `g.image(img, x, y, w, h)`.
-  Coordinates start at 0. Colors: `r, g, b, a` from 0 to 1, `[r, g, b]`, `"#f80"`, `"tomato"`.
-  gtl (`graphics/`) replaces both globals with its cairo versions, which lack `set`/`fromGrid`.
-- `Canvas` (Rust VM in the browser only, `src/natives/canvas.rs`): the browser's canvas 2D API in
+- Images (`src/natives/image.rs`): `Image.new(w, h)`, `img.set(x, y, color)`,
+  `Image.fromData(buffer, w, h, format="rgba")`, `Image.fromGrid(lines, ["#"="black"])`,
+  `img.writePNG(file)`; a Canvas draws one. Coordinates start at 0. Colors: `r, g, b, a` from 0 to 1,
+  `[r, g, b]`, `"#f80"`, `"tomato"`. The old `Graphics` is gone.
+- `Canvas` (in the browser only for now, `src/natives/canvas.rs`): the browser's canvas 2D API in
   hotel, drawing on a real canvas: `c = Canvas.new(300, 150)`, `c.fillStyle = "red"`, `c.fillRect(0, 0,
   10, 10)` (returns `c`), `c.beginPath`, `c.measureText("hi").width`, `Path2D`, gradients, patterns, an
   `Image` as ImageData. A canvas keeps its first 1000 commands so the live editor's re-runs skip what
   was drawn before and redraw from where a run differs (`_canvas_settle` after a run); past that it
   just draws. `HOTEL_TEST_CANVAS=1 ./tl runspec.tl ../tests/canvas` tests it with a recording host.
-- `crypto` (Rust VM only, `src/natives/crypto.rs`, the RustCrypto crates, the same in wasm):
+- `crypto` (`src/natives/crypto.rs`, the RustCrypto crates, the same in wasm):
   `crypto.sha256(x)` gives Bytes (`.toHex`), also `md5 sha1 sha224 sha384 sha512` and
   `crypto.hash(name, x)`; x is a String (utf8), Bytes, MutableBytes or a Buffer (not read).
   `h = crypto.Hash("sha256")`, `h.add(x)` (returns h, journaled), `h.addAll(stream)` (its readInto
   to the end), `h.digest` (h goes on after), `crypto.hmac(name, key, x)`, `crypto.Hmac(name, key)`,
   `crypto.randomBytes(n)` (an effect on the tape), `crypto.equal(a, b)` (constant time).
-  `openssl.md5`/`openssl.sha1` as in C. `./tl runspec.tl ../tests/crypto` tests it.
+  `openssl.md5`/`openssl.sha1` too. `./tl runspec.tl ../tests/crypto` tests it.
 - `Regex` is **POSIX ERE** — no `\d`/`\w`; use `[0-9]`, `[a-z]`. `Regex("([0-9]+)").match(s)[1]`, `.find(s)`.
   A regex prints as `<Regex(2) "([a-z]+) (.+)">` (`r.size` groups, `r.pattern`), a match as
   `<Match(2) ["x", "hello"]>` (the main match when there are no groups); `toString(width)` on either
@@ -577,9 +573,9 @@ lines.each: l -> counts[l] += 1
 counts.map(k, v -> [v, k]).sort[-3:].map(e -> e[1]).sum   # printed as the answer
 ```
 
-Error messages write values with `tl_preview(v)` (`vm/object.c`): short hotel code, `[1, 2]`,
+Error messages write values with `preview(v)` (`src/preview.rs`): short hotel code, `[1, 2]`,
 `"text"`, `Point(x=1, y=2)`, cut at about 40 characters, never an address; a name or member that is
-not there gets a close one from `tlSuggestInit`/`tlSuggestAdd`/`tlSuggestText` ("did you mean").
+not there gets a close one from `suggest_member` and `Vm::suggest_name` ("did you mean").
 Operators that do not apply say `'*' is not an operator for: "ab" and 3`.
 
 ## Conventions for changes

@@ -38,22 +38,3 @@ parser = parser {
 
    start: .ls=seq.end -> ls
 }
-
-#ifndef NO_VALUE
-static tlHandle _xml_parse(tlTask* task, tlArgs* args) {
-    tlString* code = tlStringCast(tlArgsGet(args, 0));
-    if (!code) TL_THROW("expected a String");
-    Parser* p = parser_new(tlStringData(code), tlStringSize(code));
-    bool r = parser_parse(p, r_start);
-    if (!r) {
-        TL_THROW("parse error: %s at: %d:%d", p->error_msg, p->error_line, p->error_char);
-    }
-    return p->value;
-}
-
-void xmlparser_init() {
-    tl_register_global("_xml_parse", tlNATIVE(_xml_parse, "_xml_parse"));
-}
-#endif
-
-

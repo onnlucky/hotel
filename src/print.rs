@@ -1,4 +1,4 @@
-// How the VM writes values itself (tl_str, tl_repr in the C VM); hotel's own toString, written in
+// How the VM writes values itself (tl_str, tl_repr); hotel's own toString, written in
 // modules/init.tl, takes over for `print` and string interpolation once the boot script runs.
 
 use crate::number;
@@ -8,7 +8,7 @@ pub fn addr_text(v: &Value) -> String {
     format!("0x{:x}", v.heap_addr().unwrap_or(0))
 }
 
-/// the text of a value as its kind writes it (tl_str)
+/// the text of a value as its kind writes it
 pub fn tl_str(v: &Value) -> String {
     match v {
         Value::Null => "null".into(),
@@ -61,7 +61,7 @@ pub fn is_name(s: &str) -> bool {
     })
 }
 
-/// write a value as data (pprint in vm/serialize.c); print: as repr shows it
+/// write a value as data; print: as repr shows it
 pub fn pprint(out: &mut String, v: &Value, askey: bool, print: bool, depth: usize) -> bool {
     if depth > 20 {
         return false;
@@ -161,7 +161,7 @@ pub fn pprint(out: &mut String, v: &Value, askey: bool, print: bool, depth: usiz
     false
 }
 
-/// the VM's own text of a value, as code where it can (tl_repr)
+/// the VM's own text of a value, as code where it can
 pub fn repr(v: &Value) -> String {
     let mut out = String::new();
     pprint(&mut out, v, false, true, 0);

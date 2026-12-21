@@ -38,7 +38,7 @@ pub fn empty_list() -> Gc<List> {
 // ---- Object: an immutable record of symbol keys to values ----
 // Keys are kept sorted by their text, so two objects with the same keys line up; the values can
 // be set in place right after construction (an Error gets its stack when thrown, methods are
-// installed into a class's methods by the boot script), as in the C VM.
+// installed into a class's methods by the boot script).
 
 pub struct Object {
     pub keys: Gc<[Sym]>,

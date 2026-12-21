@@ -1,7 +1,6 @@
 // The posix platform of the native host: does the commands of host.rs event driven.
 //
-// A command either completes at once (the file system: regular files are always ready, as for the
-// C VM), or waits for an event: a read of a pipe or tty until there is something to read, a write
+// A command either completes at once (the file system: regular files are always ready), or waits for an event: a read of a pipe or tty until there is something to read, a write
 // to a pipe until all is written, a Wait until the process ends. mio gives the readiness of file
 // descriptors (kqueue on macOS and the BSDs, epoll on Linux). A handle is registered only while a
 // command waits for it, which also asks for its readiness as it is then.
@@ -52,7 +51,7 @@ enum Handle {
     Unix(OwnedFd),
     /// a stream of a process that was not asked for: reads end at once, writes go nowhere
     Null,
-    /// what a process that could not start wrote (as the C VM, whose child writes why)
+    /// what a process that could not start wrote (its child writes why)
     Text(Vec<u8>),
 }
 
@@ -591,7 +590,7 @@ impl Platform {
         }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            // as the C VM: a process that ends with 255, having written why where its stderr goes
+            // a process that could not start ends with 255, having written why where its stderr goes
             Err(e) => {
                 drop(cmd);
                 let why = format!("execvp failed: {}\n", reason(&e)).into_bytes();

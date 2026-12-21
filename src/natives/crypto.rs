@@ -10,7 +10,7 @@
 //   crypto.equal(a, b)                  Bytes equal, in a time that does not depend on where they differ
 //
 // A Hash is mutable, compared by identity; an undo journal records its state before the first
-// change, as it does for MutableBytes. The C VM's openssl.md5 and openssl.sha1 are here too.
+// change, as it does for MutableBytes. openssl.md5 and openssl.sha1 are here too.
 
 use std::cell::{Cell, RefCell};
 
@@ -41,7 +41,7 @@ pub fn install(vm: &mut Vm) {
         fns.push((name, Some(digest_named)));
     }
     vm.global("crypto", Value::Object(Vm::methods(&fns)));
-    // the C VM's openssl module: its hashes; its tls streams (ssl.tl) are not here
+    // the openssl module: its hashes; its tls streams (ssl.tl) are in tls.rs
     #[cfg(not(target_arch = "wasm32"))]
     let new_codec: crate::vm::NativeFn = super::tls::new_codec;
     #[cfg(target_arch = "wasm32")]

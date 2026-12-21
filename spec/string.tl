@@ -121,7 +121,7 @@ test "split into characters":
 test "split empty":
     assert "".split("\n") == [""]
 
-# a long text past ascii keeps where every so many characters start (vm/string.c, rustvm Str):
+# a long text past ascii keeps where every so many characters start (Str::index in src/value.rs):
 # its positions must be those of the same text in ascii, "é" and "€" (2 and 3 bytes) standing
 # where "e" and "E" are, at any position, also around the steps of that index (64 characters)
 UTF = ("é" + "x".times(70) + "€\n").times(20) + "€"
