@@ -40,6 +40,7 @@ body.hotel-page { display: flex; flex-direction: column; }
 .hotel-page header button { flex-shrink: 0; white-space: nowrap; }
 .hotel-page header a { flex-shrink: 0; white-space: nowrap; color: var(--muted); text-decoration: none; font-size: 13px; }
 .hotel-page header a:hover { color: var(--accent); text-decoration: underline; }
+.hotel-page header a.hotel-github { display: flex; }
 .hotel-page .hotel-upgrade { padding: 4px 9px; font-weight: 600; color: var(--ok); border-color: color-mix(in srgb, var(--ok) 60%, var(--line));
   background: color-mix(in srgb, var(--ok) 12%, var(--panel)); }
 .hotel-page .hotel-upgrade[hidden] { display: none; }
