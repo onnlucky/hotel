@@ -2,6 +2,8 @@
 
 Natives not yet in the Rust VM are marked `todo` in src/natives/tables.rs.
 
+Upgrade rust using tooling to stay close to best practices.
+
 ## language
 
 `*rest` parses as a plain parameter: implement it or make it a parse error.

@@ -1,0 +1,18 @@
+{
+  "grammars": [
+    {
+      "name": "hotel",
+      "camelcase": "Hotel",
+      "scope": "source.hotel",
+      "path": ".",
+      "file-types": ["tl"],
+      "highlights": "queries/highlights.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Hotel grammar for highlighting",
+    "links": { "repository": "https://github.com/onnlucky/hotel" }
+  }
+}

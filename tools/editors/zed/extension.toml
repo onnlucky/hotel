@@ -1,0 +1,14 @@
+id = "hotel"
+name = "Hotel"
+version = "0.1.0"
+schema_version = 1
+authors = ["Onne Gorter"]
+description = "The Hotel language (.tl): highlighting, outline, brackets"
+repository = "https://github.com/onnlucky/hotel"
+
+# install.sh builds the grammar from ../tree-sitter-hotel; Zed itself, for a dev or a
+# published extension, builds it from what is pushed here.
+[grammars.hotel]
+repository = "https://github.com/onnlucky/hotel"
+rev = "master"
+path = "tools/editors/tree-sitter-hotel"

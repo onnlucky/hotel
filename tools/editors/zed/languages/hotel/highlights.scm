@@ -1,0 +1,1 @@
+../../../tree-sitter-hotel/queries/highlights.scm
