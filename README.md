@@ -2,9 +2,12 @@
 
 author: Onne Gorter
 
-Hotel is a dynamic programming language, it borrows from functional languages
-and has concurrency built in. Language-wise, it is inspired a lot by
-JavaScript, Ruby and a little bit of Erlang and OCaml.
+Hotel is a dynamic programming language, written in rust, it borrows from
+functional languages and has concurrency built in. Language-wise, it is
+inspired a lot by JavaScript, Ruby and a little bit of Erlang and OCaml.
+
+(Originally Hotel was written in C, its last release was
+[0.3.4](https://github.com/onnlucky/hotel/tree/0.3.4))
 
 ## Alpha
 
@@ -34,11 +37,11 @@ If you hit an error, you click it and edit the problem area. The editor keeps
 rerunning that code with the parameters and environment that caused the
 problem, which makes it very easy to fix.
 
-![The hotel editor showing values next to the code and an error with its stack](web/screenshot.png)
+![The hotel editor showing values and errors.](web/screenshot.png)
 
-This is editing a solution for: https://adventofcode.com/2026/day/9 . The
-error in this code is that the `baseTime` function receives a `#` in the 5th
-run, but doesn't return a value for it.
+This is editing a solution for: https://adventofcode.com/2026/day/9 . The error
+in this code is that the `baseTime` function receives a `#` in the 5th run, but
+doesn't return a value for it.
 
 Try it for yourself: https://onnlucky.github.io/hotel/
 
@@ -50,8 +53,9 @@ a = "hello"
 b = "world"
 print(a, b)
 ```
-Outputs "hello world" on the console, `a` and `b` are not so much variables, but
-immutable name bindings. Hotel supports mutations, but you have to ask.
+
+Outputs "hello world" on the console, `a` and `b` are not so much variables,
+but immutable name bindings. Hotel supports mutations, but you have to ask.
 
 ```
 var x = 0
@@ -79,8 +83,8 @@ page = html.parse(http.get("https://en.wikipedia.org/wiki/Hotel"))
 print page.findAll("p").filter(p -> not p.text.isEmpty).first.text
 ```
 
-Which will print the first paragraph of the Wikipedia article on hotels. (Not this
-language, haha).
+Which will print the first paragraph of the Wikipedia article on hotels. (Not
+this language, haha).
 
 
 Hotel is also good at running many tasks in parallel:
@@ -126,22 +130,22 @@ noun
 
 ## Building
 
-Hotel is written in Rust; building it needs a Rust toolchain (https://rustup.rs) and make.
-Up to version 0.3.4 hotel was written in C:
-[0.3.4](https://github.com/onnlucky/hotel/tree/0.3.4) is the last version of that.
+Hotel is written in Rust; building it needs a Rust toolchain
+(https://rustup.rs) and make.
 
 ```
 make
 sudo make install
 ```
 
-That will install a `tl` command, the interpreter, with its modules in `/usr/local/lib/tl`. To
-install somewhere else, give both the same prefix: `make PREFIX=/usr` and
-`sudo make PREFIX=/usr install`.
-`make test` runs the tests, `make web` builds the editor for the browser (the VM in wasm, needs
+That will install a `tl` command, the interpreter, with its modules in
+`/usr/local/lib/tl`. To install somewhere else, give both the same prefix:
+`make PREFIX=/usr` and `sudo make PREFIX=/usr install`. `make test` runs the
+tests, `make web` builds the editor for the browser (the VM in wasm, needs
 `rustup target add wasm32-unknown-unknown`) into `target/web`.
 
 Run the editor so it can also load and save:
+
 ```
 ./tl --editor [file.tl]
 ```
