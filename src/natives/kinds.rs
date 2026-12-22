@@ -452,36 +452,42 @@ pub fn list_first(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn list_last(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     target_list(args).last().cloned().unwrap_or_else(Value::undef).into()
 }
-/// what add adds: its argument, null for none or undefined
-fn add_value(args: &Args) -> Value {
-    match args.get(0) {
-        None | Some(Value::Undef(_)) => Value::Null,
-        Some(v) => v.clone(),
-    }
-}
 /// the capacity of a list made by changing one: room to grow, for when it changes in place later
 fn grow(n: usize) -> usize {
     (n + n / 2).max(4)
 }
-//. List.add(element): return a new list, with element added to the end
+//. List.add(*values): a new list, with the values added at the end; a null is a value like any other
+//. > [1].add(2, null, 3) == [1, 2, null, 3]
 pub fn list_add(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let Value::List(l) = this(args) else { return Value::list(vec![add_value(args)]).into() };
-    let mut items = Vec::with_capacity(grow(l.items.len() + 1));
+    let Value::List(l) = this(args) else { return Value::list(args.positional()).into() };
+    if args.size() == 0 {
+        return Value::List(l).into();
+    }
+    let mut items = Vec::with_capacity(grow(l.items.len() + args.size()));
     items.extend(l.items.iter().cloned());
-    items.push(add_value(args));
+    items.extend(args.positional());
     Value::list(items).into()
 }
 fn list_add_inplace(_vm: &mut Vm, a: &mut Args) -> Option<Value> {
     if a.names.is_some() {
         return None;
     }
-    let v = add_value(a);
+    // one value, as in a loop: no Vec for the values
+    if a.size() == 1 {
+        let v = a.arg(0);
+        let Some(Value::List(l)) = &mut a.target else { return None };
+        if !v.acyclic() {
+            Gc::note_change(l);
+        }
+        Gc::get_mut_acyclic(l)?.items.push(v);
+        return a.target.take();
+    }
+    let values = a.positional();
     let Some(Value::List(l)) = &mut a.target else { return None };
-    if !v.acyclic() {
+    if values.iter().any(|v| !v.acyclic()) {
         Gc::note_change(l);
     }
-    let list = Gc::get_mut_acyclic(l)?;
-    list.items.push(v);
+    Gc::get_mut_acyclic(l)?.items.extend(values);
     a.target.take()
 }
 fn list_slice_inplace(_vm: &mut Vm, a: &mut Args) -> Option<Value> {
@@ -798,14 +804,23 @@ pub fn mmap_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn mmap_has(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(target_mmap(args).map_or(false, |m| m.table.borrow().has(&args.arg(0)))).into()
 }
-//. MutableMap.del(key): delete (remote) a key from this map
+//. MutableMap.del(*keys): delete the keys from this map; returns the value the key had (undefined when it
+//. was not there), one for each key: `a, b = m.del("a", "b")`
 pub fn mmap_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_mmap(args) else { return vm.fail("del expects a MutableMap") };
     if let Some(f) = vm.change(&m) {
         return f;
     }
-    let v = m.table.borrow_mut().del(&args.arg(0));
-    v.unwrap_or_else(Value::undef).into()
+    let mut had = vec![];
+    for k in args.positional() {
+        let v = m.table.borrow_mut().del(&k);
+        had.push(v.unwrap_or_else(Value::undef));
+    }
+    match had.len() {
+        0 => Value::undef().into(),
+        1 => had.remove(0).into(),
+        _ => Value::Result(gc(had)).into(),
+    }
 }
 pub fn hashmap_new(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Value::MMap(gc(MMap::new())).into()

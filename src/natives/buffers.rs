@@ -166,47 +166,111 @@ pub fn byte_of(v: &Value) -> Option<u8> {
     }
 }
 
-/// the bytes of a value as buffer_write_object writes them: a byte, Bytes, a String (utf8), a
-/// Buffer (read), null (nothing), or Lists of these
+/// a list whose elements are being collected
+enum Items {
+    List(Gc<crate::collections::List>),
+    Copy(Vec<Value>),
+}
+struct Level {
+    items: Items,
+    at: usize,
+    /// the address of the MutableList these are the elements of, in `open` meanwhile
+    mutable: Option<usize>,
+}
+
+/// the bytes of a value as Bytes(v) takes them: a byte, Bytes, a String (utf8), a Buffer (read),
+/// null (nothing), or Lists of these. All that takes bytes goes through here: Bytes, MutableBytes,
+/// `+`, Buffer and the hashes.
+///
+/// Lists are walked with a stack of our own, however deep they are nested. Only a MutableList can
+/// hold itself, so those we are inside of are kept in `open`; one that is there twice, but not
+/// inside itself, is fine.
 pub fn write_object(out: &mut Vec<u8>, v: &Value) -> Result<(), String> {
-    const EXPECTED: &str = "expected bytes (numbers from 0 to 255), a String, Bytes or Buffer, or a list of those";
+    let mut levels: Vec<Level> = vec![];
+    let mut open = std::collections::HashSet::new();
+    let mut v = v.clone();
+    loop {
+        match &v {
+            Value::List(l) => levels.push(Level { items: Items::List(l.clone()), at: 0, mutable: None }),
+            Value::MList(l) => {
+                let address = crate::heap::addr(l);
+                if !open.insert(address) {
+                    return Err("a MutableList that contains itself has no bytes".into());
+                }
+                let items = Items::Copy(l.items.borrow().clone());
+                levels.push(Level { items, at: 0, mutable: Some(address) });
+            }
+            Value::Args(a) => levels.push(Level { items: Items::Copy(a.positional()), at: 0, mutable: None }),
+            v => write_one(out, v)?,
+        }
+        // the next element, of the innermost list that has one
+        v = loop {
+            let Some(level) = levels.last_mut() else { return Ok(()) };
+            let next = match &level.items {
+                Items::List(l) => l.items.get(level.at).cloned(),
+                Items::Copy(items) => items.get(level.at).cloned(),
+            };
+            level.at += 1;
+            if let Some(next) = next {
+                break next;
+            }
+            if let Some(address) = level.mutable {
+                open.remove(&address);
+            }
+            levels.pop();
+        };
+    }
+}
+
+/// the bytes of a value that is no list
+fn write_one(out: &mut Vec<u8>, v: &Value) -> Result<(), String> {
     match v {
-        Value::Null => {}
-        v if v.is_number() => match byte_of(v) {
-            Some(b) => out.push(b),
-            None => return Err(format!("a byte is a whole number from 0 to 255, not {}", crate::preview::preview(v))),
-        },
-        Value::Str(s) => out.extend_from_slice(s.as_str().as_bytes()),
-        Value::List(l) => {
-            for v in &l.items {
-                write_object(out, v)?;
-            }
+        Value::Null => return Ok(()),
+        v if v.is_number() => {
+            let Some(b) = byte_of(v) else {
+                return Err(format!("a byte is a whole number from 0 to 255, not {}", crate::preview::preview(v)));
+            };
+            out.push(b);
+            return Ok(());
         }
-        Value::MList(l) => {
-            for v in l.items.borrow().clone().iter() {
-                write_object(out, v)?;
-            }
-        }
-        Value::Args(a) => {
-            for v in a.positional() {
-                write_object(out, &v)?;
-            }
+        Value::Str(s) => {
+            out.extend_from_slice(s.as_str().as_bytes());
+            return Ok(());
         }
         Value::Opaque(o) => {
             if let Some(b) = downcast_opaque::<Bytes>(o) {
                 out.extend_from_slice(&b.0);
-            } else if let Some(m) = downcast_opaque::<MutableBytes>(o) {
+                return Ok(());
+            }
+            if let Some(m) = downcast_opaque::<MutableBytes>(o) {
                 out.extend_from_slice(&m.data.borrow());
-            } else if let Some(from) = downcast_opaque::<Buffer>(o) {
+                return Ok(());
+            }
+            if let Some(from) = downcast_opaque::<Buffer>(o) {
                 out.extend_from_slice(&from.bytes());
                 from.did_read(from.size());
-            } else {
-                return Err(EXPECTED.into());
+                return Ok(());
             }
         }
-        _ => return Err(EXPECTED.into()),
+        _ => {}
     }
-    Ok(())
+    Err(format!(
+        "expected bytes (numbers from 0 to 255), a String, Bytes or Buffer, or a list of those, not {}",
+        crate::preview::preview(v)
+    ))
+}
+
+/// l + r when either is a Bytes or MutableBytes, else None: Bytes(l, r)
+pub fn add(vm: &Vm, l: &Value, r: &Value) -> Option<Flow> {
+    let is_bytes = |v: &Value| matches!(v, Value::Opaque(_)) && (bytes_of(v).is_some() || mutable_bytes_of(v).is_some());
+    if !is_bytes(l) && !is_bytes(r) {
+        return None;
+    }
+    let mut out = vec![];
+    Some(match write_object(&mut out, l).and_then(|_| write_object(&mut out, r)) {
+        Ok(()) => bytes_value(out).into(),
+        Err(e) => vm.fail(format!("{} + {}: {}", vm.preview(l), vm.preview(r), e)),
+    })
 }
 
 fn bytes_of_args(vm: &mut Vm, args: &[Value], name: &str) -> Result<Vec<u8>, Flow> {
@@ -222,6 +286,15 @@ fn bytes_of_args(vm: &mut Vm, args: &[Value], name: &str) -> Result<Vec<u8>, Flo
 /// Bytes(*values)
 pub fn bytes_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match bytes_of_args(vm, &args.positional(), "Bytes") {
+        Ok(b) => bytes_value(b).into(),
+        Err(f) => f,
+    }
+}
+//. List.toBytes: the bytes of the elements as #Bytes, as `Bytes(list)` takes them: numbers from 0 to
+//. 255, Strings (as utf8), Bytes and lists of those: `[104, "i"].toBytes == Bytes("hi")`
+pub fn list_to_bytes(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let list = args.target.clone().unwrap_or(Value::Null);
+    match bytes_of_args(vm, &[list], "toBytes") {
         Ok(b) => bytes_value(b).into(),
         Err(f) => f,
     }

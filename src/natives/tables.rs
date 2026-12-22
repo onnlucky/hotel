@@ -56,6 +56,7 @@ pub const ARGS_STATICS: &[(&str, Option<NativeFn>)] = &[
 //. flatten give a new list
 pub const MUTABLELIST: &[(&str, Option<NativeFn>)] = &[
     ("toList", Some(kinds::mlist_to_list)),
+    ("toBytes", Some(buffers::list_to_bytes)),
     ("toSet", Some(lists::to_set)),
     ("mutable", Some(lists::mutable)),
     ("has", Some(lists::has)),
@@ -78,7 +79,7 @@ pub const MUTABLELIST: &[(&str, Option<NativeFn>)] = &[
     ("reverseInPlace", Some(lists::reverse_in_place)),
     ("toChar", Some(lists::char_of)),
     ("addAll", None),
-    ("prepend", None),
+    ("prepend", Some(lists::mlist_prepend)),
     ("random", None),
     ("each", None),
     ("map", None),
@@ -140,13 +141,15 @@ pub const K_FRAME: &[(&str, Option<NativeFn>)] = &[
 ];
 
 //. object Bytes: an immutable list of bytes, numbers from 0 to 255, compared by value
-//. `Bytes(0x48, "i", [1, 2])` takes numbers, text (as utf8), lists and other bytes; `"€".bytes`
+//. `Bytes(0x48, "i", [1, 2])` takes numbers, text (as utf8), lists and other bytes; `"€".toBytes`
 //. gives the bytes of a #String, and `String(b)` reads bytes as utf8 text; `b[1]` is the first byte,
 //. `b[2:3]` a slice; `.mutable` gives a #MutableBytes. `Bin` is its old name, deprecated.
-//. > Bytes(0xE2, 0x82, 0xAC) == "€".bytes
+//. `+` with Bytes or MutableBytes on either side is Bytes(a, b)
+//. > Bytes(0xE2, 0x82, 0xAC) == "€".toBytes
+//. > Bytes("hi") + "!" + 10 == Bytes("hi!\n")
 //. > String(Bytes(104, 105)) == "hi"
 //. Bytes(*values): the bytes of all values: numbers from 0 to 255, Strings (as utf8), Bytes,
-//. MutableBytes, Buffers and lists of those; nulls add nothing
+//. MutableBytes, Buffers (read empty) and lists of those, nested too; nulls add nothing
 pub const BYTES: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(buffers::bytes_size)),
     ("get", Some(buffers::bytes_get)),
@@ -414,6 +417,7 @@ pub const IDENTITYSET_STATICS: &[(&str, Option<NativeFn>)] = &[
 pub const LIST: &[(&str, Option<NativeFn>)] = &[
     ("hash", Some(lists::hash)),
     ("toList", Some(lists::to_list)),
+    ("toBytes", Some(buffers::list_to_bytes)),
     ("toSet", Some(lists::to_set)),
     ("mutable", Some(lists::mutable)),
     ("size", Some(kinds::list_size)),
@@ -851,6 +855,7 @@ pub const STRING: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(kinds::string_size)),
     ("byteSize", Some(strings::byte_size)),
     ("bytes", Some(strings::to_bytes)),
+    ("toBytes", Some(strings::to_bytes)),
     ("hash", Some(strings::hash)),
     ("startsWith", Some(kinds::string_starts_with)),
     ("endsWith", Some(kinds::string_ends_with)),

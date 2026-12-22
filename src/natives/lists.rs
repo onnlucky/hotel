@@ -126,21 +126,34 @@ pub fn list_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     items[at] = v;
     Value::list(items).into()
 }
-//. List.prepend(element): return a new list, with element added to the front of the list
+//. List.prepend(*values): a new list, with the values added at the front, in the order given
+//. > [3].prepend(1, 2) == [1, 2, 3]
 pub fn prepend(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let v = match args.get(0) {
-        None | Some(Value::Undef(_)) => Value::Null,
-        Some(v) => v.clone(),
-    };
-    let mut items = vec![v];
+    let mut items = args.positional();
     items.extend(target_items(args));
     Value::list(items).into()
 }
-//. List.cat(list): return a new list, concatenating this with list
+/// the elements of all arguments from the at-th on, which must be Lists or MutableLists
+fn lists_from(vm: &mut Vm, args: &Gc<Args>, at: usize) -> Result<Vec<Value>, Flow> {
+    let mut all = vec![];
+    for i in at..args.size() {
+        let v = args.arg(i);
+        match items_of(&v) {
+            Some(xs) if matches!(v, Value::List(_) | Value::MList(_)) => all.extend(xs),
+            _ => return Err(vm.fail(format!("expected a List or MutableList, not {}", crate::preview::preview(&v)))),
+        }
+    }
+    Ok(all)
+}
+//. List.cat(*lists): a new list of this one and then the elements of each #List or #MutableList
+//. > [1].cat([2], [3, 4]) == [1, 2, 3, 4]
 pub fn list_cat(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let Some(Value::List(other)) = args.get(0) else { return vm.fail("Expected a list") };
+    let add = match lists_from(vm, args, 0) {
+        Ok(add) => add,
+        Err(f) => return f,
+    };
     let mut items = target_items(args);
-    items.extend(other.items.iter().cloned());
+    items.extend(add);
     Value::list(items).into()
 }
 //. List.remove(at): return a new list with the item at index #at removed
@@ -195,24 +208,20 @@ pub fn clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     l.items.borrow_mut().clear();
     Value::MList(l).into()
 }
-//. MutableList.cat(*ls): add all contents of all lists or arrays to this array
+//. MutableList.cat(*lists): add the elements of each #List or #MutableList at the end; returns the list
 pub fn mlist_cat(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let l = match target_mlist(vm, args) {
         Ok(l) => l,
         Err(f) => return f,
     };
-    for v in args.positional() {
-        match &v {
-            Value::List(_) | Value::MList(_) => {
-                let add = items_of(&v).unwrap();
-                if let Some(f) = vm.change(&l) {
-                    return f;
-                }
-                l.items.borrow_mut().extend(add);
-            }
-            _ => return vm.fail("expected an Array or List"),
-        }
+    let add = match lists_from(vm, args, 0) {
+        Ok(add) => add,
+        Err(f) => return f,
+    };
+    if let Some(f) = vm.change(&l) {
+        return f;
     }
+    l.items.borrow_mut().extend(add);
     Value::MList(l).into()
 }
 //. MutableList.reverseInPlace: reverse the order of the elements in place; returns this list
@@ -234,31 +243,40 @@ fn put_at(vm: &mut Vm, v: Option<&Value>, size: usize) -> Result<usize, Flow> {
         _ => at_offset(v, size).ok_or_else(|| vm.fail("index must be >= 1")),
     }
 }
-//. MutableList.insert(at, value): insert a value at a certain position, the element there and after will move by one spot
+/// put the values before the 0 based at; past the end the list grows with nulls first
+fn insert_at(vm: &mut Vm, l: Gc<MList>, at: usize, values: Vec<Value>) -> Flow {
+    if !values.is_empty() {
+        if let Some(f) = vm.change(&l) {
+            return f;
+        }
+        let mut items = l.items.borrow_mut();
+        if at > items.len() {
+            items.resize(at, Value::Null);
+        }
+        items.splice(at..at, values);
+    }
+    Value::MList(l).into()
+}
+//. MutableList.insert(at, *values): insert the values at position #at, the element there and those after
+//. move up; past the end the list grows with nulls; returns the list
+//. > List.mutable(1, 4).insert(2, 2, 3).toList == [1, 2, 3, 4]
 pub fn insert(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let l = match target_mlist(vm, args) {
         Ok(l) => l,
         Err(f) => return f,
     };
     let size = l.items.borrow().len();
-    let at = match put_at(vm, args.get(0), size) {
-        Ok(at) => at,
-        Err(f) => return f,
-    };
-    let v = args.arg(1);
-    {
-        if let Some(f) = vm.change(&l) {
-            return f;
-        }
-        let mut items = l.items.borrow_mut();
-        if at >= items.len() {
-            items.resize(at, Value::Null);
-            items.push(v.clone());
-        } else {
-            items.insert(at, v.clone());
-        }
+    match put_at(vm, args.get(0), size) {
+        Ok(at) => insert_at(vm, l, at, args.positional().into_iter().skip(1).collect()),
+        Err(f) => f,
     }
-    v.into()
+}
+//. MutableList.prepend(*values): add the values at the start, in the order given; returns the list
+pub fn mlist_prepend(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match target_mlist(vm, args) {
+        Ok(l) => insert_at(vm, l, 0, args.positional()),
+        Err(f) => f,
+    }
 }
 //. MutableList.remove(at): remove a value at a certain position, all elements after will move back by one spot
 pub fn mlist_remove(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -306,14 +324,10 @@ pub fn splice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if from > to {
         std::mem::swap(&mut from, &mut to);
     }
-    let mut add = vec![];
-    for i in 2..args.size() {
-        let v = args.arg(i);
-        match items_of(&v) {
-            Some(xs) if matches!(v, Value::List(_) | Value::MList(_)) => add.extend(xs),
-            _ => return vm.fail("expected an Array or List"),
-        }
-    }
+    let add = match lists_from(vm, args, 2) {
+        Ok(add) => add,
+        Err(f) => return f,
+    };
     if let Some(f) = vm.change(&l) {
         return f;
     }

@@ -212,7 +212,7 @@ List(1, 2)  Set(1, 2)  Map(a=1)           # constructors take elements, same as 
 [1, 2].mutable  [|1|].mutable  [a=1].mutable  # mutable copies: MutableList, MutableSet, MutableMap
 List.mutable(1, 2)  Set.mutable(1)  Map.mutable(default=0)  # new mutable ones
 m.toList  m.toSet  m.toMap  xs.toSet  s.toList  # convert (back) to immutable
-Bytes(0x48, "i", [1, 2])  "€".bytes       # Bytes (immutable, by value): numbers 0 to 255, text as utf8
+Bytes(0x48, "i", [1, 2])  "€".toBytes       # Bytes (immutable, by value): numbers 0 to 255, text as utf8
 Bytes.mutable(1, 2)  b.mutable            # MutableBytes, by identity; String(b) reads bytes as utf8
 Buffer.new  Regex("[0-9]+")               # misc; a Buffer is a stream: write at the end, read the front
 ```
@@ -231,6 +231,10 @@ Buffer.new  Regex("[0-9]+")               # misc; a Buffer is a stream: write at
   sortInPlace unionInPlace intersectInPlace differenceInPlace`, MutableMap `filterInPlace`; they
   return the receiver. Methods only mutables have (`add addAll prepend set del remove insert splice
   pop clear`) change it in place.
+- `add prepend insert addAll cat del union intersect difference` (and `InPlace`) take any number of
+  values (`addAll cat union …` of collections), on every collection that has them: `[1].add(2, null)`
+  is `[1, 2, null]`, `xs.insert(at, a, b)`; with none nothing changes. They return the collection, but
+  `MutableMap.del` the values it removed.
 - `xs[k] = v` and `xs[k] += v` need a mutable (MutableList, MutableMap, an object with a `set`): on
   a List, Map or value object they throw ("cannot set an element of [1, 2]: a List cannot change");
   `xs.set(k, v)` on a List gives a new list. The compiler wraps the target in `_settable(x)`.
@@ -244,7 +248,7 @@ Buffer.new  Regex("[0-9]+")               # misc; a Buffer is a stream: write at
   with a default, `b(=null) ->`; read an option with `args.get("x", null)`. `null` is "no value
   now": `var x`, a slot a MutableList grew past, a guard with no branch taken. null is a value:
   falsy, it compares with `==`, `and`/`or`/`not` take it, a String joins it
-  (`"a" + null == "anull"`); any other operator throws (`null + 1`, `null + [1]`, `sqrt(null)`), and
+  (`"a" + null == "anull"`); with Bytes `+` skips it (`Bytes(1) + null`); any other operator throws (`null + 1`, `null + [1]`, `sqrt(null)`), and
   so does `<` (`null < 1`, `1 < "a"`: values that do not compare).
 - undefined is no value at all. A function may keep it in its locals (a block may store it in a var
   of its function, while that function runs) and return it; operators pass it on (`m[k] + 1` is
@@ -531,7 +535,7 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   `toList`, `clear`, `cat`.
 - Strings: `size split(on, trim=true, keepempty=false) find replace upper lower trim startsWith endsWith reverse each map times`; `"x".eval` evaluates code.
   Text is utf8 and a character is a code point (`"e\u{301}".size == 2`, no normalization): `size`
-  counts characters, `byteSize` bytes, `bytes` gives them as Bytes. `s[i]`, `each` and `map` give
+  counts characters, `byteSize` bytes, `toBytes` gives them as Bytes (`bytes` too). `s[i]`, `each` and `map` give
   characters as Strings of one character (the same String each time for ascii); `s.code(i)` (first
   without i) gives a code point, `n.toChar` and `[104, 0x20AC].toChar` the reverse, throwing for a
   number that is no code point (a surrogate, past 0x10FFFF). `"\u{1F600}"` and `"€"` escape one.
@@ -543,7 +547,12 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   spaces too. `"…"` and `'…'` end on their line (a parse error otherwise); for more use `"""`/`'''`.
 - Bytes and MutableBytes: a byte is a whole number from 0 to 255, anything else throws (mask with
   `n & 0xFF` to keep the low 8 bits). `b[i]` is a number, `b[2:3]` Bytes; `find startsWith endsWith`
-  take a byte, String or Bytes; `toList toHex reverse map each reduce any all count`; `Bytes + Bytes`.
+  take a byte, String or Bytes; `toList toHex reverse map each reduce any all count`. `Bytes(...)` takes any number of values, lists
+  nested too (a MutableList inside itself throws); `[104, "i"].toBytes`. `+` with Bytes or MutableBytes
+  on either side gives Bytes: `b + "é"`, `"n: " + b`, `b + 10` (one byte), `b + [1, 2]`; it is
+  `Bytes(a, b)`, but undefined is passed on. `"$b"` stays text. Wherever bytes are taken (Bytes,
+  MutableBytes, `+`, Buffer, streams, hashes; all `write_object` in `src/natives/buffers.rs`) a null
+  adds nothing, a Buffer is read empty, and what has no bytes throws.
   A Bytes never equals a String (`Bytes("a") != "a"`); `toString` writes code, `Bytes(0x01, "text")`,
   printable runs as text. MutableBytes `b[i] = byte` (past the end grows with zeros), `add insert
   remove splice pop clear reverseInPlace`, `toBytes`; File `read` and Buffer `read` give Bytes.
@@ -559,7 +568,8 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   just draws. `test/runspec.sh canvas` tests it with a recording host (`HOTEL_TEST_CANVAS=1`).
 - `crypto` (`src/natives/crypto.rs`, the RustCrypto crates, the same in wasm):
   `crypto.sha256(x)` gives Bytes (`.toHex`), also `md5 sha1 sha224 sha384 sha512` and
-  `crypto.hash(name, x)`; x is a String (utf8), Bytes, MutableBytes or a Buffer (not read).
+  `crypto.hash(name, x)`; they take any number of values, hashed as `Bytes(a, b, ...)` (a null adds
+  nothing, a Buffer is read), but an hmac key cannot be null.
   `h = crypto.Hash("sha256")`, `h.add(x)` (returns h, journaled), `h.addAll(stream)` (its readInto
   to the end), `h.digest` (h goes on after), `crypto.hmac(name, key, x)`, `crypto.Hmac(name, key)`,
   `crypto.randomBytes(n)` (an effect on the tape), `crypto.equal(a, b)` (constant time).

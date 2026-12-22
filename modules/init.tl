@@ -319,12 +319,16 @@ _join = sep ->
         $i += 1
     return $res
 
-#. Array.addAll(ls): add all elements of a #List, #Array, #Set or other collection with each to
-#. this #Array; returns the array, like #cat does
-#. > Array.new.addAll([1, 2]).toList == [1, 2]
-_addAll = ls ->
-    ls.each(e -> this.add(e))
-    this
+#. Array.addAll(*lists): add all elements of each #List, #Array, #Set or other collection with each to
+#. the end of this list; returns the list
+#. > Array.new.addAll([1, 2], [3]).toList == [1, 2, 3]
+_addAll = ->
+    # all of them first: a list can be added to itself, and when one is no collection none is added
+    all = Array.new
+    args.each: ls ->
+        if isList(ls) or isMutableList(ls): all.cat(ls.toList)
+        else: ls.each(e -> all.add(e))
+    this.cat(all)
 
 #. String.split(on): return a #List with the #String broken up at every occurance of #on
 #. splitting on "" returns the characters, as strings: "abc".split("") == ["a", "b", "c"]
@@ -569,16 +573,16 @@ _first = -> this.get(1)
 #. Set.last: the last element added, undefined if empty
 _last = -> this.get(-1)
 
-#. List.addAll(ls): a new #List with all elements of ls added at the end, ls is any collection
-#. with each
-_list_addAll = ls ->
+#. List.addAll(*lists): a new #List with all elements of each added at the end; it can be any
+#. collection with each
+_list_addAll = ->
     res = this.mutable
-    res.addAll(ls)
+    args.each: ls -> res.addAll(ls)
     res.toList
-#. Set.addAll(ls): a new #Set with all elements of ls added, those not in it yet
-_set_addAll = ls ->
+#. Set.addAll(*lists): a new #Set with all elements of each added, those not in it yet
+_set_addAll = ->
     res = this.mutable
-    res.addAll(ls)
+    args.each: ls -> res.addAll(ls)
     res.toSet
 
 
@@ -1007,8 +1011,6 @@ _install_method(HashMap, "toList", _map_toList)
 
 # TODO perhaps these methods must lock the array?
 _install_method(Array, "addAll", _addAll)
-#. MutableList.prepend(value): add value at the start; returns the list
-_install_method(Array, "prepend", (v -> this.insert(1, v); this))
 _install_method(Array, "random", _get_random)
 _install_method(Array, "each", _each)
 _install_method(Array, "map", _map)

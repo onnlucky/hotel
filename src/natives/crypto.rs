@@ -3,6 +3,7 @@
 // bytes come from the host (getentropy, or crypto.getRandomValues in a browser), see Vm::entropy.
 //
 //   crypto.sha256("abc").toHex          a hash as Bytes; a String is hashed as its utf8
+//   crypto.sha256(a, b, [1, 2])         of the bytes of all values, as Bytes(...) takes them
 //   crypto.hash("sha256", x)            by name: md5 sha1 sha224 sha256 sha384 sha512
 //   h = crypto.Hash("sha256")           incremental: h.add(x) returns h, h.digest the hash so far
 //   crypto.hmac("sha256", key, msg)     crypto.Hmac("sha256", key) is a Hash keyed with key
@@ -22,7 +23,7 @@ use crate::heap::{gc, Gc};
 use crate::value::{Sym, Value};
 use crate::vm::{downcast_opaque, Flow, NativeFrame, Opaque, Step, Vm};
 
-use super::buffers::{bytes_of, bytes_value, mutable_bytes_of};
+use super::buffers::{bytes_of, bytes_value, mutable_bytes_of, write_object};
 use super::kinds::Buffer;
 
 /// the most randomBytes gives at once
@@ -123,7 +124,7 @@ fn algorithm_arg(vm: &mut Vm, v: Option<&Value>) -> Result<usize, Flow> {
     }
 }
 
-/// the bytes to hash: a String (its utf8), Bytes, MutableBytes, or what a Buffer holds (not read)
+/// the bytes of a String (its utf8), Bytes, MutableBytes, or what a Buffer holds (not read here)
 fn with_input<R>(v: Option<&Value>, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
     match v? {
         Value::Str(s) => Some(f(s.as_str().as_bytes())),
@@ -151,50 +152,72 @@ fn input_error(vm: &mut Vm, what: &str, v: Option<&Value>) -> Flow {
     ))
 }
 
-// ---- one shot ----
+/// f with the bytes of all values, one after the other, as Bytes(...) takes them: nulls add nothing,
+/// Buffers are read. The bytes of a single value are not copied.
+fn with_inputs<R>(what: &str, values: &[Value], f: impl FnOnce(&[u8]) -> R) -> Result<R, String> {
+    if let [v] = values {
+        if with_input(Some(v), |_| ()).is_some() {
+            let r = with_input(Some(v), f).unwrap();
+            if let Value::Opaque(o) = v {
+                if let Some(b) = downcast_opaque::<Buffer>(o) {
+                    b.did_read(b.size());
+                }
+            }
+            return Ok(r);
+        }
+    }
+    let mut data = vec![];
+    for v in values {
+        write_object(&mut data, v).map_err(|e| format!("{}: {}", what, e))?;
+    }
+    Ok(f(&data))
+}
 
-/// crypto.sha256(x) and the others: the method name is the algorithm
+/// the values from the at-th argument on
+fn rest(args: &Gc<Args>, at: usize) -> Vec<Value> {
+    args.positional().into_iter().skip(at).collect()
+}
+
+/// h started with the key, the second argument; a null is no key, it would be as good as none
+fn keyed_arg(vm: &Vm, what: &str, at: usize, args: &Gc<Args>) -> Result<Box<dyn Hasher>, Flow> {
+    let key = match args.get(1) {
+        Some(key) if !matches!(key, Value::Null) => key,
+        v => return Err(vm.fail(format!("{}: expected a key, not {}", what, v.map_or("nothing", |_| "null")))),
+    };
+    with_inputs(what, std::slice::from_ref(key), |k| (ALGORITHMS[at].2)(k)).map_err(|e| vm.fail(e))
+}
+
+fn digest(vm: &Vm, what: &str, mut h: Box<dyn Hasher>, values: &[Value]) -> Flow {
+    match with_inputs(what, values, |d| h.update(d)) {
+        Ok(()) => bytes_value(h.result()).into(),
+        Err(e) => vm.fail(e),
+    }
+}
+
+/// crypto.sha256(x, ...) and the others: the method name is the algorithm
 fn digest_named(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let name = args.method.as_ref().map(|m| m.as_str().to_string()).unwrap_or_default();
     let Some(at) = algorithm(&name) else { return vm.fail(format!("not a hash: {}", name)) };
-    match with_input(args.get(0), |d| {
-        let mut h = (ALGORITHMS[at].1)();
-        h.update(d);
-        h.result()
-    }) {
-        Some(r) => bytes_value(r).into(),
-        None => input_error(vm, &name, args.get(0)),
-    }
+    digest(vm, &name, (ALGORITHMS[at].1)(), &rest(args, 0))
 }
 
-/// crypto.hash(name, x)
+/// crypto.hash(name, x, ...)
 fn hash(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let at = match algorithm_arg(vm, args.get(0)) {
-        Ok(at) => at,
-        Err(f) => return f,
-    };
-    match with_input(args.get(1), |d| {
-        let mut h = (ALGORITHMS[at].1)();
-        h.update(d);
-        h.result()
-    }) {
-        Some(r) => bytes_value(r).into(),
-        None => input_error(vm, "hash", args.get(1)),
+    match algorithm_arg(vm, args.get(0)) {
+        Ok(at) => digest(vm, "hash", (ALGORITHMS[at].1)(), &rest(args, 1)),
+        Err(f) => f,
     }
 }
 
-/// crypto.hmac(name, key, x)
+/// crypto.hmac(name, key, x, ...)
 fn hmac(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let at = match algorithm_arg(vm, args.get(0)) {
         Ok(at) => at,
         Err(f) => return f,
     };
-    let Some(mut h) = with_input(args.get(1), |k| (ALGORITHMS[at].2)(k)) else {
-        return input_error(vm, "hmac key", args.get(1));
-    };
-    match with_input(args.get(2), |d| h.update(d)) {
-        Some(()) => bytes_value(h.result()).into(),
-        None => input_error(vm, "hmac", args.get(2)),
+    match keyed_arg(vm, "hmac key", at, args) {
+        Ok(h) => digest(vm, "hmac", h, &rest(args, 2)),
+        Err(f) => f,
     }
 }
 
@@ -281,36 +304,31 @@ fn hmac_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(at) => at,
         Err(f) => return f,
     };
-    match with_input(args.get(1), |k| (ALGORITHMS[at].2)(k)) {
-        Some(h) => new_hash(format!("hmac-{}", ALGORITHMS[at].0), h).into(),
-        None => input_error(vm, "Hmac key", args.get(1)),
+    match keyed_arg(vm, "Hmac key", at, args) {
+        Ok(h) => new_hash(format!("hmac-{}", ALGORITHMS[at].0), h).into(),
+        Err(f) => f,
     }
 }
 
-/// add data to h, recorded in the journal of the task first
-fn add(vm: &mut Vm, h: &Gc<Hash>, v: Option<&Value>) -> Option<Flow> {
-    // check the input before recording a change
-    if with_input(v, |_| ()).is_none() {
-        return Some(input_error(vm, "Hash.add", v));
-    }
-    if let Some(f) = vm.change(h) {
-        return Some(f);
-    }
-    with_input(v, |d| {
+/// add data to h, recorded in the journal of the task first; values without bytes change nothing
+fn add(vm: &mut Vm, h: &Gc<Hash>, values: &[Value]) -> Option<Flow> {
+    let added = with_inputs("Hash.add", values, |d| {
+        if let Some(f) = vm.change(h) {
+            return Some(f);
+        }
         let mut s = h.state.borrow_mut();
         s.hasher.update(d);
         s.count += d.len() as u64;
+        None
     });
-    None
+    added.unwrap_or_else(|e| Some(vm.fail(e)))
 }
 
-/// h.add(x, ...): add Strings, Bytes, MutableBytes or Buffers; returns h
+/// h.add(x, ...): add the bytes of the values, all or (when one has none) nothing; returns h
 fn hash_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(h) = hash_of(args.this()) else { return vm.fail("expected a Hash") };
-    for i in 0..args.size() {
-        if let Some(f) = add(vm, &h, args.get(i)) {
-            return f;
-        }
+    if let Some(f) = add(vm, &h, &rest(args, 0)) {
+        return f;
     }
     args.this().unwrap().clone().into()
 }
@@ -342,7 +360,7 @@ impl NativeFrame for AddAll {
     }
     fn resume(&mut self, vm: &mut Vm, value: Value) -> Step {
         if self.started {
-            if let Some(Flow::Throw(e)) = add(vm, &self.hash, Some(&self.buf)) {
+            if let Some(Flow::Throw(e)) = add(vm, &self.hash, std::slice::from_ref(&self.buf)) {
                 return Step::Throw(e);
             }
             if let Value::Opaque(o) = &self.buf {

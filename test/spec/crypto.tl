@@ -30,7 +30,7 @@ test "what can be hashed":
     assert crypto.sha256(Bytes.mutable(97, 98, 99)) == abc
     b = Buffer.new; b.write("abc")
     assert crypto.sha256(b) == abc
-    assert b.size == 3                    # a Buffer is not read
+    assert b.size == 0                    # a Buffer is read, as by Bytes(b)
     # a String is its utf8
     assert crypto.sha256("€ héllo").toHex == "9c528096dd2fb180a82208d1e6d19617c329dbf7804b37d7d2ffe8ab6fbc2b31"
     assert crypto.sha1("a".times(1_000_000)).toHex == "34aa973cd4c4daa4f61eeb2bdbad27316534016f"
@@ -40,8 +40,27 @@ test "a hash by name":
     assert crypto.hash("SHA-256", "abc") == crypto.sha256("abc")
     assert crypto.hash("md5", "abc") == crypto.md5("abc")
     assert try(crypto.hash("sha3", "abc"), "failed") == "failed"
-    assert try(crypto.sha256(42), "failed") == "failed"
-    assert try(crypto.sha256(null), "failed") == "failed"
+    assert try(crypto.sha256(300), "failed") == "failed"
+    assert crypto.sha256(null) == crypto.sha256("")
+
+test "any number of arguments, and lists":
+    abc = crypto.sha256("abc")
+    assert crypto.sha256("a", "bc") == abc and crypto.sha256(97, [98, ["c"]]) == abc
+    assert crypto.sha256(List.mutable("a", Bytes("b")), "c") == abc
+    assert crypto.sha256() == crypto.sha256("")
+    assert crypto.hash("sha256", "a", 98, "c") == abc and openssl.sha1("a", "bc") == crypto.sha1("abc")
+    assert crypto.hmac("sha256", ["k", 1], "a", ["bc"]) == crypto.hmac("sha256", Bytes("k", 1), "abc")
+    assert crypto.Hmac("sha256", "k").add("a", ["b", 99]).digest == crypto.hmac("sha256", "k", "abc")
+    b = Buffer.new("b")
+    assert crypto.sha256("a", b, "c") == abc and b.size == 0
+    # a null adds nothing, but is no key
+    assert crypto.sha256("a", null, ["bc", null]) == abc
+    assert crypto.Hash("sha256").add("ab", null).add(null).add("c").digest == abc
+    assert try(crypto.hmac("sha256", null, "a"), "failed") == "failed"
+    assert try(crypto.Hmac("sha256", null), "failed") == "failed"
+    loop = List.mutable(1); loop.add(loop)
+    assert try(crypto.sha256(loop), "failed") == "failed"
+    assert try(crypto.hmac("sha256"), "failed") == "failed"
 
 test "hmac":
     msg = "what do ya want for nothing?"
@@ -67,7 +86,8 @@ test "a Hash adds up":
     m.add("what do ya ").add("want for nothing?")
     assert m.digest == crypto.hmac("sha256", "Jefe", "what do ya want for nothing?")
     assert m.algorithm == "hmac-sha256"
-    assert try(h.add(1), "failed") == "failed"
+    # all of it or nothing
+    assert try(h.add("e", 300), "failed") == "failed"
     assert h.count == 4
 
 test "a Hash adds all of a stream":

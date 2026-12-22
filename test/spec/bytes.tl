@@ -72,9 +72,71 @@ test "slice, +, reverse":
     assert Bytes("hello")[2:-2] == Bytes("hello"[2:-2])
     assert Bytes("hello")[2:] == Bytes("ello") and Bytes("hello")[:1] == Bytes("h")
     assert Bytes(1) + Bytes(2, 3) == Bytes(1, 2, 3)
-    assert Bytes(1) + Bytes() == Bytes(1) and try(null + Bytes(1), "threw") == "threw"
-    assert errorOf(Bytes(1) + 2).find("is not an operator")
+    assert Bytes(1) + Bytes() == Bytes(1) and null + Bytes(1) == Bytes(1)
     assert Bytes(1, 2, 3).reverse == Bytes(3, 2, 1)
+
+test "+ with bytes on either side gives bytes":
+    b = Bytes(0x48, 0xFF)
+    assert b + "é" == Bytes(0x48, 0xFF, 0xC3, 0xA9) and "é" + b == Bytes(0xC3, 0xA9, 0x48, 0xFF)
+    assert b + 65 == Bytes(0x48, 0xFF, 65) and 65 + b == Bytes(65, 0x48, 0xFF)
+    assert b + [1, ["a"]] == Bytes(0x48, 0xFF, 1, 97) and [1, 2].mutable + b == Bytes(1, 2, 0x48, 0xFF)
+    m = Bytes.mutable(1)
+    assert isBytes(m + "a") and m + "a" == Bytes(1, 97) and "a" + m == Bytes(97, 1)
+    assert m.size == 1
+    var s = "a"
+    s += Bytes(1)
+    assert s == Bytes(97, 1)
+    # it is Bytes(a, b): a null adds nothing, a Buffer is read
+    assert b + null == b and null + b == b and b + [null, 1, null] == b + 1
+    assert isBytes(Bytes.mutable(1) + null)
+    buf = Buffer.new("xy")
+    assert Bytes(1) + buf == Bytes(1, "xy") and buf.size == 0
+    assert buf + Bytes(1) == Bytes(1)
+    # text stays text
+    assert "a$b" == "aBytes(0x48, 0xFF)"
+
+test "+ with bytes and what has no bytes":
+    b = Bytes(1)
+    assert errorOf(b + 256).find("from 0 to 255, not 256") and errorOf(1.5 + b).find("not 1.5")
+    assert errorOf(b + {x=1}).find("expected bytes") and errorOf(b + true).find("expected bytes")
+    assert isUndefined(b + [1][5]) and isUndefined([1][5] + b)
+    assert isUndefined(Bytes.mutable(1) + [1][5])
+
+test "lists in lists, and a list that contains itself":
+    inner = List.mutable(1, 2)
+    assert Bytes([inner, [inner, "a"]], inner) == Bytes(1, 2, 1, 2, 97, 1, 2)     # twice is no cycle
+    assert Bytes.mutable(inner).toBytes == Bytes(1, 2)
+    loop = List.mutable(1)
+    loop.add([2, loop])
+    assert errorOf(Bytes(loop)).find("contains itself")
+    assert errorOf(Bytes(1) + loop).find("contains itself")
+    assert errorOf(Bytes.mutable(1).add(loop)).find("contains itself")
+    assert errorOf(Buffer.new(loop)).find("contains itself")
+    a = List.mutable(1); b = List.mutable(a); a.add(b)
+    assert errorOf(Bytes(b)).find("contains itself")
+    # deep nesting does not run out of stack
+    var deep = [7]
+    100_000.times: deep = [deep]
+    assert Bytes(deep) == Bytes(7)
+
+test "a null adds no bytes, wherever bytes are taken":
+    some = [1, 2, 3].map(x -> if x != 2: x)
+    assert some == [1, null, 3]
+    b = Bytes(1, 3)
+    assert Bytes(null, 1, null, 3) == b and Bytes(some) == b and some.toBytes == b
+    assert Bytes.mutable(some).toBytes == b and Bytes.mutable().add(null, some).toBytes == b
+    assert Bytes.mutable(3).insert(1, null, 1).toBytes == b
+    assert Buffer.new(null, some).read == b
+    buf = Buffer.new
+    assert buf.write(null, some) == 2 and buf.read == b
+    assert Bytes() + some == b
+    assert crypto.sha256(some) == crypto.sha256(b)
+
+test "toBytes":
+    assert "€".toBytes == Bytes(0xE2, 0x82, 0xAC) and "€".toBytes == "€".bytes
+    assert [104, ["i"]].toBytes == Bytes("hi") and [].toBytes == Bytes()
+    assert List.mutable(1, 2).toBytes == Bytes(1, 2)
+    assert errorOf([300].toBytes).find("not 300")
 
 test "find, startsWith, endsWith":
     b = Bytes("GET / HTTP/1.1\r\nHost: x\r\n")

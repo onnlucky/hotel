@@ -892,6 +892,9 @@ fn add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         return Value::string(format!("{}{}", a, b)).into();
     }
     if l.is_str() || r.is_str() {
+        if let Some(v) = super::buffers::add(vm, &l, &r) {
+            return v;
+        }
         return string_text(vm, args);
     }
     undef_pass!(l, r);
@@ -917,8 +920,8 @@ fn add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         a.extend(b);
         return Value::list(a).into();
     }
-    if let (Some(a), Some(b)) = (super::buffers::bytes_data(&l), super::buffers::bytes_data(&r)) {
-        return super::buffers::bytes_value([a, b].concat()).into();
+    if let Some(v) = super::buffers::add(vm, &l, &r) {
+        return v;
     }
     not_op(vm, "+", &l, &r)
 }

@@ -204,8 +204,9 @@ pub fn cat(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(s).into()
 }
 
-//. String.bytes: the utf8 bytes of the #String, as #Bytes: `"€".bytes == Bytes(0xE2, 0x82, 0xAC)`
-/// String.bytes: the utf8 of the text as Bytes
+//. String.toBytes: the utf8 bytes of the #String, as #Bytes: `"€".toBytes == Bytes(0xE2, 0x82, 0xAC)`
+//
+//. String.bytes: the same as #toBytes
 pub fn to_bytes(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = match &args.target {
         Some(Value::Str(s)) => s.as_str().as_bytes().to_vec(),

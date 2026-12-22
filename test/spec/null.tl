@@ -250,10 +250,10 @@ test "the error names the operator and both sides":
     assert errorOf(2 * null) == "'*' is not an operator for: 2 and null"
     assert errorOf(-null) == "'-' is not an operator for: null"
 
-test "null is no value to a List, Bytes or itself":
+test "null is no value to a List or itself, but adds nothing to Bytes":
     v = null
     assert throws(v + [1]) and throws([1] + v)
-    assert throws(v + Bytes(1)) and throws(Bytes(1) + v)
+    assert v + Bytes(1) == Bytes(1) and Bytes(1) + v == Bytes(1)
     assert throws(v + v) and throws(v - v) and throws(v * v) and throws(v ** v)
     assert throws(v / v) and throws(v // v) and throws(v % v)
 

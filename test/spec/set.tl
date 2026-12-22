@@ -254,3 +254,19 @@ test "toString":
     assert [|1, "a", [2]|].toString == "[|1, \"a\", [2]|]"
     assert [|2, 1|].mutable.toString == "[|2, 1|]"
     assert toString([|1|]) == "[|1|]"
+
+test "addAll, union, intersect and difference take any number of others":
+    s = Set(1, 2, 3)
+    assert s.addAll([4], Set(1, 5)) == Set(1, 2, 3, 4, 5) and s.union([4], [2, 5].mutable) == Set(1, 2, 3, 4, 5)
+    assert s.intersect([1, 2], Set(2, 3)) == Set(2) and s.difference([1], Set.mutable(2)) == Set(3)
+    assert s.union() == s and s.intersect() == s and s.difference() == s and s.addAll() == s
+    m = s.mutable
+    assert m.union([4], [5]) == Set(1, 2, 3, 4, 5) and m.intersect([1, 2], [2, 3]) == Set(2)
+    assert m.difference([1], [2]) == Set(3) and m.size == 3
+    assert m.unionInPlace([4], [5]) == m and m.toList == [1, 2, 3, 4, 5]
+    assert m.differenceInPlace([1], [5]) == m and m.toList == [2, 3, 4]
+    assert m.intersectInPlace([2, 3], [3, 4]) == m and m.toList == [3]
+    assert m.addAll([1], Set(2)) == m and m.toList == [3, 1, 2]
+    # all or nothing
+    assert try(m.addAll([7], 8), "threw") == "threw" and m.toList == [3, 1, 2]
+    assert try(s.union([4], 5), "threw") == "threw"

@@ -198,3 +198,10 @@ test "toString":
     m = Map.mutable()
     m["self"] = m
     assert m.toString == "[self=<circular>]"
+
+test "del takes any number of keys":
+    assert [a=1, b=2, c=3].del("a", "c") == [b=2]
+    m = [a=1, b=2, c=3].mutable
+    x, y, z = m.del("a", "none", "c")
+    assert x == 1 and isUndefined(y) and z == 3 and m.toMap == [b=2]
+    assert m.del("b") == 2 and m.isEmpty and isUndefined(m.del("b")) and isUndefined(m.del())

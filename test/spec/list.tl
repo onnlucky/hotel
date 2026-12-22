@@ -217,6 +217,59 @@ test "has, first, last, addAll, prepend on both":
     assert [1].addAll(Set(2, 3)) == [1, 2, 3]
     assert m.prepend(0).toList == [0, 1, 2]
 
+test "add, prepend, insert, addAll and cat take any number of values":
+    # a null is a value
+    assert [].add(1, 2, 3, null, 4) == [1, 2, 3, null, 4] and [1].add(null) == [1, null]
+    assert [9].prepend(1, null, 2) == [1, null, 2, 9]
+    assert [1].addAll([2, null], Set(3), List.mutable(4)) == [1, 2, null, 3, 4]
+    assert [1].cat([2], List.mutable(3), []) == [1, 2, 3]
+    # none changes nothing
+    assert [1].add() == [1] and [1].prepend() == [1] and [1].addAll() == [1] and [1].cat() == [1]
+    xs = [1]
+    assert xs.add(2, 3) == [1, 2, 3] and xs == [1]
+    # an undefined is no value
+    assert try([1].add(2, [1][5]), "threw") == "threw"
+
+test "the same on a MutableList, in place":
+    m = List.mutable(9)
+    assert m.add(1, null, 2) == m and m.toList == [9, 1, null, 2]
+    _, at = m.add(3, 4)
+    assert at == 6
+    m = List.mutable(9)
+    assert m.prepend(1, null, 2) == m and m.toList == [1, null, 2, 9]
+    m = List.mutable(9)
+    assert m.insert(1, 7, 8) == m and m.toList == [7, 8, 9]
+    assert m.insert(-1, "a", "b") == m and m.toList == [7, 8, "a", "b", 9]
+    assert List.mutable(1).insert(3, 5, 6).toList == [1, null, 5, 6]
+    assert List.mutable(1).insert(2, 5).toList == [1, 5]
+    m = List.mutable(1)
+    assert m.addAll([2], Set(3), [4].mutable) == m and m.cat([5], [6].mutable) == m
+    assert m.toList == [1, 2, 3, 4, 5, 6]
+    m = List.mutable(1)
+    assert m.add().prepend().insert(5).addAll().cat() == m and m.toList == [1]
+    # to itself
+    m = List.mutable(1, 2)
+    assert m.addAll(m, m).toList == [1, 2, 1, 2, 1, 2]
+    # all or nothing
+    m = List.mutable(1)
+    assert try(m.cat([2], 3), "threw") == "threw" and m.toList == [1]
+    assert try(m.addAll([2], 3), "threw") == "threw" and m.toList == [1]
+
+test "a list built by adding several at a time":
+    var xs = []
+    1.to(1000): i -> xs = xs.add(i, [i])
+    assert xs.size == 2000 and xs[1999] == 1000 and xs[-1] == [1000]
+    ys = xs.add(1, 2)
+    assert xs.size == 2000 and ys.size == 2002
+
+test "a journal undoes prepend and insert":
+    m = List.mutable(1)
+    j = _journal_new()
+    Task.new(journal=j).run(-> m.prepend(5, 6).insert(2, 7, 8)).value
+    assert m.toList == [5, 7, 8, 6, 1]
+    _journal_undo(j)
+    assert m.toList == [1]
+
 test "any, all, count, isEmpty and indexOf":
     assert [1, 2, 3].any(x -> x > 2) and not [].any(x -> true)
     assert [1, 2, 3].all(x -> x > 0) and [].all(x -> false)
