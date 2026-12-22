@@ -28,6 +28,9 @@ debug = 1
 mio = { version = "1", features = ["os-poll", "net"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "0.26"
+# a Canvas outside the browser (src/raster): filling and stroking paths, reading fonts
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+ttf-parser = "0.25"
 
 [target.'cfg(unix)'.dependencies]
 mio = { version = "1", features = ["os-poll", "os-ext", "net"] }

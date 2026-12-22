@@ -25,7 +25,8 @@ A `match` that switches on a value, next to guards.
 ## vm
 
 WeakMap: `WeakMap.new` is a todo native, and modules/couchdb.tl uses it.
-Graphics: drop it, the native tl gets the Canvas API the browser has.
+Graphics: drop what is left of it in the live editor (graphics.js also draws an Image): the native tl has the Canvas API the browser has.
+Canvas text in the native tl: ligatures, right to left and color emoji (src/raster/font.rs).
 `io.Path(".").toString` fails: a Path has no toString.
 Piped stdin (`echo x | tl`) runs as lines of REPL input, now it errors.
 

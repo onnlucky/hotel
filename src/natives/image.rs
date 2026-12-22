@@ -63,31 +63,10 @@ pub fn size_ok(w: i64, h: i64) -> bool {
 
 // ---- colors ----
 
-const NAMES: &[(&str, u32)] = &[
-    ("transparent", 0x00000000), ("black", 0x000000ff), ("white", 0xffffffff), ("red", 0xff0000ff),
-    ("green", 0x008000ff), ("lime", 0x00ff00ff), ("blue", 0x0000ffff), ("yellow", 0xffff00ff),
-    ("cyan", 0x00ffffff), ("magenta", 0xff00ffff), ("gray", 0x808080ff), ("grey", 0x808080ff),
-    ("silver", 0xc0c0c0ff), ("orange", 0xffa500ff), ("purple", 0x800080ff), ("brown", 0xa52a2aff),
-    ("pink", 0xffc0cbff), ("navy", 0x000080ff), ("teal", 0x008080ff), ("olive", 0x808000ff),
-    ("maroon", 0x800000ff), ("gold", 0xffd700ff), ("tomato", 0xff6347ff), ("skyblue", 0x87ceebff),
-    ("darkgreen", 0x006400ff), ("lightgray", 0xd3d3d3ff), ("lightgrey", 0xd3d3d3ff),
-    ("darkgray", 0xa9a9a9ff), ("darkgrey", 0xa9a9a9ff),
-];
-
-/// a color as text: "#rgb", "#rgba", "#rrggbb", "#rrggbbaa" or a name (parseColorText)
+/// a color as text, as CSS writes it: "#rgb", "#rrggbb", a name, "rgb(...)" (parseColorText)
 fn color_text(s: &str) -> Option<[f64; 4]> {
-    if let Some(hex) = s.strip_prefix('#') {
-        let d: Vec<u32> = hex.chars().map(|c| c.to_digit(16)).collect::<Option<_>>()?;
-        return match d.len() {
-            3 | 4 => Some(std::array::from_fn(|i| if i < d.len() { (d[i] * 17) as f64 / 255.0 } else { 1.0 })),
-            6 | 8 => Some(std::array::from_fn(|i| {
-                if i * 2 < d.len() { (d[i * 2] * 16 + d[i * 2 + 1]) as f64 / 255.0 } else { 1.0 }
-            })),
-            _ => None,
-        };
-    }
-    let (_, c) = NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(s))?;
-    Some(std::array::from_fn(|i| ((c >> (24 - 8 * i)) & 0xff) as f64 / 255.0))
+    let c = crate::color::parse(s)?;
+    Some([c.r as f64 / 255.0, c.g as f64 / 255.0, c.b as f64 / 255.0, c.a as f64])
 }
 
 /// one value as a color: a String, or a List [r, g, b, a=1] from 0 to 1 (colorFrom)
@@ -287,7 +266,7 @@ pub fn image_data(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     super::buffers::buffer_value(Buffer::from_bytes(img.rgba())).into()
 }
 
-// ---- png, not compressed: zlib stored blocks ----
+// ---- png ----
 
 fn crc32(data: &[&[u8]]) -> u32 {
     let mut c = 0xffffffffu32;
@@ -321,27 +300,15 @@ pub fn png(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
         raw.push(0);
         raw.extend_from_slice(row);
     }
-    let mut z = vec![0x78, 0x01];
-    let (mut a, mut b) = (1u32, 0u32);
-    for &byte in &raw {
-        a = (a + byte as u32) % 65521;
-        b = (b + a) % 65521;
-    }
-    let blocks: Vec<&[u8]> = raw.chunks(65535).collect();
-    for (i, block) in blocks.iter().enumerate() {
-        let n = block.len() as u16;
-        z.push(if i + 1 == blocks.len() { 1 } else { 0 });
-        z.extend_from_slice(&n.to_le_bytes());
-        z.extend_from_slice(&(!n).to_le_bytes());
-        z.extend_from_slice(block);
-    }
-    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::default());
+    std::io::Write::write_all(&mut z, &raw).expect("writing to memory");
+    let z = z.finish().expect("writing to memory");
     chunk(&mut out, b"IDAT", &z);
     chunk(&mut out, b"IEND", &[]);
     out
 }
 
-//. Image.writePNG(file): write the image as a PNG file (not compressed); or into a Buffer
+//. Image.writePNG(file): write the image as a PNG file; or into a Buffer
 pub fn image_write_png(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let img = img!(vm, args);
     match args.get(0) {

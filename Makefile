@@ -80,6 +80,7 @@ parsers: tools/parser/tlmeta.tl | tl
 
 test: all
 	$(CARGO) test $(CARGOFLAGS)
+	$(RUN) ./tl test/canvas/run.tl
 	test/runspec.sh
 	cd test/noboot && ./run.sh
 	cd test/scripts && $(RUN) $(CURDIR)/tl tester.tl

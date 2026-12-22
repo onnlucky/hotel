@@ -154,6 +154,14 @@ pub fn bytes_data(v: &Value) -> Option<Vec<u8>> {
     mutable_bytes_of(v).map(|m| m.data.borrow().clone())
 }
 
+/// what read gives for the bytes of a Bytes or MutableBytes, without a copy of them
+fn with_bytes<T>(v: &Value, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
+    if let Some(b) = bytes_of(v) {
+        return Some(read(&b.0));
+    }
+    mutable_bytes_of(v).map(|m| read(&m.data.borrow()))
+}
+
 /// the byte a number is, or None when it is no whole number from 0 to 255
 pub fn byte_of(v: &Value) -> Option<u8> {
     match v {
@@ -314,14 +322,15 @@ pub fn bytes_text(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 fn target_bytes(args: &Args) -> Option<Gc<Bytes>> {
     args.target.as_ref().and_then(bytes_of)
 }
+fn not_bytes(vm: &mut Vm, args: &Args) -> Flow {
+    let t = args.target.clone().unwrap_or(Value::Null);
+    vm.fail(format!("expected Bytes, not {}", crate::preview::preview(&t)))
+}
 macro_rules! target_data {
     ($vm:expr, $args:expr) => {
         match $args.target.as_ref().and_then(bytes_data) {
             Some(d) => d,
-            None => {
-                let t = $args.target.clone().unwrap_or(Value::Null);
-                return $vm.fail(format!("expected Bytes, not {}", crate::preview::preview(&t)));
-            }
+            None => return not_bytes($vm, $args),
         }
     };
 }
@@ -336,10 +345,11 @@ pub fn bytes_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. Bytes.get(at, default): the byte at position #at, a number from 0 to 255; #default (or undefined)
 //. when there is none; also `b[at]`, `b[-1]` is the last
 pub fn bytes_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let d = target_data!(vm, args);
-    match super::kinds::at_offset(args.get(0), d.len()) {
-        Some(at) => Value::Int(d[at] as i64).into(),
-        None => {
+    let at = |d: &[u8]| super::kinds::at_offset(args.get(0), d.len()).map(|at| d[at]);
+    match args.target.as_ref().and_then(|v| with_bytes(v, at)) {
+        None => not_bytes(vm, args),
+        Some(Some(b)) => Value::Int(b as i64).into(),
+        Some(None) => {
             if args.size() > 1 {
                 return args.get(1).cloned().unwrap_or_else(Value::undef).into();
             }
@@ -349,11 +359,16 @@ pub fn bytes_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 //. Bytes.slice(from, to): the bytes from position #from to #to (inclusive) as #Bytes; also `b[2:4]`
 pub fn bytes_slice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let d = target_data!(vm, args);
     let first = int_or(args.get(0), 1);
     let last = int_or(args.get(1), -1);
-    let (offset, n) = super::kinds::sub_offset(first, last, d.len());
-    bytes_value(d[offset..offset + n].to_vec()).into()
+    let part = |d: &[u8]| {
+        let (offset, n) = super::kinds::sub_offset(first, last, d.len());
+        d[offset..offset + n].to_vec()
+    };
+    match args.target.as_ref().and_then(|v| with_bytes(v, part)) {
+        Some(d) => bytes_value(d).into(),
+        None => not_bytes(vm, args),
+    }
 }
 /// the bytes to look for: a byte, or the bytes of a String, Bytes or MutableBytes
 fn needle_of(v: Option<&Value>) -> Option<Vec<u8>> {

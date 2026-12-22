@@ -3,6 +3,7 @@
 pub mod args;
 pub mod code;
 pub mod collections;
+pub mod color;
 pub mod env;
 pub mod heap;
 pub mod host;
@@ -20,6 +21,8 @@ pub mod ops;
 pub mod parser;
 pub mod journal;
 pub mod memfs;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod raster;
 pub mod regex;
 pub mod trace;
 pub mod userclass;

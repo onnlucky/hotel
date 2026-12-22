@@ -5,8 +5,8 @@
 // values as in a browser; an Image is what ImageData is there. Methods that draw return the Canvas,
 // so the live editor shows a statement that draws as the drawing it made.
 //
-// The VM draws nothing itself: a CanvasHost does, a real canvas in the browser (wasm,
-// web/hotel.js). Commands go to it encoded (see enc below) and may wait in a batch until something
+// The API draws nothing itself: a CanvasHost does, a real canvas in the browser (wasm, web/hotel.js)
+// and src/raster in the native tl, which gives the same pictures (test/canvas). Commands go to it encoded (see enc below) and may wait in a batch until something
 // reads back (measureText, getImageData, a property), which asks the canvas and waits for it.
 //
 // The live editor runs statements again after undoing what they did (journal.rs), but what a
@@ -36,7 +36,9 @@ use super::image::{image_of, image_value, Image};
 /// the commands a canvas keeps to undo by drawing again
 pub const HISTORY: usize = 1000;
 
-/// what draws: a real canvas in the browser
+const NO_CANVAS: &str = "Canvas: nothing here can draw one";
+
+/// what draws: a real canvas in the browser, src/raster in the native tl
 pub trait CanvasHost {
     /// a new canvas of width by height pixels: its handle, or why there is none
     fn create(&mut self, width: u32, height: u32) -> Result<u32, String>;
@@ -81,20 +83,20 @@ pub mod enc {
 #[derive(Default)]
 pub struct Writer(pub Vec<u8>);
 impl Writer {
-    fn u8(&mut self, v: u8) {
+    pub fn u8(&mut self, v: u8) {
         self.0.push(v)
     }
-    fn u32(&mut self, v: u32) {
+    pub fn u32(&mut self, v: u32) {
         self.0.extend_from_slice(&v.to_le_bytes())
     }
-    fn f64(&mut self, v: f64) {
+    pub fn f64(&mut self, v: f64) {
         self.0.extend_from_slice(&v.to_le_bytes())
     }
-    fn str(&mut self, s: &str) {
+    pub fn str(&mut self, s: &str) {
         self.u32(s.len() as u32);
         self.0.extend_from_slice(s.as_bytes())
     }
-    fn num(&mut self, v: f64) {
+    pub fn num(&mut self, v: f64) {
         self.u8(enc::NUM);
         self.f64(v)
     }
@@ -108,21 +110,21 @@ impl<'a> Reader<'a> {
     pub fn new(b: &'a [u8]) -> Reader<'a> {
         Reader { b, at: 0 }
     }
-    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+    pub fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         let s = self.b.get(self.at..self.at + n).ok_or("a canvas result is cut short")?;
         self.at += n;
         Ok(s)
     }
-    fn u8(&mut self) -> Result<u8, String> {
+    pub fn u8(&mut self) -> Result<u8, String> {
         Ok(self.take(1)?[0])
     }
-    fn u32(&mut self) -> Result<u32, String> {
+    pub fn u32(&mut self) -> Result<u32, String> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
-    fn f64(&mut self) -> Result<f64, String> {
+    pub fn f64(&mut self) -> Result<f64, String> {
         Ok(f64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
-    fn str(&mut self) -> Result<String, String> {
+    pub fn str(&mut self) -> Result<String, String> {
         let n = self.u32()? as usize;
         Ok(String::from_utf8_lossy(self.take(n)?).into_owned())
     }
@@ -456,7 +458,7 @@ fn draw(vm: &mut Vm, st: &State, cmd: Vec<u8>) -> Result<(), Flow> {
         return Err(f);
     }
     let pos = st.get(0) as usize;
-    let Some(host) = host(vm) else { return Err(vm.fail("there is no canvas here")) };
+    let Some(host) = host(vm) else { return Err(vm.fail(NO_CANVAS)) };
     let mut history = st.history.borrow_mut();
     match history.as_mut() {
         Some(h) => {
@@ -483,7 +485,7 @@ fn draw(vm: &mut Vm, st: &State, cmd: Vec<u8>) -> Result<(), Flow> {
 fn read(vm: &mut Vm, st: &State, name: &str, cmd: Vec<u8>) -> Result<Value, Flow> {
     // a preview of the live editor only looks: at the canvas as it is now
     if vm.readonly() {
-        let Some(host) = host(vm) else { return Err(vm.fail("there is no canvas here")) };
+        let Some(host) = host(vm) else { return Err(vm.fail(NO_CANVAS)) };
         let res = host.read(st.handle, &cmd);
         return decode(&mut Reader::new(&res)).map_err(|e| vm.fail(format!("{}: {}", name, e)));
     }
@@ -491,7 +493,7 @@ fn read(vm: &mut Vm, st: &State, name: &str, cmd: Vec<u8>) -> Result<Value, Flow
         return Err(f);
     }
     let pos = st.get(0) as usize;
-    let Some(host) = host(vm) else { return Err(vm.fail("there is no canvas here")) };
+    let Some(host) = host(vm) else { return Err(vm.fail(NO_CANVAS)) };
     let mut history = st.history.borrow_mut();
     if let Some(h) = history.as_mut() {
         if pos < h.len() {
@@ -526,7 +528,7 @@ fn make(vm: &mut Vm, width: i64, height: i64) -> Result<Value, Flow> {
         return Err(vm.fail(format!("Canvas.new: a width and height from 1 to 16384 expected, not {} by {}", width, height)));
     }
     let Some(host) = host(vm) else {
-        return Err(vm.fail("Canvas: there is no canvas here, it draws in the browser (the live editor on the web)"));
+        return Err(vm.fail(NO_CANVAS));
     };
     let handle = host.create(width as u32, height as u32).map_err(|e| vm.fail(format!("Canvas: {}", e)))?;
     let state = Rc::new(State {
@@ -916,13 +918,41 @@ fn canvas_log(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-/// draw canvas src on canvas dst (of the host, the page) as it was after its first `upto`
-/// commands, or as it is now when it no longer has them; false when there is no canvas src
+/// _canvas_image(canvas, upto): an Image of the canvas as it was after its first upto commands (see
+/// show; as it is now without), for a page that cannot reach the canvas itself
+fn canvas_image(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(c) = args.get(0).and_then(canvas_of) else { return vm.fail("expected a Canvas") };
+    let upto = args.get(1).and_then(|v| v.as_int()).map(|n| n.max(0) as usize);
+    let st = c.state.clone();
+    let Some(h) = host(vm) else { return vm.fail(NO_CANVAS) };
+    let dst = match h.create(st.width0, st.height0) {
+        Ok(dst) => dst,
+        Err(e) => return vm.fail(format!("Canvas: {}", e)),
+    };
+    show(vm, st.handle, upto, dst);
+    let Some(h) = host(vm) else { return vm.fail(NO_CANVAS) };
+    let mut w = Writer::default();
+    w.u8(enc::CALL);
+    w.str("getImageData");
+    w.u8(4);
+    for v in [0, 0, st.get(1), st.get(2)] {
+        w.num(v as f64);
+    }
+    let res = h.read(dst, &w.0);
+    h.release(dst);
+    match decode(&mut Reader::new(&res)) {
+        Ok(v) => v.into(),
+        Err(e) => vm.fail(format!("Canvas: {}", e)),
+    }
+}
+
 /// how many commands canvas src was given (its version), None when it is gone
 pub fn version_of(src: u32) -> Option<i64> {
     LIVE.with(|l| l.borrow().get(&src).and_then(|w| w.upgrade())).map(|st| st.get(0))
 }
 
+/// draw canvas src on canvas dst (of the host, the page) as it was after its first `upto`
+/// commands, or as it is now when it no longer has them; false when there is no canvas src
 pub fn show(vm: &mut Vm, src: u32, upto: Option<usize>, dst: u32) -> bool {
     let Some(st) = LIVE.with(|l| l.borrow().get(&src).and_then(|w| w.upgrade())) else { return false };
     let history = st.history.borrow();
@@ -977,6 +1007,7 @@ pub fn install(vm: &mut Vm) {
         ("_canvas_handle", canvas_handle),
         ("_canvas_history", canvas_history),
         ("_canvas_log", canvas_log),
+        ("_canvas_image", canvas_image),
     ]);
 }
 

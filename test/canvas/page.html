@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Canvas: a browser and tl</title>
+<style>
+  body { font: 14px system-ui; margin: 20px; background: #f4f4f2; color: #222 }
+  img { background: #fff; image-rendering: pixelated; border: 1px solid #ccc; width: 300px }
+  td { padding: 4px 8px; vertical-align: top } th { text-align: left; padding: 4px 8px }
+</style>
+<h1>Canvas: a browser and tl</h1>
+<p><button id="save" disabled>keep the browser's as the reference</button> <span id="status">running…</span></p>
+<table id="table"><tr><th>scene<th>browser<th>tl<th>where they differ</table>
+<script src="hotel.js"></script>
+<script>
+const status = document.getElementById("status"), table = document.getElementById("table"), save = document.getElementById("save")
+const text = url => fetch(url).then(r => r.text())
+const send = (url, bytes) => fetch(url, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: bytes })
+// ?gpu: as a page has a canvas, on the GPU mostly. Without, in memory: that depends less on the machine
+if (!location.search.includes("gpu")) {
+  const getContext = HTMLCanvasElement.prototype.getContext
+  HTMLCanvasElement.prototype.getContext = function (kind) { return getContext.call(this, kind, { willReadFrequently: true }) }
+}
+async function main() {
+  const files = { "/home/scenes.tl": await text("scenes.tl"), "/home/browser.tl": await text("browser.tl") }
+  let output = ""
+  const vm = await Hotel.start({ files, args: ["/home/browser.tl"] })
+  vm.onoutput = t => { output += t }
+  await new Promise(done => { vm.ondone = done })
+  const names = /^done (.*)$/m.exec(output)?.[1].split(",")
+  if (!names) return status.textContent = "failed: " + output
+  await send("reads", vm.getFile("/out/reads.json"))
+  for (const name of names) {
+    const png = vm.getFile(`/out/${name}.png`)
+    const d = await send("compare/" + name, png).then(r => r.json())
+    const row = table.insertRow()
+    row.insertCell().innerHTML = `<b>${name}</b><br>${d.off}% off<br>mean ${d.mean}<br>max ${d.max}`
+    for (const src of [URL.createObjectURL(new Blob([png], { type: "image/png" })), "tl/" + name, "diff/" + name]) {
+      const img = new Image()
+      img.src = src
+      row.insertCell().append(img)
+    }
+  }
+  status.textContent = "done"
+  save.disabled = false
+  save.onclick = async () => { status.textContent = await send("save", "").then(r => r.text()) }
+}
+main().catch(e => { status.textContent = "failed: " + e })
+</script>

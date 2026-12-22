@@ -14,7 +14,7 @@ the history of master, up to `2f40c1a`).
 ```bash
 make                     # ./tl (cargo build --release, copied to the root), modules/*.tlb, modules/tldoc.txt
 make tl                  # just the interpreter
-make test                # cargo test, test/spec/*.tl, test/noboot, test/scripts/*.tl
+make test                # cargo test, test/spec/*.tl, test/noboot, test/scripts/*.tl, test/canvas
 test/runspec.sh string   # run one spec file: test/spec/string.tl
 make pregen              # recompile src/boot/init.tlb and compiler.tlb, after changing modules/init.tl or compiler.tl
 make parsers             # regenerate src/parser/*.rs from tools/parser/*.tlg
@@ -62,6 +62,7 @@ make BUILD=debug         # cargo's dev profile (target/debug) instead of --relea
 | Path | What |
 |---|---|
 | `src/` | The VM in Rust: values (`value.rs`, `collections.rs`, `number.rs`), bytecode loader and interpreter (`code.rs`, `vm.rs`, `ops.rs`), tasks and locks (`task.rs`), tracing (`trace.rs`), journals (`journal.rs`), the event loop of the native host (`native_host.rs`, `posix.rs`, `net.rs`) and the wasm one (`host.rs`), the globals and methods (`natives/`), `main.rs` = `tl` |
+| `src/raster/`, `src/color.rs` | Canvas in the native tl: `mod.rs` the canvas, `path.rs`, `cover.rs` (antialiasing), `paint.rs` (gradients, blends, filters), `font.rs`; CSS colors |
 | `src/parser/` | The parsers (hotel, json, xml), generated from `tools/parser/*.tlg` by `make parsers`, and their runtime `meta.rs` |
 | `src/boot/` | `init.tlb` and `compiler.tlb`, the compiled `modules/init.tl` and `modules/compiler.tl` that `tl` boots (`make pregen`) |
 | `modules/init.tl` | Boot script: defines the std lib in hotel itself (`if`, `while`, `try`, `List.map/filter/sort/…`, `String.split`, `toString`, module resolution, `eval`) then runs the main script or the REPL |
@@ -77,9 +78,8 @@ make BUILD=debug         # cargo's dev profile (target/debug) instead of --relea
 | `test/bench/` | Benchmarks |
 | `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value, and the values inside functions and blocks (one of the first three or last three runs), and completes names, members and keys from the current values; `edits.js` formats, re-indents pastes and translates Python/JavaScript/Rust/Go to hotel (Cmd-K palette); see `modules/live/README.md` |
 
-Not kept from the C VM: `Graphics` (`test/spec/graphics.tl` fails: "Class.new is not in the Rust VM
-yet"); `Canvas` is the drawing API, in the browser only for now, and gtl and the native modules for
-audio and sdl are gone with it.
+Not kept from the C VM: `Graphics` (`Canvas` is the drawing API; some of the live editor's code for a
+Graphics is still there), gtl and the native modules for audio and sdl.
 
 Doc comments: `//.` in the Rust sources, above the native that implements it, `#.` in hotel, e.g.
 `//. String.split(on): …` or `#. List.map([fn]): …`. `make` turns them into `modules/tldoc.txt` for
@@ -560,12 +560,18 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   `Image.fromData(buffer, w, h, format="rgba")`, `Image.fromGrid(lines, ["#"="black"])`,
   `img.writePNG(file)`; a Canvas draws one. Coordinates start at 0. Colors: `r, g, b, a` from 0 to 1,
   `[r, g, b]`, `"#f80"`, `"tomato"`. The old `Graphics` is gone.
-- `Canvas` (in the browser only for now, `src/natives/canvas.rs`): the browser's canvas 2D API in
-  hotel, drawing on a real canvas: `c = Canvas.new(300, 150)`, `c.fillStyle = "red"`, `c.fillRect(0, 0,
+- `Canvas` (`src/natives/canvas.rs`): the browser's canvas 2D API in
+  hotel, drawing on a real canvas there and with `src/raster` in the native tl: `c = Canvas.new(300, 150)`, `c.fillStyle = "red"`, `c.fillRect(0, 0,
   10, 10)` (returns `c`), `c.beginPath`, `c.measureText("hi").width`, `Path2D`, gradients, patterns, an
   `Image` as ImageData. A canvas keeps its first 1000 commands so the live editor's re-runs skip what
   was drawn before and redraw from where a run differs (`_canvas_settle` after a run); past that it
   just draws. `test/runspec.sh canvas` tests it with a recording host (`HOTEL_TEST_CANVAS=1`).
+  Save one with `c.getImageData(0, 0, w, h).writePNG(file)`. `src/raster` (tiny-skia for paths,
+  ttf-parser for the system's fonts) aims at the pixels Chrome gives: `./tl test/canvas/run.tl
+  [scene...]` compares `test/canvas/scenes.tl` with a browser's pictures in `test/canvas/ref`, `./tl
+  test/canvas/serve.tl` (after `make web`) shows both side by side and makes new ones. Not there: text
+  shaping (ligatures, right to left), color emoji, fonts without outlines ttf-parser reads (San
+  Francisco), lab and oklch colors.
 - `crypto` (`src/natives/crypto.rs`, the RustCrypto crates, the same in wasm):
   `crypto.sha256(x)` gives Bytes (`.toHex`), also `md5 sha1 sha224 sha384 sha512` and
   `crypto.hash(name, x)`; they take any number of values, hashed as `Bytes(a, b, ...)` (a null adds

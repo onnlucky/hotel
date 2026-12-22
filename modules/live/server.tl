@@ -343,13 +343,15 @@ keep = v(=undefined), version ->
     $nextId
 
 # the drawing of the value with req.id as json ({width, height, ops, images}, see Graphics.toJSON), a
-# Graphics as it was when it was kept (see keep); a Canvas the page draws itself, as it was after
-# upto commands ({canvas, upto, width, height}, see hotel.js showCanvas)
+# Graphics as it was when it was kept (see keep), and a Canvas as it was after upto commands: in the
+# browser build the page draws it itself ({canvas, upto, width, height}, see hotel.js showCanvas),
+# the native tl sends it as an Image
 drawing = req ->
     v = unkept(handles.get(req?id))
     if not isDrawing(v): return json.toString({error="not a drawing"})
     if _type_name(v) == "Image": return v.toJSON
     if _type_name(v) == "Canvas":
+        if system.platform != "web": return _canvas_image(v, drawnUpto.get(req.id, null)).toJSON
         return json.toString({canvas=_canvas_handle(v), upto=drawnUpto.get(req.id, null), width=v.width, height=v.height})
     upto = drawnUpto.get(req.id, null)
     if isNumber(upto) and upto > MAX_DRAWN: return json.toString({error="$upto operations, too many to show"})

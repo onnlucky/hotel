@@ -345,11 +345,12 @@ g.image(img, 200, 20, 64, 32)                         # drawn larger, its pixels
   a Graphics at most 440, on a checkerboard where it is transparent.
 - Editing a statement that draws puts back what it drew (the journal keeps the number of operations
   of a Graphics and the pixels of an Image), so it is drawn again, not twice.
-- A `Canvas` (the browser build) that is still drawn on while its overlay shows, an animation of
-  a task the script started, shows as it is now, drawn again on each frame of the page it changed.
+- A `Canvas` shows as it was there too. In the browser build one that is still drawn on while its
+  overlay shows, an animation of a task the script started, shows as it is now, drawn again on each
+  frame of the page it changed.
 - They are the methods of gtl's Graphics that draw (`color moveTo lineTo arc rectangle fill stroke
   fillText image ...`), none that read back. `g.writeHTML("picture.html")` writes a page that draws
-  it, `img.writePNG("picture.png")` a PNG (not compressed), so a script that draws is useful outside
+  it, `img.writePNG("picture.png")` a PNG, so a script that draws is useful outside
   the editor too. See `/doc Graphics` and `/doc Image` in the repl.
 
 A statement that fails shows its error after it, underlined: clicking it stops at that error and
@@ -563,9 +564,10 @@ operations; `time()` and `localtime()` use the tape, and `random` keeps its stat
 journal. `_journal_stats(j)` tells the server what a statement replayed, for the gutter marks.
 The module caches (`_modules` of init.tl, the server's own) are `_journal_exempt`: undoing the
 statement that first used a module does not unload it.
-Drawings: `Image` is a native in `src/natives/image.rs`, `Canvas` in `src/natives/canvas.rs` (in the
-browser). `Graphics` was a native of the C VM; what follows of it stays until the native tl draws
-on a Canvas too. A Graphics keeps its operations as
+Drawings: `Image` is a native in `src/natives/image.rs`, `Canvas` in `src/natives/canvas.rs`. The
+page of the browser build draws a Canvas itself, the native server draws it again up to the command
+it had then and sends that as an Image (`_canvas_image`). `Graphics` was a native of the C VM; what
+follows of it is still to be dropped. A Graphics keeps its operations as
 Lists `[name, args...]` that only grow, its arguments checked and filled in; `_mutable_version(g)` is
 their number, which tracing keeps with a traced value (as for a MutableList), and `keep(v, version)`
 keeps for the page (`drawnUpto`). `/graphics` gives `g.toJSON(upto)`: `{width, height, ops, images}`,

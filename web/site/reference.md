@@ -350,7 +350,7 @@ Numbers stay exact: `1 / 3 == 0.333333`, at 6 digits unless you ask for more wit
 | `toString(x)`, `repr(x)` | |
 | `isNumber isString isList isMap isSet isFunction isDefined isUndefined ...` | |
 | `time()`, `localtime()` | |
-| `Canvas.new(w, h)` | the browser's canvas API (browser only for now) |
+| `Canvas.new(w, h)` | the browser's canvas API, also outside a browser; `c.getImageData(0, 0, w, h).writePNG(file)` saves it |
 | `Image.new(w, h)`, `img.set(x, y, color)`, `img.writePNG(file)` | |
 
 ### Modules
