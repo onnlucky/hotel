@@ -6,6 +6,9 @@ Upgrade rust using tooling to stay close to best practices.
 
 ## language
 
+Go over the APIs where varargs should be acceptable, but aren't: the collections, Bytes and hashes are
+done, the other modules not.
+
 `*rest` parses as a plain parameter: implement it or make it a parse error.
 Spread a list into a call, `f(a, *xs)`, and into a `return`.
 Chained comparisons `1 <= x <= 10`: support them or give a clear error.
