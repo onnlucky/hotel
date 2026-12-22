@@ -143,7 +143,21 @@ Completion suggests what can be typed at the cursor, from the values the script 
   selected one; Enter does not (it closes the list and starts a new line, as you meant at the end of
   a line), Ctrl-Space opens the list without typing.
 
-A block that has not run yet (one you are typing) has no values, so its parameters are not known.
+A name without a value in the run that shows completes by the type it had in another run, or in a run
+before the last edits (or a Re-run); a name that had several types offers the members of all. When the
+line that defines it changed since, what the code says goes first (`x = [1]` is a List). These only
+give types: values of other runs are not shown. The parameters of a function that never ran are not
+known.
+
+Hovering a name shows its docs below its value, the same as the completion list does:
+
+- `print`, `io.File`, `xs.map`, `if`: what the doc comments say, by the value the member is called
+  on. A name without a value of its own shows them below the value of its statement.
+- A function, class or method of the script (or of a `.tl` file it loaded): its parameters and the
+  comment right above it (`# ..` or `#. name(args): ..`), also when it did not run.
+- A member of something without a value in this run uses the type it had in another run, and says so.
+  When it never had one (`q.size` in a function that never ran) it shows the
+  docs of every type with a member of that name, the common types first.
 
 ```bash
 tl --editor                 # edit a scratch file
@@ -524,6 +538,17 @@ the ids of their traced values) to `/complete`; the server parses the receiver a
 tree with `sample`, looking names up in the locals, the cached frame of the statements above the
 cursor, the globals and modules. `/docs` sends the doc index and the global names once. The
 helpers for names, members and docs are in `modules/completion.tl`, shared with the repl.
+Docs on hover: the page asks `/doc` (`docOf`) with the name, the receiver text, the locals and the
+line that defines the name; `memberDoc` and `valueDoc` find the docs by value, as completion does,
+without running code. What the script defines is found by its lines, not by the parser
+(`definitions` in `modules/completion.tl`), so it works while typing; a function value is matched
+to its definition by the module and line it was compiled from.
+Types of other runs: the page keeps, for each place a function or block defines a name, the id of a
+value of each type it had (`seenTypes` in `editor.js`, at most 3), as marks that move along with edits;
+text that was removed and put back is found by its path (the functions around it and the name). It
+sends them with the locals (`seen`), and `lookupType` in `server.tl` picks between them and the code.
+The page sends the ids it still uses with each run (`keep`), so a Re-run does not drop those values.
+Names at the top are kept by the server, by name (`topSeen`).
 For completion, tracing also records the names each body defines, and keeps the values of
 parameters and of functions defined in a body in hidden points (not shown). A statement that
 fails before it is traced (a half-typed `v.` does not parse) keeps the bodies and names of its

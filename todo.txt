@@ -4,6 +4,12 @@ Natives not yet in the Rust VM are marked `todo` in src/natives/tables.rs.
 
 Upgrade rust using tooling to stay close to best practices.
 
+## Live Editor
+
+Hover documentation. should `tl --editor` run code in wasm, or code in host?
+when running with a directory/file reading backend, support a file tree,
+loading, saving, etc. Otherwise remove save commands.
+
 ## language
 
 Go over the APIs where varargs should be acceptable, but aren't: the collections, Bytes and hashes are

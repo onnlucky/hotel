@@ -1748,8 +1748,10 @@ if (wasm && !session) {
 const ask = (url, body, signal) => {
   if (session) {
     if (url === "/source") return Promise.resolve({ source: initialSource, file: null, path: "/home/notebook.tl" })
-    if (body && (url === "/complete" || url === "/value" || url === "/eval")) {
-      body = { ...body, source: session.fullSource(), line: body.line + session.offset(sessionIndex) }
+    if (body && (url === "/complete" || url === "/value" || url === "/eval" || url === "/doc")) {
+      body = { ...body, source: session.fullSource(), line: body.line + session.offset(sessionIndex),
+        ...(body.locals ? { locals: body.locals.map(l => l.line ? { ...l, line: l.line + session.offset(sessionIndex) } : l) } : {}),
+        ...(body.defLine ? { defLine: body.defLine + session.offset(sessionIndex) } : {}) }
     }
   }
   return wasm
@@ -1789,6 +1791,7 @@ async function run(mode, at, how, fresh, old, more, deadlock) {
   if (fresh) extra.fresh = true
   if (deadlock) extra.deadlock = true
   if (session) return session.run(sessionIndex, mode, line, extra, more, deadlock)
+  extra.keep = seenIds()
   const seq = ++latest
   const budget = more?.budget ?? BUDGET
   if (mode === "all" || mode === "restart" || mode === "moreQuota") extra.budget = budget
@@ -1814,6 +1817,7 @@ function applyRun(res, doc, mode, line, started, deadlock, seq, budget, at) {
   if (!focusing) holdErrors(res)
   shown = { doc, res }
   valueCache.clear()
+  docCache.clear()
   if (focusing && focused) {
     if (res.focus) focused.result = res.focus
     else focused = null
@@ -1845,7 +1849,7 @@ function applyRun(res, doc, mode, line, started, deadlock, seq, budget, at) {
     if (was && !paused) view.plugin(overlays)?.cancelHover()
   }
   view.dispatch({ effects: [setResults.of(valuesFor(view.state, res)), setRunWidgets.of(runWidgetsFor(view.state, res)),
-    setScopes.of(scopesFor(view.state, res)), setCached.of(cachedFor(view.state, res)), setNotRun.of(notRunFor(view.state, res)), setParseErrors.of(parseErrorsFor(view.state, res)), ...stopEffects(view.state), ...breakEffects(view.state)] })
+    setSeen.of(seenFor(view.state, res)), setScopes.of(scopesFor(view.state, res)), setCached.of(cachedFor(view.state, res)), setNotRun.of(notRunFor(view.state, res)), setParseErrors.of(parseErrorsFor(view.state, res)), ...stopEffects(view.state), ...breakEffects(view.state)] })
   showCached()
   showStopBar()
   renderShowPanel(res)
@@ -1974,6 +1978,8 @@ class ValueOverlay {
     this.renders = 0
     this.variable = null         // the name, for the value of a variable (anchor is where it starts)
     this.traced = false          // shows a value from inside a function or block
+    this.docAt = null            // where the name starts it shows docs of, when not the anchor (see hoverTarget)
+    this.docs = null             // the docs that show, see docsAt
     this.line = false            // a line without a value of its own (anchor is its first non-space)
 
     this.dom = el("div", "overlay")
@@ -2003,7 +2009,9 @@ class ValueOverlay {
     }
     this.body = el("div", "overlay-body")
     this.body.onclick = () => { this.menu.hidden = true }
-    this.dom.append(head, this.menu, this.body)
+    this.docBox = el("div", "overlay-docs")
+    this.docBox.hidden = true
+    this.dom.append(head, this.menu, this.body, this.docBox)
     // any click pins it (before what the click does, so the header can be dragged right away),
     // except copying: that leaves a hover overlay a hover overlay
     const copying = [this.copyButton, this.moreButton, this.menu]
@@ -2017,7 +2025,27 @@ class ValueOverlay {
     this.updateHead()
   }
 
-  key() { return `${this.variable ? "v" : this.line ? "l" : "s"}:${this.anchor}` }
+  key() { return `${this.variable ? "v" : this.line ? "l" : "s"}:${this.anchor}${this.docAt === null ? "" : "#" + this.docAt}` }
+
+  // the docs below the value: of its variable, or of the name at docAt; those that show stay while
+  // new ones load. A line without a value shows only them
+  syncDocs(state) {
+    const at = this.variable ? this.anchor : this.docAt
+    const docs = at === null ? null : docsAt(state, at, this.variable ? this.result : null)
+    if (docs === undefined) return
+    if (docs === null) this.docAt = null
+    if (docs !== this.docs) {
+      this.docs = docs
+      const rows = (docs?.docs ?? []).map(d => { const box = el("div", "overlay-doc"); box.append(...docRows(d)); return box })
+      if (docs?.guess) {
+        rows.unshift(el("div", "overlay-guess", rows.length > 1 ? "its type is not known here; one of" : "its type is not known here; probably"))
+        if (docs.more) rows.push(el("div", "overlay-guess", `\u2026 ${docs.more} more`))
+      }
+      if (docs?.old) rows.unshift(el("div", "overlay-guess", "by its type in another run"))
+      this.docBox.replaceChildren(...rows)
+      this.docBox.hidden = !docs
+    }
+  }
 
   updateHead() {
     this.dom.classList.toggle("pinned", this.pinned)
@@ -2375,6 +2403,15 @@ function renderShowPanel(res) {
 // the statements above. A pinned one follows the run as it is switched, and says when that run has
 // no value for it.
 const NOT_IN_RUN = { status: "unrun", value: "not in this run" }
+// the same for a name that had a value in other runs, with the types it had (one object for each
+// text, so an overlay sees that it did not change)
+const notInRun = new Map()
+function notInRunBut(types) {
+  if (!types?.length) return NOT_IN_RUN
+  const value = `not in this run (${types.join(" or ")} in another run)`
+  if (!notInRun.has(value)) notInRun.set(value, { status: "unrun", value })
+  return notInRun.get(value)
+}
 // a line in a function or block that is not traced (a statement with a block, the call that ends
 // a function, a guard, a multiple assignment)
 const NO_VALUE = { status: "unrun", value: "no value of its own" }
@@ -2399,14 +2436,15 @@ function closing(text, i) {
 // with (or null for `"abc".size`). A member called with what the hover cannot give it, a block
 // (`xs.each: ...`) or arguments without parens (`fork.grab id: ...`), is not run: it shows the value
 // it is called on instead (from..to and text are that receiver, owner the member's name).
-function exprAt(state, pos) {
+// receiver is the text before the . of a member. Keywords only count when asked for (they have docs)
+function exprAt(state, pos, words = false) {
   const line = state.doc.lineAt(pos), text = line.text
   let a = pos - line.from, b = a
   while (a > 0 && WORD.test(text[a - 1])) a--
   while (b < text.length && WORD.test(text[b])) b++
   if (a === b) return null
   const name = text.slice(a, b)
-  if (!/^[$A-Za-z_]/.test(name) || keywords.has(name) || atoms.has(name)) return null
+  if (!/^[$A-Za-z_]/.test(name) || (!words && (keywords.has(name) || atoms.has(name)))) return null
   const lex = lexical(text.slice(0, a))
   if (lex.comment || lex.string !== undefined) return null
   const at = line.from + a, end = line.from + b
@@ -2419,8 +2457,8 @@ function exprAt(state, pos) {
   const root = /^[$A-Za-z_][\w$]*/.exec(receiver)?.[0] ?? null
   const rest = text.slice(stop)
   if (/^\s*:/.test(rest) || (stop === b && ARGUMENT.test(rest)))
-    return { from: line.from + start, to: line.from + a - 1, at, end, name, text: receiver, root, member: true, owner: name }
-  return { from: line.from + start, to: line.from + stop, at, end, name, text: text.slice(start, stop), root, member: true }
+    return { from: line.from + start, to: line.from + a - 1, at, end, name, text: receiver, root, member: true, owner: name, receiver }
+  return { from: line.from + start, to: line.from + stop, at, end, name, text: text.slice(start, stop), root, member: true, receiver }
 }
 // what follows a member called with arguments without parens: a space, then something that starts
 // an argument (a name that is no operator, a literal, a bracket, `!`)
@@ -2453,6 +2491,35 @@ function fetchValue(key, url, req) {
   return LOADING
 }
 
+// ---- docs of the name the mouse is on ----
+// Asked from the server (/doc), which finds them by the value the name (or what it is a member of)
+// has, see docOf in server.tl; kept until the next run or edit. undefined while they load, null when
+// there are none, else {docs: [{key, sig, text}], guess, more}
+const docCache = new Map()
+// result is what the overlay shows, if any: for a member called with a block (`xs.map: ..`) that is the
+// value it is called on, which tells its type better than its text does
+function docsAt(state, at, result = null) {
+  const e = exprAt(state, at, true)
+  if (!e || e.at !== at) return null
+  if (e.owner && result === LOADING) return undefined
+  const receiverId = e.owner && result?.id && result.status === "ok" ? result.id : null
+  const line = state.doc.lineAt(at).number
+  // the line that defines the name, for one that has no value (it did not run)
+  const n = e.member ? null : nameAtPos(state, at)
+  const def = n && !n.key.startsWith("global:") ? sameName(state, n).filter(m => m.def) : []
+  const defAt = def.findLast(m => m.from <= at) ?? def[0]
+  const defLine = defAt ? state.doc.lineAt(defAt.from).number : null
+  const key = `${line}:${defLine}:${receiverId}:${e.receiver ?? ""}:${e.name}`
+  if (docCache.has(key)) return docCache.get(key)
+  docCache.set(key, undefined)
+  const locals = localsAt(state, at).map(({ types, label, ...l }) => l)
+  post("/doc", { name: e.name, receiver: e.receiver ?? null, receiverId, line, defLine, source: state.doc.toString(), locals }).then(r => {
+    docCache.set(key, r.docs?.length ? r : null)
+    view.plugin(overlays)?.refresh()
+  }, () => docCache.delete(key))
+  return undefined
+}
+
 // the value the run already has for member expression v: when v is all of a statement (or of a
 // value inside a function or block), or all that is assigned to one name, it is that statement's
 // value; hovering it then shows that value instead of running the expression again, which could
@@ -2475,7 +2542,7 @@ function variableResult(state, o) {
   const text = v.text.length > 48 ? v.text.slice(0, 45) + "..." : v.text
   const title = v.owner ? `${text}, the owner of .${v.owner}` : text
   const found = result => ({ result, label, from: v.from, to: v.to, title })
-  if (v.local && !v.local.id) return found(NOT_IN_RUN)
+  if (v.local && !v.local.id) return found(v.member ? NOT_IN_RUN : notInRunBut(v.local.types))
   const line = state.doc.lineAt(v.from).number
   if (!v.member) {
     if (v.local) return found(fetchValue(`id:${v.local.id}`, "/value", { id: v.local.id }))
@@ -2558,7 +2625,13 @@ const overlays = ViewPlugin.fromClass(class {
   all() { return this.hover ? [...this.pins, this.hover] : this.pins }
 
   update(u) {
-    if (u.docChanged) for (const o of this.all()) o.anchor = u.changes.mapPos(o.anchor, 1)
+    if (u.docChanged) {
+      docCache.clear()
+      for (const o of this.all()) {
+        o.anchor = u.changes.mapPos(o.anchor, 1)
+        if (o.docAt !== null) o.docAt = u.changes.mapPos(o.docAt, 1)
+      }
+    }
     this.sync()
     if (u.docChanged || u.viewportChanged || u.geometryChanged || u.transactions.some(t => t.effects.length)) this.measure()
   }
@@ -2605,6 +2678,10 @@ const overlays = ViewPlugin.fromClass(class {
       o.range = [s.from, s.to]
       const label = s.value.spec.result.label
       o.set(s.value.spec.result, s.value.spec.stale, label ? `${title} \u00b7 ${label}` : title)
+    }
+    for (const o of this.all()) {
+      o.syncDocs(state)
+      o.dom.classList.toggle("only-docs", !!o.docs && o.result === NO_VALUE)
     }
     this.showRefs()
   }
@@ -2745,19 +2822,28 @@ const overlays = ViewPlugin.fromClass(class {
   // - Further away (the indent, an empty line, far right of the line): the statement around the
   //   line, as the whole function or block. An empty line showing the value of the statement above
   //   it (`↳ 42`) is that statement.
+  // On a name without a value of its own (`print`, `io.File`, a function that did not run) the line
+  // or statement shows, with the docs of that name.
   hoverTarget(p) {
+    const target = this.valueTarget(p)
+    if (!target || target.variable) return target
+    const state = this.view.state, pos = this.view.posAtCoords(p, false)
+    const e = pos === null ? null : exprAt(state, pos, true)
+    if (!e || !this.isOver(p, e.at, e.end) || docsAt(state, e.at) === null) return target
+    return this.unpinned({ ...target, key: `${target.key}#${e.at}`, docAt: e.at, kind: "element" })
+  }
+  isOver(p, from, to) {
+    const a = this.view.coordsAtPos(from, 1), b = this.view.coordsAtPos(to, -1)
+    return !!a && !!b && p.x >= a.left - 1 && p.x <= b.right + 1 && p.y >= a.top && p.y <= a.bottom
+  }
+  valueTarget(p) {
     // over a run picker or ◎ the mouse is after the button, not the value
     if (document.elementFromPoint(p.x, p.y)?.closest(".runs button")) return null
     const pos = this.view.posAtCoords(p, false)
     if (pos === null) return null
     const state = this.view.state, doc = state.doc, line = doc.lineAt(pos)
     const v = variableAt(state, pos)
-    if (v) {
-      const a = this.view.coordsAtPos(v.at, 1), b = this.view.coordsAtPos(v.end, -1)
-      if (a && b && p.x >= a.left - 1 && p.x <= b.right + 1 && p.y >= a.top && p.y <= a.bottom) {
-        return this.unpinned({ key: `v:${v.at}`, anchor: v.at, variable: v.name, kind: "element" })
-      }
-    }
+    if (v && this.isOver(p, v.at, v.end)) return this.unpinned({ key: `v:${v.at}`, anchor: v.at, variable: v.name, kind: "element" })
     const statement = s => s && this.unpinned({ key: `s:${s.from}`, anchor: s.from, variable: null,
       kind: doc.lineAt(s.from).number === doc.lineAt(s.to).number ? "line" : "multi" })
     const span = this.lineSpan(line)
@@ -2882,6 +2968,7 @@ const overlays = ViewPlugin.fromClass(class {
     this.hover = new ValueOverlay(this, false)
     this.hover.variable = target.variable
     this.hover.line = !!target.line
+    this.hover.docAt = target.docAt ?? null
     this.hover.dom.classList.toggle("passthrough", this.mod)
     this.placeAt(this.hover, p)
     this.add(this.hover, target.anchor)
@@ -3028,6 +3115,83 @@ function scopesFor(state, res) {
   return Decoration.set(ranges, true)
 }
 
+// ---- the types names had ----
+// A name in a function or block without a value in the run that shows can still have docs and
+// completions: seenTypes keeps, for each place a name is defined, a value of each type it had (its id), at
+// most MAX_TYPES, the last first: from all runs the server gave, and from runs before. It moves along
+// with edits; one whose text was removed and put back (cut and paste, undo) is found again by its
+// path, the names of the functions around it. text is its line when it had that value: when the line
+// changed since, the server believes the code first (param: a parameter, its value is not on its line)
+const MAX_TYPES = 3
+const setSeen = StateEffect.define()
+const seenTypes = StateField.define({
+  create: () => Decoration.none,
+  update(set, tr) {
+    set = set.map(tr.changes)
+    for (const e of tr.effects) if (e.is(setSeen)) set = e.value
+    return set
+  },
+})
+let seenByPath = new Map() // path -> {name, types: [{type, id}], text, param}
+
+function seenFor(state, res) {
+  const doc = state.doc, byBody = new Map() // body id -> name -> {types, param}
+  const collect = tallies => {
+    for (const t of tallies ?? []) for (const run of t.runs ?? []) {
+      if (!byBody.has(t.body)) byBody.set(t.body, new Map())
+      const names = byBody.get(t.body)
+      for (const v of run.values) {
+        if (!v.name || !v.type || !v.id) continue
+        const had = names.get(v.name)?.types ?? []
+        names.set(v.name, { types: distinctTypes([{ type: v.type, id: v.id }, ...had]), param: !!v.param })
+      }
+      collect(run.children)
+    }
+  }
+  collect(res.traced?.runs)
+  const old = new Map()
+  state.field(seenTypes).between(0, doc.length, (from, to, d) => {
+    if (doc.sliceString(from, to) === d.spec.name) old.set(from, d.spec)
+  })
+  const bodies = new Map((res.traced?.bodies ?? []).map(b => [b.id, b]))
+  const pathOf = b => {
+    const path = []
+    for (; b; b = bodies.get(b.parent)) {
+      const head = b.line >= 1 && b.line <= doc.lines ? doc.line(b.line).text : ""
+      path.unshift(/^\s*(?:(?:static|local|var|mutable|class)\s+)*([\w$]*)/.exec(head)[1])
+    }
+    return path.join("/")
+  }
+  for (const b of bodies.values()) {
+    const path = pathOf(b)
+    for (const n of b.names ?? []) {
+      if (n.line < 1 || n.line > doc.lines) continue
+      const line = doc.line(n.line), text = line.text.trim()
+      let from = line.from + n.col
+      if (doc.sliceString(from, from + n.name.length) !== n.name) continue
+      const key = `${path}/${n.name}`, had = old.get(from) ?? seenByPath.get(key), now = byBody.get(b.id)?.get(n.name)
+      if (!now && !had) continue
+      // seen now: with what it was before, unless the line says something else now
+      const spec = !now ? had : { name: n.name, text, param: now.param,
+        types: distinctTypes(had && (now.param || had.text === text) ? [...now.types, ...had.types] : now.types) }
+      old.set(from, spec)
+      seenByPath.delete(key)
+      seenByPath.set(key, spec)
+    }
+  }
+  while (seenByPath.size > 1000) seenByPath.delete(seenByPath.keys().next().value)
+  return Decoration.set([...old].map(([from, spec]) => Decoration.mark(spec).range(from, from + spec.name.length)), true)
+}
+const distinctTypes = types => types.filter((t, i) => types.findIndex(o => o.type === t.type) === i).slice(0, MAX_TYPES)
+
+// the ids of all values kept for their type, which the server keeps when it restarts
+function seenIds() {
+  const ids = new Set()
+  for (const s of seenByPath.values()) for (const t of s.types) ids.add(t.id)
+  view.state.field(seenTypes).between(0, view.state.doc.length, (from, to, d) => { for (const t of d.spec.types) ids.add(t.id) })
+  return [...ids]
+}
+
 // whether the body starting at `at` contains pos: on the same line, or every line up to pos is
 // indented deeper than the line the body starts on
 function encloses(doc, at, pos) {
@@ -3043,7 +3207,8 @@ function encloses(doc, at, pos) {
 }
 
 // the locals at pos, innermost first: [{name, id, label}]; id is null when the body defining it did
-// not run in the run that shows (label is null then)
+// not run in the run that shows (label is null then), it has seen then, the ids of values it had in
+// other runs, their types, line where it is defined, and changed when that line was edited since
 function localsAt(state, pos) {
   const doc = state.doc, starts = new Map(), names = []
   state.field(scopes).between(0, pos, (from, to, d) => {
@@ -3055,8 +3220,15 @@ function localsAt(state, pos) {
   const seen = new Set(), res = []
   names.filter(n => inside.has(n.body))
     .sort((a, b) => starts.get(b.body) - starts.get(a.body) || b.from - a.from)
-    .forEach(n => { if (!seen.has(n.name)) { seen.add(n.name); res.push({ name: n.name, id: n.id, label: n.label }) } })
-  return res
+    .forEach(n => { if (!seen.has(n.name)) { seen.add(n.name); res.push({ name: n.name, id: n.id, label: n.label, at: n.from }) } })
+  return res.map(({ at, ...l }) => {
+    if (l.id) return l
+    const line = doc.lineAt(at)
+    let had = null
+    state.field(seenTypes).between(at, at, (from, to, d) => { if (from === at && d.spec.name === l.name) had = d.spec })
+    return { ...l, line: line.number, seen: had?.types.map(t => t.id) ?? [], types: had?.types.map(t => t.type) ?? [],
+      changed: !!had && !had.param && had.text !== line.text.trim() }
+  })
 }
 
 // where the 'text' that starts at text[i] ends: its closing quote, or text.length if it has none
@@ -3121,15 +3293,16 @@ const loadDocs = () => loading ??= ask("/docs").catch(() => { loading = null; re
 
 let docsLoaded = {} // key -> [signature, text]
 let globalOptions = []
+// the {key, sig, text} of doc: a key of the index, or that already (what the script defines)
+const docEntry = doc => typeof doc !== "string" ? doc ?? null
+  : docsLoaded[doc] ? { key: doc, sig: docsLoaded[doc][0], text: docsLoaded[doc][1] } : null
+const docRows = d => d.text ? [el("div", "cm-doc-sig", d.key + d.sig), el("div", "cm-doc-text", d.text)] : [el("div", "cm-doc-sig", d.key + d.sig)]
 function docInfo(doc, detail) {
   return () => {
-    const d = doc ? docsLoaded[doc] : null
+    const d = docEntry(doc)
     if (!d && !detail) return null
     const box = el("div")
-    if (d) {
-      box.append(el("div", "cm-doc-sig", doc + d[0]))
-      if (d[1]) box.append(el("div", "cm-doc-text", d[1]))
-    }
+    if (d) box.append(...docRows(d))
     if (detail) box.append(el("div", "cm-doc-value", detail))
     return box
   }
@@ -3173,7 +3346,7 @@ async function hotelComplete(ctx) {
   ctx.addEventListener("abort", () => abort.abort())
   let res
   try {
-    const body = { ...req, source: ctx.state.doc.toString(), line: line.number, locals: localsAt(ctx.state, ctx.pos) }
+    const body = { ...req, source: ctx.state.doc.toString(), line: line.number, locals: localsAt(ctx.state, ctx.pos).map(({ types, label, ...l }) => l) }
     let loaded
     ;[res, loaded] = await Promise.all([
       ask("/complete", body, abort.signal),
@@ -3191,7 +3364,7 @@ async function hotelComplete(ctx) {
   const options = all
     .filter(o => !(req.hide && o.label.startsWith("_")))
     .map(o => {
-      const sig = o.doc && docsLoaded[o.doc] ? docsLoaded[o.doc][0] : ""
+      const sig = docEntry(o.doc)?.sig ?? ""
       const option = { label: o.label, type: o.type, boost: o.boost, detail: o.detail ?? (sig || undefined) }
       if (req.kind === "key") option.apply = o.label.replace(/[\\"$]/g, c => "\\" + c)
       if (o.doc || o.detail) option.info = docInfo(o.doc, o.detail)
@@ -3921,7 +4094,7 @@ const view = new EditorView({
     nameMarks,
     nameLink,
     nameLinks,
-    scopes,
+    scopes, seenTypes,
     indentUnit.of(" ".repeat(INDENT)),
     indentService.of(hotelIndent),
     hotel,
@@ -4286,6 +4459,7 @@ if (opts.autofocus ?? isPage) view.focus()
 if (session) {
   session.register(sessionIndex, {
     getDoc: () => view.state.doc,
+    seenIds,
     applyRun,
     applyValueError,
     syncFrame,
@@ -4356,6 +4530,7 @@ function shiftRunResult(res, off, lines) {
   const traced = res.traced ? {
     bodies: (res.traced.bodies ?? []).filter(b => inBlock(b.line)).map(b => ({
       ...b, line: b.line - off, end: b.end !== undefined ? b.end - off : b.end,
+      names: (b.names ?? []).map(n => ({ ...n, line: n.line - off })),
     })),
     runs: shiftTallies(res.traced.runs),
     prints: (res.traced.prints ?? []).filter(p => inBlock(p.line)).map(p => ({ ...p, line: p.line - off, end: p.end - off })),
@@ -4417,7 +4592,7 @@ async function createSharedSession(sources, opts = {}) {
       const source = docs.map(d => d.toString()).join("\n\n")
       const off = this.offset(triggerIndex)
       const globalLine = localLine + off
-      const reqExtra = { ...extra }
+      const reqExtra = { ...extra, keep: this.blocks.flatMap(b => b.seenIds()) }
       if (reqExtra.line !== undefined) reqExtra.line += off
       const budget = more?.budget ?? BUDGET
       if (mode === "all" || mode === "restart" || mode === "moreQuota") reqExtra.budget = budget

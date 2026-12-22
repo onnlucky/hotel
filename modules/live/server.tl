@@ -1665,13 +1665,19 @@ var $version = 0 # bumped by each request, older requests stop when they see it 
 var $busy = false
 var $more = false   # the last runUpTo stopped at its deadline, with statements left to run
 
+# the ids of values of earlier runs the page wants to keep (req.keep of a run)
+var $keepIds = []
+
 restart = ->
     # also put back what the script changed outside its own values (in modules, say)
     while cache.size > 0: undo(cache.pop)
     # and read, run and draw random numbers for real again
     newTape()
     cache.clear
+    # but the values the page still knows types by (see scopeOf)
+    kept = $keepIds.map(id -> [id, handles.get(id, null)]).filter(x -> x[2] != null)
     handles.clear
+    kept.each: x -> handles[x[1]] = x[2]
     drawnUpto.clear
     $ranTo = 0
 
@@ -2400,6 +2406,7 @@ run = req ->
 
     $busy = true
     catch: e -> $busy = false; throw e
+    if isList(req?keep): $keepIds = req.keep
     if req?mode == "focusEdit" and $focus:
         $focus = Object.set($focus, {result=focusRerun(statements, req.line, req.col, req.source, req?changes)})
         $busy = false
@@ -2438,6 +2445,7 @@ run = req ->
     deadline = { budgeted }: time() + req.budget / 1000
                {          }: null
     done = runUpTo(statements, target, version, deadline)
+    rememberTops()
     if done and req?mode == "error":
         while cache.size > target: undo(cache.pop)
         pauseAll()
@@ -2504,6 +2512,11 @@ printSites = cache, points ->
 # entries are the results of the statements (cache); focus (see $focus) puts the re-run of the
 # focused body in place of its run: the bodies and points inside it are those of the code as
 # written now, the functions it called show their runs in it (marked rerun)
+# the type of a traced value, for the page to remember which types a name had; null when it says nothing
+typeOf = kept(=undefined) ->
+    v = unkept(kept)
+    { isUndefined(v) or v == null }: null
+    {                             }: _type_name(v)
 traced = statements, entries, focus ->
     bodies = Array.new
     points = HashMap.new
@@ -2569,7 +2582,7 @@ traced = statements, entries, focus ->
             p.multi.each: name, i ->
                 if not name or i > all.size: continue
                 x = all[i]
-                out.add({line=p.line, col=p.col, end=p.end, value=preview(x), id=keep(x), open=isContainer(x), name=name, hidden=true})
+                out.add({type=typeOf(x), line=p.line, col=p.col, end=p.end, value=preview(x), id=keep(x), open=isContainer(x), name=name, hidden=true})
         out.toList
     place = run ->
         {n=run.n, seq=run?seq or null, rerun=run?rerun or false, threw=run?threw or false, values=run.values.map(v ->
@@ -2585,7 +2598,7 @@ traced = statements, entries, focus ->
                             {line=p.line, col=p.col, end=p.end, value=printPreview(e.text), id=keep(e.text), open=false, name=null, hidden=false, print={site=e.site, seq=e.seq}}
                         { p.assert }: {line=p.line, col=p.col, end=p.end, value="✓", id=null, open=false, name=null, hidden=false, assert=true}
                         # (returns: what a function returns, the value of its last statement)
-                        {}: {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=p.name, hidden=p.hidden, param=p.param, passive=p.passive, values=v?values or null, ret=p?returns or false, after=p?after or false}
+                        {}: {type=p.name and typeOf(handles.get(v.id, NOVALUE)), line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=p.name, hidden=p.hidden, param=p.param, passive=p.passive, values=v?values or null, ret=p?returns or false, after=p?after or false}
                     ).toList + namesOf(run), children=run.children.map(c -> {body=c.body, count=c.count, runs=c.runs.map(place)})}
     counts = HashMap.new(default=0)
     runs = HashMap.new: HashMap.new # body -> number -> run
@@ -2687,6 +2700,7 @@ GIVES = HashMap.new
 ["random", "min", "max", "pop", "remove", "median", "reduce"].each: n -> GIVES[n] = "item"
 ["map", "flatten", "keys", "values", "toList", "list"].each: n -> GIVES[n] = []
 ["split", "lines", "chars"].each: n -> GIVES[n] = [""]
+GIVES["to"] = [1] # 1.to(5), without a block
 ["size", "sum", "count", "find", "mean", "indexOf", "abs", "floor", "ceil", "round", "hash", "sqrt", "time"].each: n -> GIVES[n] = 0
 ["join", "toString", "trim", "upper", "lower", "replace", "readString", "repr", "escape", "unescape", "times"].each: n -> GIVES[n] = ""
 ["has", "startsWith", "endsWith", "isEmpty", "exists"].each: n -> GIVES[n] = true
@@ -2717,8 +2731,9 @@ orNull = v(=undefined) ->
 # a sample of what a receiver gives: {v, cls, base}, v the value (undefined when not known), cls
 # set when it is an instance of that class we have no value of, base the text docs are found under
 # (like "io.File"), or null
-# (an object cannot hold undefined: it keeps value and has, and v gives undefined when not known)
-sampleOf = value, has, cls, base -> {value=value, has=has, cls=cls, base=base or null, v=(-> bool(this.has, this.value, undefined))}
+# (an object cannot hold undefined: it keeps value and has, and v gives undefined when not known;
+# Object.get, as this.value would call a value that is a function)
+sampleOf = value, has, cls, base -> {value=value, has=has, cls=cls, base=base or null, v=(-> bool(this.has, Object.get(this, "value"), undefined))}
 known = v(=undefined), base -> sampleOf(orNull(v), isDefined(v), null, base)
 UNKNOWN = sampleOf(null, false, null, null)
 instanceOf = cls, base -> sampleOf(null, false, cls, base)
@@ -2739,15 +2754,75 @@ immutableOf = v(=undefined), name ->
     { isHashMap(v) }: v.toMap
     {}: v
 
-# names in scope: locals (HashMap name -> value), the frame, the globals
+# the last value each name at the top had, also when the statement that defines it fails or did not
+# run now: only used for its type
+topSeen = Map.mutable
+rememberTops = ->
+    if cache.size == 0 or not isFrame(cache[-1].frame): return
+    frame = cache[-1].frame
+    var $i = 0
+    while $i < frame.size:
+        $i += 1
+        v, name = frame.get($i)
+        if name and isDefined(v) and v != null: topSeen[toString(name)] = v
+
+# names in scope: locals (HashMap name -> value), the frame, the names the script defines at the top
+# that have no value now, the globals
 lookup = scope, name ->
-    if scope.locals.has(name): return known(unkept(scope.locals[name]), null)
+    if scope.locals.has(name):
+        kept = scope.locals[name]
+        if not same(kept, NOVALUE): return known(unkept(kept), null)
+        return lookupType(scope, name, scope.info[name])
     if scope.names.has(name): return known(unkept(scope.names[name]), null)
+    if scope.found.tops.has(name): return lookupType(scope, name, null)
     g = _env.get(name)
     if isDefined(g): return known(g, name)
     m = resolveModule(name)
     if isDefined(m): return known(m, name)
     UNKNOWN
+
+# a sample for a name without a value in the run that shows, for its type: the value it had in
+# another run (local.seen, see scopeOf, or topSeen), or what the code assigns to it now, whichever is the
+# surest: a value seen, unless its line was edited since (local.changed). Names whose value is one seen are
+# added to scope.old
+lookupType = scope, name, local ->
+    isKnown = r -> r.cls != null or (r.has and Object.get(r, "value") != null)
+    seen = ->
+        ids = { local }: local.seen
+              {       }: []
+        v = { local and ids.size > 0 }: unkept(handles.get(ids[min(scope.variant, ids.size)], NOVALUE))
+            { local                  }: undefined
+            {                        }: topSeen.get(name)
+        if isUndefined(v): return UNKNOWN
+        scope.old.add(name)
+        asNow(v, scope)
+    code = ->
+        if scope.busy.has(name): return UNKNOWN # x = x + 1
+        d = { local and isNumber(local.line) }: definitionAt(scope.found, local.line, name)
+            { local                          }: null
+            {                                }:
+                n = scope.found.defs.find(d -> d.name == name and d.owner == null and scope.found.tops.has(name))
+                n and scope.found.defs[n]
+        if not d or d.kind != "value": return UNKNOWN
+        ast = try(compiler.parse(d.value), null)
+        if not ast or ast.body.size != 1: return UNKNOWN
+        scope.busy.add(name)
+        r = try(sample(ast.body[1], scope), UNKNOWN)
+        scope.busy.del(name)
+        r
+    if local and not local.changed:
+        r = seen()
+        if isKnown(r): return r
+    r = code()
+    if isKnown(r): return r
+    seen()
+
+# a value of an earlier run: an object of a class of the script has the members its class has now
+asNow = v, scope ->
+    if _is_user_object(v):
+        cls = unkept(scope.names.get(_type_name(v), NOVALUE))
+        if isDefined(cls) and isUserClass(cls): return sampleOf(v, true, cls, null)
+    known(v, null)
 
 # the value of a literal in the parse tree, or undefined
 literal = node ->
@@ -2811,6 +2886,8 @@ sampleMethod = node, scope ->
     if isUndefined(v): return byName()
     # a field (also of a module, like io.File)
     f = fieldOf(v, name)
+    # a function in a field is called: it is not known what it gives
+    if isDefined(f) and (_type_name(f) == "Function" or _type_name(f) == "Native"): return byName()
     if isDefined(f):
         base = { r.base and isObject(v) }: "$(r.base).$name"
                {                       }: null
@@ -2882,6 +2959,7 @@ describeValue = v(=undefined) ->
     if kindOf(v) != "variable": return null
     preview(v, 30)
 
+# (or, for what the script defines, the doc itself, see userDoc)
 option = label, type, detail, doc, boost ->
     o = {label=label, type=type}
     o = { detail }: Object.set(o, "detail", detail)
@@ -2899,10 +2977,10 @@ nameOptions = scope ->
         res.add(option(name, type, detail, doc, boost))
     scope.order.each: name ->
         v = unkept(scope.locals[name])
-        add(name, kindOf(v), describeValue(v), null, 3)
+        add(name, kindOf(v), describeValue(v), valueDoc(v, scope), 3)
     scope.names.each: name, kept ->
         v = unkept(kept)
-        add(name, kindOf(v), describeValue(v), null, 2)
+        add(name, kindOf(v), describeValue(v), valueDoc(v, scope), 2)
     res.toList
 
 # the globals, modules and keywords, which do not change; made once, and sent once (by /docs)
@@ -2920,7 +2998,7 @@ staticOptions = ->
     completion.keywords.each: name -> add(name, "keyword", null, null, -1)
     $staticOptions = res.toList
 
-memberOptions = r ->
+memberOptions = r, scope ->
     v = r.v
     target = { r.cls }: r.cls
              {      }: v
@@ -2930,48 +3008,213 @@ memberOptions = r ->
         if name == "call" or name == "class": continue
         # an instance of a class we have no value of has its methods and fields, not its statics
         if r.cls and kind == "static": continue
-        doc = completion.findDoc(completion.docKeysFor(r.base or "?", target, name))
+        doc = memberDoc(r, name, scope)
         { kind == "field" and isDefined(v) }:
             f = fieldOf(v, name)
+            if isUndefined(f):
+                res.add(option(name, "property", null, doc, 1))
+                continue
             type = { kindOf(f) == "variable" }: "property"
                    {                         }: kindOf(f)
-            res.add(option(name, type, describeValue(f), doc, 1))
+            # what a value of another run holds is not what it holds now
+            detail = { scope.old.size == 0 }: describeValue(f)
+                     {                     }: null
+            res.add(option(name, type, detail, doc, 1))
         { kind == "field"  }: res.add(option(name, "property", null, doc, 1))
         { kind == "static" }: res.add(option(name, "function", null, doc, 0))
         {}: res.add(option(name, "method", null, doc, 0))
     res.toList
 
-keyOptions = r ->
+keyOptions = r, scope ->
     v = r.v
     res = Array.new
-    add = k, x -> if isString(k) and res.size < CHILDREN: res.add(option(k, "property", preview(x, 30), null, 0))
+    detailOf = x -> { scope.old.size == 0 }: preview(x, 30)
+                    {                     }: null
+    add = k, x -> if isString(k) and res.size < CHILDREN: res.add(option(k, "property", detailOf(x), null, 0))
     { isMapLike(v) }: v.each: k, x -> add(k, x)
     { isObject(v)  }: Object.each(v): k, x -> if k != "class": add(k, x)
     {}: null
     res.toList
 
+# the names at the cursor: those of locals [{name, id}] the page sent, and of the statements above;
+# found are the definitions in the source (scriptDefinitions). A local without a value in the run that
+# shows has seen, ids of values it had in other runs, one of each type (at most 3): variant says
+# which of them to use; changed when its line was edited since, line where it is defined
+variantsOf = req -> max(1, (req?locals or []).map(l -> { l?id }: 0
+                                                       {      }: (l?seen or []).size).toList.add(1).max)
+scopeOf = req, found, variant ->
+    info = Map.mutable
+    locals = HashMap.new
+    order = Array.new
+    (req?locals or []).each: l ->
+        if not isString(l?name) or locals.has(l.name): continue
+        locals[l.name] = { l?id }: handles.get(l.id, NOVALUE)
+                         {       }: NOVALUE
+        info[l.name] = {seen=l?seen or [], changed=l?changed or false, line=l?line or null}
+        order.add(l.name)
+    {info=info, variant=variant, old=Set.mutable, busy=Set.mutable, locals=locals, order=order, names=frameNames(req.source or "", req.line or 1), found=found, source=req.source or ""}
+
 # req: {source, line, kind ("name", "member" or "key"), receiver (text), locals [{name, id}]}
 complete = req ->
+    found = scriptDefinitions(req.source or "")
     t = Task.new(COMPLETE_QUOTA, depth=DEPTH)
     t.run(->
         peek()
-        locals = HashMap.new
-        order = Array.new
-        (req?locals or []).each: l ->
-            if not isString(l?name) or locals.has(l.name): continue
-            locals[l.name] = { l?id }: handles.get(l.id, NOVALUE)
-                             {       }: NOVALUE
-            order.add(l.name)
-        scope = {locals=locals, order=order, names=frameNames(req.source or "", req.line or 1)}
-        if req.kind == "name": return nameOptions(scope)
+        if req.kind == "name": return nameOptions(scopeOf(req, found, 1))
         ast = compiler.parse(req.receiver)
-        r = { ast.body.size == 1 }: sample(ast.body[1], scope)
-            {                    }: UNKNOWN
-        if req.kind == "key": return keyOptions(r)
-        memberOptions(r)
+        # the options for each type the receiver had
+        labels = Set.mutable
+        res = List.mutable
+        1.to(variantsOf(req)): variant ->
+            scope = scopeOf(req, found, variant)
+            r = { ast.body.size == 1 }: sample(ast.body[1], scope)
+                {                    }: UNKNOWN
+            options = { req.kind == "key" }: keyOptions(r, scope)
+                      {                   }: memberOptions(r, scope)
+            options.each: o ->
+                if labels.has(o.label): continue
+                labels.add(o.label)
+                res.add(o)
+        res.toList
     )
     catch: e -> return {options=[], error=messageOf(e)}
     {options=t.value}
+
+# ---- docs ----
+# /doc gives the docs of a name or member: those of the doc index by its key ("List.map"), and for a
+# function or class of the script (or of a file it loaded) its parameters and the comment above it,
+# as {key, sig, text}. Which one it is follows from the value, as for completion, so nothing is run.
+
+# the definitions in the source of the script (completion.definitions), for the last source asked
+var $definitionsOf = null
+var $definitions = null
+scriptDefinitions = source ->
+    if $definitionsOf != source:
+        $definitions = completion.definitions(source)
+        $definitionsOf = source
+    $definitions
+
+userDoc = d ->
+    key = { d.owner }: "$(d.owner).$(d.name)"
+          { d.kind == "class" }: "class $(d.name)"
+          {         }: d.name
+    {key=key, sig=d.sig, text=d.text.join("\n")}
+indexDoc = key -> {key=key, sig=completion.docSig(key), text=completion.docText(key).join("\n")}
+
+# the definitions in a file the script loaded, by its path; read again when it changed
+fileDefinitions = Map.mutable
+definitionsIn = path ->
+    if not path.startsWith("/") or not path.endsWith(".tl"): return null
+    mtime = try(_Path_stat(path).mtime, null)
+    had = fileDefinitions.get(path, null)
+    if had and had[1] == mtime: return had[2]
+    found = try(completion.definitions(io.File(path).readString), null)
+    if found: fileDefinitions[path] = [mtime, found]
+    found
+
+# the definition on a line, or null; name may be null (any)
+definitionAt = found, line, name ->
+    at = found.defs.find(d -> d.line == line and (name == null or d.name == name))
+    { at }: found.defs[at]
+    {    }: null
+
+# the doc of a function or class by its value, when the script or a file it loaded defines it, or null
+valueDoc = v(=undefined), scope ->
+    { isUndefined(v) }: return null
+    { isUserClass(v) }:
+        name = _type_name(v)
+        at = scope.found.defs.find(d -> d.kind == "class" and d.name == name)
+        { at }: return userDoc(scope.found.defs[at])
+        {    }: return null
+    { _type_name(v) != "Function" }: return null
+    {}: null
+    file = closureFile(v)
+    line = closureLine(v)
+    if not isString(file) or not isNumber(line): return null
+    var $n = null
+    cache.each: r, i -> if r?module == file: $n = i
+    d = { $n }:
+            s = statementsOf(scope.source).get($n, null)
+            # not when it was edited since it ran: its lines may be others now
+            s and s.text == cache[$n].source and definitionAt(scope.found, s.from + line - 1, null)
+        {    }:
+            in = definitionsIn(file)
+            in and definitionAt(in, line, null)
+    { d }: userDoc(d)
+    {   }: null
+closureFile = f -> f.file
+closureLine = f -> f.line
+
+# the doc of member name of r (a sample): a key of the index, or the doc of what the script defines; or null
+memberDoc = r, name, scope ->
+    target = { r.cls }: r.cls
+             {      }: r.v
+    if isUndefined(target): return null
+    if _is_user_object(target) or isUserClass(target):
+        d = completion.memberDefinition(scope.found, _type_name(target), name)
+        { d }: return userDoc(d)
+        {   }: return null
+    key = completion.findDoc(completion.docKeysFor(r.base or "?", target, name))
+    if key: return key
+    doc = valueDoc(fieldOf(target, name), scope)
+    { doc and r.base }: Object.set(doc, "key", "$(r.base).$name")
+    {                }: doc
+
+# req: {source, line, locals, name, receiver, defLine}: name as written, after receiver (text) when it
+# is a member (receiverId its value, when the page has it); defLine the line that defines it, when the page found one. Returns {docs, guess, old}: old
+# when its type is from another run than the one that shows (more docs when it had several), guess
+# when the value of the receiver is not known, docs are then of all members with that name
+MAX_GUESSES = 6
+COMMON_TYPES = ["String", "List", "Map", "Set", "Number"] # their docs come first in a guess
+docOf = req ->
+    found = scriptDefinitions(req.source or "")
+    t = Task.new(COMPLETE_QUOTA, depth=DEPTH)
+    t.run(->
+        peek()
+        all = List.mutable
+        var $old = false
+        1.to(variantsOf(req)): variant ->
+            scope = scopeOf(req, found, variant)
+            res = docIn(req, found, scope)
+            if res.guess or res.docs.size == 0:
+                if variant == 1 and variantsOf(req) == 1: return res
+                continue
+            if scope.old.size > 0: $old = true
+            res.docs.each: d -> if not all.any(x -> x.key == d.key): all.add(d)
+        if all.size == 0: return docIn(req, found, scopeOf(req, found, 1))
+        {docs=all.toList, guess=false, old=$old}
+    )
+    catch: e -> return {docs=[], guess=false, error=messageOf(e)}
+    t.value
+
+docIn = req, found, scope ->
+    name = req.name
+    asDocs = doc -> { doc == null   }: {docs=[], guess=false}
+                    { isString(doc) }: {docs=[indexDoc(doc)], guess=false}
+                    {               }: {docs=[doc], guess=false}
+    defined = { isNumber(req?defLine) }: definitionAt(found, req.defLine, name)
+              {                       }: null
+    if not isString(req?receiver):
+        isLocal = scope.locals.has(name)
+        if isLocal or scope.names.has(name):
+            v = lookup(scope, name).v
+            doc = valueDoc(v, scope)
+            if doc: return asDocs(doc)
+        # a value says nothing by its definition, but for the comment above it
+        if defined and (defined.kind != "value" or defined.text.size > 0): return asDocs(userDoc(defined))
+        if isLocal or defined or req?defLine or scope.names.has(name): return asDocs(null)
+        return asDocs(completion.findDoc([name]))
+    ast = try(compiler.parse(req.receiver), null)
+    receiver = { req?receiverId }: unkept(handles.get(req.receiverId, NOVALUE))
+               {                }: undefined
+    r = { isDefined(receiver) }: known(receiver, null)
+        { ast and ast.body.size == 1 }: sample(ast.body[1], scope)
+        {                            }: UNKNOWN
+    if isDefined(r.v) or r.cls: return asDocs(memberDoc(r, name, scope))
+    keys = completion.docKeysNamed(name)
+    common = COMMON_TYPES.map(t -> "$t.$name").filter(k -> keys.find(k))
+    docs = found.defs.filter(d -> d.owner and d.name == name).map(userDoc) + (common + keys.filter(k -> not common.find(k))).map(indexDoc)
+    {docs=docs[:MAX_GUESSES], guess=docs.size > 0, more=max(0, docs.size - MAX_GUESSES)}
 
 # the value of a variable, for hovering it: req {id} a value traced in a run (a local of a function
 # or block), or {name, source, line} a name of the statements above line. Returns {found, value,
@@ -3219,6 +3462,7 @@ handle = url, body ->
     { url == "/eval"    }: return [JSON, json.toString(evalHover(body()))]
     { url == "/value"   }: return [JSON, json.toString(valueOf(body()))]
     { url == "/complete" }: return [JSON, json.toString(complete(body()))]
+    { url == "/doc"     }: return [JSON, json.toString(docOf(body()))]
     { url == "/docs"    }: return [JSON, json.toString(docIndex())]
     { url == "/save"    }: return [JSON, json.toString(save(body()))]
     { url == "/saveas"  }: return [JSON, json.toString(saveAs(body()))]

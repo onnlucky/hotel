@@ -66,6 +66,149 @@ docKeysFor = base, v, name ->
     typeNames(v).each: t -> keys.add("$t.$name")
     keys.toList
 
+var $byName = null
+#. docKeysNamed(name): the documented members with this name, of any type, like "String.size" and
+#. "List.size", as a #List; what a member may be when the value it is called on is not known
+docKeysNamed = name ->
+    if not $byName:
+        $byName = Map.mutable
+        docKeys().each: k ->
+            at = k.split(".")
+            if at.size < 2: continue
+            if not $byName.has(at[-1]): $byName[at[-1]] = List.mutable
+            $byName[at[-1]].add(k)
+    $byName.get(name, []).toList
+
+# ---- the functions and classes of a source text ----
+# Found by their lines, not by the parser, so it also works on a script that is being typed.
+
+DEF_CLASS = Regex("^class +([A-Za-z_\$][A-Za-z0-9_\$]*)(.*)\$")
+DEF_NAME = Regex("^([A-Za-z_\$][A-Za-z0-9_\$]*) *= *([^=].*)\$")
+DEF_EXTEND = Regex("^extend +([A-Za-z_\$][A-Za-z0-9_\$]*)")
+ONE_PARAM = "((var|local) +|&|\\*|this\\.)*[A-Za-z_\$][A-Za-z0-9_\$]*"
+DEF_PARAMS = Regex("^($ONE_PARAM *(, *$ONE_PARAM *)*)?\$")
+
+# a line of code without the words before what it defines (`static to = ..`, `mutable class P`)
+MODIFIERS = ["static ", "local ", "var ", "mutable "]
+unmodified = code ->
+    at = MODIFIERS.find(w -> code.startsWith(w))
+    if not at: return code
+    goto unmodified(code[MODIFIERS[at].size + 1:].trim)
+
+# where text gets to a `->` outside brackets, and the text before it without what is in brackets
+arrowAt = text ->
+    var $depth = 0
+    var $plain = ""
+    var $i = 1
+    while $i <= text.size:
+        c = text[$i]
+        if $depth == 0 and c == "-" and text[$i + 1] == ">": return $i, $plain
+        if c == ")" or c == "]" or c == "}": $depth -= 1
+        else if c == "(" or c == "[" or c == "{": $depth += 1
+        else if $depth == 0: $plain = $plain + c
+        if $depth < 0: return null
+        $i += 1
+    null
+
+# the parameters of the function an assignment is of, like "(a, b(=2))", or null when it is no function
+paramsOf = text ->
+    if not text.find("->"): return null
+    fn = { text.startsWith("(") }: text[2:]
+         {                      }: text
+    at, plain = arrowAt(fn)
+    if not at or not DEF_PARAMS.match(plain.trim): return null
+    params = { at == 1 }: ""
+             {         }: fn[1:at - 1].trim
+    { params == "" }: ""
+    {              }: "($params)"
+
+# the parameters of a class, from what follows its name
+classParams = text ->
+    if not text.startsWith("("): return ""
+    var $depth = 0
+    text.each: c, i ->
+        if c == "(": $depth += 1
+        if c == ")":
+            $depth -= 1
+            if $depth == 0: return text[1:i]
+    ""
+
+# the text of the comment lines that end just above line n, for name: `#. name(args): text` gives text
+commentAbove = lines, n, name ->
+    text = List.mutable
+    var $at = n - 1
+    while $at >= 1:
+        l = lines[$at].trim
+        if not l.startsWith("#") or l.startsWith("###"): break
+        from = { l.startsWith("#.") }: 3
+               {                    }: 2
+        text.prepend(l[from:].trim)
+        $at -= 1
+    if text.size == 0: return []
+    first = text[1]
+    end = { first.startsWith("$name:") }: name.size + 1
+          { first.startsWith("$name(") }: (first.find("):") or -1) + 1
+          {                            }: 0
+    [first[end + 1:].trim].cat(text[2:].toList)
+
+indentOf = line ->
+    var $i = 1
+    while line[$i] == " " or line[$i] == "\t": $i += 1
+    $i - 1
+
+#. definitions(source): the names a source text defines, with what can be told about them: {defs, bases, tops};
+#. tops a #Set of the names assigned at the top (also `a, b = ..`), defs a #List of {name, line, owner,
+#. kind, sig, text, value}: value the code assigned to a name (what of it is on that line), owner the class a member is of (or null), kind
+#. "class", "function" or "value", sig its parameters, text the lines of the comment above it;
+#. bases a #Map from the name of a class to the names of those it extends
+definitions = source ->
+    lines = source.split("\n", trim=false, keepempty=true)
+    defs = List.mutable
+    bases = Map.mutable: List.mutable
+    tops = Set.mutable
+    classes = List.mutable # the classes around the line: [indent, name, the indent of its members]
+    lines.each: line, n ->
+        code = line.trim
+        if code.size == 0 or code.startsWith("#"): continue
+        indent = indentOf(line)
+        while classes.size > 0 and classes[-1][1] >= indent: classes.pop
+        if classes.size > 0 and classes[-1][3] == null: classes[-1] = [classes[-1][1], classes[-1][2], indent]
+        owner = { classes.size > 0 and classes[-1][3] == indent }: classes[-1][2]
+                {                                              }: null
+        bare = unmodified(code)
+        eq = indent == 0 and code.find("=")
+        if eq and code[eq + 1] != "=":
+            heads = code[:eq - 1].split(",").map(h -> unmodified(h.trim))
+            if heads.all(h -> isIdent(h)): tops.addAll(heads)
+        m = DEF_CLASS.match(bare)
+        if m:
+            defs.add({name=m[1], line=n, owner=owner, kind="class", sig=classParams(m[2]), value=null, text=commentAbove(lines, n, m[1])})
+            classes.add([indent, m[1], null])
+            continue
+        base = owner and DEF_EXTEND.match(code)
+        if base: bases[owner].add(base[1])
+        d = DEF_NAME.match(bare)
+        if not d: continue
+        sig = paramsOf(d[2])
+        kind = { sig == null }: "value"
+               {             }: "function"
+        defs.add({name=d[1], line=n, owner=owner, kind=kind, sig=sig or "", value=d[2], text=commentAbove(lines, n, d[1])})
+    {defs=defs.toList, bases=bases.toMap, tops=tops.toSet}
+
+#. memberDefinition(found, class, name): the definition of member name of the class with that name, or
+#. of a class it extends, in what #definitions found; or null
+memberDefinition = found, cls, name ->
+    seen = Set.mutable
+    todo = List.mutable(cls)
+    while todo.size > 0:
+        c = todo.remove(1)
+        if seen.has(c): continue
+        seen.add(c)
+        at = found.defs.find(d -> d.owner == c and d.name == name)
+        if at: return found.defs[at]
+        todo.addAll(found.bases.get(c, []))
+    null
+
 #. firstLine(key): the summary of a doc entry, its first line that is not an [option] or > example
 firstLine = key ->
     if not key: return ""
@@ -116,4 +259,4 @@ membersOf = v ->
 memberNames = v -> membersOf(v).keys
 
 {{ loadDocs, docSig, docText, docKeys, typeNames, findDoc, docKeysFor, firstLine, isIdent, keywords,
-   moduleNames, globalNames, membersOf, memberNames }}
+   moduleNames, globalNames, membersOf, memberNames, docKeysNamed, definitions, memberDefinition }}

@@ -193,6 +193,13 @@ body.hotel-page { display: flex; flex-direction: column; }
 .hotel-editor .cm-line.live-multi::after {
   background: linear-gradient(to right, currentColor var(--first), color-mix(in srgb, currentColor 40%, transparent) var(--first));
   -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+/* the docs of the name the mouse is on, below its value */
+.hotel-editor .overlay-docs { padding: 6px 10px; border-top: 1px solid var(--line); max-height: min(30vh, 220px); overflow: auto; font-size: 13px; }
+.hotel-editor .overlay-docs[hidden] { display: none; }
+.hotel-editor .overlay-docs .cm-doc-sig { margin-bottom: 2px; white-space: pre-wrap; }
+.hotel-editor .overlay-doc + .overlay-doc { margin-top: 8px; }
+.hotel-editor .overlay-guess { color: var(--muted); font-style: italic; margin-bottom: 4px; }
+.hotel-editor .overlay.only-docs .overlay-body { display: none; }
 /* the overlay of a print: all output of the script, one line per call of print */
 .hotel-editor .print-log { margin-left: -14px; white-space: pre; }
 .hotel-editor .print-line { padding: 0 4px; border-radius: 3px; color: var(--muted); }
