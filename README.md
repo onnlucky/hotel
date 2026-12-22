@@ -127,6 +127,8 @@ noun
 ## Building
 
 Hotel is written in Rust; building it needs a Rust toolchain (https://rustup.rs) and make.
+Up to version 0.3.4 hotel was written in C:
+[0.3.4](https://github.com/onnlucky/hotel/tree/0.3.4) is the last version of that.
 
 ```
 make
