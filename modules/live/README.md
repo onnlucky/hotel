@@ -29,11 +29,13 @@ top-level statement next to it:
   (0.05s, 0.09s, 0.15s), also after it closed, until Escape (or typing), a click outside an
   overlay, scrolling or moving the mouse far away (300px) closes it and ends that. Moving the mouse off what it shows
   closes it shortly after, unless the mouse moves into the overlay.
-- What the mouse is on: a variable or member; else, on a line's code or the value after it (or
-  within a space of them), the statement that line starts; a line inside a function or block
-  without a value of its own (a statement with a block, the call that ends a function) still is
-  just that line (`no value of its own`). In the indent, on an empty line or further right of a
-  line it is the function, block or multiline statement around it.
+- What the mouse is on: a name (a variable, a member, a function) shows its value and its docs, and
+  only that name is highlighted. The start of a line (its indent, and a bit of the margin left of
+  it) and its end (after its last name, and the value drawn there) show the value of the statement,
+  and highlight the whole line, or all lines of a multiline statement; a line inside a function or
+  block without a value of its own (a statement with a block, the call that ends a function) still
+  is just that line (`no value of its own`). Between the names of a line, and further right of it,
+  nothing opens.
 - With Cmd (Ctrl on other systems) down there is no waiting: what is under the mouse opens at
   once, and the overlay follows the mouse while it stays on what it shows (or close to it, on the
   same line); leaving the line or moving onto something else opens what is there. While Cmd is
@@ -93,10 +95,11 @@ statement shows its value too, after its line, from one *run* of that body:
   functions and blocks around it from the run that shows (`n · run 3 of 25`), else a name the script
   defines at the top. On a member it shows the value of the expression up to it: `size` in `l.size`
   shows `l.size`, `keys` in `m["x"].keys` shows `m["x"].keys`, `filter` in `xs.filter(x -> x > 1)`
-  that call. That is run (with a quota) on the values of the run that shows, the way a failing
+  that call; so do calls further on in a chain, also after arguments of several lines
+  (`).map(y -> y)`). That is run (with a quota) on the values of the run that shows, the way a failing
   assert is explained: what it changes is put back, io is replayed and `print` prints nothing.
   Not for a member with a block after it (`xs.each: ...`).
-- What an overlay shows is marked in the code: highlighted for the hover overlay (and for a pinned
+- What an overlay shows (the name, or the statement) is marked in the code: highlighted for the hover overlay (and for a pinned
   one while the mouse is on it), underlined for pinned ones. Pin it to watch it while switching runs; `not in this run` when the body that
   defines it did not run in the picked run.
 
@@ -152,7 +155,7 @@ known.
 Hovering a name shows its docs below its value, the same as the completion list does:
 
 - `print`, `io.File`, `xs.map`, `if`: what the doc comments say, by the value the member is called
-  on. A name without a value of its own shows them below the value of its statement.
+  on. A name without a value of its own shows only its docs.
 - A function, class or method of the script (or of a `.tl` file it loaded): its parameters and the
   comment right above it (`# ..` or `#. name(args): ..`), also when it did not run.
 - A member of something without a value in this run uses the type it had in another run, and says so.

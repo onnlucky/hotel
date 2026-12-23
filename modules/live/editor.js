@@ -352,7 +352,7 @@ const valueLines = EditorView.decorations.compute([results, "doc", room], state 
       if (jump?.stop) { attributes["data-stmt"] = String(jump.stop); attributes["data-frame"] = String(jump.frame) }
       if (jump?.focus) attributes["data-focus"] = JSON.stringify(jump.focus)
     }
-    lines.set(line, { rank, from, deco: Decoration.line({ class: cls, attributes }).range(line) })
+    lines.set(line, { rank, from, deco: Decoration.line({ class: cls, attributes, statement: { from, to, value: v } }).range(line) })
   })
   return Decoration.set([...lines.values()].map(l => l.deco), true)
 })
@@ -365,6 +365,17 @@ function statementAt(state, pos) {
     if (from <= pos && pos <= to && (!found || from > found.from || (from === found.from && to < found.to))) found = { from, to, value }
   })
   return found
+}
+
+// the statement whose value is drawn on line (see valueLines), as statementAt gives it, or null
+function statementDrawn(state, line) {
+  for (const set of state.facet(EditorView.decorations)) {
+    if (typeof set === "function") continue
+    let found = null
+    set.between(line.from, line.from, (from, to, d) => { if (from === line.from && d.spec.statement) found = d.spec.statement })
+    if (found) return found.value.spec.result.after ? null : found
+  }
+  return null
 }
 
 // the innermost statement around line: starting before it and ending at or after it
@@ -1920,8 +1931,8 @@ function scheduleRuns() {
 }
 
 // ---- value overlays ----
-// Resting the mouse on a statement (its code or its value) or a variable opens an overlay with the
-// value as a tree, next to the mouse (below the line, or above it when it fits there and not below,
+// Resting the mouse on a name, or on the start or end of a line (for its statement), opens an overlay
+// with the value as a tree and the docs of the name, next to the mouse (below the line, or above it when it fits there and not below,
 // so it does not cover what is hovered), to copy it (as text, hotel code or json) or pin it. With
 // Cmd (Ctrl) down it opens at once and follows the mouse. Moving into it keeps it open; any click in
 // it but on copy (or copy as) pins it, and still does what it was on. Pinned, it stays attached to its
@@ -1978,7 +1989,7 @@ class ValueOverlay {
     this.renders = 0
     this.variable = null         // the name, for the value of a variable (anchor is where it starts)
     this.traced = false          // shows a value from inside a function or block
-    this.docAt = null            // where the name starts it shows docs of, when not the anchor (see hoverTarget)
+    this.docName = null          // the name, for only the docs of a name without a value (anchor is where it starts)
     this.docs = null             // the docs that show, see docsAt
     this.line = false            // a line without a value of its own (anchor is its first non-space)
 
@@ -2025,15 +2036,13 @@ class ValueOverlay {
     this.updateHead()
   }
 
-  key() { return `${this.variable ? "v" : this.line ? "l" : "s"}:${this.anchor}${this.docAt === null ? "" : "#" + this.docAt}` }
+  key() { return `${this.variable ? "v" : this.docName ? "d" : this.line ? "l" : "s"}:${this.anchor}` }
 
-  // the docs below the value: of its variable, or of the name at docAt; those that show stay while
-  // new ones load. A line without a value shows only them
+  // the docs of its name, below the value if it has one; those that show stay while new ones load
   syncDocs(state) {
-    const at = this.variable ? this.anchor : this.docAt
-    const docs = at === null ? null : docsAt(state, at, this.variable ? this.result : null)
+    if (!this.variable && !this.docName) return
+    const docs = docsAt(state, this.anchor, this.variable ? this.result : null)
     if (docs === undefined) return
-    if (docs === null) this.docAt = null
     if (docs !== this.docs) {
       this.docs = docs
       const rows = (docs?.docs ?? []).map(d => { const box = el("div", "overlay-doc"); box.append(...docRows(d)); return box })
@@ -2423,6 +2432,7 @@ function closing(text, i) {
   for (let depth = 0; i < text.length; i++) {
     const c = text[i]
     if (c === '"') { i = text.indexOf('"', i + 1); if (i < 0) return -1 }
+    else if (c === "'") i = closingQuote(text, i)
     else if (c === "(" || c === "[") depth++
     else if ((c === ")" || c === "]") && --depth === 0) return i + 1
   }
@@ -2435,7 +2445,9 @@ function closing(text, i) {
 // the whole expression from..to. at..end is the hovered name, root the name the expression starts
 // with (or null for `"abc".size`). A member called with what the hover cannot give it, a block
 // (`xs.each: ...`) or arguments without parens (`fork.grab id: ...`), is not run: it shows the value
-// it is called on instead (from..to and text are that receiver, owner the member's name).
+// it is called on instead (from..to and text are that receiver, owner the member's name); so does one
+// with arguments that go on on the next line. What it is called on may start on a line above
+// (`).map(y -> y)`).
 // receiver is the text before the . of a member. Keywords only count when asked for (they have docs)
 function exprAt(state, pos, words = false) {
   const line = state.doc.lineAt(pos), text = line.text
@@ -2449,16 +2461,16 @@ function exprAt(state, pos, words = false) {
   if (lex.comment || lex.string !== undefined) return null
   const at = line.from + a, end = line.from + b
   if (text[a - 1] !== "." && text[a - 1] !== "?") return { from: at, to: end, at, end, name, text: name, root: name, member: false }
-  const receiver = receiverBefore(text, a - 1)
+  const receiver = receiverBefore(text, a - 1) ?? receiverBefore(state.sliceDoc(Math.max(0, at - 5000), at - 1), Math.min(at, 5000) - 1)
   if (!receiver) return null
   let stop = b
-  if (text[b] === "(" || text[b] === "[") { stop = closing(text, b); if (stop < 0) return null }
+  if (text[b] === "(" || text[b] === "[") stop = closing(text, b)
   const start = a - 1 - receiver.length
   const root = /^[$A-Za-z_][\w$]*/.exec(receiver)?.[0] ?? null
   const rest = text.slice(stop)
-  if (/^\s*:/.test(rest) || (stop === b && ARGUMENT.test(rest)))
+  if (stop < 0 || /^\s*:/.test(rest) || (stop === b && ARGUMENT.test(rest)))
     return { from: line.from + start, to: line.from + a - 1, at, end, name, text: receiver, root, member: true, owner: name, receiver }
-  return { from: line.from + start, to: line.from + stop, at, end, name, text: text.slice(start, stop), root, member: true, receiver }
+  return { from: line.from + start, to: line.from + stop, at, end, name, text: receiver + text.slice(a - 1, stop), root, member: true, receiver }
 }
 // what follows a member called with arguments without parens: a space, then something that starts
 // an argument (a name that is no operator, a literal, a bracket, `!`)
@@ -2533,7 +2545,7 @@ function statementValue(state, v) {
   return r
 }
 
-// what the overlay of variable or member o shows now: {result, label, from, to, title}, or null when
+// what the overlay of variable or member o shows now: {result, label, at, end, title}, or null when
 // it is gone. Its anchor is where the hovered name starts
 function variableResult(state, o) {
   const v = variableAt(state, o.anchor)
@@ -2541,7 +2553,7 @@ function variableResult(state, o) {
   const label = v.local?.label ?? ""
   const text = v.text.length > 48 ? v.text.slice(0, 45) + "..." : v.text
   const title = v.owner ? `${text}, the owner of .${v.owner}` : text
-  const found = result => ({ result, label, from: v.from, to: v.to, title })
+  const found = result => ({ result, label, at: v.at, end: v.end, title })
   if (v.local && !v.local.id) return found(v.member ? NOT_IN_RUN : notInRunBut(v.local.types))
   const line = state.doc.lineAt(v.from).number
   if (!v.member) {
@@ -2555,8 +2567,8 @@ function variableResult(state, o) {
   return found(fetchValue(key, "/eval", { text: v.text, line, source: state.doc.toString(), locals }))
 }
 
-// Hover intent: an overlay only opens once the mouse rests on a statement or variable: briefly on
-// an element (a variable or member), longer on a statement of one line, longest on one of more
+// Hover intent: an overlay only opens once the mouse rests on a name or the start or end of a line:
+// briefly on an element (a name), longer on a statement of one line, longest on one of more
 // lines (moving over code to get to a name does not open the statements on the way). Once one
 // opened the hover is warm: resting very briefly opens the next one, also after one closed, until
 // Escape (or typing), a click outside an overlay, scrolling, or moving far away makes it cold again.
@@ -2572,6 +2584,8 @@ const HOVER = {
   far: 300,     // px from where hovering last happened that makes it cold
   leave: 250,   // ms grace when the mouse leaves what it shows, e.g. to move into the overlay
   gap: 4,       // px between the hovered line and the overlay
+  margin: 20,   // px left of the text, over the gutter, that are the start of a line
+  edge: 3,      // px of the first and last name of a line that are its start and end
   stick: 14,    // px the mouse may move off what it shows, on its line, with Cmd, and keep the overlay
 }
 const MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform)
@@ -2617,6 +2631,11 @@ const overlays = ViewPlugin.fromClass(class {
     }
     window.addEventListener("mousemove", this.onWindowMove, { capture: true, passive: true })
     view.scrollDOM.addEventListener("scroll", this.onScroll, { passive: true })
+    // on the scroller, not the text: part of the gutter is the start of a line too
+    this.onMove = e => this.mouseMoved(e)
+    this.onLeave = () => this.leaveHover()
+    view.scrollDOM.addEventListener("mousemove", this.onMove)
+    view.scrollDOM.addEventListener("mouseleave", this.onLeave)
     window.addEventListener("keydown", this.onKey)
     window.addEventListener("keyup", this.onKeyUp)
     window.addEventListener("blur", this.onBlur)
@@ -2627,10 +2646,7 @@ const overlays = ViewPlugin.fromClass(class {
   update(u) {
     if (u.docChanged) {
       docCache.clear()
-      for (const o of this.all()) {
-        o.anchor = u.changes.mapPos(o.anchor, 1)
-        if (o.docAt !== null) o.docAt = u.changes.mapPos(o.docAt, 1)
-      }
+      for (const o of this.all()) o.anchor = u.changes.mapPos(o.anchor, 1)
     }
     this.sync()
     if (u.docChanged || u.viewportChanged || u.geometryChanged || u.transactions.some(t => t.effects.length)) this.measure()
@@ -2648,16 +2664,23 @@ const overlays = ViewPlugin.fromClass(class {
           // last value, dimmed, until a run has it again. Only when the name goes does it close
           const e = o.pinned && o.result && exprAt(state, o.anchor)
           if (e && e.at === o.anchor && e.name === o.variable) {
-            o.range = [e.from, e.to]
+            o.range = [e.at, e.end]
             o.set(o.result, true, o.title.textContent)
             continue
           }
           o.pinned ? this.close(o) : this.hideHover(); continue
         }
-        o.range = [v.from, v.to]
+        o.range = [v.at, v.end]
         // while the new value loads, what shows stays as it is, so it does not flicker on a rerun
         const keep = v.result === LOADING && o.result && o.result !== LOADING
         o.set(keep ? o.result : v.result, keep && o.dom.classList.contains("stale"), v.label ? `${v.title} \u00b7 ${v.label}` : v.title)
+        continue
+      }
+      if (o.docName) {
+        const e = exprAt(state, o.anchor, true)
+        if (!e || e.at !== o.anchor || e.name !== o.docName || docsAt(state, e.at) === null) { o.pinned ? this.close(o) : this.hideHover(); continue }
+        o.range = [e.at, e.end]
+        o.set(NO_VALUE, false, o.docName)
         continue
       }
       const text = state.doc.lineAt(o.anchor).text.trim()
@@ -2675,13 +2698,14 @@ const overlays = ViewPlugin.fromClass(class {
       // a value from inside a function or block that the run that shows does not have
       if (o.traced && !own) { o.range = [o.anchor, state.doc.lineAt(o.anchor).to]; o.set(NOT_IN_RUN, false, title); continue }
       o.anchor = s.from
-      o.range = [s.from, s.to]
+      const first = state.doc.lineAt(s.from) // marked from the start of its line (`if x: foo(x)`)
+      o.range = [first.from + /^\s*/.exec(first.text)[0].length, s.to]
       const label = s.value.spec.result.label
       o.set(s.value.spec.result, s.value.spec.stale, label ? `${title} \u00b7 ${label}` : title)
     }
     for (const o of this.all()) {
       o.syncDocs(state)
-      o.dom.classList.toggle("only-docs", !!o.docs && o.result === NO_VALUE)
+      o.dom.classList.toggle("only-docs", !!o.docName)
     }
     this.showRefs()
   }
@@ -2774,7 +2798,7 @@ const overlays = ViewPlugin.fromClass(class {
         for (const p of positions) {
           if (!p) continue
           p.o.dom.style.display = ""
-          p.o.dom.style.visibility = ""
+          p.o.dom.style.visibility = p.o.docName && !p.o.docs ? "hidden" : "" // until its docs loaded
           p.o.dom.style.left = p.x + "px"
           p.o.dom.style.top = p.y + "px"
           if (p.up === undefined) continue
@@ -2813,64 +2837,70 @@ const overlays = ViewPlugin.fromClass(class {
     this.showRefs()
   }
 
-  // what is under point p: {key, anchor, variable, line, kind}, or null.
-  // - On a name with a value: that variable or member (an element).
-  // - On a line (its code, or the value drawn after it, or within a space of either): the
-  //   statement that line starts. Inside a function or block a line without a value of its own (a
-  //   statement with a block, the call that ends a function) still is that line, never the
-  //   function around it. A continuation line of a multiline statement is that statement.
-  // - Further away (the indent, an empty line, far right of the line): the statement around the
-  //   line, as the whole function or block. An empty line showing the value of the statement above
-  //   it (`↳ 42`) is that statement.
-  // On a name without a value of its own (`print`, `io.File`, a function that did not run) the line
-  // or statement shows, with the docs of that name.
+  // what is under point p: {key, anchor, variable, docName, line, kind}, or null.
+  // - On a name: that variable or member, or only its docs when it has no value of its own (`print`,
+  //   `io.File`, a function that did not run). Between names there is nothing.
+  // - Before the first name of a line (the indent and part of the margin too) or after its last one
+  //   (the value drawn after it too): the statement of the line. Inside a function or block a line
+  //   without a value of its own (a statement with a block, the call that ends a function) still is
+  //   that line, never the function around it. A continuation line of a multiline statement is that
+  //   statement.
+  // - On an empty line showing the value of the statement above it (`↳ 42`): that statement.
   hoverTarget(p) {
-    const target = this.valueTarget(p)
-    if (!target || target.variable) return target
-    const state = this.view.state, pos = this.view.posAtCoords(p, false)
-    const e = pos === null ? null : exprAt(state, pos, true)
-    if (!e || !this.isOver(p, e.at, e.end) || docsAt(state, e.at) === null) return target
-    return this.unpinned({ ...target, key: `${target.key}#${e.at}`, docAt: e.at, kind: "element" })
-  }
-  isOver(p, from, to) {
-    const a = this.view.coordsAtPos(from, 1), b = this.view.coordsAtPos(to, -1)
-    return !!a && !!b && p.x >= a.left - 1 && p.x <= b.right + 1 && p.y >= a.top && p.y <= a.bottom
-  }
-  valueTarget(p) {
     // over a run picker or ◎ the mouse is after the button, not the value
     if (document.elementFromPoint(p.x, p.y)?.closest(".runs button")) return null
     const pos = this.view.posAtCoords(p, false)
     if (pos === null) return null
     const state = this.view.state, doc = state.doc, line = doc.lineAt(pos)
-    const v = variableAt(state, pos)
-    if (v && this.isOver(p, v.at, v.end)) return this.unpinned({ key: `v:${v.at}`, anchor: v.at, variable: v.name, kind: "element" })
+    const block = this.view.lineBlockAt(line.from), y = p.y - this.view.documentTop
+    if (y < block.top || y > block.bottom) return null // below the last line
     const statement = s => s && this.unpinned({ key: `s:${s.from}`, anchor: s.from, variable: null,
       kind: doc.lineAt(s.from).number === doc.lineAt(s.to).number ? "line" : "multi" })
     const span = this.lineSpan(line)
     if (!span) {
-      // an empty line: the value of the statement above drawn on it, or the statement around it
-      if (line.number > 1) {
-        const above = statementAt(state, doc.line(line.number - 1).to)
-        const pl = above && placement(state, above.from, above.to, above.value.spec.result)
-        if (pl && pl.kind === "below" && p.x <= this.belowRight(line)) return statement(above)
-      }
-      return statement(statementAround(state, line))
+      return this.inMargin(p) && p.x <= this.belowRight(line) ? statement(statementDrawn(state, line)) : null
     }
-    const sp = this.view.defaultCharacterWidth
-    if (p.x < span.left - sp || p.x > span.right + sp) return statement(statementAround(state, line))
-    // on the line: the statement it starts (the innermost one under the mouse, else the first)
-    const s = statementAt(state, pos)
-    if (s && s.from >= line.from) return statement(s)
+    const names = this.namesOn(line)
+    if (!names.length && /^\s*#/.test(line.text)) return null // only a comment
+    const left = names.length ? this.view.coordsAtPos(names[0].at, 1)?.left : Infinity
+    const right = names.length ? this.view.coordsAtPos(names.at(-1).end, -1)?.right : -Infinity
+    const starts = p.x < left + HOVER.edge, ends = p.x > right - HOVER.edge
+    if (!starts && !ends) {
+      const e = names.find(n => this.isOver(p, n.at, n.end))
+      if (!e) return null
+      if (variableAt(state, e.at)) return this.unpinned({ key: `v:${e.at}`, anchor: e.at, variable: e.name, kind: "element" })
+      if (docsAt(state, e.at) === null) return null
+      return this.unpinned({ key: `d:${e.at}`, anchor: e.at, variable: null, docName: e.name, kind: "element" })
+    }
+    if (!this.inMargin(p) || p.x > span.right + 2 * this.view.defaultCharacterWidth) return null
+    const drawn = statementDrawn(state, line)
+    if (drawn) return statement(drawn)
+    const around = statementAround(state, line)
+    if (around && !inBody(state, around.from, line)) return statement(around) // a continuation line
+    // the first on the line, the outermost of those starting there
     let first = null
     state.field(results).between(line.from, line.to, (from, to, value) => {
       if (value.spec.result.after) return
       if (from >= line.from && from <= line.to && (!first || from < first.from || (from === first.from && to > first.to))) first = { from, to, value }
     })
     if (first) return statement(first)
-    const around = statementAround(state, line)
-    if (around && !inBody(state, around.from, line)) return statement(around) // a continuation line
     const at = line.from + /^\s*/.exec(line.text)[0].length
     return this.unpinned({ key: `l:${at}`, anchor: at, variable: null, line: true, kind: "line" })
+  }
+  isOver(p, from, to) {
+    const a = this.view.coordsAtPos(from, 1), b = this.view.coordsAtPos(to, -1)
+    return !!a && !!b && p.x >= a.left - 1 && p.x <= b.right + 1 && p.y >= a.top && p.y <= a.bottom
+  }
+  // right of where the margin starts that belongs to the lines (the rest of the gutter is not)
+  inMargin(p) { return p.x >= this.view.contentDOM.getBoundingClientRect().left - HOVER.margin }
+  // the names and keywords on line (not in strings or comments), as exprAt gives them
+  namesOn(line) {
+    const names = []
+    for (const m of line.text.matchAll(/[\w$]+/g)) {
+      const e = exprAt(this.view.state, line.from + m.index, true)
+      if (e && !atoms.has(e.name)) names.push(e)
+    }
+    return names
   }
   unpinned(target) { return this.pins.some(o => o.key() === target.key) ? null : target }
 
@@ -2944,7 +2974,7 @@ const overlays = ViewPlugin.fromClass(class {
   }
 
   // with Cmd down: show what is under p at once, and move its overlay along with the mouse; a little
-  // off it on the same line (not onto a variable) the overlay stays, off the line it goes
+  // off it on the same line (not onto something else) the overlay stays, off the line it goes
   follow(p) {
     clearTimeout(this.restTimer)
     this.restPoint = null
@@ -2957,7 +2987,7 @@ const overlays = ViewPlugin.fromClass(class {
     }
     const lineOf = q => this.view.lineBlockAtHeight(q.y - this.view.documentTop).from
     const near = this.hover && this.lastHit && Math.abs(p.x - this.lastHit.x) <= HOVER.stick && lineOf(p) === lineOf(this.lastHit)
-    if (near && !target?.variable) return
+    if (near && !target) return
     this.hideHover()
     if (!target) return
     this.open(target, p)
@@ -2968,7 +2998,7 @@ const overlays = ViewPlugin.fromClass(class {
     this.hover = new ValueOverlay(this, false)
     this.hover.variable = target.variable
     this.hover.line = !!target.line
-    this.hover.docAt = target.docAt ?? null
+    this.hover.docName = target.docName ?? null
     this.hover.dom.classList.toggle("passthrough", this.mod)
     this.placeAt(this.hover, p)
     this.add(this.hover, target.anchor)
@@ -3016,6 +3046,8 @@ const overlays = ViewPlugin.fromClass(class {
     for (const o of this.all()) o.dom.remove()
     this.resized.disconnect()
     this.view.scrollDOM.removeEventListener("scroll", this.onScroll)
+    this.view.scrollDOM.removeEventListener("mousemove", this.onMove)
+    this.view.scrollDOM.removeEventListener("mouseleave", this.onLeave)
     window.removeEventListener("keydown", this.onKey)
     window.removeEventListener("keyup", this.onKeyUp)
     window.removeEventListener("blur", this.onBlur)
@@ -3024,8 +3056,6 @@ const overlays = ViewPlugin.fromClass(class {
   }
 }, {
   eventHandlers: {
-    mousemove(e) { this.mouseMoved(e) },
-    mouseleave() { this.leaveHover() },
     mousedown() { this.cancelHover() },
     wheel() { this.cancelHover() },
   },
