@@ -5,7 +5,7 @@
 #. > store = Persist.new("data.txt"); user = store.Object.get("user"); user.visits = 1
 new = name ->
     fd = io.File(name).open(create=true)
-    ids = HashMap.new
+    ids = Map.mutable
 
     record = cmd -> fd.write(_to_repr(cmd), "\n")
 
@@ -39,13 +39,13 @@ new = name ->
     object_new = id, silent ->
         id = id or genid()
         if not silent: record {new="Object", id=id}
-        res = {_id=id, _back=HashMap.new, class=PersistObjectClass}
+        res = {_id=id, _back=Map.mutable, class=PersistObjectClass}
         ids.set(id, res)
 
     list_new = id, silent ->
         id = id or genid()
         if not silent: record {new="List", id=id}
-        res = {_id=id, _back=Array.new, class=PersistListClass}
+        res = {_id=id, _back=List.mutable, class=PersistListClass}
         ids.set(id, res)
 
     revive = v ->

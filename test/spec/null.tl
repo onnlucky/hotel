@@ -154,7 +154,7 @@ test "a condition takes undefined as false":
     var $n = 0
     while [1, 2, 3][$n + 1]: $n += 1
     assert $n == 3
-    assert not u and (u xor true) == true and bool(u, 1, 2) == 2 and asBool(u) == false
+    assert not u and (u xor true) == true and bool(u, 1, 2) == 2
     var $w = 0
     $w = 1 unless m["b"]
     assert $w == 1

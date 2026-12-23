@@ -167,10 +167,6 @@ test "bytes are written as code":
     [Bytes(), Bytes(0, 1), Bytes("a\"\\\$b\t"), Bytes(0, "text", 255, "x")].each: b ->
         assert toString(b).eval == b
 
-test "Bin and isBin are the old names":
-    assert Bin(1, 2) == Bytes(1, 2) and isBin(Bytes(1)) and isBytes(Bin(1))
-    assert _type_name(Bytes(1)) == "Bytes"
-
 # ---- MutableBytes ----
 
 test "mutable bytes":

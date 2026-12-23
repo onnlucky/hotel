@@ -18,8 +18,8 @@ into_buf = buf, x, d, set ->
     { not x       }: buf.write("null")
     { isNumber(x) }: buf.write(x.toString)
     { isString(x) }: buf.write("\""); buf.write(x.escape(true)); buf.write("\"")
-    { isList(x) or isArray(x) }:
-        if isArray(x) and not set.add(x): buf.write("null"); return
+    { isList(x) or isMutableList(x) }:
+        if isMutableList(x) and not set.add(x): buf.write("null"); return
         buf.write("[")
         x.each: v, n ->
             if n > 1: buf.write(",")
@@ -33,8 +33,8 @@ into_buf = buf, x, d, set ->
             buf.write("\"", k.escape(true), "\"", ":")
             into_buf(buf, v, d + 1, set)
         buf.write("}")
-    { isMap(x) or isHashMap(x) }:
-        if isHashMap(x) and not set.add(x): buf.write("null"); return
+    { isMap(x) or isMutableMap(x) }:
+        if isMutableMap(x) and not set.add(x): buf.write("null"); return
         buf.write("{")
         x.each: k, v, n ->
             if n > 1: buf.write(",")
@@ -56,11 +56,9 @@ toBuffer = o ->
     into_buf(buf, o, 0, IdentitySet.new)
     return buf
 #. toBytes(value): the value as json, as utf8 `Bytes`
-#. toBin(value): the old name of `toBytes`
 toBytes = o -> toBuffer(o).read
-toBin = toBytes
 #. toString(value): the value as json; objects and maps become objects, lists arrays, sets objects with `true` values
 #. > json.toString({a=[1, 2]}) == "{\"a\":[1,2]}"
 toString = o -> toBuffer(o).readString
 
-{{ parse, toBuffer, toBytes, toBin, toString }}
+{{ parse, toBuffer, toBytes, toString }}

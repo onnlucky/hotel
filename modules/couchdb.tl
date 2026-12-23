@@ -25,7 +25,7 @@ query = base, url, data ->
 # using a weak map, so we only ever have a single Document alive
 docs = WeakMap.new
 outs = IdentitySet.new
-changes = Array.new
+changes = List.mutable
 
 store = doc ->
     res = query(doc._db.base, "/", doc._back, method="POST", contentType="application/json")
@@ -73,7 +73,7 @@ Document = db, data ->
     doc = {
         class = DocumentClass
         _db = db
-        _back = HashMap.new(data)
+        _back = Map.mutable(data)
     }
     { id                 }: docs[id] = doc
     { _has_lock(changes) }: outs.add(doc)
@@ -151,7 +151,7 @@ Database = dbname, host, port, create ->
                 block(Document(this, row.doc), n)
         toList = ->
             checkopen()
-            as = Array.new
+            as = List.mutable
             this.each: d -> as.add(d)
             return as.toList
         with = fn ->

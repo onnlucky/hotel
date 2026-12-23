@@ -1,13 +1,13 @@
 test "addAll":
-    res = Array.new
+    res = List.mutable
     assert res.addAll([1,2,3,4]) == res
     assert res.size == 4
     assert res[1] == 1
     assert res[-1] == 4
-    assert res.addAll(Set(5)).addAll(Array.new([6])).size == 6
+    assert res.addAll(Set(5)).addAll(List.mutable(6)).size == 6
 
 test "negative index":
-    res = Array.new([1,2,3,4])
+    res = List.mutable(1,2,3,4)
     assert res[-1] == 4
     assert res[4] == 4
     res[-1] = "hello"
@@ -23,7 +23,7 @@ test "negative index":
     assert res[4] == "hello"
 
 test "sparse":
-    res = Array.new([1,2,3,4])
+    res = List.mutable(1,2,3,4)
     res[100] = "hello"
     assert res[4] == 4
     assert res[5] == null
@@ -31,7 +31,7 @@ test "sparse":
     assert res.size == 100
 
 test "splice":
-    res = Array.new([1,2,3,4,5])
+    res = List.mutable(1,2,3,4,5)
     # res[2:3] = ["hello","world"]
     res.splice(2,4,["hello","world"])
     print repr res.toList
@@ -40,7 +40,7 @@ test "splice":
     assert res[3] == "world"
     assert res[4] == 5
 
-    res = Array.new([1,2,3,4,5])
+    res = List.mutable(1,2,3,4,5)
     # res[2:3] = ["hello"]
     res.splice(2,4,["hello"])
     assert res[1] == 1
@@ -48,7 +48,7 @@ test "splice":
     assert res[3] == 5
 
 test "reverseInPlace":
-    res = Array.new([1,2,3,4,5])
+    res = List.mutable(1,2,3,4,5)
     res.reverseInPlace
     print res[1], res[2], res[3], res[4], res[5]
     assert res[1] == 5
@@ -60,7 +60,7 @@ test "reverseInPlace":
     assert res[-2] == 2
 
 test "reverseInPlace 2":
-    res = Array.new
+    res = List.mutable
     res.reverseInPlace
     assert isUndefined(res[1])
 
@@ -84,7 +84,7 @@ test "reverseInPlace 2":
 
 
 test "get with a default":
-    a = Array.new
+    a = List.mutable
     a.add(1)
     assert a.get(1, 0) == 1
     assert a.get(2, 0) == 0

@@ -193,6 +193,7 @@ pub fn now(vm: &mut Vm) -> Result<f64, Flow> {
 pub fn install_modules(vm: &mut Vm) {
     vm.natives(&[
         ("_env_current", env_current),
+        ("_globals", globals),
         ("_vm_get_compiler", vm_get_compiler),
         ("_Module_new", module_new),
         ("_module_links", module_links),
@@ -200,6 +201,17 @@ pub fn install_modules(vm: &mut Vm) {
         ("_module_run", module_run),
         ("_unknown", |_, _| Value::Unknown.into()),
     ]);
+}
+
+/// _globals(): a MutableMap of the globals of the VM: its natives and what _install_global added
+fn globals(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    let mut table = crate::collections::Table::new();
+    for (k, v) in vm.globals.iter() {
+        table.set(Value::Str(k.clone()), v.clone());
+    }
+    let m = crate::collections::MMap::new();
+    *m.table.borrow_mut() = table;
+    Value::MMap(gc(m)).into()
 }
 
 /// _env_current(): a MutableMap of all names in scope, the closest first, then the globals

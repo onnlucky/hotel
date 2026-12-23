@@ -5,13 +5,13 @@
 rustabstract = (grammar ->
 
 
-names = HashMap.new
+names = Map.mutable
 grammar.each: rule -> names[rule.name] = rule
 
 TERMS = [prim=true,token=true,indent=true,addindent=true,setindent=true,resetindent=true,anchor=true]
 
-callersmap = HashMap.new
-callingmap = HashMap.new
+callersmap = Map.mutable
+callingmap = Map.mutable
 callers = rule, name ->
     assert name
     { TERMS[rule.type]    }: null
@@ -30,7 +30,7 @@ callers = rule, name ->
     {                     }: throw "unknown callers $(repr(rule))"
 grammar.each: rule -> callers(rule, rule.name)
 
-consumers = HashMap.new
+consumers = Map.mutable
 
 # TODO fold this in with tracing??
 # 2 == terminal
@@ -85,7 +85,7 @@ isterm = rule, seen ->
     consumers[rule] = term
 
 # TODO cache as well, or merge with above??
-directleft = HashMap.new
+directleft = Map.mutable
 trace = rule ->
     step = rule, seen ->
         { rule.type == "prim" and try(rule.text) }: true

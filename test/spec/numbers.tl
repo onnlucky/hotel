@@ -42,7 +42,7 @@ test "float only when asked for, and it stays float":
     assert Float("1.5") == 1.5 and Float("x") == null
 
 test "times":
-    res = Array.new
+    res = List.mutable
     10.times: n ->
         if n == 8: break
         if n == 3: continue
@@ -52,7 +52,7 @@ test "times":
     assert res[6] == 7
 
 test "upto":
-    res = Array.new
+    res = List.mutable
     10.to(50): n ->
         r = { n % 3 == 0 and n % 5 == 0 }: "fizz buzz"
             { n % 3 == 0                }: "fizz"

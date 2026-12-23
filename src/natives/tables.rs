@@ -17,12 +17,6 @@ use super::strings;
 use super::todo;
 use crate::vm::NativeFn;
 
-//. Array: the old name of `MutableList`
-//
-//. HashMap: the old name of `MutableMap`
-//
-//. Bin: the old name of `Bytes`
-//
 //. Int: the class of whole numbers, see `Number`
 //
 //. Num: the class of whole numbers too big for 64 bits, see `Number`
@@ -126,7 +120,6 @@ pub const MUTABLELIST: &[(&str, Option<NativeFn>)] = &[
 ];
 
 pub const MUTABLELIST_STATICS: &[(&str, Option<NativeFn>)] = &[
-    ("new", Some(kinds::array_new)),
 ];
 
 // BLazy
@@ -414,7 +407,6 @@ pub const MUTABLEMAP: &[(&str, Option<NativeFn>)] = &[
 ];
 
 pub const MUTABLEMAP_STATICS: &[(&str, Option<NativeFn>)] = &[
-    ("new", Some(maps::map_mutable_new)),
 ];
 
 // IdentitySet

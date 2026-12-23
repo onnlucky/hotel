@@ -2265,6 +2265,19 @@ impl Vm {
     }
 
     fn suggest_name(&self, f: &CodeFrame, name: &Sym) -> String {
+        // names hotel had before
+        let now = match name.as_str() {
+            "Array" => "a MutableList now, make one with List.mutable",
+            "HashMap" => "a MutableMap now, make one with Map.mutable",
+            "Bin" => "Bytes now",
+            "isArray" => "isMutableList now",
+            "isHashMap" => "isMutableMap now",
+            "isBin" => "isBytes now",
+            _ => "",
+        };
+        if !now.is_empty() {
+            return format!("; it is {}", now);
+        }
         let mut s = crate::preview::Suggest::new(name.as_str());
         let mut env = Some(f.env.clone());
         while let Some(e) = env {

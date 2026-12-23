@@ -701,7 +701,7 @@ fn trace_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Opaque(crate::heap::gc_opaque(t)).into()
 }
 
-// _trace_runs(t): the runs of the bodies that ran outside any other traced run: a #HashMap body ->
+// _trace_runs(t): the runs of the bodies that ran outside any other traced run: a MutableMap body ->
 // runs (see src/trace.rs)
 fn trace_runs(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(t) = trace_of(args.get(0)) else { return vm.fail("expect a trace") };

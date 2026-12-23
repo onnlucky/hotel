@@ -118,7 +118,7 @@ parseQueryKeyVal = in ->
 parseQuery = in ->
     in = pChar("?".code)(in)
     keyval = pMany(parseQueryKeyVal)(in)
-    map = HashMap.new
+    map = Map.mutable
     keyval.value.each: o -> map.set(o.k, o.v)
     keyval.set(map)
 
@@ -170,13 +170,13 @@ parseHeader = in ->
     })
 
 createmap = ls ->
-    map = HashMap.new
+    map = Map.mutable
     ls.each: e -> map[e.key] = e.value
     return map
 
 parseFormData = in ->
     keyval = pMany(parseQueryKeyVal)(in)
-    map = HashMap.new
+    map = Map.mutable
     keyval.value.each: o -> map.set(o.k, o.v)
     keyval.set(map)
 

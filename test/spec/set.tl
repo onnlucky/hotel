@@ -104,7 +104,7 @@ test "a MutableSet":
     assert s.has([1, 2]) and s.size == 5
     assert s.toSet == Set(3, 2, 1, [1, 2], 5)
     assert s.clear.size == 0
-    xs = Array.new
+    xs = List.mutable
     assert s.add(xs).add(xs).size == 1
 
 test "a MutableSet grows and deletes":

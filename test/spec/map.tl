@@ -126,12 +126,6 @@ test "mutable gives a MutableMap copy":
     e["x"] = 2
     assert d["x"] == 1 and e["x"] == 2 and e["nope"] == 7
 
-test "HashMap is the old name of MutableMap":
-    assert HashMap == MutableMap
-    h = HashMap.new([a=1], default=0)
-    assert h isa MutableMap and isMutableMap(h) and isHashMap(h) and h["b"] == 0
-    assert _type_name(h) == "MutableMap"
-
 test "filter and setAll":
     m = [a=1, b=2, c=3]
     assert m.filter(k, v -> v > 1) == [b=2, c=3]

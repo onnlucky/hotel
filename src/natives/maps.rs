@@ -85,9 +85,9 @@ pub fn object_from(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         },
         Some(Value::MMap(m)) => match object_of(&m.table.borrow()) {
             Some(o) => o.into(),
-            None => vm.fail("only a HashMap with all String keys can be an Object"),
+            None => vm.fail("only a MutableMap with all String keys can be an Object"),
         },
-        _ => vm.fail("expect a Map, Object, or HashMap"),
+        _ => vm.fail("expect a Map, Object, or MutableMap"),
     }
 }
 
@@ -114,7 +114,7 @@ fn hash_of(v: &Value) -> Value {
 /// Map(*maps, **entries)
 pub fn map_call(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut table = Table::new();
-    if let Err(f) = add_all(vm, &mut table, &args.positional(), "Map() expects Maps, Objects, HashMaps or [key, value] Lists") {
+    if let Err(f) = add_all(vm, &mut table, &args.positional(), "Map() expects Maps, Objects, MutableMaps or [key, value] Lists") {
         return f;
     }
     for (k, v) in args.named_pairs() {
@@ -186,8 +186,6 @@ pub fn map_mutable(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. with a function or block instead, `fn(key)` makes the value of a missing key, which is then added
 //. > counts = Map.mutable(default=0); counts["a"] += 1; counts["a"] == 1
 //. > groups = Map.mutable(k -> List.mutable); groups["a"].add(1); groups["a"].size == 1
-//
-//. MutableMap.new(*maps, default): the old way to write `Map.mutable`
 pub fn map_mutable_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut m = MMap::new();
     let deflt = args.named("default").cloned().filter(|d| !d.is_undef());
@@ -289,7 +287,7 @@ pub fn mmap_to_object(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let o = object_of(&m.table.borrow());
     match o {
         Some(o) => o.into(),
-        None => vm.fail("only a HashMap with all String keys can be an Object"),
+        None => vm.fail("only a MutableMap with all String keys can be an Object"),
     }
 }
 

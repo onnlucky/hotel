@@ -1,5 +1,5 @@
 // The methods of the VM's kinds of values: String, List, Map, Set, Args, the mutables, numbers,
-// and the globals that make them (Object, Array, HashMap, Env, Int).
+// and the globals that make them (Object, MutableList, MutableMap, Env, Int).
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -154,13 +154,13 @@ pub fn install(vm: &mut Vm) {
     use super::tables as t;
     install_class(vm, "String", &["String"], None, t::STRING, t::STRING_STATICS);
     install_class(vm, "List", &["List"], Some(super::lists::list_new), t::LIST, t::LIST_STATICS);
-    install_class(vm, "MutableList", &["MutableList", "Array"], None, t::MUTABLELIST, t::MUTABLELIST_STATICS);
+    install_class(vm, "MutableList", &["MutableList"], None, t::MUTABLELIST, t::MUTABLELIST_STATICS);
     install_class(vm, "Map", &["Map"], Some(super::maps::map_call), t::MAP, t::MAP_STATICS);
-    install_class(vm, "MutableMap", &["MutableMap", "HashMap"], None, t::MUTABLEMAP, t::MUTABLEMAP_STATICS);
+    install_class(vm, "MutableMap", &["MutableMap"], None, t::MUTABLEMAP, t::MUTABLEMAP_STATICS);
     install_class(vm, "Set", &["Set"], Some(super::sets::set_call), t::SET, t::SET_STATICS);
     install_class(vm, "MutableSet", &["MutableSet"], None, t::MUTABLESET, &[]);
     install_class(vm, "Args", &["Args"], Some(args_new), t::ARGS, t::ARGS_STATICS);
-    install_class(vm, "Bytes", &["Bytes", "Bin"], Some(super::buffers::bytes_new), t::BYTES, t::BYTES_STATICS);
+    install_class(vm, "Bytes", &["Bytes"], Some(super::buffers::bytes_new), t::BYTES, t::BYTES_STATICS);
     install_class(vm, "MutableBytes", &["MutableBytes"], None, t::MUTABLEBYTES, &[]);
     install_class(vm, "IdentitySet", &["IdentitySet"], None, t::IDENTITYSET, t::IDENTITYSET_STATICS);
     install_class(vm, "WeakMap", &["WeakMap"], None, t::WEAKMAP, t::WEAKMAP_STATICS);
@@ -750,18 +750,6 @@ pub fn mlist_pop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. MutableList.toList: an immutable copy of the list
 pub fn mlist_to_list(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::list(target_mlist(args).map(|l| l.items.borrow().clone()).unwrap_or_default()).into()
-}
-//. MutableList.new(*lists): the old way to write `List.mutable`, taking lists instead of values
-pub fn array_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let mut items = vec![];
-    for v in args.positional() {
-        match &v {
-            Value::List(l) => items.extend(l.items.iter().cloned()),
-            Value::MList(l) => items.extend(l.items.borrow().iter().cloned()),
-            _ => return vm.fail("expect list or array"),
-        }
-    }
-    Value::MList(gc(MList::new(items))).into()
 }
 
 // ---- MutableMap ----

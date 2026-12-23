@@ -1,5 +1,5 @@
 test "map":
-    map = HashMap.new
+    map = Map.mutable
     map["a"] = "-1"
     map["b"] = "-2"
     ls = map.map(k, v, n -> k + v)
@@ -7,25 +7,25 @@ test "map":
     assert ls[1] == "a-1" or ls[2] == "b-2"
 
 test "toMap":
-    map = HashMap.new
+    map = Map.mutable
     map["a"] = "-1"
     map["b"] = "-2"
     assert isMap(map.toMap)
     assert map.toMap["a"] == "-1"
 
 test "toObject":
-    map = HashMap.new
+    map = Map.mutable
     map["a"] = "-1"
     map["b"] = "-2"
     assert isObject(map.toObject)
     assert map.toObject.a == "-1"
 
 test "new with maps and objects":
-    h = HashMap.new([a=1], {b=2})
+    h = Map.mutable([a=1], {b=2})
     assert h.size == 2 and h["a"] == 1 and h["b"] == 2
 
 test "get with a default":
-    map = HashMap.new
+    map = Map.mutable
     map["a"] = 1
     assert map.get("a", 0) == 1
     assert map.get("b", 0) == 0
@@ -33,7 +33,7 @@ test "get with a default":
     assert isUndefined(map["b"])
 
 test "default value":
-    counts = HashMap.new(default=0)
+    counts = Map.mutable(default=0)
     ["x", "y", "x"].each: k -> counts[k] += 1
     assert counts["x"] == 2 and counts["y"] == 1
     assert counts["z"] == 0
@@ -41,28 +41,28 @@ test "default value":
     assert counts.get("z", 5) == 5
 
 test "default block":
-    groups = HashMap.new: Array.new
+    groups = Map.mutable: List.mutable
     groups["a"].add(1)
     groups["a"].add(2)
     assert groups["a"].size == 2 and groups.size == 1
-    upper = HashMap.new: k -> k.upper
+    upper = Map.mutable: k -> k.upper
     assert upper["abc"] == "ABC" and upper.size == 1
 
 test "default block can recurse (memoize)":
     var fib
-    fib = HashMap.new: n ->
+    fib = Map.mutable: n ->
         { n <= 2 }: 1
         {        }: fib[n - 1] + fib[n - 2]
     assert fib[50] == 12586269025
     assert fib.size == 50
 
 test "default block that throws stores nothing":
-    m = HashMap.new: k -> throw "no $k"
+    m = Map.mutable: k -> throw "no $k"
     assert try(m["a"], "fallback") == "fallback"
     assert m.size == 0
 
 test "numbers that are equal are the same key":
-    h = HashMap.new
+    h = Map.mutable
     h[1] = "int"; h['c'] = "text"; h[2**70] = "big"; h[0] = "zero"
     assert h[1.0] == "int" and h["c"] == "text" and isUndefined(h[99])
     assert h[2**70] == "big" and h[2**69 * 2] == "big"

@@ -29,7 +29,7 @@ opensText = line ->
 # the line of its closing quotes, start nothing
 statementsOf = source ->
     lines = source.split("\n", trim=false, keepempty=true)
-    res = Array.new
+    res = List.mutable
     var $from = 0
     var $last = 0
     var $inText = null

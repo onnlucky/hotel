@@ -52,7 +52,7 @@ test "return with several values from a ( ) scope":
     assert f() == 3
 
 test "a ( ) scope inside a loop block":
-    var out = Array.new
+    var out = List.mutable
     [1, 2, 3].each: x ->
         v = (
             if x == 2: return "two"

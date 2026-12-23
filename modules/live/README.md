@@ -131,7 +131,7 @@ completion lists), depth first:
 
 Completion suggests what can be typed at the cursor, from the values the script has right now:
 
-- Names: `Ha` offers `HashMap`, the names defined above the cursor (with their values) and, inside
+- Names: `Ha` offers `MutableMap`, the names defined above the cursor (with their values) and, inside
   a function or block, its parameters and the names it defines above the cursor (with their values
   from the run that shows), then globals, modules and keywords. Names starting with `_` show once
   you type `_`.
@@ -408,7 +408,7 @@ value (`→ too big: 10`):
   failed. Only kept runs can show (the first three, the last three and those that printed),
   so a frame further out can show an earlier run than the last one before its call.
 - Hovering a name in a frame shows the value it had when it threw (a `var` too).
-- The statements below are undone, so the Arrays, HashMaps and `var`s the script changes are as
+- The statements below are undone, so the MutableLists, MutableMaps and `var`s the script changes are as
   they were when it threw, and the tasks of all statements are paused (`!` tasks stop where they
   next run). Escape or the × in the bar goes back: the tasks run on, the statements below run again
   (their io replayed).
@@ -499,7 +499,7 @@ called do not, the run may go another way now.
 - Escape (or the bar's ×) ends focus: the script runs from the top again, with all edits.
 
 Re-running a statement puts back what it changed first: each statement runs with an undo journal
-that records the `var` slots, `Array`s and `HashMap`s it changes, and before a statement runs
+that records the `var` slots, `MutableList`s and `MutableMap`s it changes, and before a statement runs
 again the journals of it and of the statements below it are undone, newest first. So editing
 `counts[w] += 1` or `total += 10` does not count twice, and editing a statement no longer reruns
 the script from the top. Not undone yet: `Buffer`s, mutable fields of objects (`this.count += 1`),
@@ -561,7 +561,7 @@ Undo journals are `_journal_new`, `_journal_undo` and `Task.new(journal=j)`, in 
 a mutable value carries the epoch it was created or last recorded in, and a task records a value
 (a copy of its contents) only the first time it changes it during a newer journal.
 Replaying effects is a tape (`_tape_new`, `Task.new(tape=t)`, `src/journal.rs`): results are kept
-by key, and how many of each key were used is a HashMap recorded in the statement's journal, so
+by key, and how many of each key were used is a MutableMap recorded in the statement's journal, so
 undoing a statement rewinds the tape to before it. `io.effect` in `modules/io.tl` wraps the io
 operations; `time()` and `localtime()` use the tape, and `random` keeps its state in the
 journal. `_journal_stats(j)` tells the server what a statement replayed, for the gutter marks.
@@ -595,7 +595,7 @@ expression (`evalHover`). `print` used as a value is logged without a site, unle
 calling it has a print call too. `/prints` sends the logs of the statements, in order.
 Errors inside bodies: when an error unwinds a frame of the bytecode (`Vm::code_error`),
 `Vm::trace_unwind` (`src/trace.rs`) takes the run of the frame's env, finds the statement it was at
-from its pc (`Code::stmt_at`), and records the error in the run's 9th element, a HashMap of the error
+from its pc (`Code::stmt_at`), and records the error in the run's 9th element, a MutableMap of the error
 point of that statement -> `[error, origin]`; origin is true for the first traced frame since it was
 thrown (`error_traced` of the task, reset by `Vm::throw` unless the handler that caught it throws it
 again). It keeps the run like `keepRuns` does. A lazy frame (`try(f(x))`) records in the run of the

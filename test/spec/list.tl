@@ -118,7 +118,7 @@ test "reduce":
     assert res == 6
     res = [1,2].reduce(null): tmp, e -> [tmp, e]
     assert res == [[null, 1], 2]
-    res = Array.new([1,2,3]).reduce(6): tmp, e -> tmp + e
+    res = List.mutable(1,2,3).reduce(6): tmp, e -> tmp + e
     assert res == 12
     res = try(([1].reduce(6, initial=6): tmp, e -> tmp + e), "twice")
     assert res == "twice"
@@ -177,12 +177,13 @@ test "toSet":
     xs = List.mutable(1)
     assert [xs, xs, List.mutable(1)].toSet.size == 2
 
-test "Array is the old name of MutableList":
-    assert Array == MutableList
-    a = Array.new([1, 2], [3])
-    assert a isa MutableList and isMutableList(a) and isArray(a)
-    assert a.toList == [1, 2, 3]
-    assert _type_name(a) == "MutableList"
+test "the old names are gone":
+    env = _env.keys
+    ["Array", "HashMap", "Bin", "isArray", "isHashMap", "isBin"].each: n -> assert not env.has(n), n
+    msg = (catch: e -> return e.msg
+        "Array.new".eval)
+    assert msg.find("List.mutable"), msg
+    assert try(MutableList.new, "gone") == "gone" and try(MutableMap.new, "gone") == "gone"
 
 test "filter, sort, reverse, randomize and slice give a new List, also of a MutableList":
     l = [1, 2, 3]

@@ -100,7 +100,7 @@ test "a peek ref reads a function without closing it":
             Object.each(x): k, v -> if isList(v) or isObject(v): $o = Object.set($o, k, peek(v))
             return $o
         {}: return x
-    kept = Array.new
+    kept = List.mutable
     env = {keep=(v -> kept.add(v))}
     compile = tree -> compiler.load(compiler.compile(source, tree, buffer=true), env, _env).frame.run
     f = compile(peek(compiler.parse(source)))

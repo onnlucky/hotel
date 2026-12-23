@@ -116,7 +116,7 @@ encodeMap = m ->
 writeCode = mod, c, scope ->
     buf = Buffer.new
     var $pc = 0
-    calls = Array.new
+    calls = List.mutable
     loop:
         op = c.code[($pc += 1)]
         { op == "end"    }: # end
@@ -232,9 +232,9 @@ opname = op ->
     { op == "**" }: return "pow"
 
 compile = (text, ast(=null) ->
-    globals = HashMap.new
-    functions = Array.new
-    ids = Array.new
+    globals = Map.mutable
+    functions = List.mutable
+    ids = List.mutable
 
     var closefn
     ScopeClass = {
@@ -249,7 +249,7 @@ compile = (text, ast(=null) ->
 
                 # otherwise create the name now
                 type = "local"
-                _, id = ids.add({{name,type},at=Array.new([pos])})
+                _, id = ids.add({{name,type},at=List.mutable(pos)})
                 _, at = this.locals.add(name)
                 this.names[name] = {arg=false,{at,id,fn,type}}
             return fn
@@ -261,7 +261,7 @@ compile = (text, ast(=null) ->
             if this.locals[-1] == name and this.names[name]?fn:
                 ref = this.names[name]
                 return ref.at, ref.id
-            _, id = ids.add({{name,type},at=Array.new([pos])})
+            _, id = ids.add({{name,type},at=List.mutable(pos)})
             _, at = this.locals.add(name)
             this.names[name] = {arg=false,{at,id,type}}
             return at, id
@@ -273,7 +273,7 @@ compile = (text, ast(=null) ->
         localvars = ->
             this.locals.map(name -> this.names[name]?type == "var")
         addarg = name, pos, field ->
-            _, id = ids.add({{name},at=Array.new([pos])})
+            _, id = ids.add({{name},at=List.mutable(pos)})
             _, at = this.args.add(name)
             this.names[name] = {arg=true,field=field or false,{at,id}}
             return id
@@ -332,10 +332,10 @@ compile = (text, ast(=null) ->
         block = block or false
         returns = returns or false
         ctor = ctor or false
-        names = HashMap.new
-        open = HashMap.new
-        locals = Array.new
-        args = Array.new
+        names = Map.mutable
+        open = Map.mutable
+        locals = List.mutable
+        args = List.mutable
     }
 
     # The members of a class, between its methods (and its constructor) and the scope the class is
@@ -523,10 +523,10 @@ compile = (text, ast(=null) ->
             # (`var x` is a var field); `name = <function>` is a method, `name = <class>` an inner
             # class, `x = v` a field and `var x = v` a var field; `local x = v` is a local of the
             # constructor; everything else is code of the constructor
-            fields = Array.new        # its own fields, in the order declared
-            members = HashMap.new     # name -> "field", "var", "method" or "class"
-            varpos = HashMap.new      # var field name -> pos
-            hidden = Array.new        # inner classes
+            fields = List.mutable        # its own fields, in the order declared
+            members = Map.mutable     # name -> "field", "var", "method" or "class"
+            varpos = Map.mutable      # var field name -> pos
+            hidden = List.mutable        # inner classes
             cname = name or "<Anon>"
             isMutable = term?mutable != null
             declare = member, kind, pos ->
@@ -562,7 +562,7 @@ compile = (text, ast(=null) ->
                         throw "class $(cname) has var field '$f' on line $line; $(how)"
 
             # members of the classes it extends, if the compiler knows them
-            inherited = HashMap.new
+            inherited = Map.mutable
             body.each: stm ->
                 if not isCall(stm, "extend"): continue
                 t = stm.args[1]?v
@@ -572,7 +572,7 @@ compile = (text, ast(=null) ->
                 r = outerscope.ref(base.name, peek=true)
                 bases = ids[r?id]?members
                 if bases: bases.each: k, v -> if not inherited[k]: inherited[k] = v
-            all = HashMap.new
+            all = Map.mutable
             inherited.each: k, v -> all[k] = v
             members.each: k, v -> all[k] = v
 
@@ -581,10 +581,10 @@ compile = (text, ast(=null) ->
             args = ([{name="class",pos=term.pos}] + fargs).map(arg, n ->
                 scope.addarg(arg.name, arg.pos, isField(arg)); argspec(arg))
 
-            methods = HashMap.new
-            extends = Array.new
-            classfields = HashMap.new
-            inner = Array.new
+            methods = Map.mutable
+            extends = List.mutable
+            classfields = Map.mutable
+            inner = List.mutable
 
             # each argument in order: its default when it is an expression, then its field
             argfieldinit = fargs.map(arg, n ->
@@ -913,8 +913,8 @@ compile = (text, ast(=null) ->
             data = (term?data or []).map(term -> lex(scope, term))
             {type=term.type,{data}, pos=term?pos}
         { term.type == "object" or term.type == "map" }:
-            map = HashMap.new
-            fill = Array.new
+            map = Map.mutable
+            fill = List.mutable
             (term?data or []).each: entry ->
                 { entry?names }:
                     entry.names.each(term ->
@@ -1073,7 +1073,7 @@ compile = (text, ast(=null) ->
     # cache the position to line information for a little bit
     lines = (
         var $at = 0
-        lines = Array.new
+        lines = List.mutable
         loop:
             $at = text.find('\n', $at + 1)
             if not $at:
@@ -1101,11 +1101,11 @@ compile = (text, ast(=null) ->
         {             }: [_type_name(v), v]
     builder_new = functions -> {
         functions = functions
-        datas = Array.new
-        dataIndex = HashMap.new
-        globals = Array.new
-        globalsIndex = HashMap.new
-        functions = HashMap.new
+        datas = List.mutable
+        dataIndex = Map.mutable
+        globals = List.mutable
+        globalsIndex = Map.mutable
+        functions = Map.mutable
         data = v, code ->
             if not code and not isFloat(v) and not isDecimal(v):
                 ref = encodeLiteral v
@@ -1114,7 +1114,7 @@ compile = (text, ast(=null) ->
             ref = this.dataIndex[key]
             if ref: return ref
             bin = { isList(v)   }: encodeList(v.map(v -> this.data(v)))
-                  # keys sorted: an Object keeps the order it was made in, here a HashMap's, which
+                  # keys sorted: an Object keeps the order it was made in, here a MutableMap's, which
                   # differs between VMs; sorted, any VM writes the same bytes
                   { isObject(v) }: encodeMap(Object.keys(v).sort.map(k -> [this.data(k), this.data(Object.get(v, k))]).flatten)
                   { isString(v) }: encodeString(v)

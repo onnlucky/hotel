@@ -65,7 +65,7 @@ test "from various constructors":
     assert String(Buffer.new("hello")) == "hello"
     assert String(104,101,108,108,111) == "hello"
     assert String([104,101,108,108,111]) == "hello"
-    assert String(Array.new([104,101,108,108,111])) == "hello"
+    assert String(List.mutable(104,101,108,108,111)) == "hello"
 
 test "from flattened list":
     assert String([[104,101],[108,108,[111]]]) == "hello"

@@ -34,7 +34,7 @@ walk = node, match, result(=null) ->
     return
 
 query = node, match ->
-    ls = Array.new
+    ls = List.mutable
     walk(node, match, ls)
     return ls
 

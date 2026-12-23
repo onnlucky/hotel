@@ -41,7 +41,7 @@ test "frame.locals":
 
     f1 = "a = 1".eval(frame=true, {})
     f1.run
-    f2 = "m = HashMap.new; m[\"k\"] = 2".eval(frame=f1, {})
+    f2 = "m = Map.mutable; m[\"k\"] = 2".eval(frame=f1, {})
     f2.run
     assert f2.locals.a == 1
     assert f2.locals.m["k"] == 2

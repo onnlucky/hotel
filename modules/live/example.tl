@@ -3,7 +3,7 @@ x = 40
 y = x + 2
 
 words = "the cat sat on the mat with the hat".split
-counts = HashMap.new
+counts = Map.mutable
 words.each: w -> counts[w] = (counts[w] or 0) + 1
 counts
 

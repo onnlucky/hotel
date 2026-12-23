@@ -1,4 +1,4 @@
-# undo journals: a task with a journal records the var slots, Arrays and HashMaps it changes,
+# undo journals: a task with a journal records the var slots, MutableLists and MutableMaps it changes,
 # and _journal_undo puts them back
 
 inJournal = j, block ->
@@ -6,8 +6,8 @@ inJournal = j, block ->
     t.run(block)
     t.value
 
-test "undo puts back an Array":
-    xs = Array.new([1, 2, 3])
+test "undo puts back a MutableList":
+    xs = List.mutable(1, 2, 3)
     j = _journal_new()
     inJournal(j, ->
         xs.add(4)
@@ -21,16 +21,16 @@ test "undo puts back an Array":
     assert repr(xs.toList) == repr([1, 2, 3])
     assert _journal_size(j) == 0
 
-test "undo puts back a cleared and popped Array":
-    xs = Array.new([1, 2, 3])
+test "undo puts back a cleared and popped MutableList":
+    xs = List.mutable(1, 2, 3)
     j = _journal_new()
     inJournal(j, -> xs.pop; xs.clear; xs.add(9))
     assert repr(xs.toList) == repr([9])
     _journal_undo(j)
     assert repr(xs.toList) == repr([1, 2, 3])
 
-test "undo puts back a HashMap":
-    m = HashMap.new({a=1, b=2})
+test "undo puts back a MutableMap":
+    m = Map.mutable({a=1, b=2})
     j = _journal_new()
     inJournal(j, ->
         m["a"] += 10
@@ -42,9 +42,9 @@ test "undo puts back a HashMap":
     assert m["a"] == 1 and m["b"] == 2 and not m.has("c")
     assert m.size == 2
 
-test "undo puts back a cleared HashMap and one filled by its block":
-    m = HashMap.new({a=1})
-    g = HashMap.new: k -> Array.new
+test "undo puts back a cleared MutableMap and one filled by its block":
+    m = Map.mutable({a=1})
+    g = Map.mutable: k -> List.mutable
     j = _journal_new()
     inJournal(j, ->
         m.clear
@@ -86,8 +86,8 @@ test "undo puts back var slots":
 test "values created while recording are not recorded":
     j = _journal_new()
     res = inJournal(j, ->
-        xs = Array.new
-        m = HashMap.new
+        xs = List.mutable
+        m = Map.mutable
         var n = 0
         100.times: xs.add(1); m[n] = n; n += 1
         [xs, m, n]
@@ -96,7 +96,7 @@ test "values created while recording are not recorded":
     assert _journal_size(j) == 0
 
 test "a value is recorded once per journal":
-    xs = Array.new
+    xs = List.mutable
     j = _journal_new()
     inJournal(j, -> 1000.times: xs.add(1))
     assert _journal_size(j) == 1
@@ -104,7 +104,7 @@ test "a value is recorded once per journal":
     assert xs.size == 0
 
 test "journals undo in reverse order step by step":
-    xs = Array.new
+    xs = List.mutable
     var n = 0
     j1 = _journal_new()
     inJournal(j1, -> xs.add(1); n += 1)
@@ -127,7 +127,7 @@ test "journals undo in reverse order step by step":
 
 test "a value created in one journal and changed in the next":
     j1 = _journal_new()
-    xs = inJournal(j1, -> Array.new([1]))
+    xs = inJournal(j1, -> List.mutable(1))
     j2 = _journal_new()
     inJournal(j2, -> xs.add(2))
     assert _journal_size(j2) == 1
@@ -135,7 +135,7 @@ test "a value created in one journal and changed in the next":
     assert repr(xs.toList) == repr([1])
 
 test "tasks started inside a journal record into it":
-    xs = Array.new
+    xs = List.mutable
     j = _journal_new()
     inJournal(j, -> (!xs.add(1)).value)
     assert xs.size == 1
@@ -143,7 +143,7 @@ test "tasks started inside a journal record into it":
     assert xs.size == 0
 
 test "without a journal, or with journal=null, nothing is recorded":
-    xs = Array.new
+    xs = List.mutable
     j = _journal_new()
     t = Task.new(journal=j)
     t.run(-> Task.new(journal=null).run(-> xs.add(1)).value)
@@ -152,8 +152,8 @@ test "without a journal, or with journal=null, nothing is recorded":
     assert _journal_size(j) == 0
 
 test "an exempt value is never recorded":
-    m = _journal_exempt(HashMap.new)
-    xs = _journal_exempt(Array.new)
+    m = _journal_exempt(Map.mutable)
+    xs = _journal_exempt(List.mutable)
     j = _journal_new()
     inJournal(j, -> m["a"] = 1; xs.add(1))
     assert _journal_size(j) == 0

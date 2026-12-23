@@ -90,7 +90,7 @@ memberNames = v -> completion.memberNames(v)
 
 # names defined in this repl session
 userNames = ->
-    res = Array.new
+    res = List.mutable
     if isFrame(env):
         var $i = 0
         while $i < env.size:
@@ -101,7 +101,7 @@ userNames = ->
     res
 
 topNames = ->
-    seen = HashMap.new
+    seen = Map.mutable
     add = n -> seen[toString(n)] = true
     userNames().each(add)
     completion.globalNames().each(add)
@@ -125,7 +125,7 @@ isNamespace = v -> isObject(v) or try(repr(v).startsWith("<Class@"))
 # a short description of a name: signature, docs, members
 describe = full, base, v, name, maxlines ->
     key = findDoc(docKeysFor(base, v, name))
-    out = Array.new
+    out = List.mutable
     sig = completion.docSig(key)
     from = { key and key != full }: "   ($key)"
            {                     }: ""
@@ -165,11 +165,11 @@ listCandidates = cands, base, v ->
     width, height = term.measure
     shown = cands[:40]
     keys = shown.map(c -> findDoc(docKeysFor(base, v, c)))
-    heads = Array.new
+    heads = List.mutable
     shown.each: c, at ->
         heads.add(c + completion.docSig(keys[at]))
     namew = min(30, heads.toList.map(h -> h.size).max)
-    lines = Array.new
+    lines = List.mutable
     heads.toList.each: h, at ->
         line = "  " + pad(h, namew) + "  " + firstLine(keys[at])
         lines.add(line[:width - 1].trim)
@@ -260,7 +260,7 @@ syntax basics:
   x = 42                     immutable binding;  var n = 0; n += 1 for mutable
   "sum: \$x \$(x + 1)"         string interpolation;  'no \$x here' has none
   [1, 2, 3]  [a=1, b=2]      List and Map, 1-based: xs[1], xs[-1], xs[2:3] (inclusive)
-  {x=1, y=2}                 Object;  HashMap.new, Array.new, Set() are mutable
+  {x=1, y=2}                 Object;  Map.mutable, List.mutable, Set() are mutable
   f = a, b -> a + b          function;  f(1, 2) or f 1, 2;  obj.method needs no ()
   xs.map(x -> x * 2)         pass a function, or a block:  xs.each: x -> print x
   if x > 1: print "big"      one-line if;  also: print "big" if x > 1
@@ -275,11 +275,11 @@ syntax basics:
 modulesText = ->
     loadDocs()
     mods = moduleNames()
-    out = Array.new
+    out = List.mutable
     out.add("modules (use them by name, they load on first use):")
     mods.each: m -> out.add("  " + pad(m, 12) + firstLine(findDoc([m])))
     out.add("")
-    out.add("built in: String List Map Object HashMap Array Set Buffer Bytes Regex Task Number")
+    out.add("built in: String List Map Object MutableMap MutableList Set Buffer Bytes Regex Task Number")
     out.add("explore with tab or /doc, e.g.  io.<tab>  or  /doc io")
     out.toList.join("\n")
 
@@ -326,8 +326,8 @@ runCommand = line ->
 
 # ---- history ----
 
-older = Array.new
-newer = Array.new
+older = List.mutable
+newer = List.mutable
 HIST = _io_getenv("HOME") + "/.tlhistory"
 readSharedHistory = ->
     history = try(io.File(HIST).readString.split("\n", keepempty=false, trim=true))

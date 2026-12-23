@@ -4,8 +4,8 @@ test "parse":
 test "toString":
     assert json.toString({hello=42}) == "{\"hello\":42}"
 
-test "toBin":
-    assert json.toBin({hello=42}) == Bytes("{\"hello\":42}")
+test "toBytes":
+    assert json.toBytes({hello=42}) == Bytes("{\"hello\":42}")
 
 test "toBuffer":
     assert json.toBuffer({hello=42}).readString == "{\"hello\":42}"
@@ -19,10 +19,10 @@ test "set":
     assert json.toString(Set("hello")) == "{\"hello\":true}"
 
 test "array":
-    assert json.toString(Array.new([1,2,3])) == "[1,2,3]"
+    assert json.toString(List.mutable(1,2,3)) == "[1,2,3]"
 
 test "hashmap":
-    assert json.toString(HashMap.new({hello=42})) == "{\"hello\":42}"
+    assert json.toString(Map.mutable({hello=42})) == "{\"hello\":42}"
 
 test "complex":
     a = [1,2,3,4,5,6,7,8,9,0]
@@ -37,7 +37,7 @@ test "floats":
     assert json.parse(json.toString(ref)) == ref
 
 test "circular":
-    a = HashMap.new({hello=42})
+    a = Map.mutable({hello=42})
     a.set("test", true)
     a.set("self", a)
     assert a["test"]

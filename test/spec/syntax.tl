@@ -41,7 +41,7 @@ test "negative operator works for many different expressions":
 
 
 test "if else if chains take only the first true branch":
-    var ran = Array.new
+    var ran = List.mutable
     kind = x ->
         if x == 1:
             ran.add("one")
@@ -72,7 +72,7 @@ test "if else if chains take only the first true branch":
         r
     assert noElse(1) == "one" and noElse(2) == "two" and noElse(3) == "none"
 
-    var seen = Array.new
+    var seen = List.mutable
     [1, 2, 3, 4].each: x ->
         if x == 1: continue
         else if x == 4: break
@@ -171,7 +171,7 @@ test "op-assign on an index":
     m["l"] += [2]
     assert m["a"] == 2 and m["b"] == -3 and m["s"] == "x"
     assert m["l"].size == 2 and m["l"][2] == 2
-    a = Array.new
+    a = List.mutable
     a.add(5)
     a[1] *= 3
     a[-1] += 1

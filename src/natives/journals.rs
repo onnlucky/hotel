@@ -45,7 +45,7 @@ pub fn tape_of(v: Option<&Value>) -> Option<Gc<Tape>> {
 }
 
 // _journal_new(): a new undo journal; give it to a task with Task.new(journal=j), and the
-// task (and the tasks it starts) records the var slots, Arrays and HashMaps it changes
+// task (and the tasks it starts) records the var slots, MutableLists and MutableMaps it changes
 // [readonly] true: record nothing, instead changing a var slot, MutableList, MutableMap or
 // MutableSet made before the journal throws, and so do mutable fields, outside effects (#io.effect)
 // and random numbers; for running code of the script that should not change anything (toString)
@@ -60,7 +60,7 @@ fn journal_readonly(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Value::Bool(vm.readonly()).into()
 }
 
-// _journal_undo(journal): put back all var slots, Arrays and HashMaps the journal recorded,
+// _journal_undo(journal): put back all var slots, MutableLists and MutableMaps the journal recorded,
 // to how they were before the first change; returns how many values were put back
 fn journal_undo(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
@@ -284,7 +284,7 @@ fn journal_grant(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(n as i64).into()
 }
 
-// _journal_exempt(value): never record changes to value (an Array, HashMap or MutableSet) in a journal, for
+// _journal_exempt(value): never record changes to value (a MutableList, MutableMap or MutableSet) in a journal, for
 // state that is not the script's, like the cache of loaded modules; returns value
 fn journal_exempt(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = args.arg(0);

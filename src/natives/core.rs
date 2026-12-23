@@ -117,8 +117,8 @@ pub fn allow_undefineds(vm: &mut Vm) {
     for name in [
         "add", "sub", "mul", "div", "idiv", "fdiv", "mod", "pow", "neg", "bnot", "band", "bor", "bxor", "lsh",
         "rsh", "rrsh", "eq", "neq", "lt", "lte", "gt", "gte", "isUndefined", "isDefined", "repr", "type",
-        "_type_name", "_String_text", "return", "goto", "_same", "isArray", "isBignum", "isBin", "isBool",
-        "isBuffer", "isBytes", "isDecimal", "isFloat", "isFrame", "isFunction", "isHashMap", "isInt", "isList",
+        "_type_name", "_String_text", "return", "goto", "_same", "isBignum", "isBool",
+        "isBuffer", "isBytes", "isDecimal", "isFloat", "isFrame", "isFunction", "isInt", "isList",
         "isMap", "isMutableBytes", "isMutableList", "isMutableMap", "isMutableSet", "isNull", "isNumber",
         "isObject", "isRegex", "isSet", "isString", "isVar", "isMutableObject", "_is_user_object",
         "_String_cat", "_names_of", "_fields_of", "_values_of", "out", "isUserClass", "not", "xor", "assert", "print", "show",

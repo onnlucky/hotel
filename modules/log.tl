@@ -5,7 +5,7 @@ levels = [TRACE=8,DEBUG=7,INFO=6,NOTICE=5,WARNING=4,ERROR=3,FATAL=2]
 
 # global mutable state ...
 var loglevel = DEFAULT_LEVEL
-filelevels = HashMap.new
+filelevels = Map.mutable
 
 # to get and cache the hostname
 # TODO use uname syscall instead, and muck with domains?

@@ -1,5 +1,5 @@
 test "members":
-    names = completion.membersOf(HashMap.new)
+    names = completion.membersOf(Map.mutable)
     assert names["set"] == "method"
     assert names["keys"] == "method"
     assert not names.has("+")
@@ -15,11 +15,11 @@ test "user classes":
     assert names["len"] == "method"
 
 test "names":
-    assert completion.isIdent("HashMap")
+    assert completion.isIdent("MutableMap")
     assert completion.isIdent("\$total")
     assert not completion.isIdent("1x")
     assert not completion.isIdent("a.b")
-    assert completion.globalNames().find("HashMap")
+    assert completion.globalNames().find("MutableMap")
     assert completion.moduleNames().find("io")
     assert not completion.moduleNames().find("completion")
     assert completion.keywords.find("return")

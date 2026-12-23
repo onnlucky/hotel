@@ -15,7 +15,7 @@ test2 = -> test()
     test2()
 )
 
-a = Array.new
+a = List.mutable
 a.add(1)
 
 catch: e -> out(e, "\n")

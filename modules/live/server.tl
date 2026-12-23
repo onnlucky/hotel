@@ -322,11 +322,11 @@ preview = v(=undefined), max(=null), changed(=null) ->
 # how many operations a Graphics or Canvas had, by id
 DRAWINGS = [|"Graphics", "Image", "Canvas"|]
 isDrawing = v(=undefined) -> isDefined(v) and v != null and DRAWINGS.has(_type_name(v))
-drawnUpto = HashMap.new
+drawnUpto = Map.mutable
 MAX_DRAWN = 300_000 # operations of a drawing the page gets
 
 # values that can be inspected get an id, the page asks for their children by id
-handles = HashMap.new
+handles = Map.mutable
 var $nextId = 0
 register = v(=undefined) ->
     if not isContainer(v): return null
@@ -388,9 +388,9 @@ MAX_COPY_DEPTH = 100
 
 # the [key, value] pairs of a map-like value, all of them
 entries = v(=undefined) ->
-    res = Array.new
+    res = List.mutable
     { isObject(v) }: Object.each(v): k, x -> if k != "class": res.add([k, x])
-    { isMap(v) or isHashMap(v) }: v.each: k, x -> res.add([k, x])
+    { isMap(v) or isMutableMap(v) }: v.each: k, x -> res.add([k, x])
     {}: _fields_of(v).each: kv -> res.add(kv)
     res.toList
 
@@ -402,10 +402,10 @@ hotelCode = v(=undefined), depth ->
     { v == null      }: return "null"
     { isNumber(v)    }: return repr(v)
     { isList(v)      }: return "[" + v.map(code).join(", ") + "]"
-    { isArray(v)     }: return "[" + v.toList.map(code).join(", ") + "]"
+    { isMutableList(v) }: return "[" + v.toList.map(code).join(", ") + "]"
     { isSet(v)       }: return "[|" + v.toList.map(code).join(", ") + "|]"
     { isObject(v)    }: return "{" + entries(v).map(kv -> kv[1] + "=" + code(kv[2])).join(", ") + "}"
-    { isMap(v) or isHashMap(v) }:
+    { isMap(v) or isMutableMap(v) }:
         es = entries(v)
         if es.size == 0: return "[=]"
         if es.find(kv -> not isString(kv[1])): return "[" + es.map(kv -> "[" + code(kv[1]) + ", " + code(kv[2]) + "]").join(", ") + "]"
@@ -421,12 +421,12 @@ jsonable = v(=undefined), depth ->
     plain = x -> jsonable(x, depth + 1)
     { isUndefined(v) }: return null
     { v == null or isString(v) or isNumber(v) or isBool(v) }: return v
-    { isList(v) or isArray(v) or isSet(v) or isMutableSet(v) }:
-        items = Array.new
+    { isList(v) or isMutableList(v) or isSet(v) or isMutableSet(v) }:
+        items = List.mutable
         v.each: x -> items.add(plain(x))
         return items.toList
-    { isObject(v) or isMap(v) or isHashMap(v) or _fields_of(v).size > 0 }:
-        res = HashMap.new
+    { isObject(v) or isMap(v) or isMutableMap(v) or _fields_of(v).size > 0 }:
+        res = Map.mutable
         entries(v).each: kv ->
             key = { isString(kv[1]) }: kv[1]
                   {                 }: toString(kv[1])
@@ -464,7 +464,7 @@ var $traceId = 0
 newTraceId = -> $traceId += 1
 
 # the points that only show an error: of a statement that has no value of its own (see addSite)
-ERROR_ONLY = HashMap.new
+ERROR_ONLY = Map.mutable
 
 # what the VM records of the value of a statement (see _code_trace)
 TRACE_FIRST = 1
@@ -566,14 +566,14 @@ passiveAssign = stm -> isObject(stm) and stm?type == "assign" and stm?value != n
 # print is a name of the script: prev is the frame of the statements above)
 analyze = text, ast, prev ->
     trackPrint = not frameHas(prev, "print") and not definesPrint(ast)
-    starts = Array.new([0]) # offset where each line starts
+    starts = List.mutable(0) # offset where each line starts
     text.each: c, n -> if c == '\n': starts.add(n)
     lineOf = pos ->
         var $line = 1
         while $line < starts.size and starts[$line + 1] <= pos: $line += 1
         $line
-    bodies = HashMap.new
-    points = HashMap.new
+    bodies = Map.mutable
+    points = Map.mutable
     var $parent = 0 # the body being analyzed
     textLines = text.split("\n", trim=false, keepempty=true)
     # the line and column of the guard whose body starts at pos, when the body is on lines of its
@@ -717,8 +717,8 @@ analyze = text, ast, prev ->
         )
         # a guard with its body below it shows on the line of the guard, as a block does
         head = guard and guardHead(pos)
-        bodies[id] = { head }: {line=head[1], col=head[2], pos=pos, function=false, inline=false, parent=$parent, names=Array.new, stmts=Array.new, params=Array.new}
-                     {      }: {line=lineOf(pos), col=pos - starts[lineOf(pos)], pos=pos, function=function or false, cls=cls or false, inline=firstLine == lineOf(pos), parent=$parent, names=Array.new, stmts=Array.new, params=Array.new}
+        bodies[id] = { head }: {line=head[1], col=head[2], pos=pos, function=false, inline=false, parent=$parent, names=List.mutable, stmts=List.mutable, params=List.mutable}
+                     {      }: {line=lineOf(pos), col=pos - starts[lineOf(pos)], pos=pos, function=function or false, cls=cls or false, inline=firstLine == lineOf(pos), parent=$parent, names=List.mutable, stmts=List.mutable, params=List.mutable}
         outer = $parent
         $parent = id
         # the parameters (not `this.x` fields), kept in hidden points
@@ -826,8 +826,8 @@ analyze = text, ast, prev ->
         walkFields(t, null)
 
     # the statements of the statement itself: only their print sites; its value is what it returns
-    top = Array.new
-    tops = Array.new # where the statements of the statement itself start: [line, pos]
+    top = List.mutable
+    tops = List.mutable # where the statements of the statement itself start: [line, pos]
     ast.body.each: stm ->
         $site = null
         walk(stm)
@@ -847,9 +847,9 @@ traceValueFn = _env["_trace_value"]
 # trace the code of each body of a compiled statement (see _code_trace), found by where it starts
 # and how many statements it has (a class that returns has its statements in a scope of their own,
 # where its constructor starts); the code of the statement itself only for its print sites
-# Returns the code of each body: a HashMap id -> code, 0 -> the code of the statement itself
+# Returns the code of each body: a MutableMap id -> code, 0 -> the code of the statement itself
 registerCodes = module, bodies, top ->
-    found = HashMap.new
+    found = Map.mutable
     codes = _module_codes(module)
     codes.each: c ->
         if c[4] and top and c[3] == top.size:
@@ -869,7 +869,7 @@ registerCodes = module, bodies, top ->
             found[id] = $code
     found
 
-# undo journals: each statement records the var slots, Arrays and HashMaps it changes (see
+# undo journals: each statement records the var slots, MutableLists and MutableMaps it changes (see
 # runStatement); a tl without them restarts the script instead (see runUpTo)
 JOURNALS = isDefined(_env.get("_journal_new"))
 JOURNAL_TASKS = isDefined(_env.get("_journal_tasks"))
@@ -940,11 +940,11 @@ PRINT_HEAD = 5_000 # a statement keeps the first and last this many lines of wha
 PRINT_SHOW = 2_000 # lines /prints sends, around the one asked for
 # [log of the statement running now or null, last seq]; not journaled, undoing a statement
 # drops its log instead
-PRINTING = Array.new([null, 0])
+PRINTING = List.mutable(null, 0)
 
 # sites: site -> [calls, first seq, last seq], of all calls, also those not kept
 newPrintLog = ->
-    log = {head=Array.new, tail=Array.new([Array.new]), dropped=Array.new([0]), sites=HashMap.new}
+    log = {head=List.mutable, tail=List.mutable(List.mutable), dropped=List.mutable(0), sites=Map.mutable}
     if JOURNALS:
         exempt = _env["_journal_exempt"]
         exempt(log.head); exempt(log.tail); exempt(log.dropped); exempt(log.tail[1]); exempt(log.sites)
@@ -960,7 +960,7 @@ addPrint = log, entry ->
     tail.add(entry)
     # keep the last PRINT_HEAD; dropping half a full tail at once keeps adding cheap
     if tail.size >= PRINT_HEAD * 2:
-        rest = Array.new(tail.toList[PRINT_HEAD + 1:])
+        rest = tail.toList[PRINT_HEAD + 1:].mutable
         if JOURNALS: _env["_journal_exempt"](rest)
         log.tail[1] = rest
         log.dropped[1] += PRINT_HEAD
@@ -1003,14 +1003,14 @@ printed = run, site, values, named ->
 PRINT_RUNS = 200 # runs that printed kept per body (and per run of the body it is in)
 # (all = true keeps them past that, for the frames of an error)
 keepRuns = run, all ->
-    path = Array.new
+    path = List.mutable
     var $kept = true
     var $r = run
-    while $r and isArray($r) and $r.size >= 6:
+    while $r and isMutableList($r) and $r.size >= 6:
         r = $r
         path.add([r[5], r[3]])
         runs = r[6]
-        if not runs[8]: runs[8] = HashMap.new
+        if not runs[8]: runs[8] = Map.mutable
         { runs[8].has(r[3]) }: null
         { all or runs[8].size < PRINT_RUNS }: runs[8][r[3]] = r
         {}: $kept = false
@@ -1036,10 +1036,10 @@ scriptPrint = ->
 
 # ---- show: open an inspector (or canvas graphic) for values shown in a statement ----
 SHOW_MAX = 200
-SHOWING = Array.new([null])
+SHOWING = List.mutable(null)
 
 newShowLog = ->
-    log = {items=Array.new, dropped=Array.new([0])}
+    log = {items=List.mutable, dropped=List.mutable(0)}
     if JOURNALS:
         exempt = _env["_journal_exempt"]
         exempt(log.items); exempt(log.dropped)
@@ -1061,7 +1061,7 @@ scriptShow = ->
         v = args.get(1)
         log.items.add({multi=false, val=storable(v), ver=mutableVersion(v)})
     {}:
-        vs = Array.new
+        vs = List.mutable
         var $i = 0
         while $i < n:
             $i += 1
@@ -1071,7 +1071,7 @@ scriptShow = ->
 
 summarizeShows = log ->
     if not log or log.items.size == 0: return null
-    out = Array.new
+    out = List.mutable
     log.items.each: e ->
         if e.multi:
             previews = e.val.map(x -> preview(unkept(x)))
@@ -1085,7 +1085,7 @@ TRACE_ENV = {print=scriptPrint, show=scriptShow}
 
 # globals of the script are those of String.eval: the boot environment (_env), else a module,
 # which evaluating its name loads; looked up once
-moduleCache = HashMap.new
+moduleCache = Map.mutable
 if JOURNALS: _env["_journal_exempt"](moduleCache)
 resolveModule = name ->
     known = moduleCache.get(name)
@@ -1099,7 +1099,7 @@ resolveModule = name ->
 tryAnalyze = text, ast, prev ->
     catch: e ->
         print "live: cannot trace this statement: $(messageOf(e))"
-        return HashMap.new, HashMap.new, null, null, false, []
+        return Map.mutable, Map.mutable, null, null, false, []
     analyze(text, ast, prev)
 
 # compile a statement with tracing, on top of frame prev: returns frame, bodies, points, the
@@ -1122,15 +1122,15 @@ compileStatement = text, prev ->
 # whether mutable value v changed since it had version (see _mutable_version)
 changedSince = v(=undefined), version -> isNumber(version) and isMutable(v) and version != mutableVersion(v)
 
-# the runs a statement recorded (HashMap body -> runs), with previews:
+# the runs a statement recorded (MutableMap body -> runs), with previews:
 # [{body, count, runs=[{n, values=[{point, value, id, open}], children=<the same, for the bodies inside>}]}]
 # n is the run number: 1, 2, 3, count - 2, count - 1 and count, and those kept besides (keepRuns)
 summarize = all ->
     if not all: return []
-    res = Array.new
+    res = List.mutable
     all.each: body, runs ->
         count = runs[1]
-        kept = Array.new
+        kept = List.mutable
         # runs kept as they printed or threw (see keepRuns, tlTraceUnwind), or are on the stack of an error
         printed = runs.get(8, null)
         extra = (printed and printed.keys.sort.toList) or []
@@ -1144,7 +1144,7 @@ summarize = all ->
                   { n <= 3         }: runs[n + 1]
                   {                }: null
             if not run: continue
-            shown = Array.new
+            shown = List.mutable
             run[1].each: key, x ->
                 # several values are kept as a list, with -point -> how many (see src/trace.rs)
                 if key < 0 and isNumber(x): continue
@@ -1159,8 +1159,8 @@ summarize = all ->
                 {}: shown.add({point=key.abs, value=preview(v, null, changedSince(v, recorded)), id=keep(v, recorded), open=isContainer(v), errVal=isErrorValue(v)})
             # the errors that unwound the run, at the statements that threw them (or passed them on),
             # [error, origin, only]: only for a statement without a value of its own (see addSite)
-            errors = HashMap.new
-            (run.get(9, null) or HashMap.new).each: point, entry ->
+            errors = Map.mutable
+            (run.get(9, null) or Map.mutable).each: point, entry ->
                 errors[point] = [entry[1], entry[2], ERROR_ONLY.has(point)]
             # the run threw when an error stopped one of its statements (one that has a value caught
             # it: `try(f(), 0)`); a statement without a value of its own (a loop, `if`) shows it only
@@ -1215,7 +1215,7 @@ thisOf = f ->
 
 errorFrames = stack ->
     if not stack: return null
-    frames = Array.new
+    frames = List.mutable
     var $i = 0
     var $last = 0 # the last frame in a statement, those below it are the server's
     var $lazy = false
@@ -1231,7 +1231,7 @@ errorFrames = stack ->
         $lazy = f.lazy
         locals = f.locals
         run = f?run
-        run2 = { isArray(run) and run.size >= 6 }: run
+        run2 = { isMutableList(run) and run.size >= 6 }: run
                {                                }: null
         before = frames.get(-1, null)
         if run2 and before and before?run == run2: continue
@@ -1272,13 +1272,13 @@ stackFor = statements, n ->
 
 # the frames of statement n for the page, entries the results of the statements up to n
 framesOf = statements, n, frames, entries ->
-    counts = HashMap.new(default=0)
+    counts = Map.mutable(default=0)
     entries.each: r, i ->
         if i >= n: break
         r.traces.each: tr -> counts[tr.body] += tr.count
-    modules = HashMap.new
+    modules = Map.mutable
     entries.each: r, i -> if r?module: modules[r.module] = i
-    out = Array.new
+    out = List.mutable
     frames.each: f ->
         if f?gap: out.add({gap=f.gap}); continue
         at = modules.get(f.file, null)
@@ -1290,8 +1290,8 @@ framesOf = statements, n, frames, entries ->
         path = f.path.map(step, i ->
             { i == 1 }: [step[1], step[2] + counts[step[1]]]
             {        }: step).toList
-        locals = Array.new
-        (f.locals or HashMap.new).each: name, v ->
+        locals = List.mutable
+        (f.locals or Map.mutable).each: name, v ->
             if "$name".startsWith("."): continue
             locals.add({name="$name", value=preview(v), id=keep(v), open=isContainer(v)})
         body = { f.run }: f.run[5]
@@ -1299,7 +1299,7 @@ framesOf = statements, n, frames, entries ->
         seq = { f.run }: f.run.get(7, null)
               {       }: null
         # the fields of its this: a name of the class around the method is that field of this
-        fields = Array.new
+        fields = List.mutable
         (f?this and _fields_of(f.this) or []).each: kv ->
             if isDefined(kv[2]): fields.add({name=kv[1], value=preview(kv[2]), id=keep(kv[2]), open=isContainer(kv[2])})
         out.add({line=st.from + line - 1, col=col, function=f.function, body=body, path=path, locals=locals.toList, this=fields.toList, inFile=true, seq=seq, until=f.until})
@@ -1348,7 +1348,7 @@ deadlockLines = e -> ([deadlockSummary(e)] + deadlockOf(e).map(t -> deadlockLine
 # the lines the page shows for a deadlock of a statement: as deadlockLines, each task with the line
 # it waits at, entries the results of the statements (to find the line of a frame, see framesOf)
 deadlockText = summary, tasks, statements, entries ->
-    modules = HashMap.new
+    modules = Map.mutable
     entries.each: r, i -> if r?module: modules[r.module] = i
     lines = tasks.map(t ->
         at = t.at and modules.get(t.at.file, null)
@@ -1382,7 +1382,7 @@ var $current = null # the task running a statement, aborted when a newer request
 SYMBOLS = [[">>>", 3], ["**", 6], ["//", 5], ["/.", 5], ["==", 2], ["!=", 2], ["<=", 2], [">=", 2],
            ["<<", 3], [">>", 3], ["+", 4], ["-", 4], ["*", 5], ["/", 5], ["%", 5], ["<", 2], [">", 2],
            ["&", 3], ["|", 3], ["^", 3]]
-WORDS = HashMap.new
+WORDS = Map.mutable
 WORDS["or"] = 0; WORDS["xor"] = 0; WORDS["and"] = 1; WORDS["isa"] = 2
 DQUOTE = "\""[1]
 QUOTE = "'"[1]
@@ -1401,7 +1401,7 @@ skipQuoted = text, i, quote ->
 # the binary operators outside brackets and strings, as [at, op, level], and where the
 # expression ends (a top-level comma starts the assert's message)
 topOperators = text ->
-    ops = Array.new
+    ops = List.mutable
     var $depth = 0
     var $i = 1
     var $operand = false # an operand ended just before, so + and - are binary here
@@ -1452,7 +1452,7 @@ splitExpression = text ->
     if ops.size == 0: return [text[:stop - 1].trim], []
     loosest = ops.map(o -> o[3]).min
     cuts = ops.filter(o -> o[3] == loosest)
-    parts = Array.new
+    parts = List.mutable
     var $from = 1
     cuts.each: o ->
         parts.add(text[$from:o[1] - 1].trim)
@@ -1472,7 +1472,7 @@ explainAssert = text, prev ->
     undo({{ journal }})
     if not values: throw "cannot explain"
 
-    shown = Array.new
+    shown = List.mutable
     values.each: v, n ->
         if n > 1: shown.add(ops[n - 1])
         shown.add(v)
@@ -1521,7 +1521,7 @@ wrapStatement = res, rerun, trace, shape, journal, log, showLog, stopTrace ->
     traces = sumPair[1]
     shows = sumPair[2]
     isPassive = shape.get("passive", false) or (res.status == "ok" and res.value == "null" and shows != null)
-    res = Object.set(res, {bodies=shape.get("bodies", HashMap.new), points=shape.get("points", HashMap.new), traces=traces, rawRuns=runs, journal=journal, effects=effectsOf(journal, rerun), prints=log, shows=shows, passive=isPassive, module=shape.get("module", null), mod=shape.get("mod", null), quota=$quota, time=$time})
+    res = Object.set(res, {bodies=shape.get("bodies", Map.mutable), points=shape.get("points", Map.mutable), traces=traces, rawRuns=runs, journal=journal, effects=effectsOf(journal, rerun), prints=log, shows=shows, passive=isPassive, module=shape.get("module", null), mod=shape.get("mod", null), quota=$quota, time=$time})
     # a statement that ends in a print shows what that printed last; one that has no value (null)
     # what it printed last
     if res.status != "ok": return res
@@ -1554,7 +1554,7 @@ compileErrorResult = statement, prev, e ->
 runStatement = statement, prev, rerun, prepare(=null) ->
     # the statements the runner of a break runs stop at its breakpoints, no others
     trace = _trace_new(LIVE[1] != null)
-    shape = HashMap.new
+    shape = Map.mutable
     LIVE[2] = trace
     LIVE[3] = shape
     log = newPrintLog()
@@ -1662,7 +1662,7 @@ resumeLimitPaused = version ->
 
 # results of statements run since the last restart, in order: {source, frame, status, value, id,
 # journal}
-cache = Array.new
+cache = List.mutable
 var $ranTo = 0   # highest statement that ran on the cached frames
 var $version = 0 # bumped by each request, older requests stop when they see it changed
 var $busy = false
@@ -1729,7 +1729,7 @@ runUpTo = statements, target, version, deadline(=null) ->
 # values the script changes are as they were when it threw, and the tasks of all statements are
 # paused (see _journal_pause); the next run of another mode resumes them, and runs those below again
 # (io replayed from the tape).
-PAUSED = Array.new
+PAUSED = List.mutable
 pauseAll = ->
     if not JOURNALS or not isDefined(_env.get("_journal_pause")): return
     cache.each: r ->
@@ -1797,7 +1797,7 @@ focusEnter = req, statements ->
     old = cache[$at]
     # the bodies of statement S get new ids when it is compiled again: the same by place
     prepare = bodies ->
-        mapped = HashMap.new
+        mapped = Map.mutable
         old.bodies.each: id, b ->
             bodies.each: nid, nb -> if nb.line == b.line and nb.col == b.col: mapped[id] = nid
         trap = path.map(step, i ->
@@ -1852,7 +1852,7 @@ leaveFocus = ->
 lineMap = changes, oldText, newText ->
     olds = linesOf(oldText)
     news = linesOf(newText)
-    res = Array.new
+    res = List.mutable
     var $i = 1
     var $pos = 0
     var $a = 0
@@ -1865,7 +1865,7 @@ lineMap = changes, oldText, newText ->
             $line += 1
         $line
     # as [kept, deleted, inserted text], replacements next to each other as one
-    parts = Array.new
+    parts = List.mutable
     ((changes or []) + [1_000_000_000]).each: part ->
         { isNumber(part) }: parts.add([true, part, null])
         {                }:
@@ -1883,7 +1883,7 @@ lineMap = changes, oldText, newText ->
         # the inserted lines that start a line, and the line they are on
         # (lineAt only goes forward: the line the new text starts on first)
         first = lineAt($b)
-        starts = Array.new
+        starts = List.mutable
         if not kept:
             var $o = $b
             part[3].split("\n", trim=false, keepempty=true).each: l, k ->
@@ -1914,7 +1914,7 @@ lineMap = changes, oldText, newText ->
 # statement: a body's first line and the lines indented below it; bodies on one line share one
 regionsOf = bodies, lines ->
     rs = bodies.values.map(b -> [b.line, bodyEnd(lines, min(b.line, lines.size))]).toList
-    out = Array.new
+    out = List.mutable
     rs.sort((x, y -> x[1] < y[1] or (x[1] == y[1] and x[2] > y[2]))).each: g ->
         if out.size == 0 or g[1] > out[-1][2]: out.add(g)
     out.toList
@@ -1956,8 +1956,8 @@ focusRerun = statements, line, col, source, changes ->
         rel = h - statements[m].from + 1
         if rel < 1 or rel > ls.size: return null
         [h, h + bodyEnd(ls, rel) - rel]
-    swaps = Array.new
-    regions = Array.new
+    swaps = List.mutable
+    regions = List.mutable
     var $focusId = null
     var $focusCode = null
     var $focusCls = false
@@ -1977,7 +1977,7 @@ focusRerun = statements, line, col, source, changes ->
         var $rs = regionsOf(shown.bodies, ols)
         isFocus = n == f.S0
         if isFocus: $rs = $rs.filter(g -> not (g[1] <= f.h0 and g[2] >= f.e0)).toList + [[f.h0, f.e0]]
-        changed = Array.new
+        changed = List.mutable
         $rs.each: g ->
             foc = isFocus and g[1] == f.h0 and g[2] == f.e0
             h = { foc }: line
@@ -1992,8 +1992,8 @@ focusRerun = statements, line, col, source, changes ->
             changed.add({h0=g[1], e0=g[2], newAbs=ext[1], lines=nl, focus=foc})
         if changed.size == 0: continue
         # the statement as it was, with the changed functions as written now
-        hybrid = Array.new
-        placed = Array.new
+        hybrid = List.mutable
+        placed = List.mutable
         var $i = 1
         changed.toList.sort((x, y -> x.h0 < y.h0)).each: c ->
             while $i < c.h0:
@@ -2069,9 +2069,9 @@ focusRerun = statements, line, col, source, changes ->
     # the runs, before undoing what the call changed (the run it is in gets it as a child)
     container = { f.parent }: f.parent[2]
                 {          }: runs
-    mine = HashMap.new
+    mine = Map.mutable
     if container and container.get(id, null): mine[id] = container[id]
-    others = HashMap.new
+    others = Map.mutable
     runs.each: b, r -> if b != id and b != f.body: others[b] = r
     s = Task.new(QUOTA, depth=DEPTH)
     s.run(-> peek(); [summarize(mine), summarize(others)])
@@ -2124,7 +2124,7 @@ focusResponse = statements, error ->
 # to (also the next top-level statement); out, the next after this run returned; continue, the
 # breakpoint again. Any other run ends it: the stopped task is aborted, what its statement did
 # undone, and the run goes on as always (focus from a frame then replays to that run, see focusEnter).
-LIVE = Array.new([null, null, null]) # the statement running: [n (when the runner runs it), trace, shape]
+LIVE = List.mutable(null, null, null) # the statement running: [n (when the runner runs it), trace, shape]
 # $brk: {line, target, S, at, end}: the line asked for, where its statement starts (or the line),
 # the statement it is in, the line of it with the breakpoint (from 1 in the statement); end
 # [line, indent] when it is below the last statement of a function or block, at its end (see
@@ -2133,10 +2133,10 @@ var $brk = null
 var $runner = null
 var $stepping = false
 
-# the statements to stop in front of for line (from 1 in the statement): HashMap body id -> [numbers
+# the statements to stop in front of for line (from 1 in the statement): MutableMap body id -> [numbers
 # of its statements], 0 for the statements of the statement itself (tops, see analyze)
 breakTargets = bodies, tops, line ->
-    res = HashMap.new
+    res = Map.mutable
     add = id, n -> (res[id] = res.get(id, []) + [n])
     # a function or block whose statements start below this line: its first statement
     bodies.each: id, b ->
@@ -2245,7 +2245,7 @@ breakDisarm = ->
     BREAK_CODES.clear
 
 # the statements of the break: set by breakRunner
-BREAK_STATEMENTS = Array.new([null])
+BREAK_STATEMENTS = List.mutable(null)
 statements0 = -> BREAK_STATEMENTS[1][$brk.S]
 
 # runs the statements from S on, as runUpTo does
@@ -2339,8 +2339,8 @@ breakResponse = statements ->
     t = Task.new(QUOTA, depth=DEPTH)
     t.run(-> peek(); summarize(_trace_runs(trace)))
     traces = try(t.value, [])
-    partial = {source=statements[n].text, frame=null, status="paused", value="paused", id=null, bodies=shape.get("bodies", HashMap.new),
-               points=shape.get("points", HashMap.new), traces=traces, module=shape.get("module", null)}
+    partial = {source=statements[n].text, frame=null, status="paused", value="paused", id=null, bodies=shape.get("bodies", Map.mutable),
+               points=shape.get("points", Map.mutable), traces=traces, module=shape.get("module", null)}
     entries = cache.toList + [partial]
     # where it stopped: the statement of a body (in the statement that defines it) or of statement n;
     # at the end of a body (kind "end"), its last statement with a line
@@ -2348,7 +2348,7 @@ breakResponse = statements ->
     var $where = null
     { at[3] }:
         entries.each: res, i ->
-            b = (res?bodies or HashMap.new).get(at[3], null)
+            b = (res?bodies or Map.mutable).get(at[3], null)
             if b:
                 var $k = min(at[4], b.stmts.size)
                 while $k > 1 and not b.stmts[$k][5]: $k -= 1
@@ -2461,7 +2461,7 @@ run = req ->
 allResults = statements, extra(=null) ->
     entries = { extra }: cache.toList + [extra]
               {       }: cache.toList
-    results = Array.new
+    results = List.mutable
     entries.each: res, n ->
         stack = { res.status == "paused"                         }: res.stack
                 { res.status == "error" or res.status == "limit" }: try(stackFor(statements, n), null)
@@ -2489,7 +2489,7 @@ allResults = statements, extra(=null) ->
 # print there: [{site, line, col, end, count, first, last}], first and last the seq of its first
 # and last line, summed over all statements (a function defined above prints in those below)
 printSites = cache, points ->
-    calls = HashMap.new
+    calls = Map.mutable
     cache.each: res ->
         sites = res?prints?sites
         if not sites: continue
@@ -2497,7 +2497,7 @@ printSites = cache, points ->
             had = calls.get(site, null)
             calls[site] = { had }: [had[1] + c[1], had[2], c[3]]
                           {     }: c
-    res = Array.new
+    res = List.mutable
     calls.each: site, c ->
         p = points.get(site, null)
         if p and p.print: res.add({site=site, line=p.line, col=p.col, end=p.end, count=c[1], first=c[2], last=c[3]})
@@ -2521,8 +2521,8 @@ typeOf = kept(=undefined) ->
     { isUndefined(v) or v == null }: null
     {                             }: _type_name(v)
 traced = statements, entries, focus ->
-    bodies = Array.new
-    points = HashMap.new
+    bodies = List.mutable
+    points = Map.mutable
     r = focus and focus.result
     rerun = r and r?newId
     # focused, the statements are as when focused, on the lines they are on now (r.lmap); the changed
@@ -2576,7 +2576,7 @@ traced = statements, entries, focus ->
     # the values of the names a multiple assignment assigned (`name, ins = parse(line)`), hidden: to
     # hover them, and to complete on them
     namesOf = run ->
-        out = Array.new
+        out = List.mutable
         run.values.each: v ->
             p = points.get(v.point, null)
             if not p or not p?multi or v?error: continue
@@ -2603,16 +2603,16 @@ traced = statements, entries, focus ->
                         # (returns: what a function returns, the value of its last statement)
                         {}: {type=p.name and typeOf(handles.get(v.id, NOVALUE)), line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=p.name, hidden=p.hidden, param=p.param, passive=p.passive, values=v?values or null, ret=p?returns or false, after=p?after or false}
                     ).toList + namesOf(run), children=run.children.map(c -> {body=c.body, count=c.count, runs=c.runs.map(place)})}
-    counts = HashMap.new(default=0)
-    runs = HashMap.new: HashMap.new # body -> number -> run
-    order = Array.new
+    counts = Map.mutable(default=0)
+    runs = Map.mutable: Map.mutable # body -> number -> run
+    order = List.mutable
     entries.each: res ->
         res.traces.each: tr ->
             if counts[tr.body] == 0: order.add(tr.body)
             offset = counts[tr.body]
             tr.runs.each: run -> runs[tr.body][offset + run.n] = run
             counts[tr.body] += tr.count
-    redone = HashMap.new
+    redone = Map.mutable
     if rerun:
         # the re-run in place of the run focused on, n as that run had: the call is the first run of
         # the body as compiled now (its ids are new each time), the runs after it are its recursive
@@ -2631,14 +2631,14 @@ traced = statements, entries, focus ->
         r.callees.each: c ->
             if onPath.has(c.body): continue
             if counts[c.body] == 0: order.add(c.body)
-            m = HashMap.new
+            m = Map.mutable
             c.runs.each: run -> m[run.n] = run
             runs[c.body] = m
             counts[c.body] = c.count
             redone[c.body] = true
     top = order.map(body ->
         count = counts[body]
-        kept = Array.new
+        kept = List.mutable
         runs[body].keys.sort.each: n ->
             run = runs[body][n]
             kept.add(place(Object.set(run, {n=n})))
@@ -2662,10 +2662,10 @@ replaceRun = run, path, i, replacement ->
 # when there are too many lines, those around it. Returns {lines, before, after}, before and after
 # the number of lines not sent
 printLog = req ->
-    lines = Array.new
+    lines = List.mutable
     var $at = 0
     # a top body counts its runs over all statements (see traced): a path starts in this statement
-    counts = HashMap.new(default=0)
+    counts = Map.mutable(default=0)
     cache.each: res ->
         entries, dropped = printsOf(res?prints)
         entries.each: e, n ->
@@ -2697,7 +2697,7 @@ COMPLETE_QUOTA = 200_000
 # what a method gives when it cannot be read: "same" is like the receiver but immutable (a
 # MutableList gives a List of the same things), "this" is the receiver itself, "item" is one of its
 # items; otherwise a sample value of the type it gives
-GIVES = HashMap.new
+GIVES = Map.mutable
 ["filter", "sort", "reverse", "randomize", "slice", "union", "intersect", "difference"].each: n -> GIVES[n] = "same"
 ["filterInPlace", "sortInPlace", "reverseInPlace", "randomizeInPlace", "unionInPlace", "intersectInPlace", "differenceInPlace", "clone"].each: n -> GIVES[n] = "this"
 ["random", "min", "max", "pop", "remove", "median", "reduce"].each: n -> GIVES[n] = "item"
@@ -2713,7 +2713,7 @@ GIVES["to"] = [1] # 1.to(5), without a block
 ["readBuffer", "toBuffer"].each: n -> GIVES[n] = Buffer.new
 
 # what calling a global function gives, by its name
-CALL_GIVES = HashMap.new
+CALL_GIVES = Map.mutable
 ["repr", "toString", "String", "strftime"].each: n -> CALL_GIVES[n] = ""
 ["Number", "time", "random", "max", "min", "abs", "compare"].each: n -> CALL_GIVES[n] = 0
 CALL_GIVES["Set"] = Set()
@@ -2722,10 +2722,10 @@ CALL_GIVES["Regex"] = Regex("x")
 # classes are none of the other kinds of value; repr only for what is left, it can be slow
 isClass = v(=undefined) ->
     if isUndefined(v) or v == null or isObject(v) or isFunction(v) or isString(v) or isNumber(v): return false
-    if isList(v) or isArray(v) or isMap(v) or isHashMap(v) or isSet(v) or isMutableSet(v): return false
+    if isList(v) or isMutableList(v) or isMap(v) or isMutableMap(v) or isSet(v) or isMutableSet(v): return false
     try(repr(v).startsWith("<Class@")) or false
-isMapLike = v(=undefined) -> isMap(v) or isHashMap(v)
-isListLike = v(=undefined) -> isList(v) or isArray(v)
+isMapLike = v(=undefined) -> isMap(v) or isMutableMap(v)
+isListLike = v(=undefined) -> isList(v) or isMutableList(v)
 
 orNull = v(=undefined) ->
     if isUndefined(v): return null
@@ -2751,10 +2751,10 @@ anItem = v(=undefined) ->
 # what a computing method (filter, sort, ...) gives of a mutable collection: the immutable kind;
 # sort of a set gives a list, as of a Set
 immutableOf = v(=undefined), name ->
-    { isArray(v) }: v.toList
+    { isMutableList(v) }: v.toList
     { (isMutableSet(v) or isSet(v)) and name == "sort" }: v.toList
     { isMutableSet(v) }: v.toSet
-    { isHashMap(v) }: v.toMap
+    { isMutableMap(v) }: v.toMap
     {}: v
 
 # the last value each name at the top had, also when the statement that defines it fails or did not
@@ -2769,7 +2769,7 @@ rememberTops = ->
         v, name = frame.get($i)
         if name and isDefined(v) and v != null: topSeen[toString(name)] = v
 
-# names in scope: locals (HashMap name -> value), the frame, the names the script defines at the top
+# names in scope: locals (MutableMap name -> value), the frame, the names the script defines at the top
 # that have no value now, the globals
 lookup = scope, name ->
     if scope.locals.has(name):
@@ -2850,7 +2850,7 @@ sample = node, scope ->
         if isSet(set): return known(set, null)
         return UNKNOWN
     { ty == "map" or ty == "object" }:
-        m = HashMap.new
+        m = Map.mutable
         node.data.each: e -> if isString(e?n) or isNumber(e?n): m[e.n] = orNull(sample(e.v, scope).v)
         { ty == "map" }: return known(m.toMap, null)
         {             }: return known(m.toObject, null)
@@ -2938,9 +2938,9 @@ frameAt = source, line ->
     if not usable or not isFrame(usable.frame): return null
     usable.frame
 
-# the names of the frame of the statements above the cursor: HashMap name -> value
+# the names of the frame of the statements above the cursor: MutableMap name -> value
 frameNames = source, line ->
-    names = HashMap.new
+    names = Map.mutable
     frame = frameAt(source, line)
     if not frame: return names
     var $i = 0
@@ -2972,8 +2972,8 @@ option = label, type, detail, doc, boost ->
     Object.set(o, "boost", boost or 0)
 
 nameOptions = scope ->
-    seen = HashMap.new
-    res = Array.new
+    seen = Map.mutable
+    res = List.mutable
     add = name, type, detail, doc, boost ->
         if seen.has(name) or not completion.isIdent(name): return
         seen[name] = true
@@ -2990,8 +2990,8 @@ nameOptions = scope ->
 var $staticOptions = null
 staticOptions = ->
     if $staticOptions: return $staticOptions
-    seen = HashMap.new
-    res = Array.new
+    seen = Map.mutable
+    res = List.mutable
     add = name, type, detail, doc, boost ->
         if seen.has(name): return
         seen[name] = true
@@ -3006,7 +3006,7 @@ memberOptions = r, scope ->
     target = { r.cls }: r.cls
              {      }: v
     if isUndefined(target): return []
-    res = Array.new
+    res = List.mutable
     completion.membersOf(target).each: name, kind ->
         if name == "call" or name == "class": continue
         # an instance of a class we have no value of has its methods and fields, not its statics
@@ -3030,7 +3030,7 @@ memberOptions = r, scope ->
 
 keyOptions = r, scope ->
     v = r.v
-    res = Array.new
+    res = List.mutable
     detailOf = x -> { scope.old.size == 0 }: preview(x, 30)
                     {                     }: null
     add = k, x -> if isString(k) and res.size < CHILDREN: res.add(option(k, "property", detailOf(x), null, 0))
@@ -3047,8 +3047,8 @@ variantsOf = req -> max(1, (req?locals or []).map(l -> { l?id }: 0
                                                        {      }: (l?seen or []).size).toList.add(1).max)
 scopeOf = req, found, variant ->
     info = Map.mutable
-    locals = HashMap.new
-    order = Array.new
+    locals = Map.mutable
+    order = List.mutable
     (req?locals or []).each: l ->
         if not isString(l?name) or locals.has(l.name): continue
         locals[l.name] = { l?id }: handles.get(l.id, NOVALUE)
@@ -3245,7 +3245,7 @@ evalHover = req ->
     while $busy: Task.yield
     $busy = true
     catch: e -> $busy = false; return {found=true, status="error", value=messageOf(e)}
-    locals = HashMap.new
+    locals = Map.mutable
     (req?locals or []).each: l ->
         if not isString(l?name) or not l?id or locals.has(l.name): continue
         v = handles.get(l.id)
@@ -3284,7 +3284,7 @@ errorValue = req ->
     if not isErrorValue(v): return {error="not an error with a stack"}
     statements = statementsOf(req.source or "")
     var $entries = cache.toList
-    modules = HashMap.new
+    modules = Map.mutable
     $entries.each: r, i -> if r?module: modules[r.module] = i
     rebuilt = Set.mutable
     buildStack = st ->
@@ -3308,7 +3308,7 @@ errorValue = req ->
         dl = try(deadlockOf(v), null)
         text = { dl }: try(deadlockText(deadlockSummary(v), dl, statements, $entries), messageOf(v))
                {    }: messageOf(v)
-        tasks = Array.new
+        tasks = List.mutable
         var $mainStack = null
         var $mainStmt = null
         v.cycle.each: c, idx ->
@@ -3342,7 +3342,7 @@ errorValue = req ->
 topNames = ->
     if cache.size == 0 or not isFrame(cache[-1].frame): return []
     frame = cache[-1].frame
-    names = Array.new
+    names = List.mutable
     var $i = 0
     while $i < frame.size:
         $i += 1
@@ -3353,7 +3353,7 @@ topNames = ->
 # what the page loads once: the doc index (key -> [signature, text]) and the options for the
 # global names, modules and keywords (the names /complete gives are only those of the script)
 docIndex = ->
-    docs = HashMap.new
+    docs = Map.mutable
     completion.docKeys().each: k -> docs[k] = [completion.docSig(k), completion.docText(k).join("\n")]
     {docs=docs, globals=staticOptions()}
 

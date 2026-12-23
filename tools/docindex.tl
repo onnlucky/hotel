@@ -9,9 +9,9 @@
 out = args[1]
 files = args[2:]
 
-order = Array.new
-sigs = HashMap.new
-docs = HashMap.new
+order = List.mutable
+sigs = Map.mutable
+docs = Map.mutable
 
 var $module = ""
 var $object = ""
@@ -23,7 +23,7 @@ join = parts -> parts.filter(p -> p and p.size > 0).join(".")
 entry = key, sig ->
     if not docs[key]:
         order.add(key)
-        docs[key] = Array.new
+        docs[key] = List.mutable
         sigs[key] = ""
     if sig and sig.size > 0 and sigs[key].size == 0: sigs[key] = sig
     $current = key
@@ -128,7 +128,7 @@ processFile = file ->
 
 files.each: f -> processFile(f)
 
-buf = Array.new
+buf = List.mutable
 order.each: k ->
     if k.size == 0: continue
     buf.add("@@ $k\t$(sigs[k])")

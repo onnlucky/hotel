@@ -76,7 +76,7 @@ _map = fn ->
     size = this.size
     var at = 0
 
-    res = Array.new
+    res = List.mutable
     while at < size:
         at += 1
         e = { block }: block(this[at], at)
@@ -133,7 +133,7 @@ _blockOr = block, fn(=undefined) ->
     null
 
 _kept = coll, block, fn ->
-    arr = Array.new
+    arr = List.mutable
     len = coll.size
     var at = 0
     while at < len:
@@ -253,10 +253,10 @@ innerqsort = list, smallerfn, b, e ->
     innerqsort(list, smallerfn, $end + 1, e)
 
 qsort = list, smallerfn ->
-    if isArray(list):
+    if isMutableList(list):
         innerqsort(list, smallerfn, 1, list.size)
         return list
-    list = Array.new(list)
+    list = list.mutable
     innerqsort(list, smallerfn, 1, list.size)
     return list.toList
 
@@ -281,7 +281,7 @@ randomize = arr ->
     arr
 
 #. List.randomize: a new list with the elements in random order (shuffled)
-_randomize = -> randomize(Array.new(this)).toList
+_randomize = -> randomize(this.mutable).toList
 
 #. Number(text): `Number(text)` reads the number in a string, or gives null if it holds something else
 #. > Number("42") == 42 and Number("x") == null
@@ -296,14 +296,14 @@ Number = s ->
 _flatten2 = ls, arr ->
     ls.each(e ->
         if isList(e): _flatten2(e, arr); return
-        if isArray(e): _flatten2(e, arr); return
+        if isMutableList(e): _flatten2(e, arr); return
         arr.add(e)
     )
 
 #. List.flatten: a new list where every list inside it, however deep, is replaced by its elements
 #. > [[1, 2], 3, [4, [5]]].flatten == [1, 2, 3, 4, 5]
 _flatten = ->
-    arr = Array.new
+    arr = List.mutable
     _flatten2(this, arr)
     return arr.toList
 
@@ -324,7 +324,7 @@ _join = sep ->
 #. > List.mutable(1).addAll([2, 3], [4]).toList == [1, 2, 3, 4]
 _addAll = ->
     # all of them first: a list can be added to itself, and when one is no collection none is added
-    all = Array.new
+    all = List.mutable
     args.each: ls ->
         if isList(ls) or isMutableList(ls): all.cat(ls.toList)
         else: ls.each(e -> all.add(e))
@@ -348,7 +348,7 @@ _split = on ->
     trim = args["trim"]
     limit = args["limit"]
 
-    res = Array.new
+    res = List.mutable
 
     find = start ->
         { isRegex(on) }: b, e = on.find(this, start)
@@ -432,7 +432,7 @@ _str = o ->
     if isBytes(o) or isMutableBytes(o): return _bytes_text(o)
     if isBuffer(o): return o.readString
     if isNumber(o): return o.toChar
-    if isList(o) or isArray(o): return o.flatten(true).map(_str).join
+    if isList(o) or isMutableList(o): return o.flatten(true).map(_str).join
     return "$o"
 
 #. toString(value): the value as text, as `print` and `"$value"` write it; uses its `toString` method if it has one
@@ -452,14 +452,14 @@ _key_text = (k, seen ->
 # a value as hotel code, inside the text of a collection; seen holds the collections around it
 _value_text = (v, seen ->
     if isString(v) or isFloat(v): return repr(v)
-    collection = isList(v) or isArray(v) or isSet(v) or isMutableSet(v) or isMap(v) or isHashMap(v)
+    collection = isList(v) or isMutableList(v) or isSet(v) or isMutableSet(v) or isMap(v) or isMutableMap(v)
     if collection or isObject(v):
         if seen.any(s -> _same(s, v)): return "<circular>"
         seen = seen.cat([v])
         text = x -> _value_text(x, seen)
-        { isList(v) or isArray(v)   }: return "[" + v.map(text).join(", ") + "]"
+        { isList(v) or isMutableList(v) }: return "[" + v.map(text).join(", ") + "]"
         { isSet(v) or isMutableSet(v) }: return "[|" + v.map(text).join(", ") + "|]"
-        { isMap(v) or isHashMap(v) }:
+        { isMap(v) or isMutableMap(v) }:
             if v.size == 0: return "[=]"
             return "[" + v.map(k, x -> _key_text(k, seen) + "=" + text(x)).join(", ") + "]"
         s = v?toString
@@ -482,11 +482,11 @@ _value_text = (v, seen ->
 #. Map.toString: the map as it is written in code, like `[a=1, 2="b"]`
 _collection_toString = -> _value_text(this, [])
 _install_method(List, "toString", _collection_toString)
-_install_method(Array, "toString", _collection_toString)
+_install_method(MutableList, "toString", _collection_toString)
 _install_method(Set, "toString", _collection_toString)
 _install_method(MutableSet, "toString", _collection_toString)
 _install_method(Map, "toString", _collection_toString)
-_install_method(HashMap, "toString", _collection_toString)
+_install_method(MutableMap, "toString", _collection_toString)
 
 # a value as "$v" and print write it: plain values (strings, numbers, booleans, null) as the
 # VM writes them, anything else as toString gives it
@@ -511,7 +511,7 @@ _set_print_fallback(->
 _install_constructor(String, (String = (->
     if args.size == 0: return ""
     if args.size == 1: return _str(args[1])
-    arr = Array.new
+    arr = List.mutable
     args.each: a -> arr.add(_str(a))
     arr.join
 )))
@@ -520,7 +520,7 @@ _install_constructor(String, (String = (->
 #. String.times(n): a string that repeats this one `n` times
 #. > "ab".times(3) == "ababab"
 _install_method(String, "times", (times = (n ->
-    arr = Array.new
+    arr = List.mutable
     n.times: arr.add(this)
     arr.join("")
 )))
@@ -935,14 +935,14 @@ _object_map = (m, fn ->
 _object_filter = (m, fn ->
     block = args.block or fn
     if not block: throw "filter expects a block or fn"
-    HashMap.new(m).filterInPlace(block).toObject
+    Map.mutable(m).filterInPlace(block).toObject
 )
 #. Map.filter(fn): a new map of only the keys for which function or block `fn(key, value, index)` gives true
 #. > [a=1, b=2].filter(k, v -> v > 1) == [b=2]
 _map_filter = (fn ->
     block = args.block or fn
     if not block: throw "filter expects a block or fn"
-    pairs = Array.new
+    pairs = List.mutable
     this.each(k, v, n -> if block(k, v, n): pairs.add([k, v]))
     _map_from_pairs(pairs)
 )
@@ -980,7 +980,7 @@ _install(Object, "filter", _object_filter)
 _hashmap_map = (fn ->
     block = args.block or fn
     if not block: throw "map expects a block or fn"
-    res = Array.new
+    res = List.mutable
     this.each(k, v, n -> res.add(block(k, v, n)))
     res.toList
 )
@@ -990,52 +990,52 @@ _hashmap_map = (fn ->
 _hashmap_filter = (fn ->
     block = args.block or fn
     if not block: throw "filter expects a block or fn"
-    drop = Array.new
+    drop = List.mutable
     this.each(k, v, n -> if not block(k, v, n): drop.add(k))
     drop.each(k -> this.del(k))
     this
 )
 
-_install_method(HashMap, "map", _hashmap_map)
-_install_method(HashMap, "filter", _map_filter)
-_install_method(HashMap, "filterInPlace", _hashmap_filter)
-_install_method(HashMap, "any", _map_any)
-_install_method(HashMap, "all", _map_all)
-_install_method(HashMap, "count", _map_count)
-_install_method(HashMap, "isEmpty", _isEmpty)
-_install_method(HashMap, "find", _map_find)
-_install_method(HashMap, "reduce", _map_reduce)
-_install_method(HashMap, "min", _map_min)
-_install_method(HashMap, "max", _map_max)
-_install_method(HashMap, "sort", _map_sort)
-_install_method(HashMap, "toList", _map_toList)
+_install_method(MutableMap, "map", _hashmap_map)
+_install_method(MutableMap, "filter", _map_filter)
+_install_method(MutableMap, "filterInPlace", _hashmap_filter)
+_install_method(MutableMap, "any", _map_any)
+_install_method(MutableMap, "all", _map_all)
+_install_method(MutableMap, "count", _map_count)
+_install_method(MutableMap, "isEmpty", _isEmpty)
+_install_method(MutableMap, "find", _map_find)
+_install_method(MutableMap, "reduce", _map_reduce)
+_install_method(MutableMap, "min", _map_min)
+_install_method(MutableMap, "max", _map_max)
+_install_method(MutableMap, "sort", _map_sort)
+_install_method(MutableMap, "toList", _map_toList)
 
 # TODO perhaps these methods must lock the array?
-_install_method(Array, "addAll", _addAll)
-_install_method(Array, "random", _get_random)
-_install_method(Array, "each", _each)
-_install_method(Array, "map", _map)
-_install_method(Array, "find", _find)
-_install_method(Array, "filter", _filter)
-_install_method(Array, "filterInPlace", _mutablelist_filter)
-_install_method(Array, "reduce", _reduce)
-_install_method(Array, "min", _min)
-_install_method(Array, "max", _max)
-_install_method(Array, "sum", _sum)
-_install_method(Array, "mean", _mean)
-_install_method(Array, "median", _median)
-_install_method(Array, "sort", _mutablelist_sort)
-_install_method(Array, "sortInPlace", _mutablelist_sortInPlace)
-_install_method(Array, "randomize", _randomize)
+_install_method(MutableList, "addAll", _addAll)
+_install_method(MutableList, "random", _get_random)
+_install_method(MutableList, "each", _each)
+_install_method(MutableList, "map", _map)
+_install_method(MutableList, "find", _find)
+_install_method(MutableList, "filter", _filter)
+_install_method(MutableList, "filterInPlace", _mutablelist_filter)
+_install_method(MutableList, "reduce", _reduce)
+_install_method(MutableList, "min", _min)
+_install_method(MutableList, "max", _max)
+_install_method(MutableList, "sum", _sum)
+_install_method(MutableList, "mean", _mean)
+_install_method(MutableList, "median", _median)
+_install_method(MutableList, "sort", _mutablelist_sort)
+_install_method(MutableList, "sortInPlace", _mutablelist_sortInPlace)
+_install_method(MutableList, "randomize", _randomize)
 #. MutableList.randomizeInPlace: put the elements in random order (shuffle them); returns the list
-_install_method(Array, "randomizeInPlace", (-> randomize(this)))
-_install_method(Array, "flatten", _flatten)
-_install_method(Array, "join", _join)
-_install_method(Array, "any", _any)
-_install_method(Array, "all", _all)
-_install_method(Array, "count", _count)
-_install_method(Array, "isEmpty", _isEmpty)
-_install_method(Array, "indexOf", _indexOf)
+_install_method(MutableList, "randomizeInPlace", (-> randomize(this)))
+_install_method(MutableList, "flatten", _flatten)
+_install_method(MutableList, "join", _join)
+_install_method(MutableList, "any", _any)
+_install_method(MutableList, "all", _all)
+_install_method(MutableList, "count", _count)
+_install_method(MutableList, "isEmpty", _isEmpty)
+_install_method(MutableList, "indexOf", _indexOf)
 
 # Bytes and MutableBytes: the bytes as numbers from 0 to 255
 [Bytes, MutableBytes].each: cls ->
@@ -1100,7 +1100,7 @@ _install(ArgumentError, "call", _errorConstructor)
 _install(UndefinedError, "call", _errorConstructor)
 # the lines of a StackTrace, as Error.toString shows them
 _stackText = stack ->
-    ls = Array.new
+    ls = List.mutable
     ls.add("stack: ", stack.task, "\n")
     var $x = 1
     loop:
@@ -1134,7 +1134,7 @@ _install(DeadlockError, "class", {
     class = Error # so it isa Error
     throw = -> throw this
     toString = ->
-        ls = Array.new
+        ls = List.mutable
         ls.add("Error: ", _deadlockSummary(this), "\n")
         this.cycle.each: c ->
             ls.add(_deadlockLine(c), "\n")
@@ -1220,7 +1220,7 @@ test = ->
 Mock = {
 #. Mock.new: a new fake
     new = ->
-        seen = Array.new
+        seen = List.mutable
         observer = { # must be here, Mock.new.observer will invoke .call
             call = -> seen.add("call"); null
             _get = -> seen.add(args.msg); null
@@ -1257,7 +1257,7 @@ test "Mock object works":
 
 
 # TODO should be immutable
-_module_paths = Array.new
+_module_paths = List.mutable
 
 # default module path: TL_MODULE_PATH if set; else a tl in a source checkout (with modules/
 # next to it, like ./tl in the repo) uses that checkout's modules; else the installed modules
@@ -1268,7 +1268,7 @@ _default_module_path = ->
 (_io_getenv("TL_MODULE_PATH") or _default_module_path()).split(":").each(p -> _module_paths.add(p))
 
 # TODO should be keyed on start env?
-_modules = HashMap.new
+_modules = Map.mutable
 
 # resolve the first file from a certain module path
 #. fileFromModulePath(name): the path of a file in the directories hotel loads modules from, or null
@@ -1285,8 +1285,7 @@ assert [3000, 19, 10, 99].sort[1] == 10
 
 compiler = (
     _env = _env_current()
-    assert _env["Array"]
-    assert _env["Arra" + "y"]
+    assert _env["MutableList"]
     bcode = _vm_get_compiler()
     # TODO somehow this name leaks into the global env below ... that must not be!
     _mod = _Module_new(bcode, "<compiler>")
@@ -1295,13 +1294,16 @@ compiler = (
     compiler = _module_run(_module_link(_mod, linked))
 )
 
-# TODO Env.current
-_env = _env_current()
-_env = _env_current()
+# what this file exports, as the last line of any other module does; in the middle, as the rest of the
+# file runs code that needs it. All other names here are only for this file. The second line is for
+# completion and the live editor
+_exports = {{ Number, try, min, max, toString, isa, sleep, wait, test, dirname, filename, Mock,
+    compiler, fileFromModulePath, _module_paths }}
 
-# TODO when this works, move capturing the env up
-#_env["fileFromModulePath"] = fileFromModulePath;
-#_env["compiler"] = compiler
+# the global names of all scripts and modules: the natives of the VM and the exports
+_env = _globals()
+Object.each(_exports): name, value -> _env[name] = value
+_env["_env"] = _env
 
 _x = (
     catch: e -> "got it"
@@ -1394,7 +1396,7 @@ _uncaughtText = e, stack ->
           { cycle                               }: _deadlockSummary(e)
           { isObject(e) and isDefined(e?msg)    }: toString(e.msg)
           {                                     }: toString(e)
-    ls = Array.new
+    ls = List.mutable
     ls.add("error: ", msg)
     # a deadlock: each task in it, what it waits for and where (the stack is that of the one that
     # threw, as in its cycle)
@@ -1410,13 +1412,13 @@ _uncaughtText = e, stack ->
 
 # the frames of a stack as _uncaughtText shows them: those of the script, each with its line of code
 _framesText = stack ->
-    ls = Array.new
-    sources = HashMap.new
+    ls = List.mutable
+    sources = Map.mutable
     lineOf = file, line ->
         if not sources.has(file):
             sources[file] = try(_stringFromFile(file).split("\n", trim=false, keepempty=true), [])
         (sources[file][line] or "").trim
-    frames = Array.new
+    frames = List.mutable
     var $x = 1
     loop:
         file, fn, line = stack.get($x)

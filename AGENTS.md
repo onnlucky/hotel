@@ -228,9 +228,6 @@ Bytes(0x48, "i", [1, 2])  "€".toBytes       # Bytes (immutable, by value): num
 Bytes.mutable(1, 2)  b.mutable            # MutableBytes, by identity; String(b) reads bytes as utf8
 Buffer.new  Regex("[0-9]+")               # misc; a Buffer is a stream: write at the end, read the front
 ```
-- `Array` and `HashMap` (and `.new` on them, `MutableList.new`, `MutableMap.new`) are deprecated
-  names for `MutableList` and `MutableMap`; write `List.mutable` and `Map.mutable` instead. `Bin` and
-  `isBin` are the old names of `Bytes` and `isBytes`.
 - Set elements and Map keys compare by value (`1 == 1.0`, `[1, 2]` equals another `[1, 2]`);
   mutable values (MutableList/Set/Map, objects of a `mutable class`) are Set elements and Map
   keys by identity, as `==` compares them; a list holding one is still a value. MutableMap keys are in
@@ -501,11 +498,13 @@ Several steps on a var (`$n = $n + 1`, or reading it, yielding, writing it) are 
 ### Modules
 Referencing an unknown global name `foo` loads module `foo` from the module path.
 A module file's last expression is its export, usually `{{ parse, toString }}`.
+`modules/init.tl` exports the same way, to the global scope: `_exports = {{ try, min, ... }}` in its middle.
+A new global goes in there; keep them few, all other names in the file are only for the file.
 
 | Module | Exports |
 |---|---|
 | `io` | `File`, `Dir`, `Path`, `Socket`, `stdin/stdout/stderr`, `shell`, `run`, `getenv`, `chdir`, `mkdir`, `wait` |
-| `json` | `parse`, `toString`, `toBuffer`, `toBytes` (`toBin` its old name) |
+| `json` | `parse`, `toString`, `toBuffer`, `toBytes` |
 | `http` | `get`, `post`, `send`, `listen`, `Server`, `WebSocket` |
 | `html` | `parse`, `escape`, `unescape` |
 | `log` | `log.info(...)`, `log.error(...)`, levels |
@@ -522,7 +521,7 @@ A module file's last expression is its export, usually `{{ parse, toString }}`.
   in collections, `repr`, error messages and the live editor (`[1.5f, 2f]`, `Float("1e+20")` when
   it has no literal); `float_code` in `src/number.rs`.
 - Type checks: `isNumber isString isList isSet isMap isObject isFunction isDefined isUndefined`,
-  `isMutableList isMutableSet isMutableMap` (`isArray`/`isHashMap` are the old names).
+  `isMutableList isMutableSet isMutableMap`.
 - `Number("42")` parses (returns `null` on failure), `Number("0.10")` is a Decimal. `String(x)`,
   `repr(x)`, `toString(x)`. `Float(x)` and `Decimal(x, digits?)` convert; `isDecimal`, `isFloat`,
   `isInt`; `x.precision` gives a Decimal's digits; `round(digits)`, `floor`, `ceil`, `trunc`, `abs`.

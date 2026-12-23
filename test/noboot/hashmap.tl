@@ -1,4 +1,4 @@
-map = HashMap.new
+map = Map.mutable
 
 map.set("hello", "world")
 out map.get("hello"), "\n"

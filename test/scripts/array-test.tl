@@ -1,4 +1,4 @@
-ls = Array.new
+ls = List.mutable
 ls.insert(10, "hello world!")
 assert ls.get(9) == null
 assert ls.get(10) == "hello world!"

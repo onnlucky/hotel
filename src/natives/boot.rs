@@ -35,11 +35,8 @@ pub fn install(vm: &mut Vm) {
         ("isSet", |_, a| is(a, |v| matches!(v, Value::Set(_)))),
         ("isMap", |_, a| is(a, |v| matches!(v, Value::Map(_)))),
         ("isBytes", |_, a| is(a, |v| opaque_is(v, "Bytes"))),
-        ("isBin", |_, a| is(a, |v| opaque_is(v, "Bytes"))),
         ("isMutableBytes", |_, a| is(a, |v| opaque_is(v, "MutableBytes"))),
-        ("isArray", |_, a| is(a, |v| matches!(v, Value::MList(_)))),
         ("isMutableList", |_, a| is(a, |v| matches!(v, Value::MList(_)))),
-        ("isHashMap", |_, a| is(a, |v| matches!(v, Value::MMap(_)))),
         ("isMutableMap", |_, a| is(a, |v| matches!(v, Value::MMap(_)))),
         ("isMutableSet", |_, a| is(a, |v| matches!(v, Value::MSet(_)))),
         ("isBuffer", |_, a| is(a, |v| opaque_is(v, "Buffer"))),
@@ -68,9 +65,6 @@ pub fn install(vm: &mut Vm) {
 //. isBuffer(value): true if the value is a `Buffer`
 //. isRegex(value): true if the value is a `Regex`
 //. isFrame(value): true if the value is a `Frame`
-//. isArray(value): the old name of `isMutableList`
-//. isHashMap(value): the old name of `isMutableMap`
-//. isBin(value): the old name of `isBytes`
 fn is(args: &Gc<Args>, f: fn(&Value) -> bool) -> Flow {
     Value::Bool(args.get(0).map(f).unwrap_or(false)).into()
 }

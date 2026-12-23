@@ -2,8 +2,8 @@
 # Docs come from tldoc.txt, the index docindex.tl generates from the doc comments, as
 # "@@ key\tsignature" lines followed by the lines of its text.
 
-docSigs = HashMap.new
-docLines = HashMap.new
+docSigs = Map.mutable
+docLines = Map.mutable
 var $docsLoaded = false
 
 # loadDocs: read tldoc.txt from the module path, once
@@ -20,7 +20,7 @@ loadDocs = ->
             parts = line[4:].split("\t", limit=2)
             $key = parts[1]
             docSigs[$key] = parts[2] or ""
-            if not docLines[$key]: docLines[$key] = Array.new
+            if not docLines[$key]: docLines[$key] = List.mutable
             continue
         if $key and line.size > 0: docLines[$key].add(line)
 
@@ -64,7 +64,7 @@ findDoc = keys ->
 
 # docKeysFor(base, v, name): keys to look up docs for name, a member of v reached by the text base
 docKeysFor = base, v, name ->
-    keys = Array.new
+    keys = List.mutable
     if not base: return [name]
     keys.add("$base.$name")
     typeNames(v).each: t -> keys.add("$t.$name")
@@ -236,7 +236,7 @@ internalModules = ["init", "compiler", "commandline", "repl", "snippets", "httpp
 
 # moduleNames: the modules on the module path, like io, json and http, sorted
 moduleNames = ->
-    seen = HashMap.new
+    seen = Map.mutable
     addFile = n ->
         name = { n.endsWith(".tlb") or n.endsWith(".mod") }: n[:-5]
                { n.endsWith(".tl")                        }: n[:-4]
@@ -245,13 +245,13 @@ moduleNames = ->
     _module_paths.each: p -> try(io.Dir(p).each(addFile))
     seen.keys.sort
 
-# globalNames: the names of the global environment, like print and HashMap
+# globalNames: the names of the global environment, like print and MutableMap
 globalNames = -> _env.keys.map(k -> toString(k)).filter(isIdent)
 
-# membersOf(v): a #HashMap name -> kind ("field", "method", "static") of what can follow `v.`,
+# membersOf(v): a MutableMap name -> kind ("field", "method", "static") of what can follow `v.`,
 # without operators, and without calling anything
 membersOf = v ->
-    res = HashMap.new
+    res = Map.mutable
     names = try(_names_of(v))
     if not names: return res
     names.each: k, kind ->

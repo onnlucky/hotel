@@ -240,7 +240,7 @@ macro_rules! mset {
 }
 
 fn expected_all(vm: &mut Vm, from: &Value) -> Flow {
-    vm.fail(format!("expected a List, Array, Set or MutableSet, not: {}", print::repr(from)))
+    vm.fail(format!("expected a List, MutableList, Set or MutableSet, not: {}", print::repr(from)))
 }
 
 pub fn mset_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {

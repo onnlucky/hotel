@@ -97,7 +97,7 @@ bench "fib(22)", ->
         fib(n - 1) + fib(n - 2)
     fib(22)
 
-xs = Array.new
+xs = List.mutable
 (N // 4).times: n -> xs.add((n * 7919) % 10007)
 list = xs.toList
 

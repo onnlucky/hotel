@@ -35,7 +35,7 @@ test "a function is the predicate, indexOf finds a function itself":
     assert ["hello", "foo"].find(x -> x.size == 3) == 2
 
 test "array":
-    test = Array.new([1,2,3,4,5,6,7,8,9,10,"hello"])
+    test = List.mutable(1,2,3,4,5,6,7,8,9,10,"hello")
     assert test.find(1) == 1
     assert test.find(2) == 2
     assert test.find("hello") == 11

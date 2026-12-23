@@ -287,7 +287,7 @@ File = {
 
 # the names in a directory, an outside effect
 dirNames = name -> effect(["Dir.names", name], ->
-    names = Array.new
+    names = List.mutable
     _Dir_open(name).each(block=(n -> names.add(n)))
     names.toList
 )

@@ -137,7 +137,7 @@ DomNode = {
 
     toString = mode ->
         # TODO hotel should provide a StringBuilder or such ... but this works
-        sb = Array.new
+        sb = List.mutable
         if mode != "children":
             sb.add("<$(this.name)")
             this.attrs.each: k, v -> sb.add(" $k=\"$v\"")
@@ -161,7 +161,7 @@ DomNode = {
 
     # think Element.textContent
     text = ->
-        sb = Array.new
+        sb = List.mutable
         iter(this): n -> if n.class == DomText: sb.add(unescape(normalizews(n.text)))
         sb.join
 
@@ -195,10 +195,10 @@ DomNode = {
 #. Node.addAfter(node): put a node after this one
 Node = {
     new = (name, attrs, children ->
-        attrs = { isHashMap(attrs) }: attrs
-                { isObject(attrs)  }: HashMap.new(attrs)
-                { isMap(attrs)     }: HashMap.new(attrs)
-                {                  }: HashMap.new
+        attrs = { isMutableMap(attrs) }: attrs
+                { isObject(attrs)  }: Map.mutable(attrs)
+                { isMap(attrs)     }: Map.mutable(attrs)
+                {                  }: Map.mutable
         n = _Mutable_new {
             parent = null
             prev = null

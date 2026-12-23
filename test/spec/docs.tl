@@ -1,10 +1,8 @@
 # every name a script can use has a doc (see "Doc comments" in AGENTS.md), and the examples in the docs
 # that compare something are true
 
-# globals without docs: helpers of init.tl that end up in the global scope, and parts of the C VM that
-# are not there (yet)
-UNDOCUMENTED = Set("asBool", "asBoolInv", "isSmaller", "innerqsort", "qsort", "randomize", "compiler", "parse",
-    "openssl", "zlib", "isUserClass", "isVar", "Debugger", "Graphics", "WeakMap")
+# globals without docs: for hotel itself, and parts of the C VM that are not there (yet)
+UNDOCUMENTED = Set("compiler", "parse", "openssl", "zlib", "isUserClass", "isVar", "Debugger", "Graphics", "WeakMap")
 # members without docs: `x.call(k)` is x[k] or x(k), the others are for hotel itself
 HIDDEN = Set("call", "class", "toSym", "intern", "isInterned", "bytecode", "postable", "ioloop", "Buffer")
 
@@ -14,6 +12,12 @@ test "globals":
     missing = public(completion.globalNames().toList).filter: n ->
         not UNDOCUMENTED.has(n) and not completion.findDoc([n])
     if missing.size > 0: throw missing.sort.join(" ")
+
+test "init.tl exports only what it says":
+    names = completion.globalNames()
+    ["asBool", "asBoolInv", "isSmaller", "qsort", "randomize", "_blockOr", "_exports"].each: n ->
+        assert not names.has(n), n
+    ["try", "min", "toString", "Number", "sleep", "Mock"].each: n -> assert names.has(n), n
 
 test "members":
     values = [

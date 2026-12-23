@@ -1,4 +1,4 @@
-_results = Array.new
+_results = List.mutable
 var $_test = null
 
 starttest = title ->
