@@ -506,3 +506,52 @@ test "assert throws when given a block":
     r = Decimal.precision(6): try("assert Decimal.precision(2): 10.00 / 3 == 3.33".eval, "threw")
     assert r == "threw" and Decimal.precision == 6
     assert(Decimal.precision(2): 10.00 / 3 == 3.33)
+
+test "a name may start with a word of the language, as notes, anders and nullable":
+    notes = [3]; anders = 4; orders = 5; xorb = 6; isabel = 7
+    assert notes.size + 1 == 2 and [notes] == [[3]] and notes + [1] == [3, 1]
+    assert not notes.isEmpty
+    assert "$notes $(notes) $(notes + [1])" == "[3] [3] [3, 1]"
+    id = x -> x
+    r = id notes
+    assert r == [3]
+    r = id notes == [3]
+    assert r == true
+    r = if notes: "some"
+    assert r == "some"
+    r = { notes.isEmpty }: "none"
+        {               }: "some"
+    assert r == "some"
+    assert (true and notes) == [3] and (false or orders) == 5
+    assert (true and anders) == 4 and (true xor xorb) == false
+    assert [anders + 1, orders + 1, xorb + 1, isabel + 1] == [5, 6, 7, 8]
+    trueish = 1; falsey = [2]; nullable = 3; undefinedx = 4
+    assert [trueish, falsey[1] + 1, nullable, undefinedx] == [1, 3, 3, 4]
+    r = id nullable
+    assert r == 3
+    iffy = 1; unlessy = 2; elsewhere = 3
+    assert iffy + unlessy + elsewhere == 6
+
+test "a word of the language ends where a name would":
+    # these were read as `not es`, `true and b`, `3 isa Number`, `1 if fy`
+    threw = code -> try(code.eval, "threw") == "threw"
+    assert threw("es = false; [1].map(x -> notes)")
+    assert threw("es = false; print(notes)")
+    assert threw("b = 3; (true) andb") and threw("b = 3; (false) orb") and threw("b = 3; (true) xorb")
+    assert threw("(3) isaNumber")
+    assert threw("fy = true; 1 iffy") and threw("y = false; 1 unlessy")
+    assert threw("x = true; if false: 1\nelse ifx: 2")
+    # a line that starts with a name as elsewhere is not the else of the if above it
+    assert "elsewhere = 3; if false: 1\nelsewhere + 1".eval == 4
+    var called = false
+    elsewhere = ->
+        b = args.block
+        called = b()
+    if true: 1
+    elsewhere: 7
+    assert called == 7
+    # without a letter after it, the word needs no space
+    assert not(false) and (true)and(true) and (false)or(true)
+    # nor for what splits a script in statements (the live editor, parse error hints)
+    starts = parsehint.statementsOf("if x: 1\nelse: 2\nelsewhere: 3").map(st -> st.from)
+    assert starts == [1, 3]

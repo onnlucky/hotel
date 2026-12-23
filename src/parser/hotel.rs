@@ -77,6 +77,28 @@ fn r_add(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { /
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
+fn r_andkw_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
+    let mut pos = start;
+    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
+    if r.ok { return parser_fail(p, start); }
+    parser_pass(p, start, state_ok(start, Value::Null), 0)
+}
+
+fn r_andkw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
+    let mut pos = start;
+    let mut r = state_fail(start);
+    r = prim_text(p, pos, "and", ignored);
+    if !r.ok { return parser_fail(p, pos); }
+    let v_t = r.value.clone();
+    pos = r.pos;
+    parser_commit(p, pos, "andkw", 1);
+    r = r_andkw_2(p, pos, if start == pos { rec } else { 0 }, true);
+    if !r.ok { return parser_fail(p, pos); }
+    pos = r.pos;
+    let v = if !ignored { v_t.clone() } else { Value::Null };
+    parser_pass(p, start, state_ok(pos, v), 0)
+}
+
 fn r_arg_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
     let mut pos = start;
     let mut r = state_fail(start);
@@ -1001,7 +1023,7 @@ fn r_carg_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     if !r.ok { return parser_fail(p, pos); }
     let v_pos = r.value.clone();
     pos = r.pos;
-    r = prim_text(p, pos, "or", ignored);
+    r = r_orkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     let v_op = r.value.clone();
     pos = r.pos;
@@ -1061,7 +1083,7 @@ fn r_carg_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     if !r.ok { return parser_fail(p, pos); }
     let v_pos = r.value.clone();
     pos = r.pos;
-    r = prim_text(p, pos, "xor", ignored);
+    r = r_xorkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     let v_op = r.value.clone();
     pos = r.pos;
@@ -1121,7 +1143,7 @@ fn r_carg_3_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     if !r.ok { return parser_fail(p, pos); }
     let v_pos = r.value.clone();
     pos = r.pos;
-    r = prim_text(p, pos, "and", ignored);
+    r = r_andkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     let v_op = r.value.clone();
     pos = r.pos;
@@ -1177,7 +1199,7 @@ fn r_carg_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     if !r.ok { return parser_fail(p, pos); }
     let v_pos = r.value.clone();
     pos = r.pos;
-    r = prim_text(p, pos, "not", ignored);
+    r = r_notkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     let v_type = r.value.clone();
     pos = r.pos;
@@ -1415,47 +1437,6 @@ fn r_cbodyb(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     }
 }
 
-fn r_cbound_1_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
-    let mut pos = start;
-    let mut r: State;
-    'directs: {
-        r = prim_text(p, pos, "isa", ignored);
-        if r.ok { return parser_pass(p, start, r, 0); }
-        if p.error_line != 0 { return r; }
-        r = prim_text(p, pos, "and", ignored);
-        if r.ok { return parser_pass(p, start, r, 0); }
-        if p.error_line != 0 { return r; }
-        r = prim_text(p, pos, "or", ignored);
-        if r.ok { return parser_pass(p, start, r, 0); }
-        if p.error_line != 0 { return r; }
-        r = prim_text(p, pos, "xor", ignored);
-        if r.ok { return parser_pass(p, start, r, 0); }
-        if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
-    }
-}
-
-fn r_cbound_1_1_1_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
-    let mut pos = start;
-    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
-    if r.ok { return parser_fail(p, start); }
-    parser_pass(p, start, state_ok(start, Value::Null), 0)
-}
-
-fn r_cbound_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
-    let mut pos = start;
-    let mut r = state_fail(start);
-    r = r_cbound_1_1_1_1(p, pos, if start == pos { rec } else { 0 }, true);
-    if !r.ok { return parser_fail(p, pos); }
-    pos = r.pos;
-    parser_commit(p, pos, "cbound_1_1_1", 1);
-    r = r_cbound_1_1_1_2(p, pos, if start == pos { rec } else { 0 }, ignored);
-    if !r.ok { return parser_fail(p, pos); }
-    pos = r.pos;
-    let v = r.value.clone();
-    parser_pass(p, start, state_ok(pos, v), 0)
-}
-
 fn r_cbound_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
     let mut pos = start;
     let mut r: State;
@@ -1478,7 +1459,16 @@ fn r_cbound_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
         r = prim_text(p, pos, "!=", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        r = r_cbound_1_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
+        r = r_isakw(p, pos, if start == pos { rec } else { 0 }, ignored);
+        if r.ok { return parser_pass(p, start, r, 0); }
+        if p.error_line != 0 { return r; }
+        r = r_andkw(p, pos, if start == pos { rec } else { 0 }, ignored);
+        if r.ok { return parser_pass(p, start, r, 0); }
+        if p.error_line != 0 { return r; }
+        r = r_orkw(p, pos, if start == pos { rec } else { 0 }, ignored);
+        if r.ok { return parser_pass(p, start, r, 0); }
+        if p.error_line != 0 { return r; }
+        r = r_xorkw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
         return parser_fail(p, start);
@@ -1542,7 +1532,7 @@ fn r_cland_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     if !r.ok { return parser_fail(p, pos); }
     let v_pos = r.value.clone();
     pos = r.pos;
-    r = prim_text(p, pos, "and", ignored);
+    r = r_andkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     let v_op = r.value.clone();
     pos = r.pos;
@@ -1872,7 +1862,7 @@ fn r_cmpop(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = prim_text(p, pos, "!=", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        r = prim_text(p, pos, "isa", ignored);
+        r = r_isakw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
         return parser_fail(p, start);
@@ -1906,7 +1896,7 @@ fn r_cnot_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     if !r.ok { return parser_fail(p, pos); }
     let v_pos = r.value.clone();
     pos = r.pos;
-    r = prim_text(p, pos, "not", ignored);
+    r = r_notkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     let v_type = r.value.clone();
     pos = r.pos;
@@ -2090,7 +2080,7 @@ fn r_compare_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) ->
         r = prim_text(p, pos, "!=", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        r = prim_text(p, pos, "isa", ignored);
+        r = r_isakw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
         return parser_fail(p, start);
@@ -2156,27 +2146,20 @@ fn r_contline_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> 
     let mut pos = start;
     let mut r: State;
     'directs: {
-        r = prim_text(p, pos, "or", ignored);
+        r = r_orkw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        r = prim_text(p, pos, "xor", ignored);
+        r = r_xorkw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        r = prim_text(p, pos, "and", ignored);
+        r = r_andkw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        r = prim_text(p, pos, "isa", ignored);
+        r = r_isakw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
         return parser_fail(p, start);
     }
-}
-
-fn r_contline_1_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
-    let mut pos = start;
-    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
-    if r.ok { return parser_fail(p, start); }
-    parser_pass(p, start, state_ok(start, Value::Null), 0)
 }
 
 fn r_contline_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
@@ -2186,13 +2169,10 @@ fn r_contline_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "contline_1", 1);
-    r = r_contline_1_1(p, pos, if start == pos { rec } else { 0 }, true);
+    r = r_contline_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "contline_1", 2);
-    r = r_contline_1_2(p, pos, if start == pos { rec } else { 0 }, ignored);
-    if !r.ok { return parser_fail(p, pos); }
-    pos = r.pos;
     let v = r.value.clone();
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -2314,7 +2294,7 @@ fn r_cxor_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     if !r.ok { return parser_fail(p, pos); }
     let v_pos = r.value.clone();
     pos = r.pos;
-    r = prim_text(p, pos, "xor", ignored);
+    r = r_xorkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     let v_op = r.value.clone();
     pos = r.pos;
@@ -2540,7 +2520,7 @@ fn r_elifexpr_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    r = prim_text(p, pos, "else", true);
+    r = r_elsekw(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "elifexpr_1", 2);
@@ -2551,7 +2531,7 @@ fn r_elifexpr_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     if !r.ok { return parser_fail(p, pos); }
     let v_pos = r.value.clone();
     pos = r.pos;
-    r = prim_text(p, pos, "if", true);
+    r = r_ifkw(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "elifexpr_1", 5);
@@ -2596,6 +2576,28 @@ fn r_elifexpr(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     }
 }
 
+fn r_elsekw_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
+    let mut pos = start;
+    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
+    if r.ok { return parser_fail(p, start); }
+    parser_pass(p, start, state_ok(start, Value::Null), 0)
+}
+
+fn r_elsekw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
+    let mut pos = start;
+    let mut r = state_fail(start);
+    r = prim_text(p, pos, "else", ignored);
+    if !r.ok { return parser_fail(p, pos); }
+    let v_t = r.value.clone();
+    pos = r.pos;
+    parser_commit(p, pos, "elsekw", 1);
+    r = r_elsekw_2(p, pos, if start == pos { rec } else { 0 }, true);
+    if !r.ok { return parser_fail(p, pos); }
+    pos = r.pos;
+    let v = if !ignored { v_t.clone() } else { Value::Null };
+    parser_pass(p, start, state_ok(pos, v), 0)
+}
+
 fn r_elsepxr_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // ahead
     let mut pos = start;
     let r = r_eostm(p, pos, if start == pos { rec } else { 0 }, true);
@@ -2609,7 +2611,7 @@ fn r_elsepxr_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    r = prim_text(p, pos, "else", true);
+    r = r_elsekw(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "elsepxr_1", 2);
@@ -2628,26 +2630,16 @@ fn r_elsepxr_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
-fn r_elsepxr_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
-    let mut pos = start;
-    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
-    if r.ok { return parser_fail(p, start); }
-    parser_pass(p, start, state_ok(start, Value::Null), 0)
-}
-
 fn r_elsepxr_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
     let mut pos = start;
     let mut r = state_fail(start);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    r = prim_text(p, pos, "else", true);
+    r = r_elsekw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "elsepxr_2_1", 2);
-    r = r_elsepxr_2_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
-    if !r.ok { return parser_fail(p, pos); }
-    pos = r.pos;
     let v = r.value.clone();
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -4129,30 +4121,9 @@ fn r_hexn(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
-fn r_ifexpr_1_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
-    let mut pos = start;
-    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
-    if r.ok { return parser_fail(p, start); }
-    parser_pass(p, start, state_ok(start, Value::Null), 0)
-}
-
-fn r_ifexpr_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
-    let mut pos = start;
-    let mut r = state_fail(start);
-    r = prim_text(p, pos, "if", true);
-    if !r.ok { return parser_fail(p, pos); }
-    pos = r.pos;
-    parser_commit(p, pos, "ifexpr_1_1_1", 1);
-    r = r_ifexpr_1_1_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
-    if !r.ok { return parser_fail(p, pos); }
-    pos = r.pos;
-    let v = r.value.clone();
-    parser_pass(p, start, state_ok(pos, v), 0)
-}
-
 fn r_ifexpr_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // ahead
     let mut pos = start;
-    let r = r_ifexpr_1_1_1(p, pos, if start == pos { rec } else { 0 }, true);
+    let r = r_ifkw(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, start); }
     parser_pass(p, start, state_ok(start, Value::Null), 0)
 }
@@ -4196,7 +4167,7 @@ fn r_ifexpr_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     if !r.ok { return parser_fail(p, pos); }
     let v_pos = r.value.clone();
     pos = r.pos;
-    r = prim_text(p, pos, "if", true);
+    r = r_ifkw(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "ifexpr_2", 2);
@@ -4249,7 +4220,7 @@ fn r_ifexpr_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    r = prim_text(p, pos, "if", true);
+    r = r_ifkw(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "ifexpr_3", 4);
@@ -4290,7 +4261,7 @@ fn r_ifexpr_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    r = prim_text(p, pos, "unless", true);
+    r = r_unlesskw(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "ifexpr_4", 4);
@@ -4329,6 +4300,28 @@ fn r_ifexpr(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     }
 }
 
+fn r_ifkw_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
+    let mut pos = start;
+    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
+    if r.ok { return parser_fail(p, start); }
+    parser_pass(p, start, state_ok(start, Value::Null), 0)
+}
+
+fn r_ifkw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
+    let mut pos = start;
+    let mut r = state_fail(start);
+    r = prim_text(p, pos, "if", ignored);
+    if !r.ok { return parser_fail(p, pos); }
+    let v_t = r.value.clone();
+    pos = r.pos;
+    parser_commit(p, pos, "ifkw", 1);
+    r = r_ifkw_2(p, pos, if start == pos { rec } else { 0 }, true);
+    if !r.ok { return parser_fail(p, pos); }
+    pos = r.pos;
+    let v = if !ignored { v_t.clone() } else { Value::Null };
+    parser_pass(p, start, state_ok(pos, v), 0)
+}
+
 fn r_intro_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
     let mut pos = start;
     let r = r_reserved(p, pos, if start == pos { rec } else { 0 }, true);
@@ -4347,6 +4340,28 @@ fn r_intro(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     parser_commit(p, pos, "intro", 2);
     let v = r.value.clone();
+    parser_pass(p, start, state_ok(pos, v), 0)
+}
+
+fn r_isakw_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
+    let mut pos = start;
+    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
+    if r.ok { return parser_fail(p, start); }
+    parser_pass(p, start, state_ok(start, Value::Null), 0)
+}
+
+fn r_isakw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
+    let mut pos = start;
+    let mut r = state_fail(start);
+    r = prim_text(p, pos, "isa", ignored);
+    if !r.ok { return parser_fail(p, pos); }
+    let v_t = r.value.clone();
+    pos = r.pos;
+    parser_commit(p, pos, "isakw", 1);
+    r = r_isakw_2(p, pos, if start == pos { rec } else { 0 }, true);
+    if !r.ok { return parser_fail(p, pos); }
+    pos = r.pos;
+    let v = if !ignored { v_t.clone() } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4574,7 +4589,7 @@ fn r_land_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     if !r.ok { return parser_fail(p, pos); }
     let v_pos = r.value.clone();
     pos = r.pos;
-    r = prim_text(p, pos, "and", ignored);
+    r = r_andkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     let v_op = r.value.clone();
     pos = r.pos;
@@ -4784,7 +4799,7 @@ fn r_litems(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
-fn r_literal(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
+fn r_literal_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
     let mut pos = start;
     let mut r: State;
     'directs: {
@@ -4802,6 +4817,28 @@ fn r_literal(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
         if p.error_line != 0 { return r; }
         return parser_fail(p, start);
     }
+}
+
+fn r_literal_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
+    let mut pos = start;
+    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
+    if r.ok { return parser_fail(p, start); }
+    parser_pass(p, start, state_ok(start, Value::Null), 0)
+}
+
+fn r_literal(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
+    let mut pos = start;
+    let mut r = state_fail(start);
+    r = r_literal_2(p, pos, if start == pos { rec } else { 0 }, ignored);
+    if !r.ok { return parser_fail(p, pos); }
+    let v_t = r.value.clone();
+    pos = r.pos;
+    parser_commit(p, pos, "literal", 1);
+    r = r_literal_3(p, pos, if start == pos { rec } else { 0 }, true);
+    if !r.ok { return parser_fail(p, pos); }
+    pos = r.pos;
+    let v = if !ignored { v_t.clone() } else { Value::Null };
+    parser_pass(p, start, state_ok(pos, v), 0)
 }
 
 fn r_localvar_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
@@ -4932,7 +4969,7 @@ fn r_logical_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     if !r.ok { return parser_fail(p, pos); }
     let v_pos = r.value.clone();
     pos = r.pos;
-    r = prim_text(p, pos, "or", ignored);
+    r = r_orkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     let v_op = r.value.clone();
     pos = r.pos;
@@ -4987,7 +5024,7 @@ fn r_lxor_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     if !r.ok { return parser_fail(p, pos); }
     let v_pos = r.value.clone();
     pos = r.pos;
-    r = prim_text(p, pos, "xor", ignored);
+    r = r_xorkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     let v_op = r.value.clone();
     pos = r.pos;
@@ -7068,7 +7105,7 @@ fn r_not_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     if !r.ok { return parser_fail(p, pos); }
     let v_pos = r.value.clone();
     pos = r.pos;
-    r = prim_text(p, pos, "not", ignored);
+    r = r_notkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     let v_type = r.value.clone();
     pos = r.pos;
@@ -7097,6 +7134,28 @@ fn r_not(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { /
         if p.error_line != 0 { return r; }
         return parser_fail(p, start);
     }
+}
+
+fn r_notkw_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
+    let mut pos = start;
+    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
+    if r.ok { return parser_fail(p, start); }
+    parser_pass(p, start, state_ok(start, Value::Null), 0)
+}
+
+fn r_notkw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
+    let mut pos = start;
+    let mut r = state_fail(start);
+    r = prim_text(p, pos, "not", ignored);
+    if !r.ok { return parser_fail(p, pos); }
+    let v_t = r.value.clone();
+    pos = r.pos;
+    parser_commit(p, pos, "notkw", 1);
+    r = r_notkw_2(p, pos, if start == pos { rec } else { 0 }, true);
+    if !r.ok { return parser_fail(p, pos); }
+    pos = r.pos;
+    let v = if !ignored { v_t.clone() } else { Value::Null };
+    parser_pass(p, start, state_ok(pos, v), 0)
 }
 
 fn r_ntail_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
@@ -7719,48 +7778,27 @@ fn r_opassign(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
-fn r_opname_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
+fn r_opname(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
     let mut pos = start;
     let mut r: State;
     'directs: {
-        r = prim_text(p, pos, "isa", ignored);
+        r = r_isakw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        r = prim_text(p, pos, "not", ignored);
+        r = r_notkw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        r = prim_text(p, pos, "and", ignored);
+        r = r_andkw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        r = prim_text(p, pos, "or", ignored);
+        r = r_orkw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        r = prim_text(p, pos, "xor", ignored);
+        r = r_xorkw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
         return parser_fail(p, start);
     }
-}
-
-fn r_opname_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
-    let mut pos = start;
-    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
-    if r.ok { return parser_fail(p, start); }
-    parser_pass(p, start, state_ok(start, Value::Null), 0)
-}
-
-fn r_opname(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
-    let mut pos = start;
-    let mut r = state_fail(start);
-    r = r_opname_2(p, pos, if start == pos { rec } else { 0 }, true);
-    if !r.ok { return parser_fail(p, pos); }
-    pos = r.pos;
-    parser_commit(p, pos, "opname", 1);
-    r = r_opname_3(p, pos, if start == pos { rec } else { 0 }, ignored);
-    if !r.ok { return parser_fail(p, pos); }
-    pos = r.pos;
-    let v = r.value.clone();
-    parser_pass(p, start, state_ok(pos, v), 0)
 }
 
 fn r_opnl(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
@@ -7778,6 +7816,28 @@ fn r_opnl(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     parser_commit(p, pos, "opnl", 3);
     let v = r.value.clone();
     p.indent = indent_saved;
+    parser_pass(p, start, state_ok(pos, v), 0)
+}
+
+fn r_orkw_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
+    let mut pos = start;
+    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
+    if r.ok { return parser_fail(p, start); }
+    parser_pass(p, start, state_ok(start, Value::Null), 0)
+}
+
+fn r_orkw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
+    let mut pos = start;
+    let mut r = state_fail(start);
+    r = prim_text(p, pos, "or", ignored);
+    if !r.ok { return parser_fail(p, pos); }
+    let v_t = r.value.clone();
+    pos = r.pos;
+    parser_commit(p, pos, "orkw", 1);
+    r = r_orkw_2(p, pos, if start == pos { rec } else { 0 }, true);
+    if !r.ok { return parser_fail(p, pos); }
+    pos = r.pos;
+    let v = if !ignored { v_t.clone() } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8056,7 +8116,7 @@ fn r_reserved_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> 
 fn r_reserved_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
     let mut pos = start;
     let mut r = state_fail(start);
-    r = prim_text(p, pos, "else", true);
+    r = prim_text(p, pos, "var", true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "reserved_1", 1);
@@ -8067,35 +8127,14 @@ fn r_reserved_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
-fn r_reserved_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
-    let mut pos = start;
-    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
-    if r.ok { return parser_fail(p, start); }
-    parser_pass(p, start, state_ok(start, Value::Null), 0)
-}
-
-fn r_reserved_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
-    let mut pos = start;
-    let mut r = state_fail(start);
-    r = prim_text(p, pos, "var", true);
-    if !r.ok { return parser_fail(p, pos); }
-    pos = r.pos;
-    parser_commit(p, pos, "reserved_2", 1);
-    r = r_reserved_2_1(p, pos, if start == pos { rec } else { 0 }, ignored);
-    if !r.ok { return parser_fail(p, pos); }
-    pos = r.pos;
-    let v = r.value.clone();
-    parser_pass(p, start, state_ok(pos, v), 0)
-}
-
 fn r_reserved(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
     let mut pos = start;
     let mut r: State;
     'directs: {
-        r = r_reserved_1(p, pos, if start == pos { rec } else { 0 }, ignored);
+        r = r_elsekw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        r = r_reserved_2(p, pos, if start == pos { rec } else { 0 }, ignored);
+        r = r_reserved_1(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
         return parser_fail(p, start);
@@ -8179,7 +8218,7 @@ fn r_retif(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     if !r.ok { return parser_fail(p, pos); }
     let v_pos = r.value.clone();
     pos = r.pos;
-    r = prim_text(p, pos, "if", true);
+    r = r_ifkw(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "retif", 2);
@@ -10403,6 +10442,28 @@ fn r_ucode(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     parser_fail(p, start)
 }
 
+fn r_unlesskw_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
+    let mut pos = start;
+    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
+    if r.ok { return parser_fail(p, start); }
+    parser_pass(p, start, state_ok(start, Value::Null), 0)
+}
+
+fn r_unlesskw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
+    let mut pos = start;
+    let mut r = state_fail(start);
+    r = prim_text(p, pos, "unless", ignored);
+    if !r.ok { return parser_fail(p, pos); }
+    let v_t = r.value.clone();
+    pos = r.pos;
+    parser_commit(p, pos, "unlesskw", 1);
+    r = r_unlesskw_2(p, pos, if start == pos { rec } else { 0 }, true);
+    if !r.ok { return parser_fail(p, pos); }
+    pos = r.pos;
+    let v = if !ignored { v_t.clone() } else { Value::Null };
+    parser_pass(p, start, state_ok(pos, v), 0)
+}
+
 fn r_value_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
     let mut pos = start;
     let mut r: State;
@@ -10707,4 +10768,26 @@ fn r_wsnl(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     if r.ok { return parser_pass(p, start, r, 0); }
     if p.error_line != 0 { return r; }
     parser_fail(p, start)
+}
+
+fn r_xorkw_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // not
+    let mut pos = start;
+    let r = r_letter(p, pos, if start == pos { rec } else { 0 }, true);
+    if r.ok { return parser_fail(p, start); }
+    parser_pass(p, start, state_ok(start, Value::Null), 0)
+}
+
+fn r_xorkw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
+    let mut pos = start;
+    let mut r = state_fail(start);
+    r = prim_text(p, pos, "xor", ignored);
+    if !r.ok { return parser_fail(p, pos); }
+    let v_t = r.value.clone();
+    pos = r.pos;
+    parser_commit(p, pos, "xorkw", 1);
+    r = r_xorkw_2(p, pos, if start == pos { rec } else { 0 }, true);
+    if !r.ok { return parser_fail(p, pos); }
+    pos = r.pos;
+    let v = if !ignored { v_t.clone() } else { Value::Null };
+    parser_pass(p, start, state_ok(pos, v), 0)
 }

@@ -3,6 +3,9 @@
 
 # ---- splitting a script into top-level statements ----
 
+# `else`, not a name that starts with it as `elsewhere`
+ELSE = Regex('^else([^$@a-zA-Z0-9_]|$)')
+
 # a statement starts at a line that is not indented, not empty, not a comment, and does not
 # close or continue the statement above it
 startsStatement = line ->
@@ -10,7 +13,7 @@ startsStatement = line ->
     c = line[1]
     if c == ' ' or c == '\t' or c == '#': return false
     if c == ')' or c == ']' or c == '}': return false
-    if line.startsWith("else"): return false
+    if ELSE.match(line): return false
     return true
 
 isCode = line ->
