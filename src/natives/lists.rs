@@ -69,10 +69,8 @@ fn to_char(vm: &mut Vm, items: &[Value]) -> Flow {
 pub fn list_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::list(args.positional()).into()
 }
-//. List.mutable(*values): a new #MutableList of the values; `list.mutable` gives a new
-//. #MutableList with the elements of a list
-//. > List.mutable(1, 2).size == 2
-//. > [1, 2].mutable.addAll([3]).toList == [1, 2, 3]
+//. List.mutable(*values): a new `MutableList` of the values; `list.mutable` makes a mutable copy of a list
+//. > xs = List.mutable(1, 2); xs.add(3); xs.toList == [1, 2, 3]
 pub fn list_mutable_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::MList(gc(MList::new(args.positional()))).into()
 }
@@ -83,33 +81,30 @@ pub fn to_list(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => Value::list(vec![]).into(),
     }
 }
-//. MutableList.toSet: a #Set of the elements, the first of equal ones kept
 //
-//. List.toSet: a #Set of the elements, the first of equal ones kept
+//. List.toSet: a set of the elements, without duplicates
 pub fn to_set(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     set_from(target_items(args)).into()
 }
-//. MutableList.mutable: a new #MutableList with the same elements
 pub fn mutable(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::MList(gc(MList::new(target_items(args)))).into()
 }
-//. MutableList.has(element): true if element is in this list; #contains is the same
 //
-//. List.contains(element): returns true if element is found in the list, false otherwise
+//. List.contains(element): the same as `has`
 //
-//. List.has(element): true if the list contains element, the same as #contains
+//. List.has(element): true if one of the elements equals `element`
 pub fn has(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let needle = args.arg(0);
     Value::Bool(target_items(args).iter().any(|v| value_eq(&needle, v))).into()
 }
-//. List.hash: traverse all elements for a hash, then calculate a final hash
-//. throws an exception if elements could not be hashed
+//. List.hash: a number made from the elements, the same for equal lists; throws if an element cannot be hashed
 pub fn hash(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = args.target.clone().unwrap_or(Value::Null);
     Value::Int((value_hash(&v) & 0xFFFF_FFFF) as i64).into()
 }
-//. List.set(index, element): return a new list, replacing or adding element at index
-//. will pad the list with elements set to null index is beyond the end of the current list
+//. List.set(index, element): a new list with the element at `index` replaced
+//. past the end the list grows, with null for the elements in between
+//. > [1, 2].set(2, 9) == [1, 9]
 pub fn list_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut items = target_items(args);
     let Some(at) = num_of(args.get(0)).map(|n| n - 1).filter(|n| *n >= 0) else {
@@ -126,7 +121,7 @@ pub fn list_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     items[at] = v;
     Value::list(items).into()
 }
-//. List.prepend(*values): a new list, with the values added at the front, in the order given
+//. List.prepend(*values): a new list with the values added at the front
 //. > [3].prepend(1, 2) == [1, 2, 3]
 pub fn prepend(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut items = args.positional();
@@ -145,7 +140,7 @@ fn lists_from(vm: &mut Vm, args: &Gc<Args>, at: usize) -> Result<Vec<Value>, Flo
     }
     Ok(all)
 }
-//. List.cat(*lists): a new list of this one and then the elements of each #List or #MutableList
+//. List.cat(*lists): a new list of the elements of this one, followed by those of the others (concatenate)
 //. > [1].cat([2], [3, 4]) == [1, 2, 3, 4]
 pub fn list_cat(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let add = match lists_from(vm, args, 0) {
@@ -156,7 +151,8 @@ pub fn list_cat(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     items.extend(add);
     Value::list(items).into()
 }
-//. List.remove(at): return a new list with the item at index #at removed
+//. List.remove(index): a new list without the element at `index`
+//. > ["a", "b", "c"].remove(2) == ["a", "c"]
 pub fn list_remove(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if args.get(0).is_none() {
         return vm.fail("remove(at) needs a position");
@@ -170,33 +166,31 @@ pub fn list_remove(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         }
     }
 }
-//. MutableList.reverse: a new #List of the elements in reverse order; the list itself does not change (see
-//. #reverseInPlace)
-//. > xs = List.mutable(1, 2, 3); xs.reverse == [3, 2, 1] and xs.toList == [1, 2, 3]
+//. List.reverse: a new list with the elements in the opposite order
+//. > [1, 2, 3].reverse == [3, 2, 1]
 pub fn reverse(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut items = target_items(args);
     items.reverse();
     Value::list(items).into()
 }
-//. MutableList.toChar: the #String of the code points in the list, see List.toChar
 //
-//. List.toChar: the #String of the code points in the list: `[104, 0x20AC].toChar == "h€"`; throws for an
-//. element that is no code point (see Number.toChar)
+//. List.toChar: a string of the characters with these numbers (unicode code points)
+//. > [104, 105].toChar == "hi"
 pub fn char_of(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     to_char(vm, &target_items(args))
 }
 
 // ---- MutableList ----
 
-//. MutableList.first: the first element, undefined if empty
+//. List.first: the first element, or undefined if the list is empty
 pub fn first(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     target_items(args).first().cloned().unwrap_or_else(Value::undef).into()
 }
-//. MutableList.last: the last element, undefined if empty
+//. List.last: the last element, or undefined if the list is empty
 pub fn last(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     target_items(args).last().cloned().unwrap_or_else(Value::undef).into()
 }
-//. MutableList.clear: remove all elements from this array
+//. MutableList.clear: remove all elements; returns the list
 pub fn clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let l = match target_mlist(vm, args) {
         Ok(l) => l,
@@ -208,7 +202,7 @@ pub fn clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     l.items.borrow_mut().clear();
     Value::MList(l).into()
 }
-//. MutableList.cat(*lists): add the elements of each #List or #MutableList at the end; returns the list
+//. MutableList.cat(*lists): add the elements of the other lists at the end; returns the list
 pub fn mlist_cat(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let l = match target_mlist(vm, args) {
         Ok(l) => l,
@@ -224,7 +218,7 @@ pub fn mlist_cat(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     l.items.borrow_mut().extend(add);
     Value::MList(l).into()
 }
-//. MutableList.reverseInPlace: reverse the order of the elements in place; returns this list
+//. MutableList.reverseInPlace: put the elements in the opposite order; returns the list
 pub fn reverse_in_place(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let l = match target_mlist(vm, args) {
         Ok(l) => l,
@@ -257,8 +251,8 @@ fn insert_at(vm: &mut Vm, l: Gc<MList>, at: usize, values: Vec<Value>) -> Flow {
     }
     Value::MList(l).into()
 }
-//. MutableList.insert(at, *values): insert the values at position #at, the element there and those after
-//. move up; past the end the list grows with nulls; returns the list
+//. MutableList.insert(index, *values): insert the values before the element at `index`; returns the list
+//. past the end the list grows, with null for the elements in between
 //. > List.mutable(1, 4).insert(2, 2, 3).toList == [1, 2, 3, 4]
 pub fn insert(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let l = match target_mlist(vm, args) {
@@ -271,14 +265,14 @@ pub fn insert(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Err(f) => f,
     }
 }
-//. MutableList.prepend(*values): add the values at the start, in the order given; returns the list
+//. MutableList.prepend(*values): add the values at the front; returns the list
 pub fn mlist_prepend(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match target_mlist(vm, args) {
         Ok(l) => insert_at(vm, l, 0, args.positional()),
         Err(f) => f,
     }
 }
-//. MutableList.remove(at): remove a value at a certain position, all elements after will move back by one spot
+//. MutableList.remove(index): remove the element at `index` and return it; throws if there is none
 pub fn mlist_remove(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if args.get(0).is_none() {
         return vm.fail("remove(at) needs a position");
@@ -288,15 +282,19 @@ pub fn mlist_remove(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Err(f) => return f,
     };
     let size = l.items.borrow().len();
-    let Some(at) = at_offset(args.get(0), size) else { return vm.fail("index must be >= 1") };
+    let Some(at) = at_offset(args.get(0), size) else {
+        let what = vm.preview(&args.arg(0));
+        return vm.fail(format!("cannot remove element {}: the list has {}", what, size));
+    };
     if let Some(f) = vm.change(&l) {
         return f;
     }
     let v = l.items.borrow_mut().remove(at);
     v.into()
 }
-//. MutableList.splice(from, to, *ls): cut out a range in this array, replacing it by all elements in lists given
-//. when no lists are given, the elements are simply removed
+//. MutableList.splice(first, last, *lists): replace the elements from index `first` up to and including `last`
+//. [lists] the elements to put there; without any, the old ones are only removed
+//. > List.mutable(1, 2, 3, 4).splice(2, 3, [7, 8, 9]).toList == [1, 7, 8, 9, 4]
 pub fn splice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let l = match target_mlist(vm, args) {
         Ok(l) => l,
@@ -334,7 +332,6 @@ pub fn splice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     l.items.borrow_mut().splice(from as usize..to as usize, add);
     Value::MList(l).into()
 }
-//. MutableList.slice(left, right): a new #List of the elements from position left to right; also `xs[2:4]`
 pub fn mlist_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let items = target_items(args);
     let first = num_of(args.get(0)).unwrap_or(0);

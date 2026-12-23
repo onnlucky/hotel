@@ -209,7 +209,7 @@ pub fn install(vm: &mut Vm) {
     vm.global("Env", Value::Class(env));
 }
 
-//. String.toString: returns itself
+//. String.toString: the string itself
 pub fn self_(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     this(args).into()
 }
@@ -223,12 +223,13 @@ fn target_str(args: &Args) -> Str {
     }
 }
 
-//. String.size: return the amount of characters in the #String
+//. String.size: how many characters (unicode code points) the string has; see `byteSize` for its bytes
 pub fn string_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(target_str(args).len() as i64).into()
 }
-//. String.get(at): the character at position at (1 based, from the end when negative) as a String of one
-//. character; undefined past the end: `"hello"[1] == "h"`, `"hello"[-1] == "o"`
+//. String.get(index): the character at `index`, as a string, or undefined past the end; `s[index]` does the same
+//. [index] counts from 1, or from the end when negative
+//. > "hello"[1] == "h" and "hello"[-1] == "o"
 pub fn string_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = target_str(args);
     let at = match args.get(0) {
@@ -243,7 +244,8 @@ pub fn string_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         _ => Value::undef().into(),
     }
 }
-//. String.slice: return a subsection of the #String withing bounds of args[1], args[2]
+//. String.slice(first, last): the part from index `first` up to and including `last`; `s[2:4]` does the same
+//. > "hello"[2:4] == "ell" and "hello"[-2:] == "lo"
 pub fn string_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = target_str(args);
     let first = tl_int_or(args.get(0), 1);
@@ -254,9 +256,8 @@ pub fn string_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Str(s.sub(offset, len)).into()
 }
-//. String.startsWith(s, from): true when the #String begins with #s, or has it at position #from
-//. > "hello".startsWith("he")
-//. > "h€llo".startsWith("llo", 3)
+//. String.startsWith(text, from=1): true if the string begins with `text`, or has it at index `from`
+//. > "hello".startsWith("he") and "hello".startsWith("llo", 3)
 pub fn string_starts_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = target_str(args);
     let Some(Value::Str(p)) = args.get(0) else { return vm.fail("startsWith expects a String") };
@@ -268,13 +269,14 @@ pub fn string_starts_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let rest = &s.as_str()[s.byte_offset(from)..];
     Value::Bool(rest.starts_with(p.as_str())).into()
 }
-//. String.endsWith: return true when this #String ends with the #String in args[1]
+//. String.endsWith(text): true if the string ends with `text`
 pub fn string_ends_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = target_str(args);
     let Some(Value::Str(p)) = args.get(0) else { return vm.fail("endsWith expects a String") };
     Value::Bool(s.as_str().ends_with(p.as_str())).into()
 }
-//. String.cat: concatenate multiple #"String"s together
+//. String.cat(*strings): a new string of this one followed by the others
+//. > "a".cat("b", "c") == "abc"
 pub fn string_cat(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut s = target_str(args).to_string();
     for v in args.positional() {
@@ -282,8 +284,8 @@ pub fn string_cat(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::string(s).into()
 }
-//. String.code(at): the code point (a Number) of the character at position at, the first without at;
-//. undefined past the end: `"a".code == 97`, `"hi".code(2) == 105`; `97.toChar` is the reverse
+//. String.code(index=1): the number (unicode code point) of the character at `index`, or undefined past the end
+//. > "a".code == 97 and 97.toChar == "a"
 pub fn string_code(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = target_str(args);
     let at = match args.get(0) {
@@ -307,8 +309,8 @@ fn is_space_code(c: char) -> bool {
     c <= 32 || c == 127 || matches!(c, 0x85 | 0xA0 | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF) || (0x2000..=0x200A).contains(&c)
 }
 
-//. String.trim([chars]): the #String without whitespace at its start and end (spaces, tabs, new lines,
-//. other control characters and unicode spaces like U+00A0); with #chars without those characters
+//. String.trim(chars): the string without the spaces, tabs and new lines at its start and end
+//. [chars] a string of the characters to remove instead
 //. > " hi\n".trim == "hi"
 //. > "--hi-".trim("-") == "hi"
 pub fn string_trim(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -330,14 +332,11 @@ pub fn string_trim(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 // ---- numbers ----
 
-//. Number.round(digits=0, rounding): the number rounded to #digits after the point; half away from
-//. zero, unless the task's rounding (Decimal.rounding) or [rounding] says otherwise
-//. without digits it is a whole number; with them it has exactly that many digits (it keeps them)
-//. [rounding] "half" (2.5 is 3, -2.5 is -3), "even" (2.5 is 2, 3.5 is 4), "floor", "ceil" or "trunc"
+//. Number.round(digits=0, rounding): the number rounded to `digits` digits after the point
+//. [rounding] what to do with 2.5: "half" gives 3 (default), "even" 2; also "floor", "ceil", "trunc"
 //. > 2.5.round == 3
 //. > 3.14159.round(2) == 3.14
 //. > toString(5.round(2)) == "5.00"
-//. > 0.125.round(2, rounding="even") == 0.12
 pub fn number_round(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = this(args);
     let digits = args.get(0).filter(|d| !d.is_null()).map(number::to_i64);
@@ -350,15 +349,19 @@ pub fn number_round(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     };
     number::round(&v, digits, mode).into()
 }
+//. Number.floor: the number rounded down to a whole number: `-1.5.floor == -2`
 pub fn number_floor(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     number::floor_ceil(&this(args), false).into()
 }
+//. Number.ceil: the number rounded up to a whole number: `1.2.ceil == 2`
 pub fn number_ceil(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     number::floor_ceil(&this(args), true).into()
 }
+//. Number.trunc: the number without its digits after the point: `-1.5.trunc == -1`
 pub fn number_trunc(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     number::trunc(&this(args)).into()
 }
+//. Number.abs: the absolute value: the number without its minus sign
 pub fn number_abs(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = this(args);
     if value_cmp(&v, &Value::Int(0)) == Some(Ordering::Less) {
@@ -366,8 +369,8 @@ pub fn number_abs(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     v.into()
 }
-//. Number.toChar: the one character String of this code point: `97.toChar == "a"`, see String.code; throws
-//. for a number that is no code point (below 0, past 0x10FFFF, or a surrogate 0xD800 to 0xDFFF)
+//. Number.toChar: the character with this number (unicode code point), as a string; throws if there is none
+//. > 97.toChar == "a" and "a".code == 97
 pub fn number_to_char(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let n = number::to_i64(&this(args));
     match char::from_u32(n as u32) {
@@ -417,16 +420,19 @@ pub fn number_gte(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 fn target_list(args: &Args) -> Vec<Value> {
     list_items(&this(args)).unwrap_or_default()
 }
-//. List.size: returns amount of elements in the list
+//. List.size: how many elements there are
 pub fn list_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match &this(args) {
         Value::List(l) => Value::Int(l.items.len() as i64).into(),
         _ => Value::Int(0).into(),
     }
 }
-//. List.get(index, default): return the element from the list at index
-//. or #default (or undefined) if index is outside of the list
-//. [wrap] if true, wrap index continuously around 1..size (so size+1 is 1, 0 is size, -1 is size-1)
+//. List.get(index, default=undefined, wrap=false): the element at `index`; `list[index]` does the same
+//. [index] counts from 1, or from the end when negative: -1 is the last element
+//. [default] what to give when `index` is outside the list
+//. [wrap] true to go around: past the end comes the first element again
+//. > [1, 2, 3].get(4, 0) == 0 and [1, 2, 3].get(4, wrap=true) == 1
+//. List.toList: the list itself
 pub fn list_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Value::List(l) = this(args) else { return Value::undef().into() };
     let wrap = args.named("wrap").is_some_and(|v| v.truthy());
@@ -442,7 +448,8 @@ fn slice_of(items: &[Value], args: &Args) -> Value {
     let (offset, len) = sub_offset(first, last, items.len());
     Value::list(items[offset..offset + len].to_vec())
 }
-//. List.slice(left, right): return a new list, from the range between left and right
+//. List.slice(first, last): a new list from index `first` up to and including `last`; `list[2:4]` does the same
+//. > [1, 2, 3, 4][2:3] == [2, 3] and [1, 2, 3, 4][:-2] == [1, 2, 3]
 pub fn list_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     slice_of(&target_list(args), args).into()
 }
@@ -456,8 +463,8 @@ pub fn list_last(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 fn grow(n: usize) -> usize {
     (n + n / 2).max(4)
 }
-//. List.add(*values): a new list, with the values added at the end; a null is a value like any other
-//. > [1].add(2, null, 3) == [1, 2, null, 3]
+//. List.add(*values): a new list with the values added at the end
+//. > [1].add(2, 3) == [1, 2, 3]
 pub fn list_add(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Value::List(l) = this(args) else { return Value::list(args.positional()).into() };
     if args.size() == 0 {
@@ -506,14 +513,16 @@ fn list_slice_inplace(_vm: &mut Vm, a: &mut Args) -> Option<Value> {
 
 // ---- Map ----
 
-//. Map.size: the count of entries
+//. Map.size: how many keys the map has
 pub fn map_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match &this(args) {
         Value::Map(m) => Value::Int(m.table.len() as i64).into(),
         _ => Value::Int(0).into(),
     }
 }
-//. Map.get(key, default): the value for key, or #default (or undefined) if it is missing
+//. Map.get(key, default=undefined): the value of `key`, or `default` if the map does not have it
+//. `map[key]` does the same, without a default
+//. > [a=1].get("b", 0) == 0
 pub fn map_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Value::Map(m) = this(args) else { return Value::undef().into() };
     match m.table.get(&args.arg(0)) {
@@ -521,7 +530,7 @@ pub fn map_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => args.get(1).cloned().unwrap_or_else(Value::undef).into(),
     }
 }
-//. Map.has(key): true if this #Map has an entry for key
+//. Map.has(key): true if the map has this key, also when its value is null
 pub fn map_has(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Value::Map(m) = this(args) else { return Value::Bool(false).into() };
     Value::Bool(m.table.has(&args.arg(0))).into()
@@ -541,11 +550,12 @@ fn missing_argument(at: &Value) -> Value {
         v => Value::undef_msg(&format!("missing argument {}", crate::print::tl_str(v))),
     }
 }
-//. Args.size: returns how many arguments were passed in, count does not inlude named params
+//. Args.size: how many arguments there are, not counting named ones
 pub fn args_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(target_args(args).size() as i64).into()
 }
-//. Args.get(at|name): returns the argument at position #at or with name #name
+//. Args.get(key, default=undefined): the argument at a position (from 1) or with a name; `args[key]` does the same
+//. > greet = (-> "hi " + args.get("name", "you")); greet(name="Bo") == "hi Bo"
 pub fn args_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let a = target_args(args);
     let v = args.get(0).cloned();
@@ -575,35 +585,32 @@ pub fn args_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Some(v) => vm.fail(format!("args.get expects a number or a name, not {}", vm.preview(v))),
     }
 }
-//. Args.slice(begin, end): return a range of the unnamed arguments in a list, equivalent to
-//. `args.toList[begin:end]`
+//. Args.slice(first, last): a list of the arguments from `first` up to and including `last`, without the named ones
+//. > rest = (-> args[2:]); rest(1, 2, 3) == [2, 3]
 pub fn args_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     slice_of(&target_args(args).positional(), args).into()
 }
-//. Args.block: returns the block passed into these arguments, will not invoke the block, equivalent to
-//. `args["block"]` or `args.get("block")`
+//. Args.block: the block that was passed, or null: `f(1): print "in the block"`
 pub fn args_block(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     target_args(args).block().cloned().unwrap_or(Value::Null).into()
 }
-//. Args.this: returns the target of these arguments
+//. Args.this: the object the method was called on
 pub fn args_this(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     target_args(args).target.clone().unwrap_or(Value::Null).into()
 }
-//. Args.names: return all the named arguments as an #Object
+//. Args.names: the named arguments as an object
 pub fn args_names(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Object(Object::from_pairs(target_args(args).named_pairs())).into()
 }
-//. Args.msg: returns the message (the method) name of these arguments
+//. Args.msg: the name of the method that was called
 pub fn args_msg(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     target_args(args).method.clone().map(Value::Str).unwrap_or(Value::Null).into()
 }
-//. Args.lhs: returns the lhs, useful for the args to an operator method
-//. `args["lhs"]`
+//. Args.lhs: in a method for an operator, the value left of it
 pub fn args_lhs(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     target_args(args).get_named(&vm.syms.lhs).cloned().unwrap_or(Value::Null).into()
 }
-//. Args.rhs: returns the rhs, useful for the args to an operator method
-//. `args["rhs"]`
+//. Args.rhs: in a method for an operator, the value right of it
 pub fn args_rhs(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     target_args(args).get_named(&vm.syms.rhs).cloned().unwrap_or(Value::Null).into()
 }
@@ -618,19 +625,19 @@ pub fn args_has(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Some(_) => vm.fail("Expected an index or name"),
     }
 }
-//. Args.first: returns the first argument, does not include named params
+//. Args.first: the first argument, not counting named ones
 pub fn args_first(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let a = target_args(args);
     a.get(0).cloned().unwrap_or_else(|| missing_argument(&Value::Int(1))).into()
 }
-//. Args.last: returns the last argument, does not include named params
+//. Args.last: the last argument, not counting named ones
 pub fn args_last(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let a = target_args(args);
     let n = a.size();
     (if n > 0 { a.get(n - 1).cloned() } else { None }).unwrap_or_else(|| missing_argument(&Value::Int(-1))).into()
 }
-//. Args.invoke(fn): invoke the function with these arguments
-//. these two are the same: `print(1, 2)` and `Args(1, 2).invoke(print)`
+//. Args.invoke(fn): call a function with these arguments
+//. > Args(1, 2).invoke(print)  #. the same as print(1, 2)
 pub fn args_invoke(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = args.get(0).cloned() else { return vm.fail("invoke require a function to call") };
     Flow::Call(gc(Args::from(&target_args(args), f, None, None)))
@@ -642,8 +649,7 @@ pub fn args_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     a.method = None;
     Value::Args(gc(a)).into()
 }
-//. Args.from(list, object): returns an new arguments object, created from the list and object you
-//. passed in
+//. Args.from(list, object): new arguments from a list, and an object of named ones
 pub fn args_from(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let list = match args.get(0) {
         None | Some(Value::Null) => vec![],
@@ -666,7 +672,7 @@ pub fn args_from(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Args(gc(Args::with_names(Value::Null, data, Some(gc(List::new(names)))))).into()
 }
-//. Args.namesmap: return all the named arguments as a #Map
+//. Args.namesmap: the named arguments as a map
 pub fn args_namesmap(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut table = Table::new();
     for (k, v) in target_args(args).named_pairs() {
@@ -683,13 +689,9 @@ fn target_mlist(args: &Args) -> Option<Gc<MList>> {
         _ => None,
     }
 }
-//. MutableList.size: return the count of the elements in this array
 pub fn mlist_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(target_mlist(args).map_or(0, |l| l.items.borrow().len()) as i64).into()
 }
-//. MutableList.get(at, default): return the element at index at, will return #default (or
-//. #undefined) if at is outside of the size of the array
-//. [wrap] if true, wrap index continuously around 1..size (so size+1 is 1, 0 is size, -1 is size-1)
 pub fn mlist_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(l) = target_mlist(args) else { return Value::undef().into() };
     let items = l.items.borrow();
@@ -700,9 +702,8 @@ pub fn mlist_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => args.get(1).cloned().unwrap_or_else(Value::undef).into(),
     }
 }
-//. MutableList.set(at, value): set the element at index at to a certain value
-//. if the array is currently too small, it will grow to include at, all new
-//. elements will be set to #null
+//. MutableList.set(index, value): replace the element at `index`; `list[index] = value` does the same
+//. past the end the list grows, with null for the elements in between; returns the value
 pub fn mlist_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(l) = target_mlist(args) else { return vm.fail("set expects a MutableList") };
     let at = tl_int_or(args.get(0), 0);
@@ -723,10 +724,8 @@ pub fn mlist_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     items[at] = v.clone();
     v.into()
 }
-//. MutableList.add(*values): add the values at the end of this list; returns the list, and as a second
-//. result the index of the last value added
+//. MutableList.add(*values): add the values at the end; returns the list, and the index of the last as a second result
 //. > xs = List.mutable(1); xs.add(2).add(3).toList == [1, 2, 3]
-//. > xs = List.mutable("a"); _, at = xs.add("b"); at == 2
 pub fn mlist_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(l) = target_mlist(args) else { return vm.fail("add expects a MutableList") };
     let n = {
@@ -739,7 +738,7 @@ pub fn mlist_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     };
     Value::Result(gc(vec![Value::MList(l), Value::Int(n as i64)])).into()
 }
-//. MutableList.pop: remove the last value of the array and return that
+//. MutableList.pop: remove the last element and return it, or undefined if the list is empty
 pub fn mlist_pop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(l) = target_mlist(args) else { return vm.fail("pop expects a MutableList") };
     if let Some(f) = vm.change(&l) {
@@ -748,12 +747,11 @@ pub fn mlist_pop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = l.items.borrow_mut().pop();
     v.unwrap_or_else(Value::undef).into()
 }
-//. MutableList.toList: turn this array into an immutable #List
+//. MutableList.toList: an immutable copy of the list
 pub fn mlist_to_list(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::list(target_mlist(args).map(|l| l.items.borrow().clone()).unwrap_or_default()).into()
 }
-//. MutableList.new(*ls): deprecated, use `List.mutable(*values)`; a new #MutableList with the
-//. elements of all lists given, as `Array.new([1, 2], [3])`
+//. MutableList.new(*lists): the old way to write `List.mutable`, taking lists instead of values
 pub fn array_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut items = vec![];
     for v in args.positional() {
@@ -774,7 +772,6 @@ fn target_mmap(args: &Args) -> Option<Gc<MMap>> {
         _ => None,
     }
 }
-//. MutableMap.size: return a count of how many mappings this hashmap has
 pub fn mmap_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(target_mmap(args).map_or(0, |m| m.table.borrow().len()) as i64).into()
 }
@@ -786,10 +783,7 @@ pub fn mmap_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => args.get(1).cloned().or_else(|| m.default.clone()).unwrap_or_else(Value::undef).into(),
     }
 }
-//. MutableMap.set(key, value): set a key in the map to a certain value
-//. if the key already exists, its mapping is simply overwritten
-//. the key must be hashable
-//. the value may not be undefined
+//. MutableMap.set(key, value): add `key`, or replace its value; `map[key] = value` does the same; returns the value
 pub fn mmap_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_mmap(args) else { return vm.fail("set expects a MutableMap") };
     let v = args.arg(1);
@@ -799,13 +793,11 @@ pub fn mmap_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     m.table.borrow_mut().set(args.arg(0), v.clone());
     v.into()
 }
-//. MutableMap.has(key): check if a key exist in the map
-//. will return true even if the value is null or false
 pub fn mmap_has(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(target_mmap(args).map_or(false, |m| m.table.borrow().has(&args.arg(0)))).into()
 }
-//. MutableMap.del(*keys): delete the keys from this map; returns the value the key had (undefined when it
-//. was not there), one for each key: `a, b = m.del("a", "b")`
+//. MutableMap.del(*keys): remove the keys; returns the value each had, or undefined
+//. > m = Map.mutable(a=1, b=2); a, b = m.del("a", "b"); a == 1 and b == 2
 pub fn mmap_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_mmap(args) else { return vm.fail("del expects a MutableMap") };
     if let Some(f) = vm.change(&m) {
@@ -834,11 +826,12 @@ pub fn buffer_read_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => vm.fail("readString expects a Buffer"),
     }
 }
-//. Buffer.size: return the current amount of bytes that can be read
+//. Buffer.size: how many bytes there are left to read
 pub fn buffer_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(buffer_of(args).map_or(0, |b| b.bytes().len()) as i64).into()
 }
 
+//. Buffer.dump: print the bytes not read yet as text, without reading them; for debugging
 /// dump: print the buffer as text, 64 characters a line, a dot for what is not printable
 pub fn buffer_dump(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let bytes = buffer_of(args).map_or(vec![], |b| b.bytes());
@@ -854,6 +847,7 @@ pub fn buffer_dump(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
+//. Buffer.hexdump: print the bytes not read yet in hexadecimal, without reading them; for debugging
 /// hexdump: print the buffer in hex, 16 bytes a line in pairs
 pub fn buffer_hexdump(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let bytes = buffer_of(args).map_or(vec![], |b| b.bytes());
@@ -873,15 +867,16 @@ pub fn buffer_hexdump(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 // ---- Object ----
 
-//. Object.get(object, key): returns the value set under the key, undefined if it doesn't have such a mapping
+//. Object.get(object, key): the value of a field by its name, or undefined; does not call it when it is a function
 pub fn object_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let Some(Value::Str(k)) = args.get(1) else { return vm.fail("Expected a String") };
     o.get(&k.intern()).unwrap_or_else(Value::undef).into()
 }
-//. Object.set(object, ((key, value)|object)*): set keys to values, returns a new #Object
-//. can also pass in one or more #Objects, they will all be merged into a final #Object
-//. > Object.set({x=10,y=10},{x=42},{x=100}) #> {x=100,y=10}
+//. Object.set(object, *changes): a new object with fields added or replaced
+//. [changes] objects to take the fields from, or a name and a value, and more of those
+//. > Object.set({x=1, y=2}, {x=5}) == {x=5, y=2}
+//. > Object.set({x=1}, "y", 2) == {x=1, y=2}
 pub fn object_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let mut o = o.clone();
@@ -904,7 +899,7 @@ pub fn object_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Object(o).into()
 }
-//. Object.del(*keys): delete all keys passed in and return a new object
+//. Object.del(object, *keys): a new object without these fields
 pub fn object_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let mut pairs = o.pairs();
@@ -933,9 +928,8 @@ fn object_merge2(a: &Gc<Object>, b: &Gc<Object>) -> Gc<Object> {
     o
 }
 
-//. Object.merge(*objects): merge all the objects recursively
-//. > Object.merge({a={x=10}},{a={y=20}})
-//. >> {a={x=10,y=20}}
+//. Object.merge(*objects): a new object with the fields of all; when two have the same field, those are merged too
+//. > Object.merge({a={x=1}}, {a={y=2}}) == {a={x=1, y=2}}
 pub fn object_merge(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let mut o = o.clone();
@@ -949,6 +943,8 @@ pub fn object_merge(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Object(o).into()
 }
 
+//. Object.inherit(*objects): a new object with the fields of all; a later one replaces an earlier one
+//. only `class`, the object with its methods, stays that of the first
 pub fn object_inherit(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let class = vm.syms.class.clone();
@@ -965,28 +961,28 @@ pub fn object_inherit(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Object(o).into()
 }
-//. Object.keys(object): return a #Set of its keys
+//. Object.keys(object): a list of the names of its fields
 pub fn object_keys(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     Value::list(o.pairs().into_iter().map(|(k, _)| Value::Str(k)).collect()).into()
 }
-//. Object.hash(object): return the hash of the object
+//. Object.hash(object): a number made from its fields, the same for equal objects
 pub fn object_hash(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(o @ Value::Object(_)) = args.get(0) else { return vm.fail("Expected an Object") };
     Value::Int((crate::ops::value_hash(o) & 0xFFFF_FFFF) as i64).into()
 }
-//. Object.values(object): return a list of its values
+//. Object.values(object): a list of the values of its fields
 pub fn object_values(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     Value::list(o.pairs().into_iter().map(|(_, v)| v).collect()).into()
 }
-//. Object.has(object, key): returns true if an object contains a key
+//. Object.has(object, key): true if the object has a field with this name
 pub fn object_has(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let Some(Value::Str(k)) = args.get(1) else { return vm.fail("Expected a String") };
     Value::Bool(o.get(&k.intern()).is_some()).into()
 }
-//. Object.size(object): return the size of the object (the count of key/value pairs)
+//. Object.size(object): how many fields the object has
 pub fn object_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     Value::Int(o.len() as i64).into()
@@ -1012,12 +1008,14 @@ fn target_trace(args: &Args) -> Option<&crate::vm::StackTrace> {
     }
 }
 
+//. StackTrace: the function calls that were running at some moment, like when an error was thrown
+//. StackTrace.size: how many calls it has
 pub fn stacktrace_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(t) = target_trace(args) else { return vm.fail("expected a StackTrace") };
     Value::Int(t.entries.len() as i64).into()
 }
 
-//. StackTrace.get(n): the file, function and line of frame n (1 is where it was thrown) as three values
+//. StackTrace.get(index): the file, function and line of a call, as three results; 1 is the innermost
 pub fn stacktrace_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(t) = target_trace(args) else { return vm.fail("expected a StackTrace") };
     let Some(at) = at_offset(args.get(0), t.entries.len()) else { return Value::undef().into() };
@@ -1025,13 +1023,9 @@ pub fn stacktrace_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Result(gc(vec![Value::Str(file), Value::Str(function), line])).into()
 }
 
-//. StackTrace.frame(n): frame n (1 is where it was thrown) as an object {file, function, line, offset,
-//. locals, lazy, fn, args, run}: fn the function it runs and args what it was called with (its `args`),
-//. offset is the position in the source of the call it was at (or null), lazy true
-//. when the frame evaluates a lazy argument of a call in the frame below it, locals a
-//. #HashMap of the locals of its function or block, as they were when it was thrown (when the
-//. frame is done; a frame that caught the error goes on changing them). Null for frames left out
-//. of a deep stack and for native frames, apart from their file, function and line.
+//. StackTrace.frame(index): a call as an object `{file, function, line, offset, locals, fn, args, lazy, run}`, or null
+//. [index] 1 is the innermost call
+//. `locals` is a map of its variables, `args` the arguments it got and `offset` its position in the source
 pub fn stacktrace_frame(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(t) = target_trace(args) else { return vm.fail("expected a StackTrace") };
     let Some(at) = at_offset(args.get(0), t.entries.len()) else { return Value::undef().into() };
@@ -1076,6 +1070,7 @@ pub fn stacktrace_frame(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     .into()
 }
 
+//. StackTrace.task: the task the calls were made on
 pub fn stacktrace_task(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(t) = target_trace(args) else { return vm.fail("expected a StackTrace") };
     t.task.clone().into()

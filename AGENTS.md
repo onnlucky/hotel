@@ -94,6 +94,18 @@ the REPL. How `tools/docindex.tl` names entries:
   `io.run`); indented ones are methods of the current object.
 - `#. List.map(...)` with a dot is always taken literally.
 - Lines starting with `[opt]` document options, `>` lines are examples.
+- An internal native or helper (`_name`) has a plain comment (`//`, `#`), so it stays out of the index.
+- A continuation line must not start with `word:` or `word(...):`, that starts a new entry.
+- A type without its own doc for a method uses that of the type it shares it with (`FALLBACK_TYPES` in
+  `modules/completion.tl`): document `filter` for List, not again for MutableList.
+
+How to write them: the first line says what you get, in everyday words with the usual term where there
+is one, so a beginner can look it up; the next lines settle what an expert asks (defaults, empty, what
+throws, whether it changes the original). Cut every sentence that does neither: a few lines, one or two
+examples. Say "a list", not `#List`; put parameters, code and exact types in backticks. Defaults go in
+the signature, `[option]` lines only when the name is not enough. A function argument is `fn`, "a
+function or block", written as it is called: `fn(element, index)`. `test/spec/docs.tl` fails for a public
+name without a doc, a doc that is too long, and an example with `==` that is not true.
 
 REPL introspection natives (`src/natives/maps.rs`, `objects.rs`, `classes.rs`): `_names_of(value)` returns a MutableMap
 name → `"field"|"method"|"static"` without calling anything; `_type_name(value)`
@@ -450,6 +462,8 @@ Task.yield
 t = Task.new(100_000, depth=1000)   # sandbox: throws Error "Out of quota" after 100k calls,
 t.run: loop: 1 + 1                  # "Out of recursion" past 1000 nested calls
 Task.new(time=0.5)                  # "Out of time" after running 0.5 s (waiting does not count)
+Task.new(f)                         # starts f at once, as Task.new.run(f); also Task.new(1000, f) and a block
+                                    # (an option it does not know or a wrong value throws)
 t.abort                             # stop it from another task
 ```
 Default recursion depth is 1,000,000 calls per task (~400MB of frames); `!` and

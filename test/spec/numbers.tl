@@ -408,3 +408,15 @@ test "Decimal.rounding blocks and tasks":
     assert old == "half" and 1 / 3 == 0.333334
     Decimal.rounding(old)
     assert 1 / 3 == 0.333333
+
+test "precision and rounding for a function":
+    assert Decimal.precision(2, -> 10.00 / 3) == 3.33
+    assert Decimal.precision == 6
+    assert Decimal.rounding("floor", -> 20.00 / 3) == 6.666666
+    assert Decimal.rounding == "half"
+    assert try(Decimal.precision(2, 5), "bad") == "bad"
+    assert Decimal.precision == 6
+
+test "min and max of more than two":
+    assert max(1, 2, 5) == 5 and max(5, 1) == 5 and max(1, 9, 3, 2) == 9
+    assert min(3, 1, 2) == 1 and min(4, 3, 2, 9) == 2

@@ -621,9 +621,7 @@ fn io_rename(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     })
 }
 
-//. io.readlink(path, otherwise?): see man 2 readlink, will return the target file of a symbolic link
-//. if not a link, will return otherwise (null if not passed in)
-//. if errors occur, will throw that error
+//. io.readlink(path, otherwise=null): the path a symbolic link points to, or `otherwise` if it is not a link
 fn io_readlink(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(name) = str_arg(args, 0) else { return vm.fail("expected a String") };
     let otherwise = args.get(1).cloned().filter(|v| !v.is_undef()).unwrap_or(Value::Null);
@@ -681,6 +679,10 @@ fn normalize(path: &str) -> String {
 pub struct Var(RefCell<Value>);
 opaque_kind!(Var, "Var");
 
+//. object Var: holds one value that can be replaced; a `var` is often simpler
+//. Var.new(value): a new one, holding `value`
+//. Var.get: the value it holds now
+//. Var.set(value): replace the value; returns it
 fn var_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = args.get(0).cloned().unwrap_or(Value::Null);
     Value::Opaque(crate::heap::gc_opaque(Var(RefCell::new(v)))).into()
@@ -739,7 +741,7 @@ fn tty_setup(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 thread_local! {
     static UNIQUE: Cell<i64> = Cell::new(0);
 }
-//. _unique(): a number that was not returned before; to tell objects apart in effect keys
+// _unique(): a number that was not returned before; to tell objects apart in effect keys
 fn unique(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Value::Int(UNIQUE.with(|u| {
         u.set(u.get() + 1);

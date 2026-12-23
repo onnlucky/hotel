@@ -6,7 +6,7 @@ docSigs = HashMap.new
 docLines = HashMap.new
 var $docsLoaded = false
 
-#. loadDocs: read tldoc.txt from the module path, once
+# loadDocs: read tldoc.txt from the module path, once
 loadDocs = ->
     if $docsLoaded: return
     $docsLoaded = true
@@ -24,41 +24,45 @@ loadDocs = ->
             continue
         if $key and line.size > 0: docLines[$key].add(line)
 
-#. docSig(key): the signature of a doc entry, like "(on, trim=true)", or ""
+# docSig(key): the signature of a doc entry, like "(on, trim=true)", or ""
 docSig = key ->
     loadDocs()
     docSigs.get(key, "")
 
-#. docText(key): the lines of a doc entry, as a #List
+# docText(key): the lines of a doc entry, as a #List
 docText = key ->
     loadDocs()
     lines = docLines[key]
     { lines }: lines.toList
     {       }: []
 
-#. docKeys: all documented keys, like "String.split" and "io.run"
+# docKeys: all documented keys, like "String.split" and "io.run"
 docKeys = ->
     loadDocs()
     docLines.keys
 
-#. typeNames(v): the type names under which methods of v are documented, like ["Int", "Number"]
+# where the methods of a type are documented when it has no doc of its own for them: those it shares
+# with another type do the same
+FALLBACK_TYPES = [
+    Int=["Number"], Float=["Number"], Decimal=["Number"], Num=["Number"],
+    MutableList=["List"], Set=["List"], MutableSet=["Set", "List"], MutableMap=["Map"],
+    Bytes=["List"], MutableBytes=["Bytes", "List"], Args=["List"], IdentitySet=["Set", "List"],
+    Path2D=["Canvas"], Native=["Function"]
+]
+
+# typeNames(v): the type names under which methods of v are documented, like ["Int", "Number"]
 typeNames = v ->
     t = try(_type_name(v))
-    { not t                                          }: []
-    { t == "Int" or t == "Float" or t == "Number"    }: [t, "Number"]
-    { t == "MutableList"                             }: [t, "List"]
-    { t == "MutableSet"                              }: [t, "Set"]
-    { t == "MutableMap"                              }: [t, "Map"]
-    { t == "Object" or t == "Null"                   }: []
-    {                                                }: [t]
+    { not t or t == "Object" or t == "Null" }: []
+    {                                       }: [t] + FALLBACK_TYPES.get(t, [])
 
-#. findDoc(keys): the first documented key from a list of candidate keys, or null
+# findDoc(keys): the first documented key from a list of candidate keys, or null
 findDoc = keys ->
     loadDocs()
     keys.each: k -> if docLines[k]: return k
     null
 
-#. docKeysFor(base, v, name): keys to look up docs for name, a member of v reached by the text base
+# docKeysFor(base, v, name): keys to look up docs for name, a member of v reached by the text base
 docKeysFor = base, v, name ->
     keys = Array.new
     if not base: return [name]
@@ -67,8 +71,8 @@ docKeysFor = base, v, name ->
     keys.toList
 
 var $byName = null
-#. docKeysNamed(name): the documented members with this name, of any type, like "String.size" and
-#. "List.size", as a #List; what a member may be when the value it is called on is not known
+# docKeysNamed(name): the documented members with this name, of any type, like "String.size" and
+# "List.size", as a #List; what a member may be when the value it is called on is not known
 docKeysNamed = name ->
     if not $byName:
         $byName = Map.mutable
@@ -156,11 +160,11 @@ indentOf = line ->
     while line[$i] == " " or line[$i] == "\t": $i += 1
     $i - 1
 
-#. definitions(source): the names a source text defines, with what can be told about them: {defs, bases, tops};
-#. tops a #Set of the names assigned at the top (also `a, b = ..`), defs a #List of {name, line, owner,
-#. kind, sig, text, value}: value the code assigned to a name (what of it is on that line), owner the class a member is of (or null), kind
-#. "class", "function" or "value", sig its parameters, text the lines of the comment above it;
-#. bases a #Map from the name of a class to the names of those it extends
+# definitions(source): the names a source text defines, with what can be told about them: {defs, bases, tops};
+# tops a #Set of the names assigned at the top (also `a, b = ..`), defs a #List of {name, line, owner,
+# kind, sig, text, value}: value the code assigned to a name (what of it is on that line), owner the class a member is of (or null), kind
+# "class", "function" or "value", sig its parameters, text the lines of the comment above it;
+# bases a #Map from the name of a class to the names of those it extends
 definitions = source ->
     lines = source.split("\n", trim=false, keepempty=true)
     defs = List.mutable
@@ -195,8 +199,8 @@ definitions = source ->
         defs.add({name=d[1], line=n, owner=owner, kind=kind, sig=sig or "", value=d[2], text=commentAbove(lines, n, d[1])})
     {defs=defs.toList, bases=bases.toMap, tops=tops.toSet}
 
-#. memberDefinition(found, class, name): the definition of member name of the class with that name, or
-#. of a class it extends, in what #definitions found; or null
+# memberDefinition(found, class, name): the definition of member name of the class with that name, or
+# of a class it extends, in what #definitions found; or null
 memberDefinition = found, cls, name ->
     seen = Set.mutable
     todo = List.mutable(cls)
@@ -209,7 +213,7 @@ memberDefinition = found, cls, name ->
         todo.addAll(found.bases.get(c, []))
     null
 
-#. firstLine(key): the summary of a doc entry, its first line that is not an [option] or > example
+# firstLine(key): the summary of a doc entry, its first line that is not an [option] or > example
 firstLine = key ->
     if not key: return ""
     loadDocs()
@@ -219,10 +223,10 @@ firstLine = key ->
     lines[1]
 
 isIdentRe = Regex("^[A-Za-z_\$@][A-Za-z0-9_\$@]*\$")
-#. isIdent(s): true if s can be written as a name
+# isIdent(s): true if s can be written as a name
 isIdent = s -> isIdentRe.match(s) != null
 
-#. keywords: the words of the language, as a #List
+# keywords: the words of the language, as a #List
 keywords = ["if", "else", "var", "loop", "while", "return", "break", "continue", "goto",
     "catch", "throw", "try", "assert", "not", "and", "or", "xor", "isa", "true", "false",
     "null", "undefined", "extend", "class", "mutable", "super", "this", "args", "unless"]
@@ -230,7 +234,7 @@ keywords = ["if", "else", "var", "loop", "while", "return", "break", "continue",
 # modules that are part of the runtime, not meant to be used directly
 internalModules = ["init", "compiler", "commandline", "repl", "snippets", "httpparser", "openssl", "zlib", "completion"]
 
-#. moduleNames: the modules on the module path, like io, json and http, sorted
+# moduleNames: the modules on the module path, like io, json and http, sorted
 moduleNames = ->
     seen = HashMap.new
     addFile = n ->
@@ -241,11 +245,11 @@ moduleNames = ->
     _module_paths.each: p -> try(io.Dir(p).each(addFile))
     seen.keys.sort
 
-#. globalNames: the names of the global environment, like print and HashMap
+# globalNames: the names of the global environment, like print and HashMap
 globalNames = -> _env.keys.map(k -> toString(k)).filter(isIdent)
 
-#. membersOf(v): a #HashMap name -> kind ("field", "method", "static") of what can follow `v.`,
-#. without operators, and without calling anything
+# membersOf(v): a #HashMap name -> kind ("field", "method", "static") of what can follow `v.`,
+# without operators, and without calling anything
 membersOf = v ->
     res = HashMap.new
     names = try(_names_of(v))
@@ -255,7 +259,7 @@ membersOf = v ->
         if isIdent(name): res[name] = kind
     res
 
-#. memberNames(v): the names that can follow `v.`, as a #List
+# memberNames(v): the names that can follow `v.`, as a #List
 memberNames = v -> membersOf(v).keys
 
 {{ loadDocs, docSig, docText, docKeys, typeNames, findDoc, docKeysFor, firstLine, isIdent, keywords,

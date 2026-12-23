@@ -44,24 +44,24 @@ pub fn tape_of(v: Option<&Value>) -> Option<Gc<Tape>> {
     }
 }
 
-//. _journal_new(): a new undo journal; give it to a task with Task.new(journal=j), and the
-//. task (and the tasks it starts) records the var slots, Arrays and HashMaps it changes
-//. [readonly] true: record nothing, instead changing a var slot, MutableList, MutableMap or
-//. MutableSet made before the journal throws, and so do mutable fields, outside effects (#io.effect)
-//. and random numbers; for running code of the script that should not change anything (toString)
+// _journal_new(): a new undo journal; give it to a task with Task.new(journal=j), and the
+// task (and the tasks it starts) records the var slots, Arrays and HashMaps it changes
+// [readonly] true: record nothing, instead changing a var slot, MutableList, MutableMap or
+// MutableSet made before the journal throws, and so do mutable fields, outside effects (#io.effect)
+// and random numbers; for running code of the script that should not change anything (toString)
 fn journal_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let readonly = args.named("readonly").is_some_and(|v| v.truthy());
     let parent = if readonly { None } else { vm.journal.clone() };
     Value::Opaque(crate::heap::gc_opaque(Journal::new(readonly, parent))).into()
 }
 
-//. _journal_readonly(): whether the current task runs with a read-only journal (see #_journal_new)
+// _journal_readonly(): whether the current task runs with a read-only journal (see #_journal_new)
 fn journal_readonly(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Value::Bool(vm.readonly()).into()
 }
 
-//. _journal_undo(journal): put back all var slots, Arrays and HashMaps the journal recorded,
-//. to how they were before the first change; returns how many values were put back
+// _journal_undo(journal): put back all var slots, Arrays and HashMaps the journal recorded,
+// to how they were before the first change; returns how many values were put back
 fn journal_undo(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
     let (mut rng, mut epoch) = (vm.rng, vm.rng_epoch);
@@ -71,15 +71,15 @@ fn journal_undo(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(n as i64).into()
 }
 
-//. _journal_size(journal): how many values the journal recorded
+// _journal_size(journal): how many values the journal recorded
 fn journal_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
     let n = j.entries.borrow().len();
     Value::Int(n as i64).into()
 }
 
-//. _journal_stats(journal): what the tasks of journal did that depends on the outside:
-//. {replayed, live, random}: effects replayed from the tape, effects done for real, random numbers
+// _journal_stats(journal): what the tasks of journal did that depends on the outside:
+// {replayed, live, random}: effects replayed from the tape, effects done for real, random numbers
 fn journal_stats(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
     Value::Object(crate::collections::Object::from_pairs(vec![
@@ -90,15 +90,15 @@ fn journal_stats(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     .into()
 }
 
-//. _journal_pause(journal): stop the tasks of journal (those the task it was given to started)
-//. where they next run, until #_journal_resume
+// _journal_pause(journal): stop the tasks of journal (those the task it was given to started)
+// where they next run, until #_journal_resume
 fn journal_pause(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
     j.paused.set(true);
     Value::Null.into()
 }
 
-//. _journal_resume(journal): let the tasks of journal run on; returns how many were stopped
+// _journal_resume(journal): let the tasks of journal run on; returns how many were stopped
 fn journal_resume(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
     j.paused.set(false);
@@ -106,14 +106,14 @@ fn journal_resume(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(n as i64).into()
 }
 
-//. _journal_parked(journal): how many tasks of journal are stopped now
+// _journal_parked(journal): how many tasks of journal are stopped now
 fn journal_parked(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
     let n = j.parked.borrow().len();
     Value::Int(n as i64).into()
 }
 
-//. _journal_tasks(journal): immutable #List of all #Task values started under journal
+// _journal_tasks(journal): immutable #List of all #Task values started under journal
 fn journal_tasks(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
     let items: Vec<Value> = j
@@ -125,8 +125,8 @@ fn journal_tasks(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::list(items).into()
 }
 
-//. _journal_abort(journal): abort all unfinished tasks started under journal (resuming any
-//. parked by #_journal_pause so they unwind); returns how many tasks were aborted
+// _journal_abort(journal): abort all unfinished tasks started under journal (resuming any
+// parked by #_journal_pause so they unwind); returns how many tasks were aborted
 fn journal_abort(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
     j.limit_pause.set(false);
@@ -160,8 +160,8 @@ fn journal_abort(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(count).into()
 }
 
-//. _journal_limit_pause(journal, on): when on is true, tasks under journal pause instead of
-//. throwing when they hit their call quota or time limit (see #_journal_wait, #_journal_grant)
+// _journal_limit_pause(journal, on): when on is true, tasks under journal pause instead of
+// throwing when they hit their call quota or time limit (see #_journal_wait, #_journal_grant)
 fn journal_limit_pause(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
     let was = j.limit_pause.get();
@@ -173,8 +173,8 @@ fn journal_limit_pause(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(was).into()
 }
 
-//. _journal_wait(journal, task): wait until task finishes ("done") or a task under journal pauses
-//. on a limit ("quota" or "time")
+// _journal_wait(journal, task): wait until task finishes ("done") or a task under journal pauses
+// on a limit ("quota" or "time")
 fn journal_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
     let Some(root) = (match args.get(1) {
@@ -252,9 +252,9 @@ fn grant_task(vm: &mut Vm, task: &Gc<crate::task::Task>, clear_limit: bool, extr
     }
 }
 
-//. _journal_grant(journal, calls, time): add calls (or null to remove call quota) and time to
-//. all unfinished tasks under journal, clear any limit pause, and resume parked tasks; returns
-//. how many tasks were resumed
+// _journal_grant(journal, calls, time): add calls (or null to remove call quota) and time to
+// all unfinished tasks under journal, clear any limit pause, and resume parked tasks; returns
+// how many tasks were resumed
 fn journal_grant(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(j) = journal_of(args.get(0)) else { return vm.fail("expected a Journal") };
     let clear_limit = matches!(args.get(1), Some(Value::Null));
@@ -284,8 +284,8 @@ fn journal_grant(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(n as i64).into()
 }
 
-//. _journal_exempt(value): never record changes to value (an Array, HashMap or MutableSet) in a journal, for
-//. state that is not the script's, like the cache of loaded modules; returns value
+// _journal_exempt(value): never record changes to value (an Array, HashMap or MutableSet) in a journal, for
+// state that is not the script's, like the cache of loaded modules; returns value
 fn journal_exempt(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = args.arg(0);
     match &v {
@@ -301,8 +301,8 @@ fn journal_exempt(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     v.into()
 }
 
-//. _tape_new(): a new tape, give it to a task with Task.new(tape=t) to record and replay the outside
-//. effects the task does (see #io.effect)
+// _tape_new(): a new tape, give it to a task with Task.new(tape=t) to record and replay the outside
+// effects the task does (see #io.effect)
 fn tape_new(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Value::Opaque(crate::heap::gc_opaque(Tape::new())).into()
 }
@@ -364,9 +364,9 @@ pub fn tape_record(vm: &mut Vm, key: Value, result: Value) {
     }
 }
 
-//. _tape_get(key): before doing effect key: the recorded result to replay ([value] or [null, error]),
-//. true to just do it (no tape, or inside another recorded effect), or undefined to do it and pass
-//. the result to #_tape_put
+// _tape_get(key): before doing effect key: the recorded result to replay ([value] or [null, error]),
+// true to just do it (no tape, or inside another recorded effect), or undefined to do it and pass
+// the result to #_tape_put
 fn tape_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if vm.readonly() {
         return vm.fail("cannot do outside effects while read-only");
@@ -379,7 +379,7 @@ fn tape_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-//. _tape_put(key, result): record the result of an effect, after #_tape_get returned undefined
+// _tape_put(key, result): record the result of an effect, after #_tape_get returned undefined
 fn tape_put(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let (Some(key), Some(result)) = (args.get(0).cloned(), args.get(1).cloned()) else {
         return vm.fail("expected a key and a result");

@@ -1,4 +1,4 @@
-#. module: parse Markdown into a dom tree (dom.Node / dom.Text): markdown.parse(text), markdown.parseDoc(text), markdown.toHTML(text)
+#. module: read Markdown, and turn it into html
 
 esc = s -> html.escape(s)
 escAttr = s -> html.escape(s).replace('"', "&quot;")
@@ -100,7 +100,7 @@ parseDest = raw ->
         $url = $url[2 : -2]
     return $url, $title
 
-#. inline(text): parse inline Markdown into a #List of #dom.Node and #dom.Text entries
+#. inline(text): a list of the `dom.Node`s and texts in a piece of Markdown without paragraphs, like "some *text*"
 inline = s ->
     out = List.mutable
     buf = List.mutable
@@ -481,17 +481,19 @@ splitFrontmatter = text ->
             return meta.toMap, lines[$end + 1:]
     return meta.toMap, lines
 
-#. parseDoc(text): parse Markdown with optional `---` frontmatter; returns `{meta, dom}` where `dom` is a #dom.Node
+#. parseDoc(text): Markdown that can start with settings between `---` lines; returns `{meta, dom}`
+#. `meta` is a map of the settings, `dom` a `dom.Node`
 parseDoc = text ->
     meta, lines = splitFrontmatter(text)
     root = el("doc")
     parseBlocks(lines, root)
     { meta=meta, dom=root }
 
-#. parse(text): parse Markdown into a #dom.Node tree (skipping frontmatter if present)
+#. parse(text): Markdown as a tree, a `dom.Node`
 parse = text -> parseDoc(text).dom
 
-#. toHTML(text): render Markdown to HTML via #dom.Node
+#. toHTML(text): Markdown as html
+#. > markdown.toHTML("# hi") == "<h1>hi</h1>\n"
 toHTML = text -> parse(text).toString("children")
 
 {{ parse, parseDoc, toHTML, inline }}

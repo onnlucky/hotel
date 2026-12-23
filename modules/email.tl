@@ -1,21 +1,18 @@
-#. module: send email using the local sendmail
+#. module: send email with the `mail` program of this computer
 
 addresses = as, opt ->
     { not as       }: []
     { isString(as) }: [opt, as]
-    {              }: [opt, to.join(",")]
+    {              }: [opt, as.join(",")]
 
 addresses_to = as ->
     { not as       }: []
     { isString(as) }: [as]
-    {              }: [to.join(",")]
+    {              }: [as.join(",")]
 
-#. send(subject, body, to, from?): send emails using the 'mail' system command
-#. [cc]: add a carbon copy address, may be a String, or a List
-#. [bcc]: add a blind carbon copy address, may be a String or a List
-#. to: the address to send the email to, may be a String or a List
-#. from: the sender, if not given
-send = subject, body, to, from ->
+#. send(subject, body, to, from, cc, bcc): send an email; throws if that fails
+#. [to] [cc] [bcc] the address, or a list of them, of the receiver, of who gets a copy, and a hidden copy
+send = subject, body, to(=null), from(=null) ->
     to = addresses_to(to)
     if to.size == 0 or to.size == 1 and to[1].size == 0: Error("require at least a 'to' address").throw
     from = addresses(from, "-r")

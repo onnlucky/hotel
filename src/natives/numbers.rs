@@ -57,8 +57,8 @@ pub fn decimal_to_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(number::to_string(&this(args))).into()
 }
 
-//. Number.precision: the digits after the point this number has: 0 for whole numbers, 2 for 0.10,
-//. null for a Float
+//. Number.precision: how many digits the number has after the point; null for a float
+//. > 0.10.precision == 2 and 3.precision == 0
 pub fn number_precision(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = this(args);
     if let Value::Float(_) = v {
@@ -205,11 +205,20 @@ fn setting_run(block: Value, old: number::NumCtx, rounding: bool) -> Flow {
     Flow::Push(Box::new(SettingFrame { old, block: Some(block), rounding }))
 }
 
-//. Decimal.precision(digits, [block]): the digits that results of `/`, `*`, `**`, sqrt, sin, ...
-//. get at most (unless an operand has more); 6 by default
-//. without arguments it gives the current precision; with digits and a block, the block runs with
-//. that precision; with only digits it sets it for the rest of the task (returns the old one)
-//. > Decimal.precision == 6
+/// the block or function (after the setting) that Decimal.precision and rounding run with the setting
+fn setting_code(vm: &mut Vm, args: &Args) -> Result<Option<Value>, Flow> {
+    match args.block().filter(|b| !b.is_null()).or(args.get(1)).cloned() {
+        None => Ok(None),
+        Some(f) if vm.is_runnable(&f) => Ok(Some(f)),
+        Some(f) => {
+            let what = vm.preview(&f);
+            Err(vm.fail(format!("expected a function or block to run with this setting, not: {}", what)))
+        }
+    }
+}
+//. Decimal.precision(digits, fn): how many digits after the point a result like `1 / 3` gets at most
+//. without arguments it returns the current precision, which is 6 at first
+//. [digits] the new precision: while function or block `fn()` runs, or without it for the rest of the task
 //. > Decimal.precision(2): 10.00 / 3 == 3.33
 pub fn decimal_precision(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let old = vm.num;
@@ -224,22 +233,22 @@ pub fn decimal_precision(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if !(0..=number::MAX_PRECISION).contains(&p) {
         return vm.fail(format!("Decimal.precision(digits) needs 0 to {} digits", number::MAX_PRECISION));
     }
+    let code = match setting_code(vm, args) {
+        Ok(c) => c,
+        Err(f) => return f,
+    };
     vm.num.precision = p;
-    match args.block() {
+    match code {
         None => Value::Int(old.precision).into(),
-        Some(b) => setting_run(b.clone(), old, false),
+        Some(b) => setting_run(b, old, false),
     }
 }
 
-//. Decimal.rounding(mode, [block]): how results that get less digits are rounded: by `/`, `*`,
-//. `**`, sqrt, sin, ..., and by round and Decimal(x, digits); "half" by default
-//. [mode] "half": half away from zero (2.5 is 3, -2.5 is -3, 0.125 is 0.13 at 2 digits)
-//. [mode] "even": half to even, unbiased (2.5 is 2, 3.5 is 4, 0.125 is 0.12)
-//. [mode] "floor" towards minus infinity, "ceil" towards infinity, "trunc" towards zero; with
-//. "floor" the leftover of `/` by a positive number is never negative
-//. without arguments it gives the current mode; with a mode and a block, the block runs with
-//. that mode; with only a mode it sets it for the rest of the task (returns the old one)
-//. > Decimal.rounding == "half"
+//. Decimal.rounding(mode, fn): how results with too many digits are rounded, also by `round`
+//. without arguments it returns the current mode, which is "half" at first
+//. [mode] "half" rounds 2.5 to 3 and -2.5 to -3, "even" to the nearest even digit: 2.5 to 2, 3.5 to 4
+//. "floor" always rounds down, "ceil" up, "trunc" towards zero
+//. the mode holds while function or block `fn()` runs, or without it for the rest of the task
 //. > Decimal.rounding("floor"): 20.00 / 3 == 6.666666
 pub fn decimal_rounding(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let old = vm.num;
@@ -257,10 +266,14 @@ pub fn decimal_rounding(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             crate::print::tl_str(&name)
         ));
     };
+    let code = match setting_code(vm, args) {
+        Ok(c) => c,
+        Err(f) => return f,
+    };
     vm.num.rounding = mode;
-    match args.block() {
+    match code {
         None => Value::str(old.rounding.name()).into(),
-        Some(b) => setting_run(b.clone(), old, true),
+        Some(b) => setting_run(b, old, true),
     }
 }
 

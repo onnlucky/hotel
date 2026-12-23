@@ -17,9 +17,28 @@ use super::strings;
 use super::todo;
 use crate::vm::NativeFn;
 
-//. object Args
-//. has[at|name]: returns true if there is an argument at position #at or with name #name
-//. Args(): returns an new arguments object representing what you passed in
+//. Array: the old name of `MutableList`
+//
+//. HashMap: the old name of `MutableMap`
+//
+//. Bin: the old name of `Bytes`
+//
+//. Int: the class of whole numbers, see `Number`
+//
+//. Num: the class of whole numbers too big for 64 bits, see `Number`
+//
+//. Env: the global names that code runs with, for `eval`
+//
+//. IdentitySet: a set where two lists or objects are only the same if they are one and the same, not when they are equal
+//
+//. MsgQueue: receives method calls as messages, to handle them one by one; hotel uses it for input and output
+
+//. object Args: the arguments of a function; inside it `args` has them, also those it does not name
+//. > f = (-> args.size); f(1, 2, 3) == 3
+//. Args(*values): `Args(1, 2)` makes them, to call a function with later, see `invoke`
+//. Args.has(key): true if there is an argument at this position (from 1) or with this name
+//. Args.toList: a list of the arguments, without the named ones
+//. Args.toObject: the same as `names`
 pub const ARGS: &[(&str, Option<NativeFn>)] = &[
     ("this", Some(kinds::args_this)),
     ("msg", Some(kinds::args_msg)),
@@ -50,10 +69,10 @@ pub const ARGS_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("from", Some(kinds::args_from)),
 ];
 
-//. object MutableList: a mutable list, made by `List.mutable(1, 2)` or `[1, 2].mutable`
-//. #toList gives an immutable #List of it; `Array` is its old name, deprecated
-//. filter, sort, reverse and randomize change it in place and return it; map, slice and
-//. flatten give a new list
+//. object MutableList: a list that can change; made with `List.mutable(1, 2)` or `[1, 2].mutable`
+//. methods it shares with `List`, like `filter` and `sort`, return a new list and do not change this one
+//. to change the list itself use `add`, `insert`, `remove`, `list[index] = value`, or a method ending in `InPlace`
+//. > xs = List.mutable(1, 2); xs.add(3); xs[1] = 9; xs.toList == [9, 2, 3]
 pub const MUTABLELIST: &[(&str, Option<NativeFn>)] = &[
     ("toList", Some(kinds::mlist_to_list)),
     ("toBytes", Some(buffers::list_to_bytes)),
@@ -120,6 +139,11 @@ pub const K_BLAZYDATA: &[(&str, Option<NativeFn>)] = &[
     ("call", Some(functions::lazy_call)),
 ];
 
+//. Function.call(*args): call the function; `fn(1, 2)` does the same
+//. Function.name: the name it was assigned to, or ""
+//. Function.file: the file it was written in
+//. Function.line: the line it starts on
+//. Function.args: a list with a list for each parameter, starting with its name
 // BClosure
 pub const K_BCLOSURE: &[(&str, Option<NativeFn>)] = &[
     ("call", Some(functions::closure_call)),
@@ -131,7 +155,7 @@ pub const K_BCLOSURE: &[(&str, Option<NativeFn>)] = &[
     ("bytecode", Some(functions::closure_bytecode)),
 ];
 
-//. object Frame: a context for executing code, like from eval
+//. object Frame: a piece of code with its variables, made by `eval(frame=true)`; run it with `run`
 pub const K_FRAME: &[(&str, Option<NativeFn>)] = &[
     ("run", Some(frames::frame_run)),
     ("size", Some(frames::frame_size)),
@@ -140,16 +164,12 @@ pub const K_FRAME: &[(&str, Option<NativeFn>)] = &[
     ("allStored", Some(frames::frame_all_stored)),
 ];
 
-//. object Bytes: an immutable list of bytes, numbers from 0 to 255, compared by value
-//. `Bytes(0x48, "i", [1, 2])` takes numbers, text (as utf8), lists and other bytes; `"€".toBytes`
-//. gives the bytes of a #String, and `String(b)` reads bytes as utf8 text; `b[1]` is the first byte,
-//. `b[2:3]` a slice; `.mutable` gives a #MutableBytes. `Bin` is its old name, deprecated.
-//. `+` with Bytes or MutableBytes on either side is Bytes(a, b)
-//. > Bytes(0xE2, 0x82, 0xAC) == "€".toBytes
+//. object Bytes: an immutable list of bytes: numbers from 0 to 255
+//. Bytes(*values): `Bytes(...)` puts the bytes of the values one after the other
+//. [values] numbers from 0 to 255, strings (as utf8), other bytes, buffers (which are read), or lists of those
+//. `String(bytes)` reads them as text, and `bytes + value` adds the bytes of a value
+//. > Bytes(104, "i") == "hi".toBytes
 //. > Bytes("hi") + "!" + 10 == Bytes("hi!\n")
-//. > String(Bytes(104, 105)) == "hi"
-//. Bytes(*values): the bytes of all values: numbers from 0 to 255, Strings (as utf8), Bytes,
-//. MutableBytes, Buffers (read empty) and lists of those, nested too; nulls add nothing
 pub const BYTES: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(buffers::bytes_size)),
     ("get", Some(buffers::bytes_get)),
@@ -179,8 +199,8 @@ pub const BYTES_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("mutable", Some(buffers::bytes_mutable_new)),
 ];
 
-//. object Buffer: a mutable object containing bytes to which you can write and read from
-//. while reading the buffer temporarily keeps the read bytes until any write operation
+//. object Buffer: a queue of bytes: `write` adds at the end, `read` takes from the front
+//. > b = Buffer.new; b.write("hello"); b.readString(2) == "he" and b.size == 3
 pub const K_BUFFER: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(kinds::buffer_size)),
     ("compact", Some(buffers::compact)),
@@ -219,7 +239,7 @@ pub const K_DEBUGGER: &[(&str, Option<NativeFn>)] = &[
     ("locals", Some(todo)), // _debugger_locals
 ];
 
-//. object Object: contains some utility methods to deal with value objects
+//. object Object: functions for value objects, like `{x=1, y=2}`
 pub const K_CONSTRUCTOR: &[(&str, Option<NativeFn>)] = &[
     ("call", Some(maps::object_from)),
     ("hash", Some(kinds::object_hash)),
@@ -280,6 +300,11 @@ pub const K_DIR: &[(&str, Option<NativeFn>)] = &[
     ("close", Some(todo)), // _dir_close
 ];
 
+//. Child.isRunning: true if the program has not ended yet
+//. Child.wait: wait for the program to end; returns its exit status
+//. Child.in: the input of the program, to write to
+//. Child.out: the output of the program, to read from
+//. Child.err: the error output of the program, to read from
 // Child
 pub const K_CHILD: &[(&str, Option<NativeFn>)] = &[
     ("isRunning", Some(process::child_running)),
@@ -333,9 +358,8 @@ pub const GRAPHICS_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("new", Some(todo)), // _Graphics_new
 ];
 
-//. object Image: pixels to set, to draw with #Graphics.image, or to write as a PNG. Coordinates start
-//. at 0, 0 top left. In the live editor hovering one shows it.
-//. > img = Image.new(3, 2); img.set(0, 0, "red"); img.set(2, 1, 0, 0, 1)
+//. object Image: a grid of pixels, to draw on a `Canvas` or write to a PNG file; 0, 0 is the top left
+//. > img = Image.new(3, 2); img.set(0, 0, "red"); img.writePNG("red.png")
 pub const IMAGE: &[(&str, Option<NativeFn>)] = &[
     ("width", Some(image::image_width)),
     ("height", Some(image::image_height)),
@@ -353,10 +377,9 @@ pub const IMAGE_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("fromGrid", Some(image::image_from_grid)),
 ];
 
-//. object MutableMap: a mutable map from keys to values, made by `Map.mutable(default=0)` or
-//. `[a=1].mutable`; #toMap gives an immutable #Map of it; `HashMap` is its old name, deprecated
-//. filter changes it in place and returns it; its keys are in hash order, so sort gives a
-//. new #Map
+//. object MutableMap: a map that can change; made with `Map.mutable` or `[a=1].mutable`; its keys are in no fixed order
+//. methods it shares with `Map`, like `filter` and `sort`, return a new map and do not change this one
+//. > m = Map.mutable(a=1); m["b"] = 2; m.toMap == [a=1, b=2]
 pub const MUTABLEMAP: &[(&str, Option<NativeFn>)] = &[
     ("mutable", Some(maps::mmap_mutable)),
     ("size", Some(kinds::mmap_size)),
@@ -369,6 +392,8 @@ pub const MUTABLEMAP: &[(&str, Option<NativeFn>)] = &[
     ("del", Some(kinds::mmap_del)),
     ("keys", Some(maps::mmap_keys)),
     ("values", Some(maps::mmap_values)),
+    //. MutableMap.toMap: an immutable copy of the map
+    //. MutableMap.toObject: an object with the keys as fields; all keys must be strings
     ("toMap", Some(maps::mmap_to_map)),
     ("toObject", Some(maps::mmap_to_object)),
     ("each", Some(maps::mmap_each)),
@@ -410,9 +435,9 @@ pub const IDENTITYSET_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("new", Some(sets::idset_new)),
 ];
 
-//. object List: a list containing elements, immutable
-//. `[1, 2, 3]` is a #List literal, `[]` the empty list; `list.mutable` gives a #MutableList
-//. List(*values): a #List of the values
+//. object List: an immutable list of values: `[1, 2, 3]`, or `[]` without any
+//. `list[1]` is the first element, `list[-1]` the last and `list[2:4]` a part; see `mutable` for a list that can change
+//. List(*values): `List(...)` makes one of the values
 //. > List(1, 2) == [1, 2]
 pub const LIST: &[(&str, Option<NativeFn>)] = &[
     ("hash", Some(lists::hash)),
@@ -463,12 +488,9 @@ pub const LIST_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("mutable", Some(lists::list_mutable_new)),
 ];
 
-//. object Map: an immutable map from keys to values, its entries in the order they were added
-//. keys are compared by value: 1 and 1.0 are the same key, and so are [1, 2] and another [1, 2]
-//. `[a=1, 2="two", "x y"=3]` is a #Map literal, `[=]` the empty map; `map.mutable` gives a
-//. #MutableMap
-//. Map(*maps, **entries): a #Map of the named arguments and the entries of each argument: a
-//. #Map, #Object, #HashMap or [key, value] #List
+//. object Map: an immutable map from keys to values, in the order they were added: `[a=1, "x y"=2]`, or `[=]` without any
+//. `map[key]` is the value of a key; keys are compared by value, so `1` and `1.0` are the same key
+//. Map(*maps, **entries): `Map(...)` makes one of named arguments, and of maps, objects or [key, value] lists
 //. > Map(a=1, b=2) == [a=1, b=2]
 //. > Map([1, "one"], [a=1]) == [1="one", a=1]
 pub const MAP: &[(&str, Option<NativeFn>)] = &[
@@ -507,9 +529,9 @@ pub const MAP_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("mutable", Some(maps::map_mutable_new)),
 ];
 
-//. object MutableBytes: bytes that can change, made by `Bytes.mutable(1, 2)` or `bytes.mutable`;
-//. compared by identity, like a #MutableList; `b[1] = 0xFF` sets a byte, #add adds bytes at the end
-//. methods it shares with #Bytes give #Bytes (`slice`, `reverse`); `toBytes` gives all of them
+//. object MutableBytes: bytes that can change; made with `Bytes.mutable(1, 2)` or `bytes.mutable`
+//. methods it shares with `Bytes`, like `reverse`, return new `Bytes` and do not change this one
+//. > b = Bytes.mutable(1, 2); b[1] = 0xFF; b.toBytes == Bytes(255, 2)
 pub const MUTABLEBYTES: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(buffers::bytes_size)),
     ("get", Some(buffers::bytes_get)),
@@ -543,15 +565,14 @@ pub const MUTABLEBYTES: &[(&str, Option<NativeFn>)] = &[
     ("reverseInPlace", Some(buffers::mb_reverse_in_place)),
 ];
 
-//. object MutableSet: a mutable set of values, in the order they were added
-//. made by `Set.mutable(1, 2)` or `Set(1, 2).mutable`; #toSet gives an immutable #Set of it
-//. filter, sort, union, intersect and difference change it in place and return it; the
-//. operators `|`, `&` and `-` give a new set, so `s |= other` works on a Set and a MutableSet
+//. object MutableSet: a set that can change; made with `Set.mutable(1, 2)` or `[|1, 2|].mutable`
+//. methods it shares with `Set`, like `filter` and `union`, return a new set and do not change this one
+//. > s = Set.mutable(1, 2); s.add(3).del(1); s.toSet == [|2, 3|]
 pub const MUTABLESET: &[(&str, Option<NativeFn>)] = &[
     ("size", Some(sets::mset_size)),
     ("has", Some(sets::mset_has)),
-    ("find", Some(sets::mset_find)),
-    ("indexOf", Some(sets::mset_find)),
+    ("find", None),
+    ("indexOf", Some(sets::mset_index_of)),
     ("slice", Some(sets::mset_slice)),
     ("get", Some(sets::mset_get)),
     ("add", Some(sets::mset_add)),
@@ -627,9 +648,9 @@ pub const K_INTSTATIC: &[(&str, Option<NativeFn>)] = &[
     ("_methods", None),
 ];
 
-//. object Float: a binary floating point number (a double); only made when asked for: Float(x)
-//. Float(x): x as a Float; x can be a number or a String; `1.5f` is a Float literal
-//. a Float prints plain (`print 1.5f` writes 1.5), and as code in collections and repr: `[1.5f]`
+//. object Float: a binary floating point number: fast to calculate with, but rounded; `0.1 + 0.2` is not quite 0.3
+//. Float(value): write `1.5f` for a float in code; numbers without the `f` are exact
+//. `Float(value)` converts a number or a string to one, or gives null if the string holds no number
 //. > Float(0.1) + Float(0.2) != 0.3
 pub const K_FLOAT: &[(&str, Option<NativeFn>)] = &[
     ("hash", Some(numbers::hash)),
@@ -657,6 +678,10 @@ pub const K_FLOAT: &[(&str, Option<NativeFn>)] = &[
     (">=", Some(kinds::number_gte)),
 ];
 
+//. object Number: a whole number like `42` of any size, a `Decimal` like `1.50`, or a `Float` like `1.5f`
+//. Number.hash: a number made from this one, the same for equal numbers
+//. Number.bytes: the lowest 32 bits as 4 `Bytes`, highest first
+//. Number.toString: the number as text
 // Num
 pub const K_NUM: &[(&str, Option<NativeFn>)] = &[
     ("toString", Some(numbers::int_to_string)),
@@ -695,13 +720,13 @@ pub const K_FCONSTRUCTOR: &[(&str, Option<NativeFn>)] = &[
     ("_methods", None),
 ];
 
-//. object Decimal: an exact decimal number, like 0.1 or 2.50, its digits after the point are its
-//. precision; results of operations keep the digits of the most precise number, and are exact up
-//. to the precision of the task (6 by default, see Decimal.precision), beyond that rounded
-//. Decimal(x, digits, rounding): x as an exact number; a Float becomes the shortest decimal that
-//. reads as it, with digits it is rounded to that many digits after the point (see round)
-//. > Decimal(Float(0.1)) == 0.1
-//. > Decimal(1, 2) == 1.00
+//. object Decimal: an exact number with digits after the point, like `0.1` or `2.50`
+//. adding and multiplying is exact up to 6 digits after the point, longer results are rounded; see `Decimal.precision`
+//. Decimal(value, digits, rounding): `Decimal(...)` converts a number or a string to one, or gives null if the string holds no number
+//. [digits] round it to this many digits after the point
+//. [rounding] how to round, see `Number.round`
+//. > 0.1 + 0.2 == 0.3
+//. > Decimal(1, 2).toString == "1.00"
 pub const K_DECIMAL: &[(&str, Option<NativeFn>)] = &[
     ("hash", Some(numbers::hash)),
     ("toString", Some(numbers::decimal_to_string)),
@@ -769,7 +794,6 @@ pub const K_MESSAGE: &[(&str, Option<NativeFn>)] = &[
     ("get", Some(todo)), // _message_get
 ];
 
-//. object Regex: create posix compatible regular expressions to match strings
 pub const K_REGEX: &[(&str, Option<NativeFn>)] = &[
     ("find", Some(regex::regex_find)),
     ("match", Some(regex::regex_match)),
@@ -783,7 +807,7 @@ pub const K_REGEXSTATIC: &[(&str, Option<NativeFn>)] = &[
     ("call", Some(regex::regex_new)),
 ];
 
-//. object Match: a #Regex result
+//. object Match: what a regular expression matched: `match[1]` is its first group, the first part in `( )`
 pub const K_MATCH: &[(&str, Option<NativeFn>)] = &[
     ("main", Some(regex::match_main)),
     ("size", Some(regex::match_size)),
@@ -792,20 +816,18 @@ pub const K_MATCH: &[(&str, Option<NativeFn>)] = &[
     ("toString", Some(regex::match_to_string)),
 ];
 
-//. object Set: an immutable set of values, in the order they were added
-//. two values that are == are the same element: 1 and 1.0, or [1, 2] and another [1, 2]
-//. `[|1, 2, 3|]` is a #Set literal, `[||]` the empty set; mutable values cannot be in a set
-//. `a | b`, `a & b` and `a - b` are the #union, #intersect and #difference of two sets
-//. Set(*values): a #Set of the values, the first of equal ones kept
-//. > Set(1, 2, 1).size == 2
-//. > Set(1, 2) == [|1, 2|]
+//. object Set: an immutable set: each value is in it once, in the order they were added: `[|1, 2|]`, or `[||]` without any
+//. values are the same if they are `==`, so `1` and `1.0` are; for two sets `a | b`, `a & b` and `a - b` give
+//. all elements, those in both, and those only in the first
+//. Set(*values): `Set(...)` makes one of the values
+//. > Set(1, 2, 1) == [|1, 2|]
 pub const SET: &[(&str, Option<NativeFn>)] = &[
     ("hash", Some(sets::hash)),
     ("size", Some(sets::set_size)),
     ("has", Some(sets::set_has)),
-    ("find", Some(sets::set_find)),
-    ("indexOf", Some(sets::set_find)),
-    ("call", Some(sets::set_find)),
+    ("find", None),
+    ("indexOf", Some(sets::set_index_of)),
+    ("call", Some(sets::set_index_of)),
     ("get", Some(sets::set_get)),
     ("slice", Some(sets::set_slice)),
     ("add", Some(sets::set_add)),
@@ -844,9 +866,9 @@ pub const SET_STATICS: &[(&str, Option<NativeFn>)] = &[
     ("mutable", Some(sets::set_mutable_new)),
 ];
 
-//. object String: represents a series of characters
-//. "+"(other): concatenate the string and toString(other) together, returning a new string
-//. "*"(n): returns a new string, with the string repeated n times
+//. object String: immutable text, a row of unicode characters; `s[1]` is the first, itself a string
+//. `"$name"` or `"$(expression)"` in a string puts in a value; in single quotes, `'$name'`, it does not
+//. > "a" + 1 == "a1" and "hello"[2:4] == "ell"
 pub const STRING: &[(&str, Option<NativeFn>)] = &[
     ("toString", Some(kinds::self_)),
     ("toSym", Some(strings::to_sym)),
@@ -901,6 +923,8 @@ pub const K_TASK: &[(&str, Option<NativeFn>)] = &[
     ("background", Some(todo)), // _task_background
 ];
 
+//. Bool.toString: "true" or "false"
+//. Bool.hash: a number, one for true and another for false
 // Bool
 pub const K_BOOL: &[(&str, Option<NativeFn>)] = &[
     ("hash", Some(numbers::hash)),

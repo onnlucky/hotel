@@ -47,6 +47,30 @@ pub fn install(vm: &mut Vm) {
     ]);
 }
 
+//. isNull(value): true if the value is `null`
+//. isBool(value): true if the value is `true` or `false`
+//. isNumber(value): true if the value is a number of any kind: whole, decimal or float
+//. isInt(value): true if the value is a whole number of any size; `1.0` is a decimal
+//. isBignum(value): true if the value is a whole number too big for 64 bits
+//. isDecimal(value): true if the value is an exact number with a point, like `1.5` and `1.0`
+//. isFloat(value): true if the value is a binary floating point number, like `1.5f`
+//. isString(value): true if the value is a string
+//. isList(value): true if the value is a list; for a mutable one use `isMutableList`
+//. isSet(value): true if the value is a set; for a mutable one use `isMutableSet`
+//. isMap(value): true if the value is a map; for a mutable one use `isMutableMap`
+//. isBytes(value): true if the value is a `Bytes`; for a mutable one use `isMutableBytes`
+//. isMutableList(value): true if the value is a `MutableList`
+//. isMutableSet(value): true if the value is a `MutableSet`
+//. isMutableMap(value): true if the value is a `MutableMap`
+//. isMutableBytes(value): true if the value is a `MutableBytes`
+//. isObject(value): true if the value is a value object, like `{x=1}`; false for objects of a class
+//. isFunction(value): true if the value is a function written in hotel; false for built-in ones like `print`
+//. isBuffer(value): true if the value is a `Buffer`
+//. isRegex(value): true if the value is a `Regex`
+//. isFrame(value): true if the value is a `Frame`
+//. isArray(value): the old name of `isMutableList`
+//. isHashMap(value): the old name of `isMutableMap`
+//. isBin(value): the old name of `isBytes`
 fn is(args: &Gc<Args>, f: fn(&Value) -> bool) -> Flow {
     Value::Bool(args.get(0).map(f).unwrap_or(false)).into()
 }
@@ -157,15 +181,12 @@ pub fn fallback_call(f: &Value, args: &Args) -> Flow {
     Flow::Call(gc(Args::from(args, f.clone(), None, None)))
 }
 
-//. print(values*): print values separated by a space, followed by a newline
-//. [sep=" "] separator between values
-//. [begin=""] text before the values
-//. [end="\n"] text after the values
-//. values are written as toString(value) gives them: `print [1, "a"]` prints `[1, "a"]`
-//. > print "x", [1, 2], sep=": "
+//. print(*values, sep=" ", begin="", end="\n"): write the values as text, with a space between them and a new line after
+//. [sep] what to write between the values
+//. [begin] [end] what to write before the first and after the last value
+//. > print "x", [1, 2], sep=": "  #. x: [1, 2]
 //
-//. show(values*): in the live editor, opens an inspector for the values (or draws a Canvas/Graphics directly);
-//. outside the live editor, an alias for #print
+//. show(*values): open an inspector on the values in the live editor, or draw a `Canvas`; elsewhere the same as `print`
 fn print_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let opts = [args.named("sep").cloned(), args.named("begin").cloned(), args.named("end").cloned()];
     if let Some(f) = vm.print_fallback.clone() {
@@ -198,6 +219,7 @@ fn print_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
+//. type(value): the class or methods of a value; to test for one use `isString(value)` and the like
 /// type(v): the class of a value
 fn type_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = args.arg(0);

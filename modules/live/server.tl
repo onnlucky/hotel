@@ -180,11 +180,12 @@ sizeOf = v(=undefined) ->
 hasOwnToString = v ->
     if try(_names_of(v).has("toString"), false): return true
     if not isObject(v): return false
-    var $c = try(v?class, null)
+    # not `.class`, which calls a class that has a call, like Error
+    var $c = try(Object.get(v, "class"), null)
     var $d = 0
     while isObject($c) and $d < 5:
         if try(_names_of($c).has("toString"), false): return true
-        $c = try($c?class, null)
+        $c = try(Object.get($c, "class"), null)
         $d += 1
     false
 

@@ -1,4 +1,4 @@
-#. module: a simple couchdb client
+#. module: a client for the CouchDB database
 
 # a simple couchdb implementation
 # ```
@@ -186,5 +186,7 @@ Database = dbname, host, port, create ->
     )
     return db
 
+#. open(name, host, port, create=false): connect to a database
+#. [create] true to make it when it does not exist
 open = name, host, port -> Database(name, host, port, args.get("create", null))
 {{ open }}

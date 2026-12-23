@@ -1,4 +1,4 @@
-#. module: parse html into a dom: html.parse(text).find("p"); html.escape(text)
+#. module: read html, and make text safe to put in it
 
 selfclosing = Set("link","meta","!doctype")
 nonnesting = Set("p","td","tr","a","img","hr","li")
@@ -42,6 +42,8 @@ process = node, cmd ->
                                {        }: create_node(node, name, cmd.attrs); node
         {                       }: create_node(node, name, cmd.attrs); node
 
+#. parse(text): the html as a tree of `dom.Node`; it does not have to be valid
+#. > html.parse("<p>hello</p>").find("p").text == "hello"
 parse = s ->
     stream = _xml_parse(s)
     root = dom.Node.new("doc")
@@ -50,12 +52,17 @@ parse = s ->
     return root
 
 # TODO properly ...
+#. escape(text): replace the characters `<`, `>` and `&`, so text can be put in html
+#. > html.escape("1 < 2") == "1 &lt; 2"
 escape = text ->
     text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 # TODO properly ...
+#. unescape(text): the reverse of `escape`; `&nbsp;` becomes a space
+#. > html.unescape("1 &lt; 2") == "1 < 2"
 unescape = text ->
-    text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&bnsp;", " ")
+    # &amp; last, or "&amp;lt;" would become "<"
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").replace("&amp;", "&")
 
 {{ parse, escape, unescape }}
 

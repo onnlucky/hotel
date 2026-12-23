@@ -29,6 +29,7 @@ use super::kinds::Buffer;
 /// the most randomBytes gives at once
 const MAX_RANDOM: i64 = 1024 * 1024;
 
+//. crypto: hashes, and random bytes for security
 pub fn install(vm: &mut Vm) {
     let mut fns: Vec<(&str, Option<crate::vm::NativeFn>)> = vec![
         ("hash", Some(hash)),
@@ -194,6 +195,14 @@ fn digest(vm: &Vm, what: &str, mut h: Box<dyn Hasher>, values: &[Value]) -> Flow
     }
 }
 
+//. crypto.sha256(*values): the SHA-256 hash of the bytes of the values, as 32 `Bytes`
+//. [values] strings (as utf8), `Bytes`, buffers (which are read), or lists of those
+//. > crypto.sha256("abc").toHex[:8] == "ba7816bf"
+//. crypto.sha224(*values): the SHA-224 hash, see `crypto.sha256`
+//. crypto.sha384(*values): the SHA-384 hash, see `crypto.sha256`
+//. crypto.sha512(*values): the SHA-512 hash, see `crypto.sha256`
+//. crypto.sha1(*values): the SHA-1 hash, see `crypto.sha256`; not safe against forgery, only for old formats
+//. crypto.md5(*values): the MD5 hash, see `crypto.sha256`; not safe against forgery, only for old formats
 /// crypto.sha256(x, ...) and the others: the method name is the algorithm
 fn digest_named(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let name = args.method.as_ref().map(|m| m.as_str().to_string()).unwrap_or_default();
@@ -201,6 +210,7 @@ fn digest_named(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     digest(vm, &name, (ALGORITHMS[at].1)(), &rest(args, 0))
 }
 
+//. crypto.hash(name, *values): a hash by its name: "md5", "sha1", "sha224", "sha256", "sha384" or "sha512"
 /// crypto.hash(name, x, ...)
 fn hash(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match algorithm_arg(vm, args.get(0)) {
@@ -209,6 +219,8 @@ fn hash(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
+//. crypto.hmac(name, key, *values): a hash that only someone with the key can make or check (HMAC)
+//. [name] the hash to use, see `crypto.hash`
 /// crypto.hmac(name, key, x, ...)
 fn hmac(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let at = match algorithm_arg(vm, args.get(0)) {
@@ -290,6 +302,8 @@ pub fn hash_of(v: Option<&Value>) -> Option<Gc<Hash>> {
     }
 }
 
+//. crypto.Hash(name): hash data piece by piece: `add` it, then ask for the `digest`
+//. > h = crypto.Hash("sha256"); h.add("a").add("bc"); h.digest == crypto.sha256("abc")
 /// crypto.Hash(name): an empty Hash
 fn hash_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match algorithm_arg(vm, args.get(0)) {
@@ -298,6 +312,7 @@ fn hash_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
+//. crypto.Hmac(name, key): like `crypto.Hash`, but with a key, see `crypto.hmac`
 /// crypto.Hmac(name, key): an empty Hash keyed with key
 fn hmac_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let at = match algorithm_arg(vm, args.get(0)) {
@@ -324,6 +339,7 @@ fn add(vm: &mut Vm, h: &Gc<Hash>, values: &[Value]) -> Option<Flow> {
     added.unwrap_or_else(|e| Some(vm.fail(e)))
 }
 
+//. Hash.add(*values): add the bytes of the values; returns the hash
 /// h.add(x, ...): add the bytes of the values, all or (when one has none) nothing; returns h
 fn hash_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(h) = hash_of(args.this()) else { return vm.fail("expected a Hash") };
@@ -333,6 +349,7 @@ fn hash_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     args.this().unwrap().clone().into()
 }
 
+//. Hash.addAll(stream): add everything a stream gives until its end; returns the hash
 /// h.addAll(stream): add all a stream gives (its readInto) until its end; returns h
 fn hash_add_all(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(h) = hash_of(args.this()) else { return vm.fail("expected a Hash") };
@@ -389,6 +406,7 @@ impl NativeFrame for AddAll {
     }
 }
 
+//. Hash.digest: the hash of all that was added so far, as `Bytes`; you can add more after it
 /// h.digest: the hash of what was added so far, as Bytes; h can take more after
 fn hash_digest(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(h) = hash_of(args.this()) else { return vm.fail("expected a Hash") };
@@ -396,17 +414,20 @@ fn hash_digest(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     bytes_value(r).into()
 }
 
+//. Hash.algorithm: the name of the hash, like "sha256", or "hmac-sha256" for one with a key
 fn hash_algorithm(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(h) = hash_of(args.this()) else { return vm.fail("expected a Hash") };
     Value::string(h.name.clone()).into()
 }
 
+//. Hash.size: how many bytes the digest has
 /// h.size: how many bytes its digest is
 fn hash_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(h) = hash_of(args.this()) else { return vm.fail("expected a Hash") };
     Value::Int(h.size as i64).into()
 }
 
+//. Hash.count: how many bytes were added so far
 /// h.count: how many bytes were added
 fn hash_count(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(h) = hash_of(args.this()) else { return vm.fail("expected a Hash") };
@@ -416,6 +437,7 @@ fn hash_count(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 // ---- random, equal ----
 
+//. crypto.randomBytes(n): `n` random bytes that nobody can predict, for keys and passwords
 /// crypto.randomBytes(n): n bytes from the host's secure random source; an outside effect, so
 /// recorded and replayed when the task has a tape
 fn random_bytes(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -450,6 +472,8 @@ fn random_bytes(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     b.into()
 }
 
+//. crypto.equal(a, b): true if two `Bytes` or strings are equal; use it for secrets
+//. it takes as long wherever they differ, so its time gives nothing away
 /// crypto.equal(a, b): whether two Bytes (or Strings) are the same, taking as long wherever they
 /// differ (for comparing a MAC); only their sizes may show
 fn equal(vm: &mut Vm, args: &Gc<Args>) -> Flow {

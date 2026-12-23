@@ -29,6 +29,16 @@ macro_rules! math_native {
 }
 math_native!(sin, cos, tan, asin, acos, atan, sinh, cosh, tanh);
 
+//. sin(angle): the sine of an angle in radians
+//. cos(angle): the cosine of an angle in radians
+//. tan(angle): the tangent of an angle in radians
+//. asin(x): the angle in radians that has this sine; throws outside -1 to 1
+//. acos(x): the angle in radians that has this cosine; throws outside -1 to 1
+//. atan(x): the angle in radians that has this tangent
+//. atan2(y, x): the angle in radians of the direction from 0, 0 to the point `x`, `y`; note that `y` comes first
+//. sinh(x): the hyperbolic sine
+//. cosh(x): the hyperbolic cosine
+//. tanh(x): the hyperbolic tangent
 fn atan2(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let a = args.get(0).cloned().unwrap_or(Value::undef());
     let b = args.get(1).cloned().unwrap_or(Value::undef());
@@ -75,17 +85,13 @@ fn gcd_lcm(vm: &mut Vm, args: &Gc<Args>, lcm: bool) -> Flow {
     }
     number::int_from_big(res).into()
 }
-//. gcd(numbers*): the greatest common divisor of whole numbers, never negative
-//. gcd(0, n) is n (also negative n made positive), and gcd() is 0; works on numbers of any size
+//. gcd(*numbers): the greatest common divisor: the largest whole number that divides all of them
 //. > gcd(12, 18) == 6
-//. > gcd(12, 18, 8) == 2
 fn gcd(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     gcd_lcm(vm, args, false)
 }
-//. lcm(numbers*): the least common multiple of whole numbers, never negative
-//. lcm with a 0 is 0, and lcm() is 1; works on numbers of any size
+//. lcm(*numbers): the least common multiple: the smallest whole number that all of them divide
 //. > lcm(4, 6) == 12
-//. > lcm(4, 6, 10) == 60
 fn lcm(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     gcd_lcm(vm, args, true)
 }
@@ -242,9 +248,10 @@ fn to_big(v: &Value) -> BigInt {
     }
 }
 
-//. random(): a Decimal from 0 up to 1 (not 1), at Decimal.precision digits
-//. random(n): a number from 0 up to n (not n); Int for Int, Decimal for Decimal, Float for Float
-//. random(a, b): a number between a and b; inclusive Int for Ints, else [a, b) Decimal or Float
+//. random(from, to): a random number
+//. without arguments: a decimal from 0 up to but not including 1
+//. with one: from 0 up to but not including that number, `random(3)` gives 0, 1 or 2
+//. with two: from the first up to the second, for whole numbers including it: `random(1, 6)` rolls a die
 fn random(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match args.size() {
         0 => random_decimal(vm, &Value::Int(0), &Value::Int(1)),
@@ -286,7 +293,7 @@ fn random(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-//. _random_seed(n?): start random numbers from seed n, or from the time if no n is given
+// _random_seed(n?): start random numbers from seed n, or from the time if no n is given
 fn random_seed(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let seed = match args.get(0) {
         Some(Value::Int(n)) => *n as u64,

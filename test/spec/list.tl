@@ -314,3 +314,13 @@ test "List.fill":
     assert try(List.fill("a", 0), "threw") == "threw"
     assert try(List.fill(2), "threw") == "threw"
     assert try((List.fill(2, 0): 1), "threw") == "threw"
+
+test "sum of strings and bytes":
+    assert ["a", "b"].sum == "ab"
+    assert [Bytes(1), Bytes(2)].sum == Bytes(1, 2)
+    assert [1, 2.5].sum == 3.5 and [].sum == 0
+
+test "remove past the end":
+    catch: e -> return assert e.msg == "cannot remove element 9: the list has 1"
+    [1].mutable.remove(9)
+    assert false, "should have thrown"

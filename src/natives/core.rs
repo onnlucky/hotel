@@ -165,6 +165,7 @@ fn arg(args: &Args, at: usize) -> Value {
 
 // ---- output ----
 
+//. out(*values): write the values without spaces or a new line, as the VM writes them; use `print` instead
 fn out(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     for i in 0..args.size() {
         let s = print::text_of(&args.arg(i));
@@ -174,16 +175,19 @@ fn out(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
+//. repr(value): the value as the VM writes it, for debugging: `"a"` with its quotes, `<Point@0x..>`; see `toString`
 fn repr(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(print::repr(&arg(args, 0))).into()
 }
+//. str(value): the value as text without calling its `toString`; use `String` or `toString` instead
 fn str_(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Str(print::text_of(&arg(args, 0))).into()
 }
 
 // ---- control flow ----
 
-//. bool(v, t=true, f=false): return #t unless v is null or false or undefined
+//. bool(value, yes=true, no=false): `no` if the value is null, false or undefined, else `yes`
+//. everything else counts as true, also `0`, `""` and `[]`
 fn bool_(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if arg(args, 0).truthy() {
         args.get(1).cloned().unwrap_or(Value::Bool(true)).into()
@@ -191,19 +195,18 @@ fn bool_(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         args.get(2).cloned().unwrap_or(Value::Bool(false)).into()
     }
 }
+//. not(value): `not value` as a function: true if the value is false, null or undefined
 fn not(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(!arg(args, 0).truthy()).into()
 }
-//. xor(left, right): `left xor right`, true if exactly one of #left and #right is true, else false;
-//. unlike `and` and `or` it always evaluates both
-//. > (true xor false) == true
+//. xor: `left xor right`: true if exactly one of them is true; always evaluates both
 fn xor(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(arg(args, 0).truthy() != arg(args, 1).truthy()).into()
 }
-//. if(cond, [then], [else]): if #cond is true, run the block or evaluate #then, else run the else
-//. block or evaluate #else; #then and #else are lazy, only one of them is ever evaluated
-//. > if(1 > 0, "yes", "no") == "yes"
-//. > x = "big" if n > 100
+//. if(condition, then, else): `then` or the block if the condition is true, else `else` or the `else` block
+//. only the chosen one is evaluated; null and undefined count as false
+//. > size = if(n > 100, "big", "small")
+//. > print "big" if n > 100
 fn if_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if arg(args, 0).truthy() {
         let then = args.block().cloned().or_else(|| args.get(1).cloned()).unwrap_or(Value::Null);
@@ -212,7 +215,7 @@ fn if_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let els = args.get_named(&vm.syms.else_.clone()).cloned().or_else(|| args.get(2).cloned()).unwrap_or(Value::Null);
     call_block(vm, els)
 }
-//. and(left, right): `left and right`, if #left is false, return it, else evaluate and return #right
+//. and: `left and right`: `left` if that is false, else `right`, which is only evaluated then
 fn and(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let left = arg(args, 0);
     if !left.truthy() {
@@ -220,7 +223,8 @@ fn and(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     force(arg(args, 1))
 }
-//. or(left, right): `left or right`, if #left is true, return it, else evaluate and return #right
+//. or: `left or right`: `left` if that is true, else `right`, which is only evaluated then
+//. > name = args.get("name", null) or "nobody"
 fn or(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let left = arg(args, 0);
     if left.truthy() {
@@ -228,9 +232,12 @@ fn or(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     force(arg(args, 1))
 }
+//. multi(*values): the values as multiple results, like `return a, b` gives, but as an expression
+//. > a, b = multi(1, 2)
 fn multi(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Result(gc(args.positional())).into()
 }
+//. identity(value): the value itself
 fn identity(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     arg(args, 0).into()
 }
@@ -241,9 +248,11 @@ fn undefined(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
+//. break(): stop the `loop`, `while` or `each` this is in
 fn break_(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Flow::Throw(Value::Str(vm.syms.break_.clone()))
 }
+//. continue(): go on with the next round of the `loop`, `while` or `each` this is in
 fn continue_(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Flow::Throw(Value::Str(vm.syms.continue_.clone()))
 }
@@ -294,6 +303,8 @@ impl NativeFrame for LoopFrame {
         Step::Pass(error)
     }
 }
+//. loop(block): run the block again and again, until a `break` or `return`
+//. > loop: if done: break
 fn loop_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(block) = args.block().cloned().or_else(|| args.get(0).cloned()) else { return vm.fail("loop requires a block") };
     Flow::Push(Box::new(LoopFrame { block }))
@@ -340,7 +351,7 @@ impl NativeFrame for WhileFrame {
         Step::Pass(error)
     }
 }
-//. while(cond): run the block as long as #cond is true, #cond is lazy and evaluated before each run
+//. while(condition): run the block as long as the condition is true, checked before each round
 //. > while n < 10: n += 1
 fn while_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(block) = args.block().cloned().or_else(|| args.get(1).cloned()) else { return vm.fail("while expects a block") };
@@ -349,10 +360,15 @@ fn while_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 // ---- errors, return, goto ----
 
+//. throw(value): stop, and give the value to the nearest `catch` above, in this function or one that called it
+//. [value] often a string; `Error("message").throw` also keeps where it was thrown
 fn throw(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Flow::Throw(arg(args, 0))
 }
 
+//. catch(block): handle errors in the rest of this function or block: the block gets what was thrown
+//. what the block gives becomes the result of the function or block; see `try` for a simple default
+//. > catch: e -> print "failed: $e"
 fn catch(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let handler = args.block().cloned().or_else(|| args.get(0).cloned()).unwrap_or(Value::Null);
     for f in vm.stack.iter_mut().rev() {
@@ -364,6 +380,8 @@ fn catch(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
+//. return(*values): end the function this is in, with the values as its results; also from inside a block
+//. > return 1, 2
 fn return_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let deep = number::to_i64(&arg(args, 0)).max(0) as usize;
     let res = match args.size() {
@@ -401,6 +419,8 @@ impl crate::vm::NativeFrame for ReturnFrame {
     }
 }
 
+//. goto(call): end this function with the result of `call`, without using up the stack: a tail call
+//. > goto count(n - 1)
 // if goto is called itself, there was no invoke
 fn goto(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if args.raw_size() != 2 {
@@ -413,10 +433,10 @@ fn goto(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-//. _peek_locks(on): while on, this task calls values (reads fields, runs methods) that another
-//. task holds the lock of without waiting for it, and without taking it; for the live editor, to
-//. show values as they are while the tasks holding them are paused (at a breakpoint); returns
-//. whether it was on
+// _peek_locks(on): while on, this task calls values (reads fields, runs methods) that another
+// task holds the lock of without waiting for it, and without taking it; for the live editor, to
+// show values as they are while the tasks holding them are paused (at a breakpoint); returns
+// whether it was on
 /// _with_lock(values...): block: run the block holding the locks of values, taken in
 /// order, waiting while another task holds one; so several steps on a mutable value are one
 /// message. A value without a lock is only marked as held, for _has_lock and Task.holdsLock
@@ -428,8 +448,8 @@ fn peek_locks(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(was).into()
 }
 
-//. _locked_by_other(v): true when another task holds the lock of v (it is in a call on v, which
-//. this task would wait for), so the live editor shows v without calling it
+// _locked_by_other(v): true when another task holds the lock of v (it is in a call on v, which
+// this task would wait for), so the live editor shows v without calling it
 fn locked_by_other(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let held = match args.get(0).and_then(crate::task::lock_of) {
         Some(l) => !l.is_free() && !l.owned_by(&vm.task),
@@ -808,6 +828,12 @@ pub fn env_local_object(vm: &Vm, env: &Gc<Env>) -> Gc<Object> {
 
 // ---- comparing ----
 
+//. eq(a, b): `a == b` as a function; values of any two kinds can be compared
+//. neq(a, b): `a != b` as a function
+//. lt(a, b): `a < b` as a function; throws when the two cannot be ordered, like `1 < "a"`
+//. lte(a, b): `a <= b` as a function
+//. gt(a, b): `a > b` as a function
+//. gte(a, b): `a >= b` as a function
 fn eq(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(value_eq(&arg(args, 0), &arg(args, 1))).into()
 }
@@ -830,7 +856,9 @@ fn compare_or_throw(vm: &mut Vm, args: &Gc<Args>, op: &str) -> Result<Ordering, 
     }
 }
 
-//. compare: compare two values, and always return a ordering, order will be runtime dependent sometimes
+//. compare(a, b): -1 if `a` comes before `b`, 1 if it comes after, 0 if they are equal
+//. unlike `<` it orders any two values, also of different kinds; that order can differ between runs
+//. > compare(1, 2) == -1
 fn compare(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let l = arg(args, 0);
     let r = arg(args, 1);
@@ -885,6 +913,14 @@ macro_rules! undef_pass {
     };
 }
 
+//. add(a, b): `a + b` as a function
+//. sub(a, b): `a - b` as a function
+//. mul(a, b): `a * b` as a function
+//. idiv(a, b): `a // b` as a function: the quotient rounded down, and the remainder as a second result
+//. fdiv(a, b): `a /. b` as a function: divide as floats
+//. mod(a, b): `a % b` as a function: the remainder, with the sign of `b`
+//. pow(a, b): `a ** b` as a function: `a` to the power `b`
+//. neg(a): `-a` as a function
 fn add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let l = arg(args, 0);
     let r = arg(args, 1);
@@ -954,13 +990,10 @@ fn mul(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     not_op(vm, "*", &l, &r)
 }
 
-//. div(l, r): `l / r`, the quotient and the leftover `l - q * r` as a second result
-//. the quotient keeps the digits of the most precise of l and r, and is exact up to the task's
-//. precision (Decimal.precision, 6 by default), beyond that rounded (Decimal.rounding, half away
-//. from zero by default); a Float on either side gives a Float (and no leftover)
-//. > 1 / 4 == 0.25
-//. > 1 / 3 == 0.333333
-//. > share, left = 10.00 / 3   # with Decimal.precision(2): 3.33 and 0.01
+//. div(a, b): `a / b` as a function: the quotient, and what is left over, `a - quotient * b`, as a second result
+//. the quotient is exact up to 6 digits after the point, then rounded; see `Decimal.precision`
+//. > 1 / 4 == 0.25 and 1 / 3 == 0.333333
+//. > quotient, rest = 10.00 / 3
 fn div(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let l = arg(args, 0);
     let r = arg(args, 1);
@@ -1047,6 +1080,8 @@ fn neg(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     vm.fail(format!("'-' is not an operator for: {}", vm.preview(&v)))
 }
 
+//. sqrt(x): the square root of `x`; throws if `x` is negative
+//. > sqrt(16) == 4
 fn sqrt(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = arg(args, 0);
     if v.is_number() {
@@ -1058,6 +1093,13 @@ fn sqrt(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     vm.fail(format!("sqrt needs a number, not: {}", vm.preview(&v)))
 }
 
+//. bnot(a): `~a` as a function: all bits flipped, of the lowest 32
+//. band(a, b): `a & b` as a function: the bits set in both, of the lowest 32; for sets the elements in both
+//. bor(a, b): `a | b` as a function: the bits set in either, of the lowest 32; for sets the elements in either
+//. bxor(a, b): `a ^ b` as a function: the bits set in exactly one, of the lowest 32
+//. lsh(a, n): `a << n` as a function: the bits moved `n` places left, so `a * 2 ** n`
+//. rsh(a, n): `a >> n` as a function: the bits moved `n` places right, keeping the sign
+//. rrsh(a, n): `a >>> n` as a function: the lowest 32 bits moved `n` places right, filled with zeros
 fn bnot(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = arg(args, 0);
     if v.is_undef() {
@@ -1135,9 +1177,11 @@ fn string_cat(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     string_text(vm, args)
 }
 
+//. isUndefined(value): true if there is no value: a missing argument, map key or list index
 fn is_undefined(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(args.get(0).map_or(true, |v| v.is_undef())).into()
 }
+//. isDefined(value): true if there is a value, also when it is null
 fn is_defined(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(args.get(0).map_or(false, |v| !v.is_undef())).into()
 }
@@ -1464,9 +1508,10 @@ pub fn tl_text(v: &Value) -> String {
     tl_str(v)
 }
 
-//. assert(conditions...): throws "Assertion Failed" with the code of the condition when one is false
-//. a block is an error: in `assert f x: block == y` the block goes to assert, not to f (a block
-//. after a call without parentheses goes to the outer call); write `assert(f(x): block) == y`
+//. assert(*conditions): throw an error when one of the conditions is false; it shows their code
+//. a string after a condition can say what is wrong; put a call with a block in parentheses: `assert(f(x): ...)`
+//. > assert x > 0, "x must be positive"
+//. > assert(xs.any(x -> x > 2))
 fn assert(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let text = match args.named("string") {
         Some(Value::Str(s)) => s.to_string(),

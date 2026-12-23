@@ -1,4 +1,4 @@
-#. module: systematic schedule explorer for concurrent Hotel tasks (stateless model checking with DPOR + sleep sets)
+#. module: test concurrent code by running it in every order its tasks could take
 
 # Runs a block repeatedly under a controlled #Scheduler, undoing external mutations with a #Journal
 # between runs, and explores all non-equivalent task interleavings and random(n) choices using
@@ -405,9 +405,10 @@ choiceKey = c ->
 mutable class DfsFrame(initialChoice, done, doneLocks, todo, todoKeys, sleep):
     var choice = initialChoice
 
-#. check(fn, [maxRuns], [maxSteps], [yields], [random], [stopOnError]):
-#. Explore all non-equivalent schedules of fn (or block) using DPOR + sleep sets and undo journals.
-#. Returns {ok, truncated, runs, pruned, failures} where ok is true iff no schedule failed.
+#. check(fn, maxRuns=50000, maxSteps=500, stopOnError=true): run a function or block in every order its tasks could take
+#. gives `{ok, error, truncated, runs, pruned, failures}`; `ok` is true if it never threw an error
+#. [maxRuns] [maxSteps] how many orders to try, and how many steps each may take
+#. [stopOnError] false to go on after the first failure
 check = ->
     fn = args.block or args[1]
     if not fn: throw "explore.check expects a function or block"

@@ -1,4 +1,4 @@
-#. module: ssl/tls streams on top of sockets
+#. module: encrypted connections (TLS); `http` uses it for https
 
 # a stream interface encrypting/decrypting through TLS onto a lower-level stream, like a socket
 

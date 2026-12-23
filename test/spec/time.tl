@@ -11,3 +11,10 @@ test "strptime":
     assert test[:chars] == strftime("%H:%M:%S.", tm)
     assert test[chars + 1:] == "684"
 
+test "time of a time object is in its own timezone":
+    assert time(gmtime(1700000000)) == 1700000000
+    assert time(localtime(1700000000)) == 1700000000
+    assert time(strptime("%Y-%m-%d %z", "1970-01-02 +0100")) == 82800
+    assert time(strptime("%Y-%m-%d %z", "1970-01-02 +0000")) == 86400
+    # without one it is local
+    assert localtime(time(strptime("%Y-%m-%d", "1970-01-02"))).mday == 2

@@ -27,6 +27,13 @@ pub fn install(vm: &mut Vm) {
     install_modules(vm);
 }
 
+//. system: what hotel runs on
+//. system.exe: the path of the `tl` that runs, or null
+//. system.prefix: the directory hotel is installed under
+//. system.version: the version of hotel
+//. system.platform: the operating system, like "macos", "linux" or "web" in a browser
+//. system.cpu: the kind of processor, like "aarch64" or "x86_64"
+//. system.wordsize: how many bits a memory address has: 64 or 32
 /// the system global: what the host and the build are
 pub fn system_object(exe: Option<String>, prefix: &str) -> Value {
     let pairs = vec![
@@ -152,7 +159,9 @@ fn host_reply(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
-//. time([object]): returns a timestamp (a Decimal) from a time object (see #locatime()), if no such object is given, it will return the current time with microsecond precision (as localtime). A timestamp is the number of seconds since 1970. See unix manual "man 2 time".
+//. time(object): the time now in seconds since 1970 (a unix timestamp), exact to a microsecond
+//. [object] a time object to convert instead, see `localtime`; without a timezone in it, it is local time
+//. > start = time(); work(); print "took", time() - start
 fn time(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if let Some(v) = args.get(0) {
         return super::time::time_of(vm, &v.clone());

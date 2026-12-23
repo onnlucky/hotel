@@ -61,3 +61,14 @@ test "unicode escapes":
     assert json.parse("\"a\\/b\\bc\\fd\"") == "a/b" + 8.toChar + "c" + 12.toChar + "d"
     s = "h€😀\u{1}\"\\"
     assert json.parse(json.toString(s)) == s
+
+test "sets, and keys that are not strings":
+    assert json.toString([|1, "a"|]) == "{\"1\":true,\"a\":true}"
+    assert json.toString([|1|].mutable) == "{\"1\":true}"
+    assert json.toString([1="x"]) == "{\"1\":\"x\"}"
+
+test "a mutable list twice, and in itself":
+    xs = List.mutable(1)
+    assert json.toString([xs, xs]) == "[[1],[1]]"
+    xs.add(xs)
+    assert json.toString(xs) == "[1,null]"

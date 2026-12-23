@@ -113,20 +113,20 @@ pub fn set_call(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     add_to(&mut t, args.positional());
     set_of(t).into()
 }
-//. Set.hash: the hash of this #Set, the same for sets with the same elements in another order
+//. Set.hash: a number made from the elements, the same for equal sets
 pub fn hash(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int((value_hash(&args.target.clone().unwrap_or(Value::Null)) & 0xFFFF_FFFF) as i64).into()
 }
-//. Set.size: the count of elements
+//. Set.size: how many elements there are
 pub fn set_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(target_set(args).map_or(0, |s| s.table.len()) as i64).into()
 }
-//. Set.has(value): true if the value is an element of this #Set
+//. Set.has(element): true if `element` is in the set
 pub fn set_has(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(target_set(args).map_or(false, |s| s.table.has(&args.arg(0)))).into()
 }
-//. Set.find(value): the position of value in this #Set, or null
-pub fn set_find(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+//. Set.indexOf(element): the index of `element`, in the order they were added, or null if it is not in the set
+pub fn set_index_of(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match target_set(args).and_then(|s| s.table.position(&args.arg(0))) {
         Some(at) => Value::Int(at as i64 + 1).into(),
         None => Value::Null.into(),
@@ -149,13 +149,13 @@ fn slice_of(args: &Args, table: &Table) -> Value {
     add_to(&mut t, table.entries[offset..offset + len].iter().map(|e| e.0.clone()));
     set_of(t)
 }
-//. Set.get(at, default): the element at position at, in the order added; #default (or undefined)
-//. if at is outside the set
+//. Set.get(index, default=undefined): the element at `index`, in the order they were added
+//. [default] what to give when `index` is outside the set
 pub fn set_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(set) = target_set(args) else { return vm.fail("expected a Set") };
     get_at(vm, args, &set.table)
 }
-//. Set.slice(first, last): a #Set of the elements from position first to last
+//. Set.slice(first, last): a new set of the elements from index `first` up to and including `last`
 pub fn set_slice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(set) = target_set(args) else { return vm.fail("expected a Set") };
     if set.table.len() > 0 {
@@ -166,7 +166,7 @@ pub fn set_slice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     slice_of(args, &set.table).into()
 }
-//. Set.add(*values): a new #Set with the values added at the end, those not already in it
+//. Set.add(*values): a new set with the values added
 pub fn set_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(set) = target_set(args) else { return vm.fail("expected a Set") };
     let vals = args.positional();
@@ -177,7 +177,7 @@ pub fn set_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     add_to(&mut t, vals);
     set_of(t).into()
 }
-//. Set.del(*values): a new #Set without the values
+//. Set.del(*values): a new set without these values
 pub fn set_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(set) = target_set(args) else { return vm.fail("expected a Set") };
     let vals = args.positional();
@@ -190,26 +190,29 @@ pub fn set_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     set_of(t).into()
 }
-//. Set.union(*others): a #Set of all elements of this one, then those of each other not in it yet
-//. an other can be a #List, #MutableList, #Set or #MutableSet; `set | other` does the same for sets
+//. Set.union(*others): a new set of the elements of this set and of all others; for two sets also `a | b`
+//. [others] sets or lists
+//. > [|1, 2|].union([2, 3]) == [|1, 2, 3|]
 pub fn set_union(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     set_op(vm, args, '|')
 }
-//. Set.intersect(*others): a #Set of the elements of this one that are also in all others
-//. `set & other` does the same for sets
+//. Set.intersect(*others): a new set of the elements that are also in all others; for two sets also `a & b`
+//. [others] sets or lists
+//. > [|1, 2|].intersect([2, 3]) == [|2|]
 pub fn set_intersect(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     set_op(vm, args, '&')
 }
-//. Set.difference(*others): a #Set of the elements of this one that are not in any other
-//. `set - other` does the same for sets
+//. Set.difference(*others): a new set of the elements that are in none of the others; for two sets also `a - b`
+//. [others] sets or lists
+//. > [|1, 2|].difference([2, 3]) == [|1|]
 pub fn set_difference(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     set_op(vm, args, '-')
 }
-//. Set.toList: a #List of the elements, in order
+//. Set.toList: a list of the elements, in the order they were added
 pub fn set_to_list(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::list(target_set(args).map(|s| keys(&s.table).collect()).unwrap_or_default()).into()
 }
-//. Set.toSet: this #Set
+//. Set.toSet: the set itself, or an immutable copy of a `MutableSet`
 pub fn set_to_set(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     args.target.clone().unwrap_or(Value::Null).into()
 }
@@ -217,10 +220,8 @@ pub fn set_mutable(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     mset_of(target_set(args).map(|s| s.table.clone()).unwrap_or_default()).into()
 }
 
-//. Set.mutable(*values): a new #MutableSet of the values; `set.mutable` gives a new #MutableSet
-//. with the elements of a set
-//. > Set.mutable(1, 2).add(3).toSet == [|1, 2, 3|]
-//. > [|1, 2|].mutable.add(3).toSet == [|1, 2, 3|]
+//. Set.mutable(*values): a new `MutableSet` of the values; `set.mutable` makes a mutable copy of a set
+//. > s = Set.mutable(1, 2); s.add(3); s.toSet == [|1, 2, 3|]
 pub fn set_mutable_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut t = Table::new();
     add_to(&mut t, args.positional());
@@ -242,35 +243,29 @@ fn expected_all(vm: &mut Vm, from: &Value) -> Flow {
     vm.fail(format!("expected a List, Array, Set or MutableSet, not: {}", print::repr(from)))
 }
 
-//. MutableSet.size: the count of elements
 pub fn mset_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(mset!(vm, args).table.borrow().len() as i64).into()
 }
-//. MutableSet.has(value): true if the value is an element of this set
 pub fn mset_has(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(mset!(vm, args).table.borrow().has(&args.arg(0))).into()
 }
-//. MutableSet.find(value): the position of value in this set, or null
-pub fn mset_find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn mset_index_of(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match mset!(vm, args).table.borrow().position(&args.arg(0)) {
         Some(at) => Value::Int(at as i64 + 1).into(),
         None => Value::Null.into(),
     }
 }
-//. MutableSet.get(at, default): the element at position at, in the order added; #default (or undefined)
-//. if at is outside the set
 pub fn mset_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = mset!(vm, args);
     let t = s.table.borrow();
     get_at(vm, args, &t)
 }
-//. MutableSet.slice(first, last): a new #Set of the elements from position first to last
 pub fn mset_slice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = mset!(vm, args);
     let t = s.table.borrow();
     slice_of(args, &t).into()
 }
-//. MutableSet.add(*values): add the values not in this set yet, at the end; returns this set
+//. MutableSet.add(*values): add the values; those already in the set are ignored; returns the set
 pub fn mset_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = mset!(vm, args);
     if let Some(f) = vm.change(&s) {
@@ -279,8 +274,7 @@ pub fn mset_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     add_to(&mut s.table.borrow_mut(), args.positional());
     Value::MSet(s).into()
 }
-//. MutableSet.addAll(*lists): add the elements of each #List, #MutableList, #Set or #MutableSet; returns
-//. this set
+//. MutableSet.addAll(*others): add the elements of lists or sets; returns the set
 pub fn mset_add_all(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = mset!(vm, args);
     let mut items = vec![];
@@ -294,7 +288,7 @@ pub fn mset_add_all(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     add_to(&mut s.table.borrow_mut(), items);
     Value::MSet(s).into()
 }
-//. MutableSet.del(*values): remove the values; returns this set
+//. MutableSet.del(*values): remove the values; returns the set
 pub fn mset_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = mset!(vm, args);
     {
@@ -308,7 +302,7 @@ pub fn mset_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::MSet(s).into()
 }
-//. MutableSet.clear: remove all elements; returns this set
+//. MutableSet.clear: remove all elements; returns the set
 pub fn mset_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = mset!(vm, args);
     if let Some(f) = vm.change(&s) {
@@ -326,25 +320,17 @@ fn mset_op(vm: &mut Vm, args: &Gc<Args>, op: char) -> Flow {
     let t = s.table.borrow().clone();
     operation(op, &t, &others).into()
 }
-//. MutableSet.union(*others): a new #Set of the elements of this set, then those of each other, like `set | other`;
-//. this set does not change (see #unionInPlace). An other can be a #List, #MutableList, #Set or
-//. #MutableSet
-//. > s = Set.mutable(1, 2); s.union([2, 3]) == [|1, 2, 3|] and s.size == 2
 pub fn mset_union(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     mset_op(vm, args, '|')
 }
-//. MutableSet.intersect(*others): a new #Set of the elements also in all others, like `set & other`; this set does
-//. not change (see #intersectInPlace)
 pub fn mset_intersect(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     mset_op(vm, args, '&')
 }
-//. MutableSet.difference(*others): a new #Set of the elements not in any other, like `set - other`; this set does
-//. not change (see #differenceInPlace)
 pub fn mset_difference(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     mset_op(vm, args, '-')
 }
-//. MutableSet.unionInPlace(*others): add the elements of each other not in this set yet, at the end; returns this set
-//. > s = Set.mutable(1, 2); s.unionInPlace([2, 3]); s.toList == [1, 2, 3]
+//. MutableSet.unionInPlace(*others): add the elements of all others; returns the set
+//. [others] sets or lists
 pub fn mset_union_in_place(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     mset_add_all(vm, args)
 }
@@ -366,25 +352,24 @@ fn keep_in(vm: &mut Vm, args: &Gc<Args>, keep: bool) -> Flow {
     }
     Value::MSet(s).into()
 }
-//. MutableSet.intersectInPlace(*others): remove the elements that are not in all others; returns this set
+//. MutableSet.intersectInPlace(*others): remove the elements that are not in all others; returns the set
+//. [others] sets or lists
 pub fn mset_intersect_in_place(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     keep_in(vm, args, true)
 }
-//. MutableSet.differenceInPlace(*others): remove the elements that are in any other; returns this set
+//. MutableSet.differenceInPlace(*others): remove the elements that are in any of the others; returns the set
+//. [others] sets or lists
 pub fn mset_difference_in_place(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     keep_in(vm, args, false)
 }
-//. MutableSet.toSet: an immutable #Set of the elements
 pub fn mset_to_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     set_of(mset!(vm, args).table.borrow().clone()).into()
 }
-//. MutableSet.toList: an immutable #List of the elements, in order
 pub fn mset_to_list(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = mset!(vm, args);
     let items: Vec<Value> = keys(&s.table.borrow()).collect();
     Value::list(items).into()
 }
-//. MutableSet.mutable: a new #MutableSet with the same elements
 pub fn mset_mutable(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     mset_of(mset!(vm, args).table.borrow().clone()).into()
 }

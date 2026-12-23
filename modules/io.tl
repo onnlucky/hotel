@@ -1,6 +1,6 @@
 # io library
 
-#. Module for reading and writing streams, and opening sockets.
+#. module: read and write files, run programs and use the network
 
 _io_queue = _io_init()
 _io = _io_queue.input
@@ -33,11 +33,9 @@ keyOf = v ->
     if isList(v): return v.map(keyOf)
     repr(v)
 
-#. effect(key, work): do an outside effect (read a file, a socket, run a command) by calling work;
-#. a task with a tape (the live editor runs each statement with one) records the result, and when
-#. it does the same effect again (the same key, as many times as before) it gets the recorded
-#. result, or error, back without doing it again. Effects inside work are not recorded themselves.
-#. Returns one value.
+#. effect(key, work): do something outside the program, like fetching a page, so that the live editor can replay it
+#. [work] a function that does it and returns one value
+#. [key] what identifies it: when a statement runs again with the same key, it gets the earlier result instead
 #. > page = io.effect(["fetch", url], -> http.get(url))
 effect = key, work ->
     key = keyOf(key)
@@ -77,7 +75,7 @@ writeFull = writer, buf ->
         if len: written += len
         if not len: _io.waitwrite(writer)
 
-#. object Stream: represents input and output of bytes, behaves much like a buffer
+#. object Stream: a connection to read bytes from and write them to: a file, a socket or the output of a program
 Stream = {
     # TODO optimize the read/write buffer usage
     new = file -> { file = file, class = this.class, rbuf = Buffer.new, wbuf = Buffer.new, _buffering = Var.new(false), id = _unique() }
@@ -106,11 +104,17 @@ Stream = {
 
         # reading and writing are outside effects: recorded and replayed (see effect)
         readClosed = -> effect(["readClosed", this.id], -> this._readClosed)
+        #. size: how many bytes are here to read without waiting
         size = -> effect(["size", this.id], -> this._size)
+        #. readByte: the next byte as a number, or null at the end
         readByte = -> effect(["readByte", this.id], -> this._readByte)
+        #. readString(size): like `read`, but as a string
         readString = len(=null) -> effect(["readString", this.id, len], -> this._readString(len))
+        #. readLine: wait for the next line and return it without its new line, or null at the end
         readLine = -> effect(["readLine", this.id], -> this._readLine)
+        #. read(size): wait for exactly `size` bytes and return them; without `size`, all until the end
         read = len(=null) -> effect(["read", this.id, len], -> this._read(len))
+        #. readInto(buffer): add the next bytes to a buffer, as many as there are; returns how many, 0 at the end
         readInto = buf ->
             assert isBuffer buf
             res = effect(["readInto", this.id], ->
@@ -120,12 +124,16 @@ Stream = {
             )
             if res[1]: buf.write(res[1])
             return res[2]
+        #. find(bytes, from=1, upto): wait until `bytes` comes by, and return its index, or null if it does not
+        #. [from] [upto] the index to start and stop looking at
         find = what, from(=null), upto(=null) -> effect(["find", this.id, what, from, upto], -> this._find(what, from, upto))
         flush = -> effect(["flush", this.id], -> this._flush)
         write = v ->
             values = args[1:]
             effect(["write", this.id, values], -> this._write_(values))
+        #. writeclose: say that no more will be written; reading goes on
         writeclose = -> effect(["writeclose", this.id], -> this._writeclose)
+        #. close: end the connection
         close = -> effect(["close", this.id], -> this._close)
 
         _readClosed = ->
@@ -141,9 +149,6 @@ Stream = {
                 return this.rbuf.readString(len)
             this._readFull
             return this.rbuf.readString
-        #. readLine: reads or waits until a newline character '\n' is seen, returns a String including the newline
-        #. also returns a string at end of stream, possibly without a '\n'
-        #. returns null if stream cannot be read, or is passed end
         _readLine = ->
             len = this._find("\n")
             if not len:
@@ -171,17 +176,15 @@ Stream = {
                 if this.file.reader.isClosed: return null
                 this._readSome
 
-        #. buffer: start buffering of the connection, no bytes are actually written until {flush} is called
+        #. buffer: hold back what is written, until `flush` sends it all at once
         buffer = ->
             this._buffering.set(true)
-        #. flush: actually write the buffered bytes, see {buffer} returns the number of bytes written
-        #. after calling {flush} to continue buffering {buffer} will have to be called again
-        #. calling flush without previously calling {buffer} is harmless and will always return 0 as no bytes will be written
+        #. flush: send what was held back since `buffer`, and stop holding back; returns how many bytes that were
         _flush = ->
             this._buffering.set(false)
             this._write(null)
-        #. write: many of Buffer, String, Bytes, or byte (0 to 255) or lists of those; nulls are ignored
-        #. returns bytes written, unless {buffer} has been called, will return null
+        #. write(*values): send bytes; returns how many, or null when they are held back, see `buffer`
+        #. [values] strings (as utf8), `Bytes`, buffers, numbers from 0 to 255, or lists of those
         _write_ = values ->
             if this._buffering.get: this.wbuf.write(values); return null
             if values.size == 1 and isBuffer(values[1]): return this._write(values[1])
@@ -225,12 +228,13 @@ Server = {
     }
 }
 
-#. object File: a file by name, io.File("input.txt").readString reads it all
+#. object File: a file, by its path; it is only opened when you use it
 #. > lines = io.File("input.txt").readString.split("\n", keepempty=false)
 File = {
     call = name -> { name = name, class = this.class }
     class = {
-        #. read(buf?): read the whole file as #Bytes, or into #buf if given; returns null for an empty file
+        #. read(buffer): all of the file as `Bytes`, or null if it is empty
+        #. [buffer] add the bytes to this buffer instead
         read = buf ->
             bin = effect(["File.read", this.name], -> this._read)
             if not buf: return bin
@@ -245,7 +249,7 @@ File = {
                 if len == 0: return null
                 return buf.read
 
-        #. readString: read the whole file as a #String
+        #. readString: all of the file as a string
         readString = -> effect(["File.readString", this.name], ->
             buf = Buffer.new
             reader = _File_open(this.name, _File_RDONLY).reader
@@ -253,7 +257,8 @@ File = {
             buf.readString
         )
 
-        #. write(values*): replace the contents of the file with the values (Strings, Bytes, Buffers, bytes)
+        #. write(*values): replace what is in the file, or make a new one; returns how many bytes were written
+        #. [values] strings (as utf8), `Bytes`, buffers, numbers from 0 to 255, or lists of those
         write = v ->
             values = args[1:]
             effect(["File.write", this.name, values], -> this._write(values))
@@ -266,10 +271,9 @@ File = {
             _with_lock(writer, buf):
                 return writeFull(writer, buf)
 
-        #. open: open the file as a #Stream for reading and writing
-        #. [create] create the file if it does not exist
-        #. [truncate] empty the file first
-        #. [readonly] open for reading only
+        #. open(create=false, truncate=false, readonly=false): the file as a `Stream`, to read or write it bit by bit
+        #. [create] true to make the file if it does not exist
+        #. [truncate] true to empty the file first
         open = ->
             var $mode = 0
             if args.namesmap["truncate"]: $mode += _File_TRUNC
@@ -288,11 +292,12 @@ dirNames = name -> effect(["Dir.names", name], ->
     names.toList
 )
 
-#. object Dir: a directory by name
+#. object Dir: a directory, by its path
 Dir = {
     call = name -> { name = name, class = this.class }
     class = {
-        #. each([fn]): call the block or #fn with the name of every entry in the directory
+        #. each(fn): call function or block `fn(name)` for each file and directory in it
+        #. > io.Dir(".").each: name -> print name
         each = (fn ->
             block = (args.block) or fn
             if not block: throw "each expects a block or fn"
@@ -301,7 +306,8 @@ Dir = {
     }
 }
 
-#. object Path: a file system path, io.Path("x").exists, .isDir, .isFile, .size, .mtime, .each, .create, .delete
+#. object Path: the path of a file or directory, to ask things about it; it does not have to exist
+#. > io.Path("input.txt").exists
 Path = {
     call = name -> { name = name, class = this.class, _stat = _Var_new() }
     class = {
@@ -314,17 +320,29 @@ Path = {
             if not block: throw "each expects a block or fn"
             dirNames(this.name).each(block)
         )
+        #. exists: true if there is a file or directory with this path
         exists = -> this.stat.ino != 0
+        #. mtime: when it was last changed, in seconds since 1970
         mtime = -> this.stat.mtime
+        #. atime: when it was last read, in seconds since 1970
         atime = -> this.stat.atime
+        #. size: its size in bytes, 0 if it does not exist
         size = -> this.stat.size
+        #. isFile: true if it is a file
         isFile = -> this.stat.mode & _Stat_IFMT == _Stat_IFREG
+        #. isDir: true if it is a directory
         isDir =  -> this.stat.mode & _Stat_IFMT == _Stat_IFDIR
+        #. isLink: true if it is a symbolic link
         isLink = -> this.stat.mode & _Stat_IFMT == _Stat_IFLNK
+        #. asFile: this path as a `File`, to read or write it
         asFile = -> File(this.name)
+        #. asDir: this path as a `Dir`, to list what is in it
         asDir =  -> Dir(this.name)
+        #. create: make a directory with this path
         create = -> effect(["mkdir", this.name], -> _io_mkdir(this.name))
+        #. delete: remove the directory, which must be empty
         delete = -> effect(["rmdir", this.name], -> _io_rmdir(this.name))
+        #. unlink: remove the file
         unlink = -> effect(["unlink", this.name], -> _io_unlink(this.name))
     }
 }
@@ -347,21 +365,23 @@ UdpSocket = {
     }
 }
 
-#. object Socket: communicate over network or ipc
+#. object Socket: connections over the network
 Socket = {
-    #. open(address, port): connect over tcp/ip
+    #. open(address, port): connect to a server; returns a `Stream`
     open = address, port -> effect(["Socket.open", address, port], ->
         ip = _Socket_resolve(address)
         Stream.new(_Socket_connect(ip, port))
     )
-    #. listen(port?): listen on tcp/ip port, if no port is given, one is assigned
+    #. listen(port): a server that others can connect to; `accept` waits for the next connection and returns a `Stream`
+    #. [port] default a free one, which `port` of the result tells
     listen = port ->
         host = args.get("host", "::")
         effect(["Socket.listen", port, host], -> Server.new(_ServerSocket_listen(port, host=host)))
-    #. unix(name): connect to a unix domain socket (a special file, e.g. /dev/log)
+    #. unix(path): connect to another program on this computer, through a unix socket
     unix = name, dgram(=null) ->
         effect(["Socket.unix", name, dgram], -> Stream.new(_Socket_connect_unix(name, dgram)))
-    #. udp(port, broadcast=false): open a udp/ip socket, can be send or received from
+    #. udp(port, broadcast=false): send and receive separate messages (UDP), without a connection
+    #. [port] the port to receive on, default a free one
     udp = port(=null), broadcast(=null) ->
         host = args.get("host", "::")
         effect(["Socket.udp", port, broadcast, host], -> UdpSocket.new(_Socket_udp(port, broadcast, host=host)))
@@ -381,30 +401,24 @@ _run = arglist, env, check, dir ->
 
 #. module
 
-#. run(cmdline, args*):
-#. [env?] a custom environment
-#. [allowerror=false] supress the exception thrown if command results in nonzero status
-#. [dir?] execute command in directory other then current
-#. execute cmdline.split.first as found in PATH environment variable, passing cmdline.split[2:] + args as arguments
-#. will throw an error when command returns nonzero status
-#. will return output of stdin and stderr combined
+#. run(cmd, *args, env, dir, allowerror=false): run a program; returns its output and exit status, as two results
+#. [cmd] split on spaces; `args` are passed as they are, without a shell
+#. [env] [dir] the environment and directory to run it in, default the current ones
+#. [allowerror] true to not throw when the exit status is not 0
+#. > out, status = io.run("ls", "-l", "my file.txt")
 run = cmd ->
     arglist = cmd.toString.split.cat(args[2:].map(a -> a.toString))
     _run(arglist, args.get("env", null), not args["allowerror"], args["dir"] or Task.locals.cwd)
 
-#. shell(cmd, args*):
-#. [env?] a custom environment
-#. [allowerror=false] supress the exception thrown if command results in nonzero status
-#. [dir?] execute command in directory other then current
-#. execute cmd in a unix compatible shell, extra arguments will become positional arguments $0, $1 ...
-#. will throw an error when command returns nonzero status
-#. will return output of stdin and stderr combined
+#. shell(cmd, *args, env, dir, allowerror=false): like `run`, but the shell runs it, so `|`, `>` and `*` work
+#. [args] become `$0`, `$1`, ... in the command; use them for text you do not trust
+#. > io.shell("ls *.txt | wc -l")
 shell = cmd ->
     arglist = ["sh", "-c", cmd.toString].cat(args[2:].map(a -> a.toString))
     _run(arglist, args.get("env", null), not args["allowerror"], args["dir"] or Task.locals.cwd)
 
-#. mkdir(name, [parents=false]): create a directory
-#. [parents=false] create missing parent directories too, and do nothing if it already exists
+#. mkdir(path, parents=false): make a directory
+#. [parents] true to make the directories above it too, and to not throw when it exists
 mkdir = name, parents(=false) ->
     if not parents: return effect(["mkdir", name], -> _io_mkdir(name))
     var $p = name
@@ -414,6 +428,7 @@ mkdir = name, parents(=false) ->
     if parent != "" and parent != $p and parent != ".": mkdir(parent, parents=true)
     if not Path($p).isDir: effect(["mkdir", $p], -> _io_mkdir($p))
 
+#. wait(seconds): pause this task while others go on, the same as `sleep`
 wait = s -> _io.wait(s)
 
 Terminal = {
@@ -429,8 +444,6 @@ Terminal = {
         measure = -> _tty_size(this.file)
         width = -> _tty_size(this.file)
         height = -> _, h = _tty_size(this.file); return h
-        #. readPassword: reads a line of input without echoing characters to the terminal, for password entry
-        #. returns a String (without the trailing newline), or null if the stream cannot be read
         readPassword = ->
             _tty_echoOff(this.file)
             line = this.readLine
@@ -444,11 +457,16 @@ stdout = Stream.new(_File_from(1))
 stderr = Stream.new(_File_from(2))
 
 return {
+    #. module
+    #. pid: the number the system knows this program by
     pid = (-> effect(["pid"], -> _io_getpid()))
+    #. chdir(path): change the current directory
     chdir = _io_chdir
     mkdir = mkdir
     readlink = (name, otherwise(=null) -> effect(["readlink", name, otherwise], -> _io_readlink(name, otherwise)))
+    #. getenv(name): the value of an environment variable, or null
     getenv = (name -> effect(["getenv", name], -> _io_getenv(name)))
+    #. procname: the name of this program, as the system lists it
     procname = _io_procname
 
     {
@@ -466,6 +484,10 @@ return {
         wait
         ioloop
 
+        #. stdin: the input of the program, a `Stream`: `io.stdin.readLine` reads a line that is typed
+        #. stdout: the output of the program, a `Stream`; `print` writes there
+        #. stderr: the error output of the program, a `Stream`
+        #. stdin.readPassword: read a line that is typed, without showing it on the screen
         stdin, stdout, stderr
     }
 }

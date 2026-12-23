@@ -270,3 +270,12 @@ test "addAll, union, intersect and difference take any number of others":
     # all or nothing
     assert try(m.addAll([7], 8), "threw") == "threw" and m.toList == [3, 1, 2]
     assert try(s.union([4], 5), "threw") == "threw"
+
+test "find with a function, and indexOf":
+    [[|5, 6, 7|], [|5, 6, 7|].mutable].each: s ->
+        at, x = s.find(x -> x > 5)
+        assert at == 2 and x == 6
+        at2, x2 = s.find(7)
+        assert at2 == 3 and x2 == 7
+        assert s.find(9) == null and s.find(x -> x > 9) == null
+        assert s.indexOf(7) == 3 and s.indexOf(9) == null

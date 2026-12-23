@@ -1,4 +1,4 @@
-#. module: a DOM like tree of named nodes and text nodes, used by html
+#. module: a tree of html elements and texts, as `html.parse` and `markdown.parse` give
 
 # a DOM like api with named nodes and anonymous text nodes
 # TODO add a Document too, for some meta stuff like doctype and such
@@ -91,6 +91,8 @@ DomText = {
     attrs = null
 }
 
+#. object Text: a piece of text in a tree, `text` is its string
+#. Text.new(text): a new one
 Text = {
     new = (text ->
         _Mutable_new {
@@ -175,6 +177,22 @@ DomNode = {
     findAll = sel -> sizzle.findAll(sel, this)
 }
 
+#. object Node: an html element; `name` is its tag, `attrs` a map of its attributes, `parent` the element around it
+#. `firstChild`, `lastChild`, `next` and `prev` are the nodes in it and beside it, or null
+#. Node.new(name, attrs, children): a new element
+#. [attrs] a map or object of its attributes
+#. [children] nodes or strings to put in it
+#. Node.add(node): put a node or string in the element, at the end
+#. Node.clear: remove everything in the element
+#. Node.attr(name, value): the value of an attribute, or set it when `value` is given
+#. Node.text: all the text in the element and those in it, without tags
+#. Node.each(fn): call function or block `fn(node)` for each node directly in the element
+#. Node.find(selector): the first element inside this one that matches a css selector, like "div.title a"
+#. Node.findAll(selector): a list of all elements inside this one that match a css selector
+#. Node.toString: the element as html
+#. Node.remove: take the node out of the element it is in
+#. Node.addBefore(node): put a node before this one
+#. Node.addAfter(node): put a node after this one
 Node = {
     new = (name, attrs, children ->
         attrs = { isHashMap(attrs) }: attrs

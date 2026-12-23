@@ -82,3 +82,15 @@ test "an unknown name in a string is reported on its own line":
         catch: e -> return e.stack.frame(1).line
         "a = 1\nb = 2\nprint \"$$nope\"\n".eval
     assert f() == 3
+
+test "isa of errors":
+    caught = f -> (catch: e -> return e
+        f()
+        null)
+    undef = caught(-> [].max.abs)
+    assert undef isa UndefinedError and undef isa Error and not (undef isa ArgumentError)
+    plain = caught(-> "a" * 3)
+    assert plain isa Error and not (plain isa UndefinedError)
+    assert Error("x") isa Error and UndefinedError("x") isa Error and UndefinedError("x") isa UndefinedError
+    dead = (!(Task.current.value)).result
+    assert dead isa DeadlockError and dead isa Error

@@ -136,7 +136,6 @@ pub fn utc(t: i64) -> Tm {
 }
 
 /// the fields as UTC, normalized as mktime does (month 13 is January next year)
-#[cfg_attr(unix, allow(dead_code))] // mktime in wasm
 fn utc_timestamp(tm: &Tm) -> i64 {
     let y = tm.year + 1900 + tm.mon.div_euclid(12);
     let m = tm.mon.rem_euclid(12) + 1;
@@ -221,6 +220,15 @@ pub fn mktime(tm: &Tm) -> i64 {
     return utc_timestamp(tm);
 }
 
+/// the timestamp of a time object: one that says its timezone, as gmtime, localtime and strptime with
+/// %z give, is in that, any other in local time
+fn timestamp_of(tm: &Tm) -> i64 {
+    if tm.zone.is_some() || tm.gmtoff != 0 {
+        return utc_timestamp(tm) - tm.gmtoff;
+    }
+    mktime(tm)
+}
+
 // ---- strftime, as the "C" locale does it ----
 
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -302,7 +310,7 @@ pub fn format(fmt: &str, tm: &Tm) -> String {
             'p' => out.push_str(if tm.hour < 12 { "AM" } else { "PM" }),
             'r' => out.push_str(&format("%I:%M:%S %p", tm)),
             'R' => out.push_str(&format("%H:%M", tm)),
-            's' => out.push_str(&mktime(tm).to_string()),
+            's' => out.push_str(&timestamp_of(tm).to_string()),
             'S' => out.push_str(&format!("{:02}", tm.sec)),
             't' => out.push('\t'),
             'T' | 'X' => out.push_str(&format("%H:%M:%S", tm)),
@@ -521,6 +529,7 @@ fn parse_into(
                 if rest.first() == Some(&b'Z') {
                     sc.at += 1;
                     tm.gmtoff = 0;
+                    tm.zone = Some("UTC".into());
                     true
                 } else if rest.len() >= 5 && (rest[0] == b'+' || rest[0] == b'-') {
                     let digits: String = rest[1..5].iter().map(|&b| b as char).collect();
@@ -528,6 +537,8 @@ fn parse_into(
                         Ok(n) => {
                             let off = (n / 100) * 3600 + (n % 100) * 60;
                             tm.gmtoff = if rest[0] == b'-' { -off } else { off };
+                            // no offset at all is local time, so 0 needs a name
+                            tm.zone = if off == 0 { Some("UTC".into()) } else { None };
                             sc.at += 5;
                             true
                         }
@@ -584,7 +595,10 @@ fn now(vm: &mut Vm) -> Result<i64, Flow> {
     Ok(super::io::now(vm)?.trunc() as i64)
 }
 
-//. localtime([timestamp]): returns an object which has fields like hour/min/sec representing the timestamp interpreted as the computers local timezone. If no timestamp is given, it uses current time. Also see unix manual "man 3 ctime".
+//. localtime(time): the date and time in the timezone of the computer, as an object with fields like `hour`
+//. [time] seconds since 1970, as `time()` gives, default now
+//. `month` counts from 0, `year` from 1900, and `wday` (day of the week) from 0, Sunday
+//. > t = localtime(); print "$(t.year + 1900)-$(t.month + 1)-$(t.mday)"
 fn localtime(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let t = match args.get(0) {
         Some(v) => number::to_f64(v).trunc() as i64,
@@ -596,7 +610,8 @@ fn localtime(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     local(t).to_value().into()
 }
 
-//. gmtime([timestmap]): like #localtime() but interpreting the timestamp as UTC (GMT).
+//. gmtime(time): like `localtime`, but in UTC (Greenwich time)
+//. > gmtime(0).year == 70
 fn gmtime(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let t = match args.get(0) {
         Some(v) => number::to_f64(v).trunc() as i64,
@@ -611,14 +626,15 @@ fn gmtime(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 /// time(object): the timestamp of local time fields
 pub fn time_of(vm: &mut Vm, v: &Value) -> Flow {
     match v {
-        Value::Object(o) => Value::Int(mktime(&Tm::from_object(o))).into(),
+        Value::Object(o) => Value::Int(timestamp_of(&Tm::from_object(o))).into(),
         _ => vm.fail("expect a map"),
     }
 }
 
-//. strftime(format, [timestamp|object]): returns a time string formatted according to #format.
-//. It uses the passed in #timestamp or time #object or the current local time. See unix manual "man 3 strftime" for exact format.
-//. > strftime("%c", 1406703361) == "Wed Jul 30 08:56:01 2014"
+//. strftime(format, time): a date and time as text
+//. [format] how to write it: %Y year, %m month, %d day, %H hour, %M minute, %S second; for all see `man strftime`
+//. [time] seconds since 1970, or an object from `localtime` or `gmtime`, default now
+//. > strftime("%Y-%m-%d %H:%M", localtime())
 fn strftime(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Str(fmt)) = args.get(0) else { return vm.fail("strftime requires a format string arg[1]") };
     let fmt = fmt.as_str().to_string();
@@ -641,15 +657,16 @@ fn strftime(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(s).into()
 }
 
-//. strptime(format, input): returns a time object (see #localtime()) based on a #format string and an #input.
-//. See unix manual "man 3 strptime" for exact format.
-//. returns a time object and the amount of characters consumed from the input, or #null on any error.
+//. strptime(format, text): read a date and time from text, as an object like `localtime` gives; null if it does not fit
+//. [format] how it is written, see `strftime`
+//. returns how many characters it read as a second result
+//. > strptime("%Y-%m-%d", "2014-01-02").mday == 2
 fn strptime(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Str(fmt)) = args.get(0) else { return vm.fail("strptime requires a format string arg[1]") };
     let Some(Value::Str(input)) = args.get(1) else { return vm.fail("strptime requires a time string as arg[2]") };
     let Some((tm, took)) = parse(fmt.as_str(), input.as_str()) else { return Value::Null.into() };
     let took = Value::Int(took as i64); // in bytes, as the C library counts
     let as_timestamp = args.named("timestamp").is_some_and(|v| v.truthy());
-    let first = if as_timestamp { Value::Int(mktime(&tm)) } else { tm.to_value() };
+    let first = if as_timestamp { Value::Int(timestamp_of(&tm)) } else { tm.to_value() };
     Value::Result(gc(vec![first, took])).into()
 }

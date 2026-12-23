@@ -64,8 +64,9 @@ fn part(s: &Str, (b, e): (usize, usize)) -> Value {
     Value::str(&String::from_utf8_lossy(&s.as_str().as_bytes()[b..e]))
 }
 
-//. Regex.call(pattern): create a regex using #pattern
-//. > Regex("[^ ]+")
+//. Regex(pattern): a regular expression, to find and take apart text
+//. it knows the POSIX extended syntax, without `\d` and `\w`: write `[0-9]` and `[a-zA-Z0-9_]`
+//. > Regex("([a-z]+)=([0-9]+)").match("a=1")[2] == "1"
 /// Regex(pattern, flags=0)
 pub fn regex_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Str(pattern)) = args.get(0) else { return vm.fail("require a pattern") };
@@ -95,9 +96,9 @@ fn from_arg(vm: &mut Vm, args: &Args, s: &Str) -> Result<usize, Flow> {
     Ok(s.byte_offset(at as usize))
 }
 
-//. Regex.find(input): match a regex against #input and return the begin position and end position of the pattern, or null if not found
-//. > s, e = Regex("[^ ]+").find("test more")
-//. > assert s == 1 and e == 4
+//. Regex.find(text, from=1): the first and last index of the first match, as two results, or null if there is none
+//. [from] the index to start looking at
+//. > first, last = Regex("[^ ]+").find("test more")  #. 1, 4
 pub fn regex_find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(r) = regex_of(args) else { return vm.fail("expected a Regex") };
     let Some(Value::Str(s)) = args.get(0).cloned() else { return vm.fail("require a String") };
@@ -111,7 +112,7 @@ pub fn regex_find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Result(gc(vec![Value::Int(char_for_byte(text, b) as i64 + 1), Value::Int(char_for_byte(text, e) as i64)])).into()
 }
 
-//. Regex.match(string): match a regex against an input returns a #Match object or null if not a match
+//. Regex.match(text): the first match, as a `Match` with what each group matched, or null if there is none
 //. > Regex("[^ ]+").match("test more").main == "test"
 pub fn regex_match(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(r) = regex_of(args) else { return vm.fail("expected a Regex") };
@@ -125,13 +126,13 @@ pub fn regex_match(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Opaque(crate::heap::gc_opaque(Match { string: s, groups })).into()
 }
 
-//. Regex.pattern: the #String the regex was made from
+//. Regex.pattern: the pattern as a string
 pub fn regex_pattern(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(r) = regex_of(args) else { return vm.fail("expected a Regex") };
     Value::Str(r.pattern.clone()).into()
 }
 
-//. Regex.size: how many subexpressions (groups) the regex has, the size of its matches
+//. Regex.size: how many groups, parts in `( )`, the pattern has
 pub fn regex_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(r) = regex_of(args) else { return vm.fail("expected a Regex") };
     Value::Int(r.re.nsub as i64).into()
@@ -168,39 +169,35 @@ fn cut_text(kind: &str, n: usize, text: String, width: Option<i64>) -> Value {
     Value::str(&format!("{}{}{}", prefix, text, end))
 }
 
-//. Regex.toString(width): the regex as `<Regex(2) "([a-z]+) (.+)">`: how many subexpressions it has and
-//. its pattern; with #width the pattern is cut to fit in #width characters, but never to less than 10
+//. Regex.toString(width): the regex as text, like `<Regex(2) "([a-z]+) (.+)">`: how many groups it has, and the pattern
+//. [width] cut the pattern to make the text fit in this many characters
 pub fn regex_to_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(r) = regex_of(args) else { return vm.fail("expected a Regex") };
     cut_text("Regex", r.re.nsub, quoted(r.pattern.as_str()), width_arg(args)).into()
 }
 
-//. Match.main: the main result of the match, the part of the input string that actually matched the #Regex
+//. Match.main: all of the text that matched
 pub fn match_main(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = match_of(args) else { return vm.fail("expected a Match") };
     part(&m.string, m.groups[0]).into()
 }
 
-//. Match.size: the amount of regex subexpressions matched
+//. Match.size: how many groups the regex has
 pub fn match_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = match_of(args) else { return vm.fail("expected a Match") };
     Value::Int(m.groups.len() as i64 - 1).into()
 }
 
-//. Match.get(at): get a subexpression
-//. > m = Regex("\\[([^]]+)\\]\s*(.*)").match("[2014-01-01] hello world")
-//. > m[1] == "2014-01-01"
-//. > m[2] == "hello world"
+//. Match.get(index): what group `index`, a part of the pattern in `( )`, matched; `match[index]` does the same
+//. > m = Regex("([a-z]+)=([0-9]+)").match("a=1"); m[1] == "a" and m[2] == "1"
 pub fn match_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = match_of(args) else { return vm.fail("expected a Match") };
     let Some(at) = super::kinds::at_offset(args.get(0), m.groups.len() - 1) else { return Value::undef().into() };
     part(&m.string, m.groups[at + 1]).into()
 }
 
-//. Match.group(at): get begin and end of a subexpression, group(0) will return the begin and end of the whole (main) match
-//. > m = Regex("\\[([^]]+)\\]\s*(.*)").match("[2014-01-01] hello world")
-//. > b, e = m.group(1)
-//. > assert b == 2 and e == 11
+//. Match.group(index): the first and last index of what a group matched, as two results; group 0 is the whole match
+//. > m = Regex("([a-z]+)=([0-9]+)").match("abc=12"); first, last = m.group(2)  #. 5, 6
 pub fn match_group(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = match_of(args) else { return vm.fail("expected a Match") };
     let at = if let Some(Value::Int(0)) = args.get(0) {
@@ -216,9 +213,8 @@ pub fn match_group(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Result(gc(vec![Value::Int(char_for_byte(text, b) as i64 + 1), Value::Int(char_for_byte(text, e) as i64)])).into()
 }
 
-//. Match.toString(width): the match as `<Match(2) ["x", "hello"]>`: how many subexpressions matched and
-//. what they matched (the main match when there are none); with #width, what they matched is cut
-//. to fit the text in #width characters, but never to less than 10: `<Match(2) ["x", "hello...>`
+//. Match.toString(width): the match as text, like `<Match(2) ["x", "hello"]>`: how many groups, and what they matched
+//. [width] cut what they matched to make the text fit in this many characters
 pub fn match_to_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = match_of(args) else { return vm.fail("expected a Match") };
     let size = m.groups.len() - 1;

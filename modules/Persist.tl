@@ -1,5 +1,8 @@
-#. module: a simple append only persistent store backed by a file
+#. module: objects and lists that keep their contents in a file; made with `Persist.new(filename)`
 
+#. new(filename): open the store in a file, or make it; each change is written to the file right away
+#. `store.Object.get(name)` and `store.List.get(name)` give what is stored under a name, or a new one
+#. > store = Persist.new("data.txt"); user = store.Object.get("user"); user.visits = 1
 new = name ->
     fd = io.File(name).open(create=true)
     ids = HashMap.new

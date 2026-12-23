@@ -1,4 +1,4 @@
-#. module: a small http client and server: http.get(url), http.post(url, body), http.listen(port)
+#. module: get pages from a web server, or be one
 
 # hotel http library; this is a bit of a toy library
 
@@ -111,6 +111,9 @@ websocket_hash = key -> digest = _base64encode(openssl.sha1(key + WS_MAGIC))
 
 # TODO make more like a stream
 # TODO implement opcodes, sending with masks, sending long messages, ...
+#. object WebSocket: a connection that stays open, to send messages both ways; from `request.upgrade(http.WebSocket)`
+#. WebSocket.read: wait for the next message, a string
+#. WebSocket.write(text): send a message
 mutable class WebSocket(socket, local req):
     local key = getHeader(req.headers, "Sec-WebSocket-Key")
     if not key: Error("no Sec-WebSocket-Key header found; cannot upgrade").throw
@@ -232,6 +235,10 @@ HttpConnection = conn ->
             conn.write("\r\n")
     }
 
+#. object Server: a web server, made with `http.listen(port)`
+#. Server.serve(fn): call function or block `fn(request)` for each request, in a task of its own; does not return
+#. the request has `method`, `url.path`, `headers` and `body`; answer with `write`, `status` and `setHeader`
+#. Server.close: stop listening
 Server = {
     new = port(=null) -> { sock = io.Socket.listen(port, host=args.get("host", "::")), class = this.class }
     class = {
@@ -258,9 +265,10 @@ openstream = url ->
         return ssl.Stream.new(io.Socket.open(url.host, url.port or 443), url.host)
     return io.Socket.open(url.host, url.port or 80)
 
-#. send(method, url, body?): do a http request, returns the body and the response
-#. [userAgent] [contentType] [accept] headers to send; [stream] return the body as a stream
-#. a request is an outside effect (see #io.effect): the live editor does it once and replays it
+#. send(method, url, body, userAgent, contentType, accept, stream=false): send a request to a web server
+#. returns the body and the response, as two results; json is parsed, text a string, and anything else `Bytes`
+#. [userAgent] [contentType] [accept] headers to send
+#. [stream] true to get the body as a stream, to read it bit by bit
 send = method, url, body(=null) ->
     opts = [userAgent=args.get("userAgent", null), contentType=args.get("contentType", null), accept=args.get("accept", null), stream=args.get("stream", null)]
     res = io.effect(["http", method, url, body, opts.values], ->
@@ -298,12 +306,17 @@ _send = method, url, body ->
     body = bodyFromConnection(conn, res.headers, args.get("stream", null), method != "HEAD")
     return body, res
 
+#. get(url): get a page; returns the body and the response, as two results, see `send`
+#. > body, response = http.get("https://example.com"); print response.status
 get = url ->
     send("GET", url)
 
+#. post(url, body): send data to a web server; returns the body and the response, as two results, see `send`
 post = url, data ->
     send("POST", url, data)
 
+#. listen(port): a web server on this port, or on a free one without `port`; see `Server`
+#. > http.listen(8080).serve: request -> request.write("hello")
 listen = port -> Server.new(port)
 {{ Server, WebSocket, listen, get, post, send }}
 

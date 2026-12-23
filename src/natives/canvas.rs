@@ -551,6 +551,50 @@ fn canvas_of(v: &Value) -> Option<Gc<Canvas>> {
 
 // ---- the API: CanvasRenderingContext2D ----
 
+//. object Canvas: draw shapes, text and images; works like the canvas of a browser, so anything written about that applies
+//. 0, 0 is the top left, x goes right and y down; angles are in radians; methods that draw return the canvas
+//. a color is a name ("tomato"), "#ff8800", "rgb(255, 136, 0)" or "rgba(255, 136, 0, 0.5)"
+//. > c = Canvas.new(300, 150); c.fillStyle = "tomato"; c.fillRect(10, 10, 100, 50)
+//. > c.getImageData(0, 0, 300, 150).writePNG("picture.png")
+//. Canvas.fillRect(x, y, width, height): fill a rectangle with `fillStyle`
+//. Canvas.strokeRect(x, y, width, height): draw the outline of a rectangle with `strokeStyle`
+//. Canvas.clearRect(x, y, width, height): make a rectangle transparent again
+//. Canvas.fillText(text, x, y, maxWidth): write text in `fillStyle` and `font`; `y` is the line it stands on
+//. [maxWidth] squeeze the text when it is wider than this
+//. Canvas.strokeText(text, x, y, maxWidth): like `fillText`, but only the outline of the letters, in `strokeStyle`
+//. Canvas.beginPath(): start a new shape, forgetting the last one
+//. > c.beginPath; c.moveTo(10, 10); c.lineTo(50, 10); c.lineTo(30, 40); c.closePath; c.fill
+//. Canvas.moveTo(x, y): put the pen at a point, without drawing a line to it
+//. Canvas.lineTo(x, y): add a straight line to a point
+//. Canvas.closePath(): add a straight line back to where this part of the shape started
+//. Canvas.arc(x, y, radius, start, end, counterclockwise=false): add a part of a circle around `x`, `y`
+//. [start] [end] angles in radians, 0 is to the right; a whole circle is from 0 to `2 * 3.141593`
+//. Canvas.arcTo(x1, y1, x2, y2, radius): add a line towards the first point, rounded off towards the second
+//. Canvas.ellipse(x, y, radiusX, radiusY, rotation, start, end, counterclockwise): add a part of an ellipse, see `arc`
+//. Canvas.quadraticCurveTo(cx, cy, x, y): add a curve to `x`, `y`, pulled towards the control point `cx`, `cy`
+//. Canvas.bezierCurveTo(cx1, cy1, cx2, cy2, x, y): add a curve to `x`, `y`, pulled towards two control points in turn
+//. Canvas.rect(x, y, width, height): add a rectangle to the shape
+//. Canvas.roundRect(x, y, width, height, radii): add a rectangle with round corners
+//. [radii] the radius of the corners, or a list of one for each, from the top left clockwise
+//. Canvas.fill(path, rule="nonzero"): fill the shape with `fillStyle`
+//. [path] a `Path2D` to fill instead
+//. [rule] "evenodd" leaves a hole where the shape overlaps itself
+//. Canvas.stroke(path): draw the outline of the shape with `strokeStyle` and `lineWidth`
+//. [path] a `Path2D` to draw instead
+//. Canvas.clip(path, rule="nonzero"): draw only inside the shape after this, until a `restore`
+//. Canvas.drawImage(image, x, y, width, height): draw an `Image` or another canvas, scaled when a size is given
+//. to draw a part of it: `drawImage(image, sx, sy, swidth, sheight, x, y, width, height)`
+//. Canvas.putImageData(image, x, y): copy the pixels of an `Image`, as they are: without scaling, blending or `clip`
+//. Canvas.save(): remember the colors, styles, `clip` and transformation, for `restore`
+//. Canvas.restore(): go back to what the last `save` remembered
+//. Canvas.reset(): clear the canvas and set everything back to how it started
+//. Canvas.translate(x, y): move 0, 0 for all drawing after this
+//. Canvas.scale(x, y): make all drawing after this larger (above 1) or smaller, from 0, 0
+//. Canvas.rotate(angle): turn all drawing after this clockwise around 0, 0, by an angle in radians
+//. Canvas.transform(a, b, c, d, e, f): apply a matrix to all drawing after this: x is `a*x + c*y + e`, y `b*x + d*y + f`
+//. Canvas.setTransform(a, b, c, d, e, f): like `transform`, but replacing what `translate`, `scale` and `rotate` did
+//. Canvas.resetTransform(): undo all `translate`, `scale`, `rotate` and `transform`
+//. Canvas.setLineDash(lengths): the lengths of dashes and gaps in turn, as a list; `[]` for a solid line
 /// the methods that draw, with the least arguments they take
 const DRAWS: &[(&str, usize)] = &[
     ("save", 0), ("restore", 0), ("reset", 0), ("scale", 2), ("rotate", 1), ("translate", 2),
@@ -561,12 +605,46 @@ const DRAWS: &[(&str, usize)] = &[
     ("strokeText", 3), ("drawImage", 3), ("putImageData", 3), ("setLineDash", 1),
 ];
 
+//. Canvas.measureText(text): the size `text` would have in this `font`, as an object with `width` and others
+//. Canvas.getImageData(x, y, width, height): a copy of a part of the canvas, as an `Image`
+//. Canvas.isPointInPath(x, y): true if the point is inside the shape; a `Path2D` to test can go first
+//. Canvas.isPointInStroke(x, y): true if the point is on the outline of the shape; a `Path2D` to test can go first
+//. Canvas.getTransform(): the current transformation as an object `{a, b, c, d, e, f}`, see `transform`
+//. Canvas.getLineDash(): the lengths of the dashes and gaps, see `setLineDash`
 /// the methods that read back
 const READS: &[(&str, usize)] = &[
     ("measureText", 1), ("getImageData", 4), ("isPointInPath", 2), ("isPointInStroke", 2),
     ("getTransform", 0), ("getLineDash", 0),
 ];
 
+//. Canvas.width: the width in pixels; setting it clears the canvas
+//. Canvas.height: the height in pixels; setting it clears the canvas
+//. Canvas.fillStyle: what to fill with: a color, gradient or pattern; "#000000" at first
+//. Canvas.strokeStyle: what to draw lines with: a color, gradient or pattern; "#000000" at first
+//. Canvas.lineWidth: how thick lines are, in pixels; 1 at first
+//. Canvas.lineCap: how lines end: "butt" (at first), "round" or "square"
+//. Canvas.lineJoin: how corners look: "miter" (sharp, at first), "round" or "bevel" (cut off)
+//. Canvas.miterLimit: how far a sharp corner may stick out before it is cut off, in half line widths; 10 at first
+//. Canvas.lineDashOffset: how far into the dashes a line starts, see `setLineDash`; 0 at first
+//. Canvas.font: the font as in css, like "bold 20px Georgia"; "10px sans-serif" at first
+//. Canvas.textAlign: where `x` is in a text: "start" (at first), "end", "left", "right" or "center"
+//. Canvas.textBaseline: where `y` is in a text: "alphabetic" (under the letters, at first), "top", "middle", "bottom"
+//. Canvas.direction: which way text goes: "ltr", "rtl" or "inherit"
+//. Canvas.letterSpacing: extra space between letters, like "2px"
+//. Canvas.wordSpacing: extra space between words, like "5px"
+//. Canvas.fontKerning: move letter pairs like AV closer together: "auto", "normal" or "none"
+//. Canvas.fontStretch: how wide the letters are, like "condensed" or "expanded", if the font has that
+//. Canvas.fontVariantCaps: small capitals: "normal" or "small-caps", if the font has them
+//. Canvas.textRendering: what matters most for text: "auto", "optimizeSpeed", "optimizeLegibility" ...
+//. Canvas.globalAlpha: how opaque all drawing is, from 0 (invisible) to 1 (at first)
+//. Canvas.globalCompositeOperation: how to mix with what is there: "source-over" (on top, at first), "multiply", ...
+//. Canvas.imageSmoothingEnabled: true (at first) to blend the pixels of a scaled image, false for sharp blocks
+//. Canvas.imageSmoothingQuality: how well to blend a scaled image: "low" (at first), "medium" or "high"
+//. Canvas.shadowBlur: how soft shadows are; 0 (sharp) at first
+//. Canvas.shadowColor: the color of shadows; transparent at first, so there are none
+//. Canvas.shadowOffsetX: how far to the right shadows fall, in pixels
+//. Canvas.shadowOffsetY: how far down shadows fall, in pixels
+//. Canvas.filter: an effect on all drawing, like "blur(4px)" or "grayscale(1)"; "none" at first
 /// the properties: `c.name` reads one, `c.name = v` (or `c.name(v)`) sets it
 const PROPS: &[&str] = &[
     "fillStyle", "strokeStyle", "lineWidth", "lineCap", "lineJoin", "miterLimit", "lineDashOffset",
@@ -680,6 +758,10 @@ fn numbers(vm: &Vm, name: &str, args: &[Value], n: usize) -> Result<Vec<f64>, Fl
         .collect()
 }
 
+//. Canvas.createLinearGradient(x0, y0, x1, y1): colors that change along a line, to use as `fillStyle` or `strokeStyle`
+//. > g = c.createLinearGradient(0, 0, 100, 0); g.addColorStop(0, "red"); g.addColorStop(1, "blue"); c.fillStyle = g
+//. Canvas.createRadialGradient(x0, y0, r0, x1, y1, r1): colors that change from one circle to another
+//. Canvas.createConicGradient(angle, x, y): colors that change going around a point, starting at `angle`
 /// createLinearGradient(x0, y0, x1, y1), createRadialGradient(x0, y0, r0, x1, y1, r1),
 /// createConicGradient(angle, x, y): a gradient to set as fillStyle or strokeStyle
 fn canvas_gradient(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -695,6 +777,8 @@ fn canvas_gradient(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Opaque(crate::heap::gc_opaque(g)).into()
 }
 
+//. Canvas.createPattern(image, repetition="repeat"): an `Image` or canvas repeated, to use as `fillStyle` or `strokeStyle`
+//. [repetition] "repeat", "repeat-x", "repeat-y" or "no-repeat"
 /// createPattern(image or canvas, repetition): a pattern to set as fillStyle or strokeStyle
 fn canvas_pattern(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     tri!(this(vm, args));
@@ -711,6 +795,7 @@ fn canvas_pattern(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Opaque(crate::heap::gc_opaque(Pattern { source, repetition })).into()
 }
 
+//. Canvas.createImageData(width, height): a new transparent `Image`; or of the same size as another, given instead
 /// createImageData(width, height) or createImageData(image): a new Image of transparent pixels
 fn canvas_image_data(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     tri!(this(vm, args));
@@ -728,6 +813,7 @@ fn canvas_image_data(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     image_value(w as usize, h as usize, vec![0; (w * h * 4) as usize]).into()
 }
 
+//. Canvas.new(width=300, height=150): a new transparent canvas, sizes in pixels
 /// Canvas.new(width=300, height=150), also Canvas(width, height)
 fn canvas_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let size = |v: Option<&Value>, d: i64| match v {
@@ -743,6 +829,8 @@ fn canvas_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 // ---- Path2D ----
 
+//. object Path2D: a shape to keep and draw more than once, with `canvas.fill(path)`, `stroke` or `clip`
+//. it has the methods of `Canvas` that make a shape: `moveTo`, `lineTo`, `arc`, `rect`, ...
 /// a path to fill, stroke or clip: its parts (each a List [name, args...]) in a MutableList, so a
 /// journal undoes adding to it
 pub struct Path {
@@ -769,6 +857,10 @@ const PATH_PARTS: &[(&str, usize)] = &[
     ("arcTo", 5), ("rect", 4), ("roundRect", 4), ("arc", 5), ("ellipse", 7), ("addPath", 1),
 ];
 
+//. Path2D.new(path): a new empty shape, or a copy of another
+//. [path] a `Path2D` to copy, or an SVG path in a string, like "M 0 0 L 10 10"
+//. Path2D.toString: the shape as text, like `<Path2D 3>`, with how many parts it has
+//. Path2D.addPath(path): add the shape of another `Path2D`
 /// Path2D.new, Path2D(path) a copy, Path2D(svg) the path of an SVG path ("M 0 0 L 10 10")
 fn path_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let ops = match args.get(0) {
@@ -837,6 +929,7 @@ impl crate::heap::Trace for Gradient {
     const MAY_CYCLE: bool = false;
 }
 
+//. CanvasGradient.addColorStop(offset, color): set the color at a place in the gradient, from 0 (start) to 1 (end)
 /// addColorStop(offset, color): the color at offset, from 0 to 1
 fn gradient_add_stop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let g = match args.target.as_ref() {

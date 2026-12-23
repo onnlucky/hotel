@@ -40,34 +40,59 @@ fn task_new_bang(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     task_value(&task).into()
 }
 
-//. Task.new(limit, depth, time): create a new task
-//. [limit] how many calls the task may make before it throws "Out of quota", default unlimited
-//. [time] how many seconds the task may run before it throws "Out of time", default unlimited;
-//. only the time it runs counts, not the time it waits (for io, or other tasks)
-//. [depth] how deep its function calls may recurse before it throws "Out of recursion",
-//. 0 is unlimited, default is the depth limit of the current task
-//. [journal] a journal from #_journal_new that records the changes the task makes to var slots,
-//. Arrays and HashMaps, so #_journal_undo can put them back; default is that of the current task,
-//. null records nothing
-//. [tape] a tape from #_tape_new that records outside effects (io, time), to replay them when the
-//. task does them again (see #io.effect); default is that of the current task, null records nothing
-//. [trace] a trace from #_trace_new that records what the functions and blocks the live editor
-//. registered did (see src/trace.rs); default is that of the current task, null records nothing
-//. [swap] a list of pairs [code, to]: in the task (and the tasks it starts) a call of a function
-//. whose code is code (or that of a function) runs to instead, new code in the scope of the function
-//. (compiled in a scope laid out the same, see #_closure_with_code); undefined returns undefined
-//. without running anything, a String throws it. The live editor runs a focused call with the code
-//. as edited; default is that of the current task, null swaps nothing
-//. > t = Task.new(100_000, depth=1000)
-//. > t.run: loop: 1 + 1
-//. > t.value  #. throws "Out of quota"
+/// what Task.new takes by name
+const NEW_OPTIONS: &[&str] = &["block", "limit", "depth", "time", "journal", "tape", "trace", "swap", "scheduler"];
+
+//. Task.new(limit, fn, depth, time): a new task, which runs code at the same time as other tasks
+//. [fn] a function or block to start at once; `value` waits for its result; without it, start the task with `run`
+//. `!f()` is shorthand for `Task.new: f()`
+//. [limit] how many function calls it may make, then it throws "Out of quota"; default no limit
+//. [depth] how deep calls may nest, then "Out of recursion"; 0 is no limit, default that of the current task
+//. [time] how many seconds it may run, not counting waiting, then "Out of time"; default no limit
+//. > Task.new(-> 1 + 1).value == 2
+//. > t = Task.new(100_000, time=0.5): slow()
+//
+// It has more options, for the live editor; each is by default that of the current task, null is none:
+// journal: from _journal_new, records the changes the task makes to var slots and mutable collections,
+//   so _journal_undo can put them back
+// tape: from _tape_new, records outside effects (io, time), to replay them when the task does them
+//   again (see io.effect)
+// trace: from _trace_new, records what the functions and blocks the live editor registered did (see
+//   src/trace.rs)
+// swap: a list of pairs [code, to]: in the task (and the tasks it starts) a call of a function whose
+//   code is code (or that of a function) runs to instead, new code in the scope of the function
+//   (compiled in a scope laid out the same, see _closure_with_code); undefined returns undefined
+//   without running anything, a String throws it. The live editor runs a focused call with the code
+//   as edited
 fn task_class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    // the function to run: a block, or the last argument
+    let mut count = args.size();
+    let mut code = args.block().filter(|b| !b.is_null()).cloned();
+    if code.is_none() && count > 0 && vm.is_runnable(&args.arg(count - 1)) {
+        count -= 1;
+        code = Some(args.arg(count));
+    }
+    if count > 1 {
+        let what = vm.preview(&args.arg(1));
+        return vm.fail(format!("Task.new takes a limit and a function, not also: {}", what));
+    }
+    for (name, _) in args.named_pairs() {
+        if !NEW_OPTIONS.contains(&name.as_str()) {
+            return vm.fail(format!("Task.new has no option '{}', it has: limit, depth, time", name.as_str()));
+        }
+    }
+    let limit = match args.named("limit") {
+        Some(_) if count > 0 => return vm.fail("Task.new was given the limit twice"),
+        Some(v) => Some(v.clone()),
+        None if count > 0 => Some(args.arg(0)),
+        None => None,
+    };
     let in_limit_pause = vm.journal_limit_pause_root().is_some();
     let task = vm.new_task();
     {
         let mut t = task.inner.borrow_mut();
         // 0 is no limit, 1 is at the limit: one more than the calls it may make; default inherited
-        match args.get(0) {
+        match &limit {
             None | Some(Value::Undef(_)) => {}
             Some(Value::Null) => {
                 t.limit = 0;
@@ -79,30 +104,40 @@ fn task_class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
                 t.init_limit = t.limit;
                 t.own_limit = in_limit_pause;
             }
-            _ => {
-                t.limit = 0;
-                t.init_limit = 0;
-                t.own_limit = in_limit_pause;
+            Some(v) => {
+                let what = vm.preview(v);
+                return vm.fail(format!("limit must be a whole number of calls >= 0, or null for no limit, not: {}", what));
             }
         }
         match args.get_named(&crate::value::Str::sym("depth")) {
             None | Some(Value::Undef(_)) | Some(Value::Null) => {}
             Some(Value::Int(n)) if *n >= 0 => t.max_depth = *n as usize,
-            Some(Value::Int(_)) => return vm.fail("depth must be >= 0"),
-            Some(_) => {}
+            Some(v) => {
+                let what = vm.preview(v);
+                return vm.fail(format!("depth must be a whole number >= 0, not: {}", what));
+            }
         }
         // journal=, tape=, trace=: those of the task, null for none (it inherits them otherwise)
         if let Some(v) = args.named("journal") {
             t.journal = super::journals::journal_of(Some(v));
+            if t.journal.is_none() && !v.is_null() {
+                return vm.fail("journal must be from _journal_new, or null");
+            }
         }
         if let Some(v) = args.named("tape") {
             t.tape = super::journals::tape_of(Some(v));
+            if t.tape.is_none() && !v.is_null() {
+                return vm.fail("tape must be from _tape_new, or null");
+            }
         }
         if let Some(v) = args.named("trace") {
             t.trace = match v {
                 Value::Opaque(o) => crate::vm::downcast_opaque::<crate::trace::Trace>(o),
                 _ => None,
             };
+            if t.trace.is_none() && !v.is_null() {
+                return vm.fail("trace must be from _trace_new, or null");
+            }
         }
         match args.named("swap") {
             None | Some(Value::Undef(_)) => {}
@@ -135,11 +170,13 @@ fn task_class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             },
         }
     }
+    if let Some(code) = code {
+        vm.start_task(&task, Start::Call(crate::heap::gc(Args::new(code, vec![]))));
+    }
     task_value(&task).into()
 }
 
-//. Task.abort: immediately halt the task, it will unwind its stack and release all locks, but without calling any catch handlers
-//. quite unsafe to call from a data integrity point
+//. Task.abort: stop the task at once; its `catch` handlers do not run, so what it was changing may be left half done
 fn task_abort(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let task = match target_task(vm, args) {
         Ok(t) => t,
@@ -149,18 +186,17 @@ fn task_abort(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     task_value(&task).into()
 }
 
-//. Task.current: return the current #Task
+//. Task.current: the task this code runs on
 fn task_current(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     task_value(&vm.task.clone()).into()
 }
 
-//. Task.id: return the current #Task id
-//. id: return the tasks id
+//. Task.id: the number of the current task; `task.id` gives that of another
 fn task_class_id(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Value::Int(vm.task.id as i64).into()
 }
 
-//. Task.yield: put this task at the end of the scheduling queue
+//. Task.yield: let other tasks that are ready run first
 fn task_yield(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     let me = vm.task.clone();
     let _ = vm.wait_for(None);
@@ -183,8 +219,9 @@ fn target_task(vm: &Vm, args: &Args) -> Result<Gc<Task>, Flow> {
     as_task(args.target.as_ref()).ok_or_else(|| vm.fail("expected a Task"))
 }
 
-//. Task.run: run some code on a new task
-//. > Task.new.run: print "hello"
+//. Task.run(fn): start the task: it calls a function or block; returns the task, use `value` to wait for its result
+//. a task can run only once
+//. > t = Task.new.run(-> 1 + 1); t.value == 2
 fn task_run(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let task = match target_task(vm, args) {
         Ok(t) => t,
@@ -193,8 +230,12 @@ fn task_run(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if task.state.get() != TaskState::Init {
         return vm.fail("cannot reuse tasks");
     }
-    let start = start_of(vm, args);
-    vm.start_task(&task, start);
+    let given = args.block().filter(|b| !b.is_null()).cloned().unwrap_or_else(|| args.arg(0));
+    if !vm.is_runnable(&given) {
+        let what = vm.preview(&given);
+        return vm.fail(format!("run expects a function or block, not: {}", what));
+    }
+    vm.start_task(&task, Start::Call(crate::heap::gc(Args::new(given, vec![]))));
     task_value(&task).into()
 }
 
@@ -205,7 +246,7 @@ fn task_id(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-//. Task.isDone: return true if the task is done
+//. Task.isDone: true if the task has ended, with a result or an error
 fn task_is_done(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match target_task(vm, args) {
         Ok(t) => Value::Bool(t.is_done()).into(),
@@ -255,18 +296,20 @@ fn task_wait_impl(vm: &mut Vm, args: &Gc<Args>, passive: bool) -> Flow {
     Flow::Wait
 }
 
+//. Task.value: wait for the task to end and return its result; if it threw an error, that is thrown here
+//. > t = !(1 + 1); t.value == 2
+//. Task.wait: the same as `value`
 /// wait (and value): the result of a task, waiting for it to be done; throws what it threw
 fn task_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     task_wait_impl(vm, args, false)
 }
 
-//. Task.result: wait for a task to complete and return either its value or whatever it threw, without throwing
+//. Task.result: wait for the task to end and return its result, or the error it threw, without throwing it
 fn task_result(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     task_wait_impl(vm, args, true)
 }
 
-//. Task.errorStack: the #StackTrace of the last value this task threw (or got from a task it waited
-//. for), also for values that are not an Error (`throw "boom"`); null when it threw nothing
+//. Task.errorStack: where the task last threw an error, as a `StackTrace`, or null if it never did
 fn task_error_stack(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let task = match target_task(vm, args) {
         Ok(t) => t,
@@ -282,6 +325,7 @@ fn task_error_stack(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
+//. Task.toString: the task as text, like `<Task@0x.. - ready>`
 fn task_to_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match &args.target {
         Some(t @ Value::Opaque(o)) => Value::string(o.to_text(t)).into(),
@@ -289,9 +333,8 @@ fn task_to_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-//. Task.background:
-//. returns true if task is a background task, that is, not hold off the vm from exiting
-//. set by calling with a boolean, `Task.current.background(true)`
+//. Task.background(on): true if the program does not wait for this task to end
+//. [on] true or false to change it
 /// background(flag?): a background task does not keep the program running (it never does here:
 /// the program ends with its main task)
 fn task_background(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -393,6 +436,8 @@ impl Queue {
     }
 }
 
+//. object Queue: passes values from one task to another, in order
+//. Queue.new: a new queue
 fn queue_new(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     let q: Gc<dyn Opaque> = Queue::new().into_opaque();
     Value::Opaque(q).into()
@@ -402,6 +447,7 @@ fn queue_target(vm: &Vm, args: &Args) -> Result<Gc<Queue>, Flow> {
     opaque_of::<Queue>(args.target.as_ref()).ok_or_else(|| vm.fail("expected a Queue"))
 }
 
+//. Queue.add(*values): send values, and wait until another task takes them with `get`
 fn queue_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match queue_target(vm, args) {
         Ok(q) => q.add(vm, args),
@@ -409,6 +455,7 @@ fn queue_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
+//. Queue.get: take the next value, waiting until there is one
 fn queue_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match queue_target(vm, args) {
         Ok(q) => q.get(vm),
@@ -416,6 +463,7 @@ fn queue_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
+//. Queue.poll: take the next value, or null if there is none, without waiting
 fn queue_poll(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match queue_target(vm, args) {
         Ok(q) => q.poll(vm),
@@ -446,13 +494,13 @@ fn task_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-//. Task.add: post a result to the task, will block until Task.get is called
+//. Task.add(*values): send values from this task, waiting until another takes them with `task.get`
 fn task_class_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let t = vm.task.clone();
     yields_of(&t).add(vm, args)
 }
 
-//. Task.get: receive a value from the task, blocking for it until #Task.add is called
+//. Task.get: take the next value the task sends with `Task.add`, waiting until there is one
 fn task_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match other_task(vm, args) {
         Ok(t) => yields_of(&t).get(vm),
@@ -460,7 +508,7 @@ fn task_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-//. Task.poll: receive a value from the task, returning null if no value is available
+//. Task.poll: take the next value the task sends with `Task.add`, or null if there is none, without waiting
 fn task_poll(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match other_task(vm, args) {
         Ok(t) => yields_of(&t).poll(vm),
@@ -468,11 +516,13 @@ fn task_poll(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
+//. Task.bindToThread: does nothing: all tasks run on one thread
 /// Task.bindToThread: would give a task its own thread; with one worker there is nothing to do
 fn task_bind_to_thread(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
+//. Task.holdsLock(value): true if the current task is inside a call on this mutable value, so other tasks wait for it
 /// Task.holdsLock(value): whether the current task holds the lock of value (_with_lock)
 fn task_holds_lock(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = args.get(0).cloned().unwrap_or(Value::Null);
@@ -664,11 +714,12 @@ fn message_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-//. Task.locals: return an object with the task local state
+//. Task.locals: an object with values that belong to the current task, like `cwd`; tasks it starts get them too
 fn task_locals(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Value::Object(vm.task_locals()).into()
 }
 
+//. Task.setLocals(object): replace `Task.locals`; use `Object.set(Task.locals, {name=value})` to keep the others
 fn task_set_locals(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Task.setLocals requires an object") };
     vm.locals = Some(o.clone());
@@ -795,7 +846,7 @@ impl NativeFrame for SchedulerWaitFrame {
     }
 }
 
-//. Task.wait: wait for a task to complete, will return its result or throw its error
+//. Scheduler.wait: wait until a task has ended; returns its result, or throws its error
 fn scheduler_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let sched = match target_scheduler(vm, args) { Ok(s) => s, Err(f) => return f };
     if sched.active.borrow().is_some() {
@@ -885,7 +936,7 @@ fn scheduler_step(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Flow::Wait
 }
 
-//. object Task: all code is executed on a task, you can get to this task by calling #Task.current
+//. object Task: runs code at the same time as other tasks; `!f()` starts one, and `Task.waitAll` waits for several
 pub fn install(vm: &mut Vm) {
     vm.natives(&[("_Task_new", task_new_bang), ("_scheduler_new", scheduler_new)]);
     let sched_klass = Vm::methods(&[
@@ -972,7 +1023,8 @@ pub fn new_queue(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     msg_queue_new(vm, args)
 }
 
-//. Task.stacktrace: return a #StackTrace representing the call stack of the current task
+//. Task.stacktrace(skip=0): the function calls the current task is in now, as a `StackTrace`
+//. [skip] how many of the innermost calls to leave out
 fn task_stacktrace(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let skip = match args.get(0) {
         Some(Value::Int(i)) if *i > 0 => *i as usize,

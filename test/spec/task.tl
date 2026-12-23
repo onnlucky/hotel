@@ -223,3 +223,26 @@ test "abort cancels a sleeping io.wait timer":
     r = t.result
     assert time() - start < 2
     assert r != "finished"
+
+test "Task.new takes the function to run":
+    assert Task.new(-> 5).value == 5
+    assert Task.new(1000, -> 5).value == 5
+    t = Task.new(1000): 6
+    assert t.value == 6
+    t2 = Task.new(limit=500): loop: 1
+    assert try(t2.value, "quota") == "quota"
+
+test "Task.new with wrong parameters throws":
+    msg = f -> (catch: e -> return e.msg
+        f()
+        "nothing thrown")
+    assert msg(-> Task.new("abc")).startsWith("limit must be")
+    assert msg(-> Task.new(-1)).startsWith("limit must be")
+    assert msg(-> Task.new(1, 2)).startsWith("Task.new takes")
+    assert msg(-> Task.new(1, limit=2)).find("twice")
+    assert msg(-> Task.new(depht=5)).find("no option 'depht'")
+    assert msg(-> Task.new(depth=1.5)).startsWith("depth must be")
+    assert msg(-> Task.new(trace=1)).startsWith("trace must be")
+    assert msg(-> Task.new(journal=1)).startsWith("journal must be")
+    assert msg(-> Task.new.run(5)).startsWith("run expects a function")
+    assert msg(-> Task.new.run).startsWith("run expects a function")

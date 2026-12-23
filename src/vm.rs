@@ -1203,6 +1203,15 @@ impl Vm {
         Ok(Value::Null)
     }
 
+    /// a function, or what stands for one: not a List or String, whose call is an index
+    pub fn is_runnable(&self, v: &Value) -> bool {
+        match v {
+            Value::Object(o) => o.get(&self.syms.call).is_some(),
+            Value::Closure(_) | Value::Native(_) | Value::Lazy(_) | Value::LazyData(_) | Value::UClass(_) => true,
+            _ => false,
+        }
+    }
+
     pub fn is_callable(&self, v: &Value) -> bool {
         match v {
             Value::Object(o) => o.get(&self.syms.call).is_some(),

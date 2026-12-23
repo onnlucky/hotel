@@ -1,4 +1,4 @@
-#. module: logging: log.info(...), log.debug(...), log.error(...)
+#. module: write messages with the time and place, and how important they are: `log.info("started")`
 
 DEFAULT_LEVEL = 7
 levels = [TRACE=8,DEBUG=7,INFO=6,NOTICE=5,WARNING=4,ERROR=3,FATAL=2]
@@ -72,38 +72,45 @@ opensyslog = fac, rfc ->
 levelToNumber = level ->
     levels[level] or Error("unknown level '$level'").throw
 
-#. object log
 {
-    #. setOutput(backend, facility?): switch logger backend, either "syslog" or "stdout" (or "stderr", in the future)
+    #. setOutput(backend, facility): where messages go: "stdout", or "syslog" for the log of the system
     setOutput = backend, facility, rfc5424 ->
         { backend == "syslog" }: opensyslog(facility, rfc5424)
         {                     }: closesyslog()
 
-    #. setGlobalLevel(level): set a default global log level, messages below this priority will be ignored, unless locally overridden by file or task
+    #. setGlobalLevel(level): only log messages at least this important
+    #. [level] from least to most: "TRACE", "DEBUG" (at first), "INFO", "NOTICE", "WARNING", "ERROR", "FATAL"
     setGlobalLevel = level ->
         loglevel = levelToNumber(level)
 
-    #. setLevel(level): set a default level for the current module (filename based)
-    #. [file]: if explicitly given, set level for this file
+    #. setLevel(level, file): like `setGlobalLevel`, but only for messages from the file this is called in
+    #. [file] the path of another file to set it for
     setLevel = level ->
         n = levelToNumber(level)
         file = { args["file"] }: args["file"]
                {              }: Task.stacktrace(2)[1]
         filelevels[file] = n
 
-    #. setTaskLevel(level): set a default level for the current task
-    #. if both a module level and task level are set, the lowest log level is used
-    #. e.g. if module level is INFO and task level is TRACE, logging will happen at TRACE
+    #. setTaskLevel(level): like `setGlobalLevel`, but only for messages from the current task and those it starts
+    #. when the file has a level too, the one that shows most is used
     setTaskLevel = level ->
         levelToNumber(level)
         Task.setLocals(Object.set(Task.locals, {loglevel=level}))
 
+    #. trace(*values): log the smallest details; not shown unless the level is "TRACE"
     trace = -> outputlog(8, "TRACE", args)
+    #. debug(*values): log something useful when looking for a bug
     debug = -> outputlog(7, "DEBUG", args)
+    #. info(*values): log something that normally happens
+    #. > log.info("listening on port", 8080)
     info = -> outputlog(6, "INFO", args)
+    #. notice(*values): log something normal but important
     notice = -> outputlog(5, "NOTICE", args)
+    #. warning(*values): log something that may be a problem
     warning = -> outputlog(4, "WARNING", args)
+    #. error(*values): log something that went wrong
     error = -> outputlog(3, "ERROR", args)
+    #. fatal(*values): log something the program cannot go on after; it does not stop it
     fatal = -> outputlog(2, "FATAL", args) # TODO actually kill the system here? or the task?
 }
 

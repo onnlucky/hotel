@@ -121,3 +121,11 @@ test "hashcodes for all primitives":
     assert h4 != h6
 
     assert h5 != h6
+
+test "isa of built-in values":
+    assert 1 isa Number and 1 isa Int and 1.5 isa Decimal and 1.5f isa Float and 1.5 isa Number
+    assert not (1.5 isa Int) and not ("a" isa Number) and not (null isa Number) and not (true isa Number)
+    assert {x=1} isa Object and "a" isa String and [1] isa List and not ([1] isa Object)
+    assert Regex("a") isa Regex and Buffer.new isa Buffer and (!1) isa Task and not (1 isa Task)
+    class P(x)
+    assert P(1) isa P and not (1 isa P) and not (P(1) isa String)

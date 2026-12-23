@@ -57,22 +57,21 @@ pub fn intern(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Str(s.intern()).into()
 }
-//. String.byteSize: the number of bytes of the #String in utf8, at least its size: `"€".byteSize == 3`
+//. String.byteSize: how many bytes the string is in utf8
+//. > "€".size == 1 and "€".byteSize == 3
 pub fn byte_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(target(args).byte_len() as i64).into()
 }
-//. String.hash: return the hashcode for this #String
+//. String.hash: a number made from the text, the same for equal strings
 pub fn hash(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int((value_hash(&Value::Str(target(args))) & 0xFFFF_FFFF) as i64).into()
 }
 
-//. String.find(s): find #s in #String, returns the position or #null if nothing was found
-//. [from] start searching from this position
-//. [upto] stop searching when reaching this position
-//. [backward] if backward is true, search from the end of the #String
-//. when #s is a #String find will return the first occurance of that string
-//. when #s is a #Number it finds that code point: `"hello".find(111) == 5`
-//. > "hello world".find('o') == 5
+//. String.find(text, from=1, upto, backward=false): the index where `text` first occurs, or null
+//. [text] a string, or the number (unicode code point) of a character
+//. [from] [upto] the index to start and stop looking at
+//. [backward] true to look from the end, for where it occurs last
+//. > "hello world".find("o") == 5
 //. > "hello world".find("o", backward=true) == 8
 /// find(what, from, upto, backward=false): the position of a String or a code point, or null.
 /// Searches the bytes (utf8 is self-synchronizing: a match of valid text starts and ends on
@@ -139,7 +138,7 @@ pub fn find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-//. String.escape: return a #String that has all special characters escaped by a '\'
+//. String.escape: the string as it is written in code, with a `\` before quotes, and `\n` for a new line
 pub fn escape(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = target(args);
     let cstr = args.get(0).map(|v| v.truthy()).unwrap_or(false);
@@ -163,13 +162,11 @@ fn map_chars(s: &str, upper: bool) -> String {
         })
         .collect()
 }
-//. String.upper: the #String in upper case: `"straße".upper == "STRAßE"`; one character becomes one
-//. character (unicode's simple case mapping, so ß stays ß)
+//. String.upper: the string in upper case; `ß` stays as it is, as it has no single capital
 pub fn upper(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(map_chars(target(args).as_str(), true)).into()
 }
-//. String.lower: the #String in lower case: `"ÉCOLE".lower == "école"`; one character becomes one
-//. character (unicode's simple case mapping)
+//. String.lower: the string in lower case
 pub fn lower(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(map_chars(target(args).as_str(), false)).into()
 }
@@ -204,9 +201,10 @@ pub fn cat(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(s).into()
 }
 
-//. String.toBytes: the utf8 bytes of the #String, as #Bytes: `"€".toBytes == Bytes(0xE2, 0x82, 0xAC)`
+//. String.toBytes: the bytes of the string in utf8, as `Bytes`
+//. > "€".toBytes == Bytes(0xE2, 0x82, 0xAC)
 //
-//. String.bytes: the same as #toBytes
+//. String.bytes: the same as `toBytes`
 pub fn to_bytes(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = match &args.target {
         Some(Value::Str(s)) => s.as_str().as_bytes().to_vec(),

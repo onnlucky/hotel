@@ -84,7 +84,7 @@ fn module_frame(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Opaque(crate::heap::gc_opaque(f)).into()
 }
 
-//. Frame.run: run the current frame, once running, you cannot reuse this frame
+//. Frame.run: run the code of this frame and return its result; possible only once
 /// run(task): run the frame, here or in task (once)
 pub fn frame_run(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = frame_of(args.target.as_ref()) else { return vm.fail("run requires a frame") };
@@ -105,8 +105,7 @@ pub fn frame_run(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-//. Frame.locals: return the names stored in this frame and their values, as an #Object, like
-//. #get, also those of the frames it continues from (`eval(frame=...)`)
+//. Frame.locals: the names assigned in this frame with their values, as an object
 //. > f = "x = 10".eval(frame=true); f.run; f.locals.x == 10
 pub fn frame_locals(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = frame_of(args.target.as_ref()) else { return vm.fail("expected a frame") };
@@ -122,13 +121,13 @@ pub fn frame_locals(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Object(Object::from_pairs(pairs)).into()
 }
 
-//. Frame.size: the amount of values stored in this frame
+//. Frame.size: how many values the frame holds
 pub fn frame_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = frame_of(args.target.as_ref()) else { return vm.fail("expected a frame") };
     Value::Int(f.env.size() as i64).into()
 }
 
-//. Frame.get(at): return the value stored at position #at, returning four things: value, name, type, position
+//. Frame.get(index): the value at `index`, and as further results its name, type and position
 pub fn frame_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = frame_of(args.target.as_ref()) else { return vm.fail("expected a frame") };
     let Some(at) = super::kinds::at_offset(args.get(0), f.env.size()) else { return Value::undef().into() };
@@ -139,7 +138,7 @@ pub fn frame_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Result(gc(vec![value, name, ty, Value::Null])).into()
 }
 
-//. Frame.allStored: a property set to true if the last statement of the code is an assignment
+//. Frame.allStored: true if the last statement of the code is an assignment, so it gives nothing new to show
 //. > "x = 10".eval(frame=true).allStored == true
 pub fn frame_all_stored(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     use crate::code::*;
@@ -150,9 +149,9 @@ pub fn frame_all_stored(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(stored).into()
 }
 
-//. _module_codes(module): the code of all functions and blocks of a module (compiler.load(...).module),
-//. as [[code, offset, statements, main]]: offset where it starts in the source, statements how many
-//. it has (OP_STMTs), main true for the code of the module itself
+// _module_codes(module): the code of all functions and blocks of a module (compiler.load(...).module),
+// as [[code, offset, statements, main]]: offset where it starts in the source, statements how many
+// it has (OP_STMTs), main true for the code of the module itself
 fn module_codes(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = module_of(args.get(0)) else { return vm.fail("expect a module as args[1]") };
     let mut res = vec![];
@@ -174,8 +173,8 @@ fn module_codes(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::list(res).into()
 }
 
-//. _module_code_at(module, offset): the code of the function or block of module that starts at
-//. offset in its source (see the debuginfo the compiler writes), or null
+// _module_code_at(module, offset): the code of the function or block of module that starts at
+// offset in its source (see the debuginfo the compiler writes), or null
 fn module_code_at(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = module_of(args.get(0)) else { return vm.fail("expect a module as args[1]") };
     let Some(Value::Int(offset)) = args.get(1) else { return vm.fail("expect an offset as args[2]") };
@@ -189,9 +188,9 @@ fn module_code_at(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
-//. _closure_with_code(fn, code): a function that runs code (see _module_code_at) in the scope fn
-//. runs in: the names around it are those of fn; code must be compiled in a scope laid out the
-//. same (the live editor recompiles the statement a function is in, changed only inside it)
+// _closure_with_code(fn, code): a function that runs code (see _module_code_at) in the scope fn
+// runs in: the names around it are those of fn; code must be compiled in a scope laid out the
+// same (the live editor recompiles the statement a function is in, changed only inside it)
 fn closure_with_code(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Closure(f)) = args.get(0) else { return vm.fail("expect a function as args[1]") };
     let Some(code) = code_of(args.get(1)) else { return vm.fail("expect code as args[2]") };

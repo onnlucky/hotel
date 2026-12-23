@@ -400,3 +400,10 @@ test "texts end on their line, a line of a \"\"\" text is not indented less than
     assert errorOf("x = \"\"\"\n    a\n").find("a closing '\"\"\"'")
     assert errorOf("x = \"\"\" a\n\"\"\"").find("a new line after the opening quotes")
     assert errorOf("x = '''\n    a\n").find("a closing \"'''\"")
+
+test "replace a Regex":
+    assert "a1b22".replace(Regex("[0-9]+"), "#") == "a#b#"
+    assert "abc".replace(Regex("x*"), "-") == "-a-b-c-"
+    assert "aaa".replace(Regex("^a"), "-") == "-aa"
+    assert "h\u{e9}\u{e9}1".replace(Regex("\u{e9}"), "e") == "hee1"
+    assert "abc".replace(Regex("x"), "-") == "abc"
