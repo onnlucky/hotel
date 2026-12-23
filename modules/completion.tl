@@ -47,6 +47,7 @@ FALLBACK_TYPES = [
     Int=["Number"], Float=["Number"], Decimal=["Number"], Num=["Number"],
     MutableList=["List"], Set=["List"], MutableSet=["Set", "List"], MutableMap=["Map"],
     Bytes=["List"], MutableBytes=["Bytes", "List"], Args=["List"], IdentitySet=["Set", "List"],
+    WeakValueMap=["WeakMap"],
     Path2D=["Canvas"], Native=["Function"]
 ]
 

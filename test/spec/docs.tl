@@ -2,7 +2,7 @@
 # that compare something are true
 
 # globals without docs: for hotel itself, and parts of the C VM that are not there (yet)
-UNDOCUMENTED = Set("compiler", "parse", "openssl", "zlib", "isUserClass", "isVar", "Debugger", "Graphics", "WeakMap")
+UNDOCUMENTED = Set("compiler", "parse", "openssl", "zlib", "isUserClass", "isVar", "Debugger", "Graphics")
 # members without docs: `x.call(k)` is x[k] or x(k), the others are for hotel itself
 HIDDEN = Set("call", "class", "toSym", "intern", "isInterned", "bytecode", "postable", "ioloop", "Buffer")
 
@@ -26,7 +26,7 @@ test "members":
         ["Map", [a=1]], ["MutableMap", [a=1].mutable], ["Bytes", Bytes(1)], ["MutableBytes", Bytes.mutable(1)]
         ["Buffer", Buffer.new], ["Regex", Regex("a")], ["Match", Regex("a").match("a")], ["Function", (x -> x)]
         ["Task", !1], ["Queue", Queue.new], ["StackTrace", Task.stacktrace], ["Var", Var.new(1)]
-        ["Image", Image.new(1, 1)], ["Path2D", Path2D.new], ["Hash", crypto.Hash("md5")]
+        ["Image", Image.new(1, 1)], ["Path2D", Path2D.new], ["Hash", crypto.Hash("md5")], ["WeakMap", WeakMap.new], ["WeakValueMap", WeakValueMap.new]
         ["List", List], ["Map", Map], ["Set", Set], ["Object", Object], ["Task", Task], ["Decimal", Decimal]
         ["Buffer", Buffer], ["Image", Image], ["Canvas", Canvas], ["Queue", Queue]
         ["io", io], ["io.Socket", io.Socket], ["json", json], ["http", http], ["html", html], ["log", log], ["crypto", crypto]

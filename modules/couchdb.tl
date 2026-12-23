@@ -22,8 +22,8 @@ query = base, url, data ->
     if res.status >= 300: return null, data, res.status
     return data
 
-# using a weak map, so we only ever have a single Document alive
-docs = WeakMap.new
+# using a weak value map, so we only ever have a single Document alive
+docs = WeakValueMap.new
 outs = IdentitySet.new
 changes = List.mutable
 

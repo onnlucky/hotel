@@ -142,7 +142,17 @@ impl Object {
 // ---- keys by value, for Map, Set and the mutable kinds ----
 
 #[derive(Clone)]
+#[repr(transparent)]
 pub struct Key(pub Value);
+
+impl Key {
+    /// a value as a key to look up, without cloning it
+    #[inline]
+    pub fn of(v: &Value) -> &Key {
+        // a Key is a Value (transparent)
+        unsafe { &*(v as *const Value as *const Key) }
+    }
+}
 
 impl PartialEq for Key {
     fn eq(&self, other: &Key) -> bool {

@@ -210,7 +210,9 @@ fn mutable_version(v: &Value) -> Option<i64> {
         Value::MList(l) => Some(l.version.get()),
         Value::MMap(m) => Some(m.version.get()),
         Value::MSet(s) => Some(s.version.get()),
-        Value::Opaque(o) => downcast_opaque::<crate::natives::buffers::MutableBytes>(o).map(|b| b.version.get()),
+        Value::Opaque(o) => downcast_opaque::<crate::natives::buffers::MutableBytes>(o)
+            .map(|b| b.version.get())
+            .or_else(|| crate::natives::weakmap::weakmap_of(Some(v)).map(|m| m.version())),
         _ => None,
     }
 }

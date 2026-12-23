@@ -320,12 +320,28 @@ pub struct Kind {
     pub cls: RefCell<Option<Gc<Class>>>,
 }
 
+/// a quick hash for the names of kinds: they are short, and few
+#[derive(Default, Clone, Copy)]
+pub struct NameHash(u64);
+impl std::hash::Hasher for NameHash {
+    fn finish(&self) -> u64 {
+        self.0 ^ self.0 >> 32
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for c in bytes.chunks(8) {
+            let mut n = [0; 8];
+            n[..c.len()].copy_from_slice(c);
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(n)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+}
+
 // ---- the vm ----
 
 pub struct Vm {
     pub stack: Vec<Frame>,
     pub globals: HashMap<Sym, Value>,
-    pub kinds: HashMap<&'static str, Gc<Kind>>, // the kinds of Opaque values, by name
+    pub kinds: HashMap<&'static str, Gc<Kind>, std::hash::BuildHasherDefault<NameHash>>, // the kinds of Opaque values, by name
     pub kind_table: Vec<Option<Gc<Kind>>>,       // the built-in kinds, by Value::kind_slot
     pub num: NumCtx,
     pub next_frame_id: u64,
@@ -478,7 +494,7 @@ impl Vm {
         let mut vm = Vm {
             stack: vec![],
             globals: HashMap::new(),
-            kinds: HashMap::new(),
+            kinds: HashMap::default(),
             kind_table: vec![None; crate::value::KIND_SLOTS.len()],
             num: NumCtx::default(),
             next_frame_id: 1,

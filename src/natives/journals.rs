@@ -294,7 +294,10 @@ fn journal_exempt(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Value::MSet(s) => s.epoch.set(EXEMPT),
         Value::Opaque(o) => match downcast_opaque::<super::buffers::MutableBytes>(o) {
             Some(b) => b.epoch.set(EXEMPT),
-            None => return vm.fail("expected a MutableList, MutableMap, MutableSet or MutableBytes"),
+            None => match super::weakmap::weakmap_of(Some(&v)) {
+                Some(m) => m.epoch.set(EXEMPT),
+                None => return vm.fail("expected a MutableList, MutableMap, MutableSet, MutableBytes or WeakMap"),
+            },
         },
         _ => return vm.fail("expected a MutableList, MutableMap, MutableSet or MutableBytes"),
     }
@@ -403,6 +406,8 @@ fn mutable_version(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
                 c.version()
             } else if let Some(h) = downcast_opaque::<super::crypto::Hash>(o) {
                 h.version.get()
+            } else if let Some(m) = downcast_opaque::<super::weakmap::WeakMap>(o) {
+                m.version()
             } else {
                 return Value::Null.into();
             }

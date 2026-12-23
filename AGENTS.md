@@ -544,6 +544,16 @@ A new global goes in there; keep them few, all other names in the file are only 
   a mutable default throws, it would be shared). `Map.mutable: List.mutable`: missing keys call the
   block with the key and store the result, also on a read (`groups[k].add(x)`, memoizing);
   `m.get(k, fallback)` and `m.has(k)` never store.
+- WeakMap and WeakValueMap (`src/natives/weakmap.rs`, both `.new`): an entry goes at once when nothing
+  else holds its key (WeakMap), or its value (WeakValueMap); one in a cycle when the cycle collector finds
+  it. `get set has del clear size`, `toMap` for all entries.
+  - WeakMap is for extra data about an object. Keys compare by identity: what is mutable, functions,
+    classes, tasks; a key that compares by value (a String, List, value object) throws. For the collector
+    the key holds its value, so data that refers to its key does not keep it.
+  - WeakValueMap is for a cache that gives everyone the same object for a key. Keys are kept, and compare by
+    value; a string, number, boolean or null as value throws.
+  - The weak side has the `WEAK` bit in its header (`src/heap.rs`). A journal or trace holds what it
+    recorded, so in the live editor entries can stay longer.
 - MutableList: `add` (returns the list, and the index as second result), `addAll`, `remove(at)`,
   `toList`, `clear`, `cat`.
 - Strings: `size split(on, trim=true, keepempty=false) find replace upper lower trim startsWith endsWith reverse each map times`; `"x".eval` evaluates code.

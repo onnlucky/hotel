@@ -28,6 +28,7 @@ pub mod tasks;
 pub mod time;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tls;
+pub mod weakmap;
 pub mod zlib;
 
 use crate::heap::Gc;

@@ -478,6 +478,53 @@ impl Value {
         })
     }
 
+    /// a WeakMap or WeakValueMap holds this value weakly (or no longer); false when it cannot be: a
+    /// plain value, or one the VM keeps to itself
+    pub fn set_weak(&self, on: bool) -> bool {
+        match self {
+            Value::List(g) => Gc::set_weak(g, on),
+            Value::Object(g) => Gc::set_weak(g, on),
+            Value::Map(g) => Gc::set_weak(g, on),
+            Value::Set(g) => Gc::set_weak(g, on),
+            Value::MList(g) => Gc::set_weak(g, on),
+            Value::MMap(g) => Gc::set_weak(g, on),
+            Value::MSet(g) => Gc::set_weak(g, on),
+            Value::Args(g) => Gc::set_weak(g, on),
+            Value::Closure(g) => Gc::set_weak(g, on),
+            Value::Native(g) => Gc::set_weak(g, on),
+            Value::Class(g) => Gc::set_weak(g, on),
+            Value::UClass(g) => Gc::set_weak(g, on),
+            Value::UObject(g) => Gc::set_weak(g, on),
+            Value::Opaque(g) => Gc::set_weak(g, on),
+            _ => return false,
+        }
+        true
+    }
+    pub fn can_be_weak(&self) -> bool {
+        use Value::*;
+        matches!(self, List(_) | Object(_) | Map(_) | Set(_) | MList(_) | MMap(_) | MSet(_) | Args(_) | Closure(_) | Native(_) | Class(_) | UClass(_) | UObject(_) | Opaque(_))
+    }
+    /// see Gc::may_cycle_now
+    pub fn may_cycle_now(&self) {
+        match self {
+            Value::List(g) => Gc::may_cycle_now(g),
+            Value::Object(g) => Gc::may_cycle_now(g),
+            Value::Map(g) => Gc::may_cycle_now(g),
+            Value::Set(g) => Gc::may_cycle_now(g),
+            Value::MList(g) => Gc::may_cycle_now(g),
+            Value::MMap(g) => Gc::may_cycle_now(g),
+            Value::MSet(g) => Gc::may_cycle_now(g),
+            Value::Args(g) => Gc::may_cycle_now(g),
+            Value::Closure(g) => Gc::may_cycle_now(g),
+            Value::Native(g) => Gc::may_cycle_now(g),
+            Value::Class(g) => Gc::may_cycle_now(g),
+            Value::UClass(g) => Gc::may_cycle_now(g),
+            Value::UObject(g) => Gc::may_cycle_now(g),
+            Value::Opaque(g) => Gc::may_cycle_now(g),
+            _ => {}
+        }
+    }
+
     /// the slot of the kind of a value in the VM's kind table; None for an Opaque value
     #[inline]
     pub fn kind_slot(&self) -> Option<usize> {

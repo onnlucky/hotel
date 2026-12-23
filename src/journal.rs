@@ -42,6 +42,7 @@ pub enum Entry {
     MBytes(Gc<crate::natives::buffers::MutableBytes>, Vec<u8>),
     UObject(Gc<crate::userclass::UserObject>, Vec<Option<Value>>),
     Hash(Gc<crate::natives::crypto::Hash>, crate::natives::crypto::State),
+    WeakMap(Gc<crate::natives::weakmap::WeakMap>, Vec<(Value, Value)>),
     Rng(u64),
 }
 
@@ -161,6 +162,10 @@ impl Journal {
                 Entry::Hash(h, s) => {
                     *h.state.borrow_mut() = s;
                     h.epoch.set(epoch);
+                }
+                Entry::WeakMap(m, pairs) => {
+                    m.restore(pairs);
+                    m.epoch.set(epoch);
                 }
                 Entry::Rng(s) => {
                     *rng = s;
@@ -318,6 +323,13 @@ impl crate::heap::Trace for Journal {
                     Entry::UObject(o, fields) => {
                         t.gc(o);
                         t.values(fields.iter().flatten());
+                    }
+                    Entry::WeakMap(m, pairs) => {
+                        t.gc(m);
+                        pairs.iter().for_each(|(k, v)| {
+                            t.value(k);
+                            t.value(v)
+                        });
                     }
                     Entry::MBytes(..) | Entry::Hash(..) | Entry::Rng(_) => {}
                 }

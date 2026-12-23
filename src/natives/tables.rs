@@ -15,6 +15,7 @@ use super::image;
 use super::process;
 use super::strings;
 use super::todo;
+use super::weakmap;
 use crate::vm::NativeFn;
 
 //. Int: the class of whole numbers, see `Number`
@@ -929,14 +930,30 @@ pub const K_VAR: &[(&str, Option<NativeFn>)] = &[
     ("set", Some(todo)), // _var_set
 ];
 
-// WeakMap
+//. object WeakMap: a map for extra data about objects: it does not keep its keys, and an entry goes when its key does
+//. keys are compared by identity, so they are what can change (mutable objects and collections), functions and tasks
+//. data that holds its own key can stay a while longer; see `WeakValueMap` for a map that does not keep its values
+//. > extra = WeakMap.new; xs = [1].mutable; extra[xs] = "my list"; extra[xs] == "my list"
+//
+//. object WeakValueMap: a map that does not keep its values: an entry goes when nothing else holds its value
+//. for a cache that gives everyone the same object for a key, for as long as someone uses it; keys are
+//. compared by value and are kept; values that hold each other in a circle can stay a while longer
+//. > docs = WeakValueMap.new; doc = [1].mutable; docs["a"] = doc; docs["a"] == doc
 pub const WEAKMAP: &[(&str, Option<NativeFn>)] = &[
-    ("get", Some(todo)), // _weakmap_get
-    ("call", Some(todo)), // _weakmap_get
-    ("set", Some(todo)), // _weakmap_set
-    ("del", Some(todo)), // _weakmap_del
+    ("size", Some(weakmap::size)),
+    ("get", Some(weakmap::get)),
+    ("call", Some(weakmap::get)),
+    ("has", Some(weakmap::has)),
+    ("set", Some(weakmap::set)),
+    ("del", Some(weakmap::del)),
+    ("clear", Some(weakmap::clear)),
+    ("toMap", Some(weakmap::to_map)),
 ];
 
 pub const WEAKMAP_STATICS: &[(&str, Option<NativeFn>)] = &[
-    ("new", Some(todo)), // _WeakMap_new
+    ("new", Some(weakmap::new)),
+];
+
+pub const WEAKVALUEMAP_STATICS: &[(&str, Option<NativeFn>)] = &[
+    ("new", Some(weakmap::new_values)),
 ];

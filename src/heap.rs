@@ -79,9 +79,10 @@ impl<'a> Tracer<'a> {
 
 // ---- the box ----
 
-// the bits of a header: its index in the roots plus one (0: not a root), its color, and whether it
-// may be part of a cycle
-const ROOT: u32 = (1 << 29) - 1;
+// the bits of a header: its index in the roots plus one (0: not a root), whether a WeakMap holds it,
+// its color, and whether it may be part of a cycle
+const ROOT: u32 = (1 << 28) - 1;
+const WEAK: u32 = 1 << 28;
 const COLOR: u32 = 3 << 29;
 const BLACK: u32 = 0; // in use (also: not looked at)
 const GRAY: u32 = 1 << 29; // reached from a root, its counts of the others taken away
@@ -89,7 +90,8 @@ const WHITE: u32 = 2 << 29; // garbage, as far as the scan knows
 const GARBAGE: u32 = 3 << 29; // being freed: no longer a possible root
 const MAY_CYCLE: u32 = 1 << 31;
 
-/// in front of every value: 16 bytes, as an Rc's (there are no weak references)
+/// in front of every value: 16 bytes, as an Rc's (weak references are kept aside, see
+/// natives/weakmap.rs)
 #[repr(C)]
 pub struct Header {
     /// the count, and in bit 31 TRAP: a decrement must look at it (it may be part of a cycle, and
@@ -146,13 +148,23 @@ impl<T: Trace> HasVTable for T {
 }
 
 unsafe fn trace_of<T: Trace>(h: NonNull<Header>, t: &mut Tracer) {
-    (*h.cast::<GcBox<T>>().as_ptr()).value.trace(t)
+    let b = h.cast::<GcBox<T>>().as_ptr();
+    (*b).value.trace(t);
+    if (*b).h.bits.get() & WEAK != 0 {
+        // as the key of a WeakMap it holds the value there
+        crate::natives::weakmap::trace_owned(ptr::addr_of!((*b).value) as *const u8 as usize, t);
+    }
 }
 unsafe fn clear_of<T: Trace>(h: NonNull<Header>) {
-    (*h.cast::<GcBox<T>>().as_ptr()).value.clear_cells()
+    let b = h.cast::<GcBox<T>>().as_ptr();
+    (*b).value.clear_cells();
+    if (*b).h.bits.get() & WEAK != 0 {
+        crate::natives::weakmap::clear_owned(ptr::addr_of!((*b).value) as *const u8 as usize);
+    }
 }
 unsafe fn acyclic_of<T: Trace>(h: NonNull<Header>) -> bool {
-    (*h.cast::<GcBox<T>>().as_ptr()).value.acyclic()
+    let b = h.cast::<GcBox<T>>().as_ptr();
+    (*b).h.bits.get() & WEAK == 0 && (*b).value.acyclic()
 }
 unsafe fn no_acyclic(_: NonNull<Header>) -> bool {
     true
@@ -243,11 +255,27 @@ impl<T: ?Sized> Gc<T> {
     #[inline]
     pub fn get_mut_acyclic(a: &mut Gc<T>) -> Option<&mut T> {
         let h = a.header();
-        if h.count() == 1 {
+        // what a WeakMap holds is not counted, but would see the change
+        if h.count() == 1 && h.bits.get() & WEAK == 0 {
             Some(unsafe { &mut (*a.ptr.as_ptr()).value })
         } else {
             None
         }
+    }
+
+    /// whether a WeakMap holds this value: it is told when the value is freed
+    #[inline]
+    pub fn set_weak(a: &Gc<T>, on: bool) {
+        let b = &a.header().bits;
+        b.set(if on { b.get() | WEAK } else { b.get() & !WEAK });
+    }
+
+    /// this value may be part of a cycle from now on, also when its type cannot: it became the key of
+    /// a WeakMap, and holds its value there
+    pub fn may_cycle_now(a: &Gc<T>) {
+        let h = a.header();
+        h.bits.set(h.bits.get() | MAY_CYCLE);
+        h.update_trap();
     }
 
     /// drop this reference without making the value a possible root: only when the caller drops
@@ -282,8 +310,8 @@ impl<T: ?Sized> Gc<T> {
     #[inline(always)]
     unsafe fn free(&mut self) {
         let p = self.ptr.as_ptr();
-        if (*p).h.root() != 0 {
-            remove_root(self.ptr.cast());
+        if (*p).h.bits.get() & (ROOT | WEAK) != 0 {
+            leaving(self.ptr.cast(), addr(self));
         }
         let layout = Layout::for_value(&*p);
         ptr::drop_in_place(ptr::addr_of_mut!((*p).value));
@@ -443,9 +471,21 @@ fn possible_root(h: NonNull<Header>) {
     });
 }
 
-/// a possible root that is freed leaves the roots
+/// a value that is a possible root, or that a WeakMap holds, is about to be freed
 #[cold]
 #[inline(never)]
+fn leaving(h: NonNull<Header>, addr: usize) {
+    let hd = unsafe { h.as_ref() };
+    if hd.root() != 0 {
+        remove_root(h);
+    }
+    if hd.bits.get() & WEAK != 0 {
+        crate::natives::weakmap::died(addr);
+    }
+}
+
+/// a possible root that is freed leaves the roots
+#[inline]
 fn remove_root(h: NonNull<Header>) {
     let _ = ROOTS.try_with(|r| {
         let r = unsafe { &mut *r.get() };
