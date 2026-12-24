@@ -264,29 +264,61 @@ impl CallEntry {
     }
 }
 
+/// a running call of code. Its arguments, the scope around it and its module are reached through
+/// env and code, so a call counts each once
 pub struct CodeFrame {
     pub id: u64,
     pub code: Gc<Code>,
-    pub module: Gc<Module>,
-    pub closure_env: Option<Gc<Env>>,
     pub env: Gc<Env>,
-    pub args: Gc<Args>,
     pub pc: usize,
+    pub depth: usize,
     pub lazy: bool,
     pub started: bool,
-    pub handler: Option<Value>,
-    pub calls: Vec<CallEntry>,
-    pub bcall: u8,
-    pub invoke: Option<Gc<Args>>,
-    pub depth: usize,
     /// stopped at a breakpoint (see trace.rs): it continues at pc, with what it is resumed with
     pub stopped: bool,
+    pub bcall: u8,
+    pub calls: Vec<CallEntry>,
+    pub handler: Option<Value>,
+    pub invoke: Option<Gc<Args>>,
     /// the value whose lock this call holds, let go of when the frame is done (see task.rs)
     pub unlock: Option<Value>,
+    /// of a lazy frame, that runs in the env of another: its own Env, empty, for the next call that
+    /// uses this frame (see Vm::free_frame)
+    own_env: Option<Gc<Env>>,
 }
 
+impl CodeFrame {
+    fn new(code: Gc<Code>) -> Box<CodeFrame> {
+        Box::new(CodeFrame {
+            id: 0,
+            calls: Vec::with_capacity(code.calldepth.get().max(4)),
+            code,
+            env: Env::blank(),
+            pc: 0,
+            depth: 0,
+            lazy: false,
+            started: false,
+            stopped: false,
+            bcall: 0,
+            handler: None,
+            invoke: None,
+            unlock: None,
+            own_env: None,
+        })
+    }
+    #[inline]
+    pub fn args(&self) -> &Gc<Args> {
+        self.env.args.as_ref().expect("a frame without args")
+    }
+    #[inline]
+    pub fn module(&self) -> &Gc<Module> {
+        self.code.module_ref()
+    }
+}
+
+/// boxed, so that the run loop takes a frame off the stack and puts it back by its pointer
 pub enum Frame {
-    Code(CodeFrame),
+    Code(Box<CodeFrame>),
     Native(Box<dyn NativeFrame>),
 }
 
@@ -460,8 +492,7 @@ pub struct Vm {
     pub(crate) nested: usize,
     pub syms: Syms,
     args_pool: Vec<Gc<Args>>,   // Args of finished calls, to use again with their argument lists
-    env_pool: Vec<Gc<Env>>,     // Envs of finished calls that nothing captured
-    calls_pool: Vec<Vec<CallEntry>>, // the pending call lists of finished frames
+    frame_pool: Vec<Box<CodeFrame>>, // finished frames, each with an empty Env and call list
 }
 
 pub struct Syms {
@@ -579,8 +610,7 @@ impl Vm {
             out: Vec::with_capacity(8192),
             syms,
             args_pool: Vec::with_capacity(POOL_MAX),
-            env_pool: Vec::with_capacity(POOL_MAX),
-            calls_pool: Vec::with_capacity(POOL_MAX),
+            frame_pool: Vec::with_capacity(POOL_MAX),
         };
         crate::natives::install(&mut vm);
         for (name, class) in [
@@ -768,6 +798,11 @@ impl Vm {
     /// throw: an Error gets the stack it is thrown from; any other value but break and continue
     /// gets one kept in error_stack
     pub fn throw(&mut self, error: Value) -> Delivery {
+        let is_jump = matches!(&error, Value::Str(s) if s.ptr_eq(&self.syms.break_) || s.ptr_eq(&self.syms.continue_));
+        if is_jump && self.trace.is_none() {
+            self.rethrow_stack = None;
+            return Err(error);
+        }
         let mut stack = None;
         if let Some(o) = self.is_error_object(&error) {
             match o.get(&self.syms.stack) {
@@ -783,7 +818,6 @@ impl Vm {
                 }
             }
         }
-        let is_jump = matches!(&error, Value::Str(s) if s.ptr_eq(&self.syms.break_) || s.ptr_eq(&self.syms.continue_));
         if self.trace.is_some() && !(self.error_value.as_ref().is_some_and(|v| v.same(&error)) && self.in_handler()) {
             self.error_traced = false;
         }
@@ -850,7 +884,7 @@ impl Vm {
     /// is the task running the handler of the last error it caught (or something it called)
     fn in_handler(&self) -> bool {
         let Some(h) = &self.caught_handler else { return false };
-        self.stack.iter().any(|f| matches!(f, Frame::Code(c) if c.args.fn_.same(h)))
+        self.stack.iter().any(|f| matches!(f, Frame::Code(c) if c.args().fn_.same(h)))
     }
 
     /// the stack as it is now, from the top code frame, skipping `skip` code frames
@@ -872,7 +906,7 @@ impl Vm {
                 if newest.is_none() {
                     newest = Some(step.frame);
                 }
-                let env = Env::new(crate::collections::empty_list(), None, None);
+                let env = Env::blank();
                 entries.push(TraceEntry::Code { code: step.code.clone(), env, args: Args::empty(), pc: step.pc, lazy: false });
             }
             s = d.prev.clone();
@@ -885,7 +919,7 @@ impl Vm {
                         entries.push(TraceEntry::Code {
                             code: c.code.clone(),
                             env: c.env.clone(),
-                            args: c.args.clone(),
+                            args: c.args().clone(),
                             pc: c.pc,
                             lazy: c.lazy,
                         });
@@ -904,30 +938,43 @@ impl Vm {
             if self.stack.len() <= base {
                 return d;
             }
-            let frame = self.stack.pop().unwrap();
-            match frame {
+            let unwinding = d.is_err();
+            // the frame that runs is not on the stack meanwhile
+            d = match self.stack.pop().unwrap() {
                 Frame::Code(mut f) => {
-                    let unwinding = d.is_err();
                     let step = match d {
                         Ok(v) => self.exec(&mut f, v),
                         Err(e) => self.code_error(&mut f, e),
                     };
-                    d = self.after(Frame::Code(f), step, unwinding);
-                    if self.suspend {
-                        return d;
+                    match step {
+                        Step::Call(call) => {
+                            self.stack.push(Frame::Code(f));
+                            self.invoke(call)
+                        }
+                        Step::Done(v) => {
+                            self.free_frame(f);
+                            d = Ok(v);
+                            continue;
+                        }
+                        step => self.after(Frame::Code(f), step, unwinding),
                     }
                 }
                 Frame::Native(mut f) => {
-                    let unwinding = d.is_err();
                     let step = match d {
                         Ok(v) => f.resume(self, v),
                         Err(e) => f.error(self, e),
                     };
-                    d = self.after(Frame::Native(f), step, unwinding);
-                    if self.suspend {
-                        return d;
+                    match step {
+                        Step::Call(call) => {
+                            self.stack.push(Frame::Native(f));
+                            self.invoke(call)
+                        }
+                        step => self.after(Frame::Native(f), step, unwinding),
                     }
                 }
+            };
+            if self.suspend {
+                return d;
             }
         }
     }
@@ -935,11 +982,11 @@ impl Vm {
     fn after(&mut self, frame: Frame, step: Step, unwinding: bool) -> Delivery {
         match step {
             Step::Done(v) => {
-                self.free_frame(frame);
+                self.drop_frame(frame);
                 Ok(v)
             }
             Step::Pass(e) => {
-                self.free_frame(frame);
+                self.drop_frame(frame);
                 Err(e)
             }
             Step::Throw(e) => {
@@ -957,7 +1004,7 @@ impl Vm {
                 self.invoke(call)
             }
             Step::TailCall(call) => {
-                self.free_frame(frame);
+                self.drop_frame(frame);
                 self.invoke(call)
             }
             Step::Wait => {
@@ -1034,32 +1081,35 @@ impl Vm {
         }
     }
 
-    /// the Args of a call, in an allocation used before when there is one
+    /// the Args of a call of f with these arguments (as a native calls a block)
     #[inline]
-    pub fn make_args(&mut self, a: Args) -> Gc<Args> {
-        match self.args_pool.pop() {
-            Some(mut g) => {
-                *Gc::get_mut_acyclic(&mut g).expect("pooled Args is shared") = a;
-                g
-            }
-            None => gc(a),
-        }
+    pub fn args_for<const N: usize>(&mut self, f: Value, args: [Value; N]) -> Gc<Args> {
+        let mut g = self.take_args(N);
+        let a = Gc::get_mut_acyclic(&mut g).expect("pooled Args is shared");
+        a.fn_ = f;
+        a.data.extend(args);
+        g
     }
 
-    /// a call is done: keep its Args and argument list for another call, empty, unless anything
-    /// else holds on to them (a native that kept its args, a Result, ...)
+    /// a call is done: keep its Args and argument list for another call, unless anything else
+    /// holds on to them (a native that kept its args, a Result, ...). The Args kept is as
+    /// Args::new(null, []) gives it
     #[inline]
-    fn recycle(&mut self, mut call: Gc<Args>) {
+    pub fn recycle(&mut self, mut call: Gc<Args>) {
         if self.args_pool.len() >= POOL_MAX {
             return;
         }
-        let Some(a) = Gc::get_mut(&mut call) else { return };
+        let Some(a) = Gc::get_mut_acyclic(&mut call) else { return };
         a.fn_ = Value::Null;
-        a.target = None;
-        a.method = None;
-        a.names = None;
-        a.nnamed = 0;
+        if a.target.is_some() || a.method.is_some() {
+            a.target = None;
+            a.method = None;
+        }
         a.setter = false;
+        if a.names.is_some() {
+            a.names = None;
+            a.nnamed = 0;
+        }
         if a.data.capacity() <= POOL_VEC_MAX {
             a.data.clear();
         } else {
@@ -1068,65 +1118,67 @@ impl Vm {
         self.args_pool.push(call);
     }
 
+    /// a frame for code, one used before when there is one: its env is its own, empty
     #[inline]
-    fn take_calls(&mut self, size: usize) -> Vec<CallEntry> {
-        match self.calls_pool.pop() {
-            Some(v) => v,
-            None => Vec::with_capacity(size.max(4)),
-        }
-    }
-
-    /// the Env of a call, in an allocation used before when there is one
-    #[inline]
-    fn new_env(&mut self, names: &Gc<List>, parent: Option<Gc<Env>>, args: Gc<Args>) -> Gc<Env> {
-        match self.env_pool.pop() {
-            Some(mut g) => {
-                let e = Gc::get_mut(&mut g).expect("pooled Env is shared");
-                e.parent = parent;
-                *e.args.get_mut() = Some(args);
-                e.names = names.clone();
-                e.data.get_mut().resize(names.items.len(), None);
-                e.epoch.set(crate::journal::epoch_now());
-                g
+    fn take_frame(&mut self, code: &Gc<Code>) -> Box<CodeFrame> {
+        match self.frame_pool.pop() {
+            Some(mut f) => {
+                // often the code it ran before, in a loop
+                if !Gc::ptr_eq(&f.code, code) {
+                    f.code = code.clone();
+                }
+                f
             }
-            None => Env::new(names.clone(), parent, Some(args)),
+            None => CodeFrame::new(code.clone()),
         }
     }
 
-    /// a frame is done: keep its Env, Args and call list for other calls, when nothing else
-    /// holds on to them (a closure, a lazy argument or a stack trace keeps the Env, and so its
-    /// values, as it is)
-    fn free_frame(&mut self, frame: Frame) {
-        let Frame::Code(mut f) = frame else { return };
+    /// a frame is done: keep it, its Env and Args for other calls, unless anything else holds on to
+    /// those (a closure, a lazy argument or a stack trace keeps the Env, and so its values, as it is).
+    /// What is kept holds no values
+    fn free_frame(&mut self, mut f: Box<CodeFrame>) {
         if let Some(v) = f.unlock.take() {
             self.unlock(&v);
         }
-        let CodeFrame { env, args, mut calls, lazy, .. } = f;
-        if !calls.is_empty() {
-            calls.clear();
+        if !f.calls.is_empty() {
+            f.calls.clear();
         }
-        if calls.capacity() <= POOL_VEC_MAX && self.calls_pool.len() < POOL_MAX {
-            self.calls_pool.push(calls);
+        if f.handler.is_some() {
+            f.handler = None;
         }
-        if lazy {
-            return; // the env and args are those of the frame it is part of
+        if f.invoke.is_some() {
+            f.invoke = None;
         }
-        let mut env = env;
-        if self.env_pool.len() < POOL_MAX {
-            if let Some(e) = Gc::get_mut(&mut env) {
-                let a = e.args.get_mut().take();
-                e.parent = None;
-                *e.link.get_mut() = None;
-                *e.run.get_mut() = None;
-                e.epoch.set(0);
-                e.data.get_mut().clear();
-                if let Some(a) = a {
-                    Gc::drop_untrapped(a); // args is dropped or recycled below
-                }
-                self.env_pool.push(env);
+        if f.lazy {
+            // the env is that of the frame it is part of
+            f.env = f.own_env.take().expect("a lazy frame without its env");
+        } else if let Some(e) = Gc::get_mut_acyclic(&mut f.env) {
+            let args = e.args.take();
+            if let Some(p) = e.parent.take() {
+                Gc::drop_untrapped(p); // the function in args holds it too, and is let go of below
             }
+            if e.link.get_mut().is_some() {
+                *e.link.get_mut() = None;
+            }
+            if e.run.get_mut().is_some() {
+                *e.run.get_mut() = None;
+            }
+            e.data.get_mut().clear();
+            if let Some(a) = args {
+                self.recycle(a);
+            }
+        } else if self.frame_pool.len() < POOL_MAX {
+            f.env = Env::blank();
         }
-        self.recycle(args);
+        if self.frame_pool.len() < POOL_MAX && f.calls.capacity() <= POOL_VEC_MAX {
+            self.frame_pool.push(f);
+        }
+    }
+
+    fn drop_frame(&mut self, frame: Frame) {
+        if let Frame::Code(f) = frame {
+            self.free_frame(f)
+        }
     }
 
     /// remove the frames above len, as `return` and `goto` do, keeping what they leave for use again
@@ -1134,7 +1186,7 @@ impl Vm {
         while self.stack.len() > len {
             match self.stack.pop().unwrap() {
                 Frame::Native(mut n) => n.unwound(self),
-                f => self.free_frame(f),
+                Frame::Code(f) => self.free_frame(f),
             }
         }
     }
@@ -1156,93 +1208,92 @@ impl Vm {
 
     /// run a frame of module code made before (see natives/frames.rs)
     pub fn push_frame_value(&mut self, f: &crate::natives::frames::FrameValue) -> Flow {
-        match self.push_code_frame_env(&f.closure, f.args.clone(), Some(f.env.clone())) {
-            Ok(_) => Flow::Pushed,
-            Err(e) => Flow::Throw(e),
-        }
+        let depth = match self.next_depth() {
+            Ok(d) => d,
+            Err(e) => return Flow::Throw(e),
+        };
+        let mut frame = self.take_frame(&f.closure.code);
+        frame.env = f.env.clone();
+        self.push_frame(frame, 0, false, depth);
+        Flow::Pushed
     }
 
-    fn push_code_frame(&mut self, closure: &Gc<Closure>, args: Gc<Args>) -> Delivery {
-        if let Some(swap) = &self.swap {
-            if let Some((_, to)) = swap.iter().find(|(c, _)| Gc::ptr_eq(c, &closure.code)) {
-                return match to {
-                    Value::Code(to) => {
-                        let closure = gc(Closure { code: to.clone(), env: closure.env.clone() });
-                        let mut a = (*args).clone();
-                        a.fn_ = Value::Closure(closure.clone());
-                        self.push_code_frame_env(&closure, gc(a), None)
-                    }
-                    Value::Str(_) => self.throw(to.clone()),
-                    _ => Ok(Value::undef()),
-                };
-            }
-        }
-        self.push_code_frame_env(closure, args, None)
-    }
-
-    fn push_code_frame_env(&mut self, closure: &Gc<Closure>, args: Gc<Args>, env: Option<Gc<Env>>) -> Delivery {
+    /// the depth of a call made now
+    #[inline]
+    fn next_depth(&mut self) -> Result<usize, Value> {
         let depth = self.depth() + 1;
         if self.max_depth > 0 && depth > self.max_depth {
-            return self.throw(self.error("Out of recursion"));
+            return Err(self.throw(self.error("Out of recursion")).unwrap_err());
         }
-        let code = closure.code.clone();
-        let env = match env {
-            Some(e) => e,
-            None => self.new_env(&code.localnames, closure.env.clone(), args.clone()),
+        Ok(depth)
+    }
+
+    #[inline]
+    fn push_frame(&mut self, mut f: Box<CodeFrame>, pc: usize, lazy: bool, depth: usize) {
+        f.id = self.new_frame_id();
+        f.pc = pc;
+        f.lazy = lazy;
+        f.depth = depth;
+        f.started = false;
+        f.stopped = false;
+        f.bcall = 0;
+        self.stack.push(Frame::Code(f));
+    }
+
+    /// what runs instead of the function of call in this task (Task.new(swap)): the call with that,
+    /// or the end of the call
+    #[cold]
+    #[inline(never)]
+    fn swapped(&mut self, call: Gc<Args>) -> Result<Gc<Args>, Delivery> {
+        let (Some(swap), Value::Closure(closure)) = (&self.swap, &call.fn_) else { return Ok(call) };
+        let Some((_, to)) = swap.iter().find(|(c, _)| Gc::ptr_eq(c, &closure.code)) else { return Ok(call) };
+        match to {
+            Value::Code(to) => {
+                let mut a = (*call).clone();
+                a.fn_ = Value::Closure(gc(Closure { code: to.clone(), env: closure.env.clone() }));
+                Ok(gc(a))
+            }
+            Value::Str(_) => {
+                let e = to.clone();
+                Err(self.throw(e))
+            }
+            _ => Err(Ok(Value::undef())),
+        }
+    }
+
+    /// push the frame of a call of a function of hotel
+    #[inline]
+    fn push_code_frame(&mut self, mut call: Gc<Args>) -> Delivery {
+        if self.swap.is_some() {
+            call = match self.swapped(call) {
+                Ok(c) => c,
+                Err(d) => return d,
+            };
+        }
+        let depth = match self.next_depth() {
+            Ok(d) => d,
+            Err(e) => return Err(e),
         };
-        let id = self.new_frame_id();
-        let module = code.module();
-        let calls = self.take_calls(code.calldepth.get());
-        self.stack.push(Frame::Code(CodeFrame {
-            id,
-            calls,
-            code,
-            module,
-            closure_env: closure.env.clone(),
-            env,
-            args,
-            pc: 0,
-            lazy: false,
-            started: false,
-            stopped: false,
-            handler: None,
-            bcall: 0,
-            invoke: None,
-            depth,
-            unlock: None,
-        }));
+        let Value::Closure(closure) = &call.fn_ else { unreachable!("not a function of hotel") };
+        let mut f = self.take_frame(&closure.code);
+        let e = Gc::get_mut_acyclic(&mut f.env).expect("the Env of a pooled frame is shared");
+        e.parent = closure.env.clone();
+        e.data.get_mut().resize(closure.code.localnames.items.len(), None);
+        e.epoch.set(crate::journal::epoch_now());
+        e.args = Some(call);
+        self.push_frame(f, 0, false, depth);
         Ok(Value::Null)
     }
 
     fn push_lazy_frame(&mut self, lazy: &Gc<Lazy>) -> Delivery {
-        let args = lazy.env.args().expect("lazy without args");
-        let closure = match &args.fn_ {
-            Value::Closure(c) => c.clone(),
-            _ => return self.throw(self.error("lazy argument without its function")),
+        let args = lazy.env.args.as_ref().expect("lazy without args");
+        let Value::Closure(closure) = &args.fn_ else {
+            return self.throw(self.error("lazy argument without its function"));
         };
-        let code = closure.code.clone();
-        let id = self.new_frame_id();
-        let module = code.module();
         let depth = self.depth();
-        let calls = self.take_calls(code.calldepth.get());
-        self.stack.push(Frame::Code(CodeFrame {
-            id,
-            calls,
-            code,
-            module,
-            closure_env: closure.env.clone(),
-            env: lazy.env.clone(),
-            args,
-            pc: lazy.pc,
-            lazy: true,
-            started: false,
-            stopped: false,
-            handler: None,
-            bcall: 0,
-            invoke: None,
-            depth,
-            unlock: None,
-        }));
+        let mut f = self.take_frame(&closure.code);
+        f.own_env = Some(std::mem::replace(&mut f.env, lazy.env.clone()));
+        self.push_frame(f, lazy.pc, true, depth);
         Ok(Value::Null)
     }
 
@@ -1293,16 +1344,32 @@ impl Vm {
                     return self.throw(e);
                 }
             }
-            // a change of an immutable value nothing else refers to: done in place
-            if let Value::Native(n) = &call.fn_ {
-                if let Some(inplace) = n.inplace.get() {
-                    if let Some(a) = Gc::get_mut(&mut call) {
-                        if let Some(r) = inplace(self, a) {
-                            self.recycle(call);
-                            return Ok(r);
+            match &call.fn_ {
+                Value::Closure(_) if call.target.as_ref().map_or(true, |t| crate::task::lock_of(t).is_none()) => {
+                    return self.push_code_frame(call);
+                }
+                Value::Lazy(l) if call.target.is_none() => {
+                    let d = self.push_lazy_frame(l);
+                    self.recycle(call);
+                    return d;
+                }
+                Value::UClass(c) if call.target.is_none() => {
+                    let c = c.clone();
+                    call = crate::natives::classes::construct(&c, call);
+                    continue;
+                }
+                // a change of an immutable value nothing else refers to: done in place
+                Value::Native(n) => {
+                    if let Some(inplace) = n.inplace.get() {
+                        if let Some(a) = Gc::get_mut(&mut call) {
+                            if let Some(r) = inplace(self, a) {
+                                self.recycle(call);
+                                return Ok(r);
+                            }
                         }
                     }
                 }
+                _ => {}
             }
             // a call on a mutable value is a message to it (see task.rs): while another task holds
             // its lock, this one waits its turn; a free lock is taken by a call that does not end
@@ -1331,11 +1398,10 @@ impl Vm {
             }
             let mut native = false;
             let flow = match &call.fn_ {
-                Value::Closure(c) => {
-                    let c = c.clone();
+                Value::Closure(_) => {
                     let locked = if lock_free { call.target.clone() } else { None };
                     let n = self.stack.len();
-                    let d = self.push_code_frame(&c, call);
+                    let d = self.push_code_frame(call);
                     if let Some(t) = locked {
                         if self.stack.len() > n {
                             self.lock_frame(t);
@@ -1357,50 +1423,10 @@ impl Vm {
                     return self.push_lazy_frame(&l);
                 }
                 Value::LazyData(d) => return Ok((**d).clone()),
-                fn_ => {
-                    let fn_ = fn_.clone();
-                    // a field already resolved that is not callable: its value
-                    // (a class is called, `o.Inner(1)`, but `o.class` is the class)
-                    let is_class = call.method.as_ref() == Some(&self.syms.class);
-                    if call.target.is_some() && !self.is_callable(&fn_) && (is_class || !matches!(fn_, Value::Class(_))) {
-                        // a class in a field (an inner class) called with arguments makes an
-                        // object: `grid.Cell(1)`
-                        let construct = !is_class && matches!(fn_, Value::UClass(_)) && call.raw_size() > 0;
-                        if !construct {
-                            return Ok(fn_);
-                        }
-                    }
-                    match &fn_ {
-                        Value::UClass(c) => Flow::Call(crate::natives::classes::construct(c, &call)),
-                        Value::UObject(o) => match crate::natives::classes::resolve(o, &self.syms.call) {
-                            Some(f) => Flow::Call(gc(Args::from(&call, f, Some(self.syms.call.clone()), Some(fn_.clone())))),
-                            None => self.not_callable(&call, &fn_),
-                        },
-                        Value::Object(o) => match o.get(&self.syms.call) {
-                            Some(field) => {
-                                if !self.is_callable(&field) {
-                                    return Ok(field);
-                                }
-                                let mut a = (*call).clone();
-                                a.fn_ = field;
-                                a.target = Some(fn_.clone());
-                                if a.method.is_none() {
-                                    a.method = Some(self.syms.call.clone());
-                                }
-                                Flow::Call(gc(a))
-                            }
-                            None => self.fail(format!("{} is not a function, it cannot be called", self.preview(&fn_))),
-                        },
-                        Value::Class(c) => {
-                            let ctor = c.constructor.borrow().clone();
-                            match ctor {
-                                Some(ctor) => Flow::Call(gc(Args::from(&call, ctor, None, None))),
-                                None => self.not_callable(&call, &fn_),
-                            }
-                        }
-                        _ => self.not_callable(&call, &fn_),
-                    }
-                }
+                _ => match self.call_other(&call) {
+                    Ok(flow) => flow,
+                    Err(v) => return Ok(v),
+                },
             };
             if lock_free {
                 // a native that goes on after it returns holds the lock until it is done; one that
@@ -1465,6 +1491,54 @@ impl Vm {
         }
     }
 
+    /// what a call of anything but a function, native or lazy argument does: a class, an object with a
+    /// `call`, ...; Err is the value of a call that is no call (a field that is not a function)
+    #[inline(never)]
+    fn call_other(&mut self, call: &Gc<Args>) -> Result<Flow, Value> {
+        let fn_ = call.fn_.clone();
+        // a field already resolved that is not callable: its value
+        // (a class is called, `o.Inner(1)`, but `o.class` is the class)
+        let is_class = call.method.as_ref() == Some(&self.syms.class);
+        if call.target.is_some() && !self.is_callable(&fn_) && (is_class || !matches!(fn_, Value::Class(_))) {
+            // a class in a field (an inner class) called with arguments makes an
+            // object: `grid.Cell(1)`
+            let construct = !is_class && matches!(fn_, Value::UClass(_)) && call.raw_size() > 0;
+            if !construct {
+                return Err(fn_);
+            }
+        }
+        Ok(match &fn_ {
+            Value::UClass(c) => Flow::Call(crate::natives::classes::construct(c, call.clone())),
+            Value::UObject(o) => match crate::natives::classes::resolve(o, &self.syms.call) {
+                Some(f) => Flow::Call(gc(Args::from(call, f, Some(self.syms.call.clone()), Some(fn_.clone())))),
+                None => self.not_callable(call, &fn_),
+            },
+            Value::Object(o) => match o.get(&self.syms.call) {
+                Some(field) => {
+                    if !self.is_callable(&field) {
+                        return Err(field);
+                    }
+                    let mut a = (**call).clone();
+                    a.fn_ = field;
+                    a.target = Some(fn_.clone());
+                    if a.method.is_none() {
+                        a.method = Some(self.syms.call.clone());
+                    }
+                    Flow::Call(gc(a))
+                }
+                None => self.fail(format!("{} is not a function, it cannot be called", self.preview(&fn_))),
+            },
+            Value::Class(c) => {
+                let ctor = c.constructor.borrow().clone();
+                match ctor {
+                    Some(ctor) => Flow::Call(gc(Args::from(call, ctor, None, None))),
+                    None => self.not_callable(call, &fn_),
+                }
+            }
+            _ => self.not_callable(call, &fn_),
+        })
+    }
+
     /// the function of hotel just pushed is a call on v, whose lock is free: it holds the lock
     #[inline(never)]
     fn lock_frame(&mut self, v: Value) {
@@ -1506,15 +1580,15 @@ impl Vm {
     pub fn scope_frame(&self, deep: usize) -> Option<usize> {
         let top = self.stack.iter().rposition(|f| f.as_code().is_some())?;
         let cur = self.stack[top].as_code().unwrap();
-        let target = cur.env.parent_at(deep).cloned();
+        let target = cur.env.parent_at(deep);
         let mut scope = top;
-        let mut scope_env = cur.env.clone();
+        let mut scope_env = &cur.env;
         for i in (0..=top).rev() {
             if let Frame::Code(f) = &self.stack[i] {
                 if f.lazy {
                     continue;
                 }
-                if let Some(t) = &target {
+                if let Some(t) = target {
                     if Gc::ptr_eq(&f.env, t) {
                         return Some(i);
                     }
@@ -1523,7 +1597,7 @@ impl Vm {
                 if let Some(p) = &scope_env.parent {
                     if Gc::ptr_eq(&f.env, p) {
                         scope = i;
-                        scope_env = f.env.clone();
+                        scope_env = &f.env;
                     }
                 }
             }
@@ -1712,7 +1786,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn unknown_global(&mut self, f: &CodeFrame, at: usize) -> Step {
-        let name = f.module.links[at].clone();
+        let name = f.module().links[at].clone();
         let hint = self.suggest_name(f, &name);
         Step::Throw(self.error(format!("'{}' is not known{}", name, hint)))
     }
@@ -1762,7 +1836,7 @@ impl Vm {
             let args = Gc::get_mut_acyclic(&mut args).expect("new Args is shared");
             args.setter = i.n & CALL_SETTER != 0;
             if i.n & CALL_NAMES != 0 {
-                if let Some(Value::List(names)) = f.module.data.get(i.b as usize) {
+                if let Some(Value::List(names)) = f.module().data.get(i.b as usize) {
                     args.nnamed = i.d as usize;
                     if i.d == u16::MAX {
                         args.nnamed = names.items.iter().filter(|v| v.is_str()).count();
@@ -1884,7 +1958,7 @@ impl Vm {
         const EVGET: u8 = Op::EVGet as u8;
         const ENVARG: u8 = Op::EnvArg as u8;
         let a = i.a as usize;
-        let scope = |depth: u16| f.closure_env.as_deref().and_then(|e| e.parent_ref(depth as usize));
+        let scope = |depth: u16| f.env.parent.as_deref().and_then(|e| e.parent_ref(depth as usize));
         // an undefined was made or read here
         let step = |v: Value, read: bool| match &v {
             Value::Undef(u) => Value::Undef(u.step(f.id, &f.code, f.pc, read)),
@@ -1893,17 +1967,17 @@ impl Vm {
         match op {
             INT => Value::Int(i.a as i32 as i64),
             LOCAL => env_value(&f.env, a),
-            ARG => match f.args.data.get(a) {
-                Some(v) if i.n != 0 && f.args.names.is_none() => step(v.clone(), false),
-                _ => step(self.arg_value(&f.args, a), false),
+            ARG => match f.args().data.get(a) {
+                Some(v) if i.n != 0 && f.args().names.is_none() => step(v.clone(), false),
+                _ => step(self.arg_value(f.args(), a), false),
             },
             ENV => scope(i.d).map_or(Value::Null, |e| env_value(e, a)),
             EVGET => step(scope(i.d).map_or(Value::Null, |e| env_value(e, a)), true),
             ENVARG => {
-                let args = scope(i.d).map(|p| p.args.borrow());
-                step(args.as_deref().and_then(|a| a.as_ref()).map_or(Value::Null, |args| self.arg_value(args, a)), true)
+                let args = scope(i.d).and_then(|p| p.args.as_ref());
+                step(args.map_or(Value::Null, |args| self.arg_value(args, a)), true)
             }
-            MODULE => f.module.data.get(a).cloned().unwrap_or(Value::Null),
+            MODULE => f.module().data.get(a).cloned().unwrap_or(Value::Null),
             NULL => Value::Null,
             TRUE => Value::Bool(true),
             FALSE => Value::Bool(false),
@@ -1914,7 +1988,7 @@ impl Vm {
     /// the number of the operator (or OP_IS_) that the Global at i is, 0 for anything else
     #[inline(always)]
     fn op_of(&self, f: &CodeFrame, i: &Instr) -> u8 {
-        match f.module.linked.borrow().get(i.a as usize) {
+        match f.module().linked.borrow().get(i.a as usize) {
             Some(Value::Native(n)) => n.op.get(),
             _ => 0,
         }
@@ -1924,7 +1998,7 @@ impl Vm {
     #[inline(always)]
     fn int_operand(&self, f: &CodeFrame, ins: &[Instr], at: usize) -> Option<i64> {
         let i = &ins[at];
-        let scope = |depth: u16| f.closure_env.as_deref().and_then(|e| e.parent_ref(depth as usize));
+        let scope = |depth: u16| f.env.parent.as_deref().and_then(|e| e.parent_ref(depth as usize));
         let slot = |env: &Env| match env.data.borrow().get(i.a as usize) {
             Some(Some(Value::Int(n))) => Some(*n),
             _ => None,
@@ -1936,9 +2010,9 @@ impl Vm {
         match i.op {
             Op::Int => Some(i.a as i32 as i64),
             Op::Local => slot(&f.env),
-            Op::Arg => int(f.args.data.get(i.a as usize).filter(|_| i.n != 0 && f.args.names.is_none())),
+            Op::Arg => int(f.args().data.get(i.a as usize).filter(|_| i.n != 0 && f.args().names.is_none())),
             Op::Env | Op::EVGet => slot(scope(i.d)?),
-            Op::EnvArg => int(quick_arg(scope(i.d)?.args.borrow().as_ref()?, i.a as usize)),
+            Op::EnvArg => int(quick_arg(scope(i.d)?.args.as_ref()?, i.a as usize)),
             Op::Oper => self.int_oper(f, ins, at),
             _ => None,
         }
@@ -1975,7 +2049,7 @@ impl Vm {
         }
         let env = match ins[at + 2].op {
             Op::VEnv => &f.env,
-            _ => f.closure_env.as_ref()?.parent_at(ins[at + 2].d as usize)?,
+            _ => f.env.parent.as_ref()?.parent_at(ins[at + 2].d as usize)?,
         };
         let slot = ins[at + 3].a as usize;
         let old = match env.data.borrow().get(slot) {
@@ -2105,7 +2179,7 @@ impl Vm {
                         let at = ins[pc].a as usize;
                         f.pc = pc;
                         pc += 1;
-                        let fn_ = f.module.linked.borrow()[at].clone();
+                        let fn_ = code.module_ref().linked.borrow()[at].clone();
                         if let Value::Unknown = fn_ {
                             f.pc = pc;
                             return self.unknown_global(f, at);
@@ -2140,7 +2214,7 @@ impl Vm {
                             }
                             _ => {
                                 let mut call = self.start_call(f, &ins[at]);
-                                call.set_fn(f.module.linked.borrow()[ins[at + 1].a as usize].clone());
+                                call.set_fn(code.module_ref().linked.borrow()[ins[at + 1].a as usize].clone());
                                 call.add(left);
                                 call.add(right);
                                 f.calls.push(call);
@@ -2161,10 +2235,10 @@ impl Vm {
                             Some(Ok(r)) => v = r,
                             Some(Err(e)) => return Step::Throw(e),
                             None => {
-                                let global = |i: &Instr| f.module.linked.borrow()[i.a as usize].clone();
+                                let global = |i: &Instr| code.module_ref().linked.borrow()[i.a as usize].clone();
                                 let env = match (ins[at + 2].op, ins[at + 2].d as usize) {
                                     (Op::VEnv, _) => Some(&f.env),
-                                    (_, depth) => f.closure_env.as_ref().and_then(|e| e.parent_at(depth)),
+                                    (_, depth) => f.env.parent.as_ref().and_then(|e| e.parent_at(depth)),
                                 };
                                 let Some(env) = env else { return Step::Throw(self.error("no scope to store into")) };
                                 let mut call = self.start_call(f, &ins[at]);
@@ -2180,7 +2254,7 @@ impl Vm {
                     }
                     Op::Member => {
                         let c = &ins[i.b as usize];
-                        let Some(Value::Str(name)) = f.module.data.get(a) else { unreachable!("a Member without a name") };
+                        let Some(Value::Str(name)) = code.module_ref().data.get(a) else { unreachable!("a Member without a name") };
                         let target = std::mem::replace(&mut v, Value::Null).first();
                         match self.resolve(&target, name) {
                             Some(m) => {
@@ -2302,25 +2376,25 @@ impl Vm {
                     Op::EVGet => v = self.simple_value(f, i, Op::EVGet as u8),
                     Op::EnvArg => v = self.simple_value(f, i, Op::EnvArg as u8),
                     Op::Global => {
-                        v = f.module.linked.borrow()[a].clone();
+                        v = code.module_ref().linked.borrow()[a].clone();
                         if let Value::Unknown = v {
                             f.pc = pc;
                             return self.unknown_global(f, a);
                         }
                     }
-                    Op::Args => v = Value::Args(f.args.clone()),
+                    Op::Args => v = Value::Args(f.args().clone()),
                     Op::EnvArgs => {
-                        v = f.closure_env.as_deref().and_then(|e| e.parent_ref(d)).and_then(|p| p.args()).map_or(Value::Null, Value::Args);
+                        v = f.env.parent.as_deref().and_then(|e| e.parent_ref(d)).and_then(|p| p.args.clone()).map_or(Value::Null, Value::Args);
                     }
                     Op::This => {
-                        v = match &f.args.target {
+                        v = match &f.args().target {
                             Some(t) => t.clone(),
                             None => this_of(f.env.parent.as_deref()),
                         }
                     }
-                    Op::EnvThis => v = this_of(f.closure_env.as_deref().and_then(|e| e.parent_ref(d))),
+                    Op::EnvThis => v = this_of(f.env.parent.as_deref().and_then(|e| e.parent_ref(d))),
                     Op::System => v = Value::Object(crate::natives::core::env_local_object(self, &f.env)),
-                    Op::Bind => match f.module.data.get(a) {
+                    Op::Bind => match code.module_ref().data.get(a) {
                         Some(Value::Code(c)) => {
                             v = Value::Closure(gc(Closure { code: c.clone(), env: Some(f.env.clone()) }))
                         }
@@ -2328,7 +2402,7 @@ impl Vm {
                     },
                     Op::VEnv => v = Value::Env(f.env.var_target(a)),
                     Op::EVEnv => {
-                        let Some(parent) = f.closure_env.as_ref().and_then(|e| e.parent_at(d)) else {
+                        let Some(parent) = f.env.parent.as_ref().and_then(|e| e.parent_at(d)) else {
                             return Step::Throw(self.error("no scope to store into"));
                         };
                         v = Value::Env(parent.var_target(a));
@@ -2352,7 +2426,7 @@ impl Vm {
                     }
                     Op::EVStore | Op::EVRStore => {
                         let val = v.result(i.b as usize);
-                        let Some(parent) = f.closure_env.as_ref().and_then(|e| e.parent_at(d)) else {
+                        let Some(parent) = f.env.parent.as_ref().and_then(|e| e.parent_at(d)) else {
                             return Step::Throw(self.error("no scope to store into"));
                         };
                         if val.is_undef() {
@@ -2567,10 +2641,10 @@ impl Vm {
         let mut s = crate::preview::Suggest::new(name.as_str());
         let mut env = Some(f.env.clone());
         while let Some(e) = env {
-            for n in e.names.items.iter() {
+            for n in e.names() {
                 s.add_value(n);
             }
-            if let Some(a) = e.args() {
+            if let Some(a) = &e.args {
                 if let Value::Closure(c) = &a.fn_ {
                     for spec in c.code.args.iter() {
                         if let Some(n) = &spec.name {
@@ -2581,8 +2655,8 @@ impl Vm {
             }
             env = e.parent.clone().or_else(|| e.link.borrow().clone());
         }
-        let linked = f.module.linked.borrow();
-        for (i, n) in f.module.links.iter().enumerate() {
+        let linked = f.module().linked.borrow();
+        for (i, n) in f.module().links.iter().enumerate() {
             if !matches!(linked[i], Value::Unknown) {
                 s.add(n.as_str());
             }
@@ -2725,7 +2799,7 @@ fn store_slot(f: &CodeFrame, i: &Instr, target: Option<&Value>) -> Option<(Gc<En
     let env = match i.op {
         Op::Store => f.env.clone(),
         Op::VStore => f.env.var_target(at),
-        Op::EVStore => f.closure_env.as_ref()?.parent_at(i.d as usize)?.var_target(at),
+        Op::EVStore => f.env.parent.as_ref()?.parent_at(i.d as usize)?.var_target(at),
         _ => return None,
     };
     let holds = matches!(env.data.borrow().get(at), Some(Some(v)) if v.same(target));
@@ -2777,7 +2851,7 @@ fn add_lazy(vm: &Vm, call: &mut CallEntry, env: &Gc<Env>, ins: &[Instr], mut pc:
 /// the `this` of the nearest scope from env up that has one
 fn this_of(mut env: Option<&Env>) -> Value {
     while let Some(e) = env {
-        if let Some(t) = e.args.borrow().as_ref().and_then(|a| a.target.clone()) {
+        if let Some(t) = e.args.as_ref().and_then(|a| a.target.clone()) {
             return t;
         }
         env = e.parent.as_deref();
@@ -2845,7 +2919,7 @@ pub fn stack_trace_of(stack: &[Frame], skip: usize, task: Value) -> Gc<StackTrac
                     Frame::Code(c) => TraceEntry::Code {
                         code: c.code.clone(),
                         env: c.env.clone(),
-                        args: c.args.clone(),
+                        args: c.args().clone(),
                         pc: c.pc,
                         lazy: c.lazy,
                     },
@@ -2862,9 +2936,7 @@ pub fn stack_trace_of(stack: &[Frame], skip: usize, task: Value) -> Gc<StackTrac
 pub fn trace_frame(f: &Frame, t: &mut crate::heap::Tracer) {
     match f {
         Frame::Code(c) => {
-            t.opt(&c.closure_env);
             t.gc(&c.env);
-            t.gc(&c.args);
             t.values(c.handler.iter());
             for e in &c.calls {
                 t.gc(&e.args);

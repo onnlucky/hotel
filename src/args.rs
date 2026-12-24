@@ -6,7 +6,7 @@
 
 use crate::collections::List;
 use crate::heap::{gc, Gc};
-use crate::value::{Str, Sym, Value};
+use crate::value::{Sym, Value};
 
 #[derive(Clone)]
 pub struct Args {
@@ -17,17 +17,6 @@ pub struct Args {
     pub data: Vec<Value>,
     pub nnamed: usize,
     pub setter: bool,
-}
-
-thread_local! {
-    pub static S_BLOCK: Sym = Str::sym("block");
-    pub static S_LHS: Sym = Str::sym("lhs");
-    pub static S_RHS: Sym = Str::sym("rhs");
-    pub static S_THIS: Sym = Str::sym("this");
-}
-
-pub fn s_block() -> Sym {
-    S_BLOCK.with(|s| s.clone())
 }
 
 impl Args {
@@ -107,14 +96,14 @@ impl Args {
         }
         None
     }
+    // names are symbols: comparing the text costs less than looking up the symbol of name
     pub fn named(&self, name: &str) -> Option<&Value> {
-        self.get_named(&Str::sym(name))
+        let names = self.names.as_ref()?;
+        let at = names.items.iter().position(|n| matches!(n, Value::Str(s) if s.is_sym() && s.as_str() == name))?;
+        self.data.get(at)
     }
     pub fn block(&self) -> Option<&Value> {
-        if self.names.is_none() {
-            return None;
-        }
-        S_BLOCK.with(|b| self.get_named(b))
+        self.named("block")
     }
     pub fn this(&self) -> Option<&Value> {
         self.target.as_ref()
@@ -127,6 +116,9 @@ impl Args {
         }
     }
     pub fn positional(&self) -> Vec<Value> {
+        if self.names.is_none() {
+            return self.data.clone();
+        }
         (0..self.size()).map(|i| self.arg(i)).collect()
     }
     pub fn named_pairs(&self) -> Vec<(Sym, Value)> {

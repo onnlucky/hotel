@@ -76,7 +76,7 @@ fn module_frame(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     call.target = None;
     call.method = None;
     let call = gc(call);
-    let env = Env::new(m.body.localnames.clone(), None, Some(call.clone()));
+    let env = Env::new(m.body.localnames.items.len(), None, Some(call.clone()));
     if let Some(link) = frame_of(args.get(2)) {
         env.link_to(&link.env, m.body.localvars.as_ref());
     }
@@ -110,7 +110,7 @@ pub fn frame_run(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn frame_locals(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = frame_of(args.target.as_ref()) else { return vm.fail("expected a frame") };
     let mut pairs = vec![];
-    for (i, name) in f.env.names.items.iter().enumerate() {
+    for (i, name) in f.env.names().iter().enumerate() {
         let Some(n) = name.as_str().filter(|s| s.is_sym()) else { continue };
         if let Some(v) = f.env.get_var(i) {
             if !pairs.iter().any(|(k, _): &(crate::value::Sym, Value)| k.ptr_eq(n)) {
@@ -132,7 +132,7 @@ pub fn frame_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = frame_of(args.target.as_ref()) else { return vm.fail("expected a frame") };
     let Some(at) = super::kinds::at_offset(args.get(0), f.env.size()) else { return Value::undef().into() };
     let value = f.env.get_var(at).unwrap_or(Value::Null);
-    let name = f.env.names.items.get(at).cloned().unwrap_or(Value::Null);
+    let name = f.env.names().get(at).cloned().unwrap_or(Value::Null);
     let var = f.closure.code.localvars.as_ref().is_some_and(|l| l.items.get(at).is_some_and(|v| v.truthy()));
     let ty = if var { Value::sym("var") } else { Value::Null };
     Value::Result(gc(vec![value, name, ty, Value::Null])).into()

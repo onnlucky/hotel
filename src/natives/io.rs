@@ -219,8 +219,8 @@ pub fn env_current(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     let mut table = crate::collections::Table::new();
     let mut env = vm.stack.iter().rev().find_map(|f| f.as_code()).map(|f| f.env.clone());
     while let Some(e) = env {
-        for i in (0..e.names.items.len()).rev() {
-            let name = e.names.items[i].clone();
+        for i in (0..e.names().len()).rev() {
+            let name = e.names()[i].clone();
             let Some(v) = e.get(i) else { continue };
             if matches!(name, Value::Str(_)) && !table.has(&name) {
                 table.set(name, v);

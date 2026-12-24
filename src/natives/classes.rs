@@ -65,26 +65,24 @@ pub fn resolve(o: &Gc<UserObject>, name: &Sym) -> Option<Value> {
     }
 }
 
-/// the call of the constructor of cls: args (class, ...) and a new object as this
-pub fn construct(cls: &Gc<UserClass>, call: &Args) -> Gc<Args> {
-    let obj = Value::UObject(gc(UserObject::new(cls)));
-    let mut a = prepend(call, Value::UClass(cls.clone()));
-    a.fn_ = cls.constructor.clone();
-    a.method = Some(cls.name.clone());
-    a.target = Some(obj);
-    gc(a)
-}
-
-/// a copy of call with v as its first argument
-fn prepend(call: &Args, v: Value) -> Args {
-    let mut a = call.clone();
-    a.data.insert(0, v);
-    if let Some(names) = &call.names {
+/// the call of the constructor of cls: args (class, ...) and a new object as this; it is call
+/// itself, changed, when nothing else holds that
+pub fn construct(cls: &Gc<UserClass>, mut call: Gc<Args>) -> Gc<Args> {
+    let mut a = match Gc::get_mut_acyclic(&mut call) {
+        Some(_) => call,
+        None => gc((*call).clone()),
+    };
+    let to = Gc::get_mut_acyclic(&mut a).expect("new Args is shared");
+    to.data.insert(0, Value::UClass(cls.clone()));
+    if let Some(names) = &to.names {
         let mut n = Vec::with_capacity(names.items.len() + 1);
         n.push(Value::Null);
         n.extend(names.items.iter().cloned());
-        a.names = Some(gc(List::new(n)));
+        to.names = Some(gc(List::new(n)));
     }
+    to.fn_ = cls.constructor.clone();
+    to.method = Some(cls.name.clone());
+    to.target = Some(Value::UObject(gc(UserObject::new(cls))));
     a
 }
 

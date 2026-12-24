@@ -31,6 +31,13 @@ pub fn take_unhashable() -> Option<Value> {
     if !UNHASHABLE.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
+    unhashable()
+}
+
+// apart, so that a call that finds none does not touch the thread local
+#[cold]
+#[inline(never)]
+fn unhashable() -> Option<Value> {
     UNHASHABLE.store(false, std::sync::atomic::Ordering::Relaxed);
     UNHASHABLE_VALUE.with(|u| u.borrow_mut().take())
 }
