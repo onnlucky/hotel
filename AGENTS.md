@@ -78,8 +78,7 @@ make BUILD=debug         # cargo's dev profile (target/debug) instead of --relea
 | `test/bench/` | Benchmarks |
 | `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value, and the values inside functions and blocks (one of the first three or last three runs), and completes names, members and keys from the current values; `edits.js` formats, re-indents pastes and translates Python/JavaScript/Rust/Go to hotel (Cmd-K palette); see `modules/live/README.md` |
 
-Not kept from the C VM: `Graphics` (`Canvas` is the drawing API; some of the live editor's code for a
-Graphics is still there), gtl and the native modules for audio and sdl.
+Not kept from the C VM: gtl and the native modules for audio and sdl.
 
 Doc comments: `//.` in the Rust sources, above the native that implements it, `#.` in hotel, e.g.
 `//. String.split(on): …` or `#. List.map([fn]): …`. `make` turns them into `modules/tldoc.txt` for
@@ -582,7 +581,7 @@ A new global goes in there; keep them few, all other names in the file are only 
 - Images (`src/natives/image.rs`): `Image.new(w, h)`, `img.set(x, y, color)`,
   `Image.fromData(buffer, w, h, format="rgba")`, `Image.fromGrid(lines, ["#"="black"])`,
   `img.writePNG(file)`; a Canvas draws one. Coordinates start at 0. Colors: `r, g, b, a` from 0 to 1,
-  `[r, g, b]`, `"#f80"`, `"tomato"`. The old `Graphics` is gone.
+  `[r, g, b]`, `"#f80"`, `"tomato"`.
 - `Canvas` (`src/natives/canvas.rs`): the browser's canvas 2D API in
   hotel, drawing on a real canvas there and with `src/raster` in the native tl: `c = Canvas.new(300, 150)`, `c.fillStyle = "red"`, `c.fillRect(0, 0,
   10, 10)` (returns `c`), `c.beginPath`, `c.measureText("hi").width`, `Path2D`, gradients, patterns, an

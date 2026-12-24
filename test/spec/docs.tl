@@ -2,7 +2,7 @@
 # that compare something are true
 
 # globals without docs: for hotel itself, and parts of the C VM that are not there (yet)
-UNDOCUMENTED = Set("compiler", "parse", "openssl", "zlib", "isUserClass", "isVar", "Debugger", "Graphics")
+UNDOCUMENTED = Set("compiler", "parse", "openssl", "zlib", "isUserClass", "isVar", "Debugger")
 # members without docs: `x.call(k)` is x[k] or x(k), the others are for hotel itself
 HIDDEN = Set("call", "class", "toSym", "intern", "isInterned", "bytecode", "postable", "ioloop", "Buffer")
 

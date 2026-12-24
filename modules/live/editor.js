@@ -1974,8 +1974,35 @@ async function settled(promises) {
   }
 }
 
-// the preview of a Graphics or Image (see atomText in server.tl), `~` when it changed since
-const isDrawing = value => typeof value === "string" && /^~?<(Graphics|Image|Canvas) \d+x\d+>$/.test(value)
+// the preview of an Image or Canvas (see atomText in server.tl), `~` when it changed since
+const isDrawing = value => typeof value === "string" && /^~?<(Image|Canvas) \d+x\d+>$/.test(value)
+
+// draw an Image ({width, height, rgba: its pixels in base64}) on canvas, scale times its size, sharp
+// on screens with more pixels per css pixel; sets the size of the canvas
+function drawImage(canvas, image, scale) {
+  const pixels = document.createElement("canvas")
+  pixels.width = image.width
+  pixels.height = image.height
+  const data = Uint8ClampedArray.from(atob(image.rgba), c => c.charCodeAt(0))
+  pixels.getContext("2d").putImageData(new ImageData(data, image.width, image.height), 0, 0)
+  const ratio = window.devicePixelRatio || 1
+  canvas.width = Math.max(1, Math.round(image.width * scale * ratio))
+  canvas.height = Math.max(1, Math.round(image.height * scale * ratio))
+  canvas.style.width = image.width * scale + "px"
+  canvas.style.height = image.height * scale + "px"
+  const ctx = canvas.getContext("2d")
+  ctx.imageSmoothingEnabled = scale * ratio < 1 // pixels drawn larger stay sharp, smaller ones blend
+  ctx.drawImage(pixels, 0, 0, image.width * scale * ratio, image.height * scale * ratio)
+}
+
+// the scale to show a drawing at: as it is when it fits in max by max css pixels, else smaller; a
+// small one (an Image of a few pixels) larger, up to min pixels wide or high
+function fitDrawing(drawing, max, min) {
+  const big = Math.max(drawing.width, drawing.height)
+  if (big > max) return max / big
+  if (min && big < min) return Math.max(1, Math.floor(min / big))
+  return 1
+}
 
 class ValueOverlay {
   constructor(manager, pinned) {
@@ -2112,9 +2139,9 @@ class ValueOverlay {
     settled(pending).then(show)
   }
 
-  // a Graphics or Image: drawn below its value (by graphics.js) in holder, a Graphics as it was then
+  // an Image or Canvas: drawn below its value in holder, a Canvas as it was then
   async renderDrawing(id, render, holder) {
-    const res = await post("/graphics", { id })
+    const res = await post("/drawing", { id })
     if (render !== this.renders) return // the value changed meanwhile
     if (res.error) {
       this.drawing = null
@@ -2125,10 +2152,10 @@ class ValueOverlay {
         // a Canvas of the script (the browser build): drawn by the VM as it was then
         if (res.canvas !== undefined) {
           if (!wasm || !wasm.showCanvas(res.canvas, res.upto, canvas)) throw new Error("the canvas is gone")
-          const scale = hotelGraphics.fit(res, 440, 120)
+          const scale = fitDrawing(res, 440, 120)
           canvas.style.width = res.width * scale + "px"
           canvas.style.height = res.height * scale + "px"
-        } else hotelGraphics.draw(canvas, res, hotelGraphics.fit(res, 440, 120))
+        } else drawImage(canvas, res, fitDrawing(res, 440, 120))
       }
       catch (e) { holder.replaceChildren(el("div", "row error", "cannot draw: " + e.message)); return }
       this.drawing = canvas
@@ -2265,12 +2292,12 @@ class ValueOverlay {
   }
 }
 
-// ---- show() panel: docked per-editor inspector (or direct canvas graphic) ----
+// ---- show() panel: docked per-editor inspector (or just its drawing) ----
 let showRenderId = 0
 const showOpened = new Set()
 
 async function renderShowDrawing(id, render, holder, maxW, maxH) {
-  const res = await post("/graphics", { id }).catch(e => ({ error: String(e) }))
+  const res = await post("/drawing", { id }).catch(e => ({ error: String(e) }))
   if (render !== showRenderId) return
   if (res.error) {
     holder.replaceChildren(el("div", "row unrun", res.error))
@@ -2280,10 +2307,10 @@ async function renderShowDrawing(id, render, holder, maxW, maxH) {
   try {
     if (res.canvas !== undefined) {
       if (!wasm || !wasm.showCanvas(res.canvas, res.upto, canvas)) throw new Error("the canvas is gone")
-      const scale = hotelGraphics.fit(res, maxW, maxH)
+      const scale = fitDrawing(res, maxW, maxH)
       canvas.style.width = res.width * scale + "px"
       canvas.style.height = res.height * scale + "px"
-    } else hotelGraphics.draw(canvas, res, hotelGraphics.fit(res, maxW, maxH))
+    } else drawImage(canvas, res, fitDrawing(res, maxW, maxH))
   } catch (e) {
     holder.replaceChildren(el("div", "row error", "cannot draw: " + e.message))
     return

@@ -165,7 +165,6 @@ pub fn install(vm: &mut Vm) {
     install_class(vm, "IdentitySet", &["IdentitySet"], None, t::IDENTITYSET, t::IDENTITYSET_STATICS);
     install_class(vm, "WeakMap", &["WeakMap"], None, t::WEAKMAP, t::WEAKMAP_STATICS);
     install_class(vm, "WeakValueMap", &["WeakValueMap"], None, t::WEAKMAP, t::WEAKVALUEMAP_STATICS);
-    install_class(vm, "Graphics", &["Graphics"], None, t::GRAPHICS, t::GRAPHICS_STATICS);
     install_class(vm, "Image", &["Image"], None, t::IMAGE, t::IMAGE_STATICS);
     if let Some(Value::Class(list)) = vm.get_global("List") {
         for (name, f) in [("add", list_add_inplace as crate::vm::InPlaceFn), ("slice", list_slice_inplace)] {

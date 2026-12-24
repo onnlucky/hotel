@@ -331,12 +331,12 @@ pub fn image_write_png(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-//. Image.toJSON: the image as json, for the live editor to draw
+//. Image.toJSON: the image as json, for the live editor to draw: its size, and its pixels in base64
 pub fn image_to_json(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let img = img!(vm, args);
     let (w, h) = (img.width, img.height);
     Value::string(format!(
-        "{{\"width\":{w},\"height\":{h},\"size\":1,\"ops\":[[\"image\",{{\"image\":0}},0,0,{w},{h},0,0,{w},{h},null]],\"images\":[{{\"width\":{w},\"height\":{h},\"rgba\":\"{}\"}}]}}",
+        "{{\"width\":{w},\"height\":{h},\"rgba\":\"{}\"}}",
         super::core::base64(&img.rgba())
     ))
     .into()

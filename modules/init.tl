@@ -1347,29 +1347,6 @@ resolve = name, path(=null) ->
 
 io = resolve("io")
 
-# Graphics.toHTML: the drawing as a web page, in a string
-_graphics_toHTML = ->
-    file = fileFromModulePath("live/graphics.js")
-    if not file: throw Error("cannot find live/graphics.js on the module path")
-    # json may hold "</script>" in a text, a json string can say "<\/" instead
-    drawing = this.toJSON.replace("</", "<\\/")
-    [
-        "<!DOCTYPE html>",
-        "<meta charset=\"utf-8\"><title>hotel graphics</title>",
-        "<style>body { margin: 16px; background: #fbfaf7; } canvas { display: block; }</style>",
-        "<canvas id=\"drawing\"></canvas>",
-        "<script>$(_stringFromFile(file))</script>",
-        "<script>hotelGraphics.draw(document.getElementById(\"drawing\"), $drawing)</script>",
-        ""
-    ].join("\n")
-_install_method(Graphics, "toHTML", _graphics_toHTML)
-
-# Graphics.writeHTML(file): write the drawing as a web page to a file
-_graphics_writeHTML = file ->
-    io.File(file).write(this.toHTML)
-    this
-_install_method(Graphics, "writeHTML", _graphics_writeHTML)
-
 # TODO allow safe eval by not resolving modules and limited default env ...
 _eval = env (#env#) ->
     { args["frame"] and env }: compiler.load(this, name="<eval>", link=args["frame"], env, _env, (name -> resolve(name))).frame(link=args["frame"])

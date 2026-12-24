@@ -25,7 +25,6 @@ Decide how to take a block: `args.block(3)` ignores the 3 and returns the block 
 
 ## vm
 
-Graphics: drop what is left of it in the live editor (graphics.js also draws an Image): the native tl has the Canvas API the browser has.
 Canvas text in the native tl: ligatures, right to left and color emoji (src/raster/font.rs).
 `io.Path(".").toString` fails: a Path has no toString.
 Piped stdin (`echo x | tl`) runs as lines of REPL input, now it errors.

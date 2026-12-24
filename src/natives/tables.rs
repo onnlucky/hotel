@@ -308,50 +308,6 @@ pub const K_CHILD: &[(&str, Option<NativeFn>)] = &[
     ("err", Some(process::child_err)),
 ];
 
-// Graphics
-pub const GRAPHICS: &[(&str, Option<NativeFn>)] = &[
-    ("width", Some(todo)), // _graphics_width
-    ("height", Some(todo)), // _graphics_height
-    ("save", Some(todo)), // _save
-    ("restore", Some(todo)), // _restore
-    ("setOperator", Some(todo)), // _setOperator
-    ("setFillRule", Some(todo)), // _setFillRule
-    ("setLineCap", Some(todo)), // _setLineCap
-    ("setLineJoin", Some(todo)), // _setLineJoin
-    ("setLineWidth", Some(todo)), // _setLineWidth
-    ("setMiterLimit", Some(todo)), // _setMiterLimit
-    ("clip", Some(todo)), // _clip
-    ("resetClip", Some(todo)), // _resetClip
-    ("color", Some(todo)), // _color
-    ("fill", Some(todo)), // _fill
-    ("stroke", Some(todo)), // _stroke
-    ("newPath", Some(todo)), // _newPath
-    ("closePath", Some(todo)), // _closePath
-    ("moveTo", Some(todo)), // _moveTo
-    ("lineTo", Some(todo)), // _lineTo
-    ("curveTo", Some(todo)), // _curveTo
-    ("moveToRel", Some(todo)), // _moveToRel
-    ("lineToRel", Some(todo)), // _lineToRel
-    ("curveToRel", Some(todo)), // _curveToRel
-    ("arc", Some(todo)), // _arc
-    ("rectangle", Some(todo)), // _rectangle
-    ("text", Some(todo)), // _text
-    ("translate", Some(todo)), // _translate
-    ("scale", Some(todo)), // _scale
-    ("rotate", Some(todo)), // _rotate
-    ("setFont", Some(todo)), // _setFont
-    ("fillText", Some(todo)), // _fillText
-    ("flush", Some(todo)), // _flush
-    ("image", Some(todo)), // _image
-    ("toJSON", Some(todo)), // _graphics_toJSON
-    ("toHTML", None),
-    ("writeHTML", None),
-];
-
-pub const GRAPHICS_STATICS: &[(&str, Option<NativeFn>)] = &[
-    ("new", Some(todo)), // _Graphics_new
-];
-
 //. object Image: a grid of pixels, to draw on a `Canvas` or write to a PNG file; 0, 0 is the top left
 //. > img = Image.new(3, 2); img.set(0, 0, "red"); img.writePNG("red.png")
 pub const IMAGE: &[(&str, Option<NativeFn>)] = &[

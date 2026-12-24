@@ -330,31 +330,32 @@ a lot keeps its first and last 5000 lines (`… 10000 lines` between them). A st
 again drops what it printed before. Prints from a task a statement started that runs on after it
 go to the terminal.
 
-Drawings: a `Graphics` or an `Image` shows as `<Graphics 300x200>`, and its overlay draws it:
+Drawings: a `Canvas` or an `Image` shows as `<Canvas 300x200>`, and its overlay draws it:
 
 ```hotel
-g = Graphics.new(300, 200)
-g.color("tomato").arc(80, 100, 50).fill
-g.color(0, 0, 1).setLineWidth(6).moveTo(150, 40).lineTo(280, 160).stroke
+c = Canvas.new(300, 200)
+c.fillStyle = "tomato"
+c.fillRect(30, 50, 100, 100)
+c.strokeRect(150, 40, 130, 120)
 img = Image.fromGrid(["#..#", ".##."], ["#"="navy"])   # a pixel per character
-g.image(img, 200, 20, 64, 32)                         # drawn larger, its pixels stay sharp
+c.imageSmoothingEnabled = false                       # drawn larger, its pixels stay sharp
+c.drawImage(img, 200, 20, 64, 32)
 ```
 
-- A Graphics shows as it was there: hovering line 2 shows the circle without the line, a value
-  inside a function or block shows the drawing as far as it got in that run (the 3rd run of a loop
-  that draws a dot each time shows 3 dots). That works because a Graphics only records what is
-  drawn: it is drawn in the page, by `graphics.js`, and a number of operations tells how far it got.
-- An Image shows its pixels as they are now (`~` when they changed since), at least 120 pixels wide;
-  a Graphics at most 440, on a checkerboard where it is transparent.
-- Editing a statement that draws puts back what it drew (the journal keeps the number of operations
-  of a Graphics and the pixels of an Image), so it is drawn again, not twice.
-- A `Canvas` shows as it was there too. In the browser build one that is still drawn on while its
-  overlay shows, an animation of a task the script started, shows as it is now, drawn again on each
-  frame of the page it changed.
-- They are the methods of gtl's Graphics that draw (`color moveTo lineTo arc rectangle fill stroke
-  fillText image ...`), none that read back. `g.writeHTML("picture.html")` writes a page that draws
-  it, `img.writePNG("picture.png")` a PNG, so a script that draws is useful outside
-  the editor too. See `/doc Graphics` and `/doc Image` in the repl.
+- A Canvas shows as it was there: hovering line 3 shows the filled square without the other one, a
+  value inside a function or block shows the drawing as far as it got in that run (the 3rd run of a
+  loop that draws a dot each time shows 3 dots). That works for its first 1000 commands, which it
+  keeps to draw again.
+- In the browser build a Canvas that is still drawn on while its overlay shows, an animation of a
+  task the script started, shows as it is now, drawn again on each frame of the page it changed.
+- An Image shows its pixels as they are now (`~` when they changed since).
+- Both show at most 440 pixels wide or high, a small one larger, on a checkerboard where they are
+  transparent.
+- Editing a statement that draws puts back what it drew (the journal keeps how many commands a
+  Canvas had, and the pixels of an Image), so it is drawn again, not twice.
+- `img.writePNG("picture.png")` writes a PNG, of a Canvas with `c.getImageData(0, 0, 300, 200)`, so
+  a script that draws is useful outside the editor too. See `/doc Canvas` and `/doc Image` in the
+  repl.
 
 A statement that fails shows its error after it, underlined: clicking it stops at that error and
 shows what led to it. A parse error shows on the line it is in, and the place where the parser got
@@ -528,7 +529,7 @@ leave the state alone. Tracing is off while it runs. Buffers are not guarded.
 
 Files: `server.tl` splits the script into statements, runs and caches them and serves the
 page; `index.html` is the CodeMirror 6 editor (loaded from esm.sh, pinned by an import map);
-`graphics.js` draws a Graphics on a canvas, for the page and for `Graphics.writeHTML`; `edits.js`
+`editor.js` is the script of that page, which also draws an Image; `edits.js`
 has the text transforms of the palette (format, paste and indent, the translation) and the bracket
 scanner the page uses, as one global, `hotelEdits` (a plain script, so node can load it to try them:
 `node -e 'console.log(require("./edits.js").translate(src).text)'`).
@@ -569,15 +570,12 @@ The module caches (`_modules` of init.tl, the server's own) are `_journal_exempt
 statement that first used a module does not unload it.
 Drawings: `Image` is a native in `src/natives/image.rs`, `Canvas` in `src/natives/canvas.rs`. The
 page of the browser build draws a Canvas itself, the native server draws it again up to the command
-it had then and sends that as an Image (`_canvas_image`). `Graphics` was a native of the C VM; what
-follows of it is still to be dropped. A Graphics keeps its operations as
-Lists `[name, args...]` that only grow, its arguments checked and filled in; `_mutable_version(g)` is
-their number, which tracing keeps with a traced value (as for a MutableList), and `keep(v, version)`
-keeps for the page (`drawnUpto`). `/graphics` gives `g.toJSON(upto)`: `{width, height, ops, images}`,
-the pixels of the images it draws in base64 (an Image drawn shares its pixels until either changes,
-so it shows as it was drawn). The page draws a value whose preview is `<Graphics WxH>` or `<Image
-WxH>` with `hotelGraphics.draw`. A journal keeps the number of operations of a Graphics (undo drops
-the newer ones) and the pixels of an Image.
+it had then and sends that as an Image (`_canvas_image`). `_mutable_version(c)` is the number of
+commands of a Canvas, which tracing keeps with a traced value (as for a MutableList), and
+`keep(v, version)` keeps for the page (`drawnUpto`). The page asks `/drawing` for a value whose
+preview is `<Canvas WxH>` or `<Image WxH>`: `{width, height, rgba}` for an Image, its pixels in
+base64 (`drawImage` in `editor.js`), `{canvas, upto, width, height}` for a Canvas in the browser build.
+A journal keeps the position of a Canvas in its commands and the pixels of an Image.
 Printing: `print` in the script is `scriptPrint` (unless the script names something `print`); a
 print call has a print site, a point of its own (see `analyze`), which `_code_trace` gives the VM with
 the statement it is in, and `scriptPrint` asks `_trace_here()` for the run and site of its caller. It

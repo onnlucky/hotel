@@ -318,12 +318,10 @@ preview = v(=undefined), max(=null), changed(=null) ->
            {             }: ""
     size + mark + out.join + "..."
 
-# a Graphics, Image or Canvas, the page draws it (graphics.js, or the canvas itself in the browser);
-# how many operations a Graphics or Canvas had, by id
-DRAWINGS = [|"Graphics", "Image", "Canvas"|]
+# an Image or Canvas, the page draws it; how many commands a Canvas had, by id
+DRAWINGS = [|"Image", "Canvas"|]
 isDrawing = v(=undefined) -> isDefined(v) and v != null and DRAWINGS.has(_type_name(v))
 drawnUpto = Map.mutable
-MAX_DRAWN = 300_000 # operations of a drawing the page gets
 
 # values that can be inspected get an id, the page asks for their children by id
 handles = Map.mutable
@@ -334,8 +332,8 @@ register = v(=undefined) ->
     handles[$nextId] = v
     $nextId
 
-# every value a statement produced gets an id too, so it can be copied; a Graphics also keeps how
-# many operations it had then (version, else now), to draw it as it was (see drawing)
+# every value a statement produced gets an id too, so it can be copied; a Canvas also keeps how
+# many commands it had then (version, else now), to draw it as it was (see drawing)
 keep = v(=undefined), version ->
     $nextId += 1
     handles[$nextId] = storable(v)
@@ -343,20 +341,17 @@ keep = v(=undefined), version ->
                                           {                   }: mutableVersion(v)
     $nextId
 
-# the drawing of the value with req.id as json ({width, height, ops, images}, see Graphics.toJSON), a
-# Graphics as it was when it was kept (see keep), and a Canvas as it was after upto commands: in the
-# browser build the page draws it itself ({canvas, upto, width, height}, see hotel.js showCanvas),
-# the native tl sends it as an Image
+# the drawing of the value with req.id as json: an Image as it is now ({width, height, rgba}, see
+# Image.toJSON), a Canvas as it was when it was kept (see keep), after upto commands: in the browser
+# build the page draws it itself ({canvas, upto, width, height}, see hotel.js showCanvas), the native
+# tl sends it as an Image
 drawing = req ->
     v = unkept(handles.get(req?id))
     if not isDrawing(v): return json.toString({error="not a drawing"})
     if _type_name(v) == "Image": return v.toJSON
-    if _type_name(v) == "Canvas":
-        if system.platform != "web": return _canvas_image(v, drawnUpto.get(req.id, null)).toJSON
-        return json.toString({canvas=_canvas_handle(v), upto=drawnUpto.get(req.id, null), width=v.width, height=v.height})
     upto = drawnUpto.get(req.id, null)
-    if isNumber(upto) and upto > MAX_DRAWN: return json.toString({error="$upto operations, too many to show"})
-    v.toJSON(upto)
+    if system.platform != "web": return _canvas_image(v, upto).toJSON
+    json.toString({canvas=_canvas_handle(v), upto=upto, width=v.width, height=v.height})
 
 # whether v is an Error / DeadlockError value carrying a StackTrace (caught or from task.result)
 isErrorValue = v(=undefined) ->
@@ -3460,7 +3455,7 @@ handle = url, body ->
     { url == "/prints"  }: return [JSON, json.toString(printLog(body()))]
     { url == "/inspect" }: return [JSON, json.toString(inspect(body()))]
     { url == "/error"   }: return [JSON, json.toString(errorValue(body()))]
-    { url == "/graphics" }: return [JSON, drawing(body())]
+    { url == "/drawing" }: return [JSON, drawing(body())]
     { url == "/copy"    }: return [JSON, json.toString(copy(body()))]
     { url == "/eval"    }: return [JSON, json.toString(evalHover(body()))]
     { url == "/value"   }: return [JSON, json.toString(valueOf(body()))]
@@ -3520,7 +3515,6 @@ server.serve: conn ->
         return reply(conn, "text/plain", "reference.html not built yet (run ./tl web/site/build.tl)")
     { url == "/editor.css" }: return reply(conn, "text/css; charset=utf-8", io.File("$here/editor.css").readString)
     { url == "/editor.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/editor.js").readString)
-    { url == "/graphics.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/graphics.js").readString)
     { url == "/edits.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/edits.js").readString)
     res = handle(url, -> conn.body)
     { res }: reply(conn, res[1], res[2])
