@@ -892,6 +892,7 @@ undo = res ->
             # let aborted tasks unwind and release any locks before undoing
             2.times: Task.yield
         _env["_journal_undo"](res.journal)
+    if res?defined: LINKS.undo(res.defined, res.closed)
 cancelLimitPaused = ->
     if not $limitPaused: return
     p = $limitPaused
@@ -1099,22 +1100,58 @@ tryAnalyze = text, ast, prev ->
         return Map.mutable, Map.mutable, null, null, false, []
     analyze(text, ast, prev)
 
+# the functions and classes that still see the names defined below them, as in a file (see
+# modules/latelink.tl)
+LINKS = latelink.Links(false)
+if JOURNALS: [LINKS.open, LINKS.wanted].each: m -> _env["_journal_exempt"](m)
+
+# add the result of the next statement to the cache, with defined and closed: what undoing it needs
+addResult = res ->
+    if not res.link:
+        cache.add(res)
+        return
+    prev = { cache.size > 0 }: cache[-1].frame
+           {                }: true
+    closed = LINKS.use(res.link)
+    # (one that failed has the frame before it)
+    defined = LINKS.define(res.link, res.frame, prev)
+    cache.add(Object.set(res, {defined=defined, closed=closed}))
+
+# the names defined below statement n that it sees, for code compiled in its place (see focusRerun)
+forwardOf = n ->
+    if n > cache.size or not cache[n]?defined or not cache[n].defined.opened: return latelink.NO_NAMES
+    id = cache[n].link.id
+    names = Map.mutable
+    var $n = n + 1
+    while $n <= cache.size:
+        res = cache[$n]
+        $n += 1
+        if not res?defined: continue
+        replaced = res.defined.replaced
+        if res.closed.any(d -> d.id == id) or (replaced and replaced.id == id): break
+        res.defined.names.each: name, v -> names[name] = v
+    names.toMap
+
 # compile a statement with tracing, on top of frame prev: returns frame, bodies, points, the
 # print site of the statement itself (see analyze), whether it is a passive assignment, the name of
 # its module, the module and whether it shows all values of its last statement: each compiled
 # statement is a module of its own, `<live:N>`, so the frames of an error tell which statement they
 # are in (see errorFrames)
 var $moduleId = 0
-compileStatement = text, prev ->
+compileStatement = text, prev, forward(=latelink.NO_NAMES) ->
     ast = compiler.parse(text)
+    name = latelink.definedName(ast) # before analyze adds to it
     bodies, points, site, top, all, tops = tryAnalyze(text, ast, prev)
-    buf = compiler.compile(text, ast, buffer=true, link=prev)
     $moduleId += 1
     module = "<live:$($moduleId)>"
-    loaded = compiler.load(buf, name=module, link=prev, TRACE_ENV, _env, resolveModule)
+    lookup = n ->
+        { isDefined(Object.get(TRACE_ENV, n)) }: Object.get(TRACE_ENV, n)
+        { isDefined(_env[n])                  }: _env[n]
+        {                                     }: resolveModule(n)
+    loaded, link = latelink.load(text, ast, name, prev, module, lookup, forward)
     codes = registerCodes(loaded.module, bodies, top)
     frame = loaded.frame(link=prev)
-    return frame, bodies, points, site, ast.body.size == 1 and passiveAssign(ast.body[1]), module, loaded.module, all, codes, tops
+    return frame, bodies, points, site, ast.body.size == 1 and passiveAssign(ast.body[1]), module, loaded.module, all, codes, tops, link
 
 # whether mutable value v changed since it had version (see _mutable_version)
 changedSince = v(=undefined), version -> isNumber(version) and isMutable(v) and version != mutableVersion(v)
@@ -1426,7 +1463,7 @@ wrapStatement = res, rerun, trace, shape, journal, log, showLog, stopTrace ->
     traces = sumPair[1]
     shows = sumPair[2]
     isPassive = shape.get("passive", false) or (res.status == "ok" and res.value == "null" and shows != null)
-    res = Object.set(res, {bodies=shape.get("bodies", Map.mutable), points=shape.get("points", Map.mutable), traces=traces, rawRuns=runs, journal=journal, effects=effectsOf(journal, rerun), prints=log, shows=shows, passive=isPassive, module=shape.get("module", null), mod=shape.get("mod", null), quota=$quota, time=$time})
+    res = Object.set(res, {bodies=shape.get("bodies", Map.mutable), points=shape.get("points", Map.mutable), traces=traces, rawRuns=runs, journal=journal, effects=effectsOf(journal, rerun), prints=log, shows=shows, passive=isPassive, module=shape.get("module", null), mod=shape.get("mod", null), link=shape.get("link", null), quota=$quota, time=$time})
     # a statement that ends in a print shows what that printed last; one that has no value (null)
     # what it printed last
     if res.status != "ok": return res
@@ -1470,7 +1507,8 @@ runStatement = statement, prev, rerun, prepare(=null) ->
     SHOWING[1] = showLog
     compileWrap = ->
         catch: e -> return null, e
-        frame, bodies, points, site, passive, module, mod, all, codes, tops = compileStatement(statement.text, prev)
+        frame, bodies, points, site, passive, module, mod, all, codes, tops, link = compileStatement(statement.text, prev)
+        shape["link"] = link
         return [frame, bodies, points, site, passive, module, mod, all, codes, tops], null
     comp, compileErr = compileWrap()
     if not comp:
@@ -1557,12 +1595,12 @@ resumeLimitPaused = version ->
               {                }: "Out of quota"
         base = {source=p.statement.text, frame=p.prev, status="limit", value=msg, id=null, resumable=true}
         cache.pop
-        cache.add(Object.set(wrapStatement(base, p.rerun, p.trace, p.shape, p.journal, p.log, p.showLog, false), {quota=null, time=newTime}))
+        addResult(Object.set(wrapStatement(base, p.rerun, p.trace, p.shape, p.journal, p.log, p.showLog, false), {quota=null, time=newTime}))
         return true
     _env["_journal_limit_pause"](p.journal, false)
     base = finishTask(p.statement, p.prev, p.trace, p.shape, p.frame, p.all, p.task)
     cache.pop
-    cache.add(Object.set(wrapStatement(base, p.rerun, p.trace, p.shape, p.journal, p.log, p.showLog, true), {quota=null, time=newTime}))
+    addResult(Object.set(wrapStatement(base, p.rerun, p.trace, p.shape, p.journal, p.log, p.showLog, true), {quota=null, time=newTime}))
     true
 
 # results of statements run since the last restart, in order: {source, frame, status, value, id,
@@ -1623,7 +1661,7 @@ runUpTo = statements, target, version, deadline(=null) ->
         if version != $version:
             undo(res)
             return false
-        cache.add(res)
+        addResult(res)
         $ranTo = max($ranTo, cache.size)
         if deadline and cache.size < target and time() > deadline and not stopsRun(res):
             $more = true
@@ -1914,7 +1952,7 @@ focusRerun = statements, line, col, source, changes ->
                {       }: true
         compiled = (
             catch: err -> return {failed=messageOf(err)}
-            frame, bodies, points, site, passive, name, module = compileStatement(hybrid.toList.join("\n"), prev)
+            frame, bodies, points, site, passive, name, module = compileStatement(hybrid.toList.join("\n"), prev, forwardOf(n))
             {bodies=bodies, points=points, module=module}
         )
         if compiled?failed:
@@ -2171,7 +2209,7 @@ breakRunner = statements, version ->
         if version != $version:
             undo(res)
             break
-        cache.add(res)
+        addResult(res)
         $ranTo = max($ranTo, cache.size)
     breakDone()
 

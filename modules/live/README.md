@@ -200,6 +200,8 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   time, up to a second): what is above a slow statement shows while it runs, the values below it stay
   dimmed until it is done. A statement is never cut off halfway.
 - Editing a statement above ones that already ran restarts the script and runs up to it.
+- As in a file, a function sees what is defined below it, up to where it is first used, so functions
+  can call each other (`modules/latelink.tl`, as in the repl). Not a `var` below it: that is `not known`.
 - Each statement runs in a Task with a quota and a recursion limit: endless loops and endless
   recursion show `Out of quota` / `Out of recursion` instead of hanging the editor.
   A statement also gets 0.5 s of run time (time waiting for io does not count), which stops code

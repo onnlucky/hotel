@@ -233,7 +233,7 @@ keywords = ["if", "else", "var", "loop", "while", "return", "break", "continue",
     "null", "undefined", "extend", "class", "mutable", "super", "this", "args", "unless"]
 
 # modules that are part of the runtime, not meant to be used directly
-internalModules = ["init", "compiler", "commandline", "repl", "snippets", "httpparser", "openssl", "zlib", "completion"]
+internalModules = ["init", "compiler", "commandline", "repl", "latelink", "snippets", "httpparser", "openssl", "zlib", "completion"]
 
 # moduleNames: the modules on the module path, like io, json and http, sorted
 moduleNames = ->

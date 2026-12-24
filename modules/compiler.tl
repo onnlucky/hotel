@@ -184,6 +184,8 @@ compile = (text, ast(=null) ->
     globals = Map.mutable
     functions = List.mutable
     ids = List.mutable                # what is known of each name, by its id
+    used = args.get("used", null)     # a MutableSet that gets the names of the link frame the code reads
+    linked = Set.mutable              # the ids of the names of the link frame
 
     var closefn
     ScopeClass = {
@@ -250,6 +252,7 @@ compile = (text, ast(=null) ->
             found = this.names[name]
             ref = { found?field and level }: null
                   {                       }: found
+            if used and ref and not args["peek"] and linked.has(ref.id): used.add(name)
             if ref?fn and not args["peek"]:
                 if functions[ref.fn].open: closefn(ref.fn)
             if ref and this.open[name] and not args["peek"]:
@@ -504,6 +507,7 @@ compile = (text, ast(=null) ->
                 value, name, type, pos = linkframe.get(($at += 1))
                 if not name: break
                 _, id = scope.add(name, pos, type=type)
+                linked.add(id)
                 # a class from before: its members, for the classes that extend it
                 if isUserClass(value): ids[id] = Object.set(ids[id], "members", _class_members(value).toMap)
         { term.type == "function" }:

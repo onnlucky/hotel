@@ -35,3 +35,15 @@ test "an error does not stop the rest, but shows in the exit status":
     assert out.endsWith("7\n"), out
     out, status = piping("1")
     assert status == 0
+
+test "a function sees what is defined after it":
+    assert piping("f = n -> g(n) + 1\ng = n -> h(n)\nh = n -> n * 2\nf(3)") == "7\n"
+    assert piping("f = -> A(W)\nW = 2\nclass A(x)\nf()") == "A(x=2)\n"
+    assert piping("f = -> gcd(4, 2)\ngcd = a, b -> 9\nf()") == "9\n"
+
+test "a function that failed on a name works when that is defined":
+    out = piping("f = -> g()\nf()\ng = -> 5\nf()\ng = -> 6\nf()")
+    assert out.find("error: 'g' is not known") and out.endsWith("5\n5\n"), out
+
+test "a function that was used keeps the globals it used":
+    assert piping("f = -> gcd(4, 2)\nf()\ngcd = a, b -> 9\nf()") == "2\n2\n"

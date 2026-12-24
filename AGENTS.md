@@ -72,6 +72,7 @@ node test/bench/ab.mjs A B       # two built checkouts side by side, natively an
 | `modules/compiler.tl` | Compiler from parse tree to bytecode (written in hotel) |
 | `modules/io.tl`, `json.tl`, `http.tl`, `html.tl`, `log.tl`, … | Std modules, auto-loaded on first reference by name (`io.File(...)` just works) |
 | `modules/commandline.tl` | The interactive REPL: line editor, history (`~/.tlhistory`), tab completion, `/help` `/modules` `/doc` `/vars` `/quit` |
+| `modules/latelink.tl` | Lets a function compiled on its own (live editor, REPL) see names defined after it, as in a file |
 | `modules/completion.tl` | Names, members (`membersOf`) and docs (`tldoc.txt`) for completion, shared by the REPL and the live editor |
 | `tools/parser/hotel.tlg` | **The grammar** (PEG, tlmeta). Source of truth for syntax; `tlmeta.tlg` there is the generator (`tlmeta.tl`), `rustabstract.tl` its Rust backend |
 | `tools/` | What builds hotel: `tlcompiler`, `docindex.tl` (builds `modules/tldoc.txt`, installed next to the modules, from the doc comments; the REPL reads it for `/doc` and completion), `release.sh`; `tlmeta/` the parser generator that writes hotel (`tlmeta`, installed, makes `modules/sizzle.tl`), `editors/` vim and sublime syntax, `tree-sitter-hotel` (a grammar for highlighting in zed, neovim, helix) and the zed extension |

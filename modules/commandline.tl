@@ -64,11 +64,11 @@ evalQuiet = code ->
     frame = code.eval(frame=env, externalenv)
     frame.run
 
+var session = latelink.Session({})
+
 # evaluate code, keep its definitions, and print its value if it has one
 evalPrint = code ->
-    frame = code.eval(frame=env, externalenv)
-    assert(isFrame(frame))
-    res = frame.run
+    res, frame = session.run(code, env)
     env = frame
     if not frame.allStored and isDefined(res) and res != null: print(toString(res))
 
@@ -448,6 +448,7 @@ piped = ->
 # TODO make more generic, and have it work over telnet oid?
 commandline = env ->
     externalenv = env or {}
+    session = latelink.Session(externalenv)
     if not interactive: return piped()
     inbuf = Buffer.new
     while $running:
