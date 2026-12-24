@@ -380,16 +380,24 @@ fn write_parts<T>(out: &mut String, begin: &str, parts: impl Iterator<Item = T>,
     true
 }
 
+/// the most text made of a collection at once, the last element may make it longer
+pub const MOST_TEXT: usize = 1 << 20;
+
 /// a value as hotel code, as _value_text in modules/init.tl has it; open: the collections around it.
-/// False when something in it is not plain: circular, locked by another task, or with a toString of its own
-fn write_code(vm: &Vm, out: &mut String, v: &Value, open: &mut Vec<Value>) -> bool {
-    let key = |vm: &Vm, out: &mut String, k: &Value, open: &mut Vec<Value>| match k {
+/// False when something in it is not plain: circular, locked by another task, or with a toString of its own;
+/// or when there are more than left elements in it, or too much text
+fn write_code(vm: &Vm, out: &mut String, v: &Value, open: &mut Vec<Value>, left: &mut usize) -> bool {
+    if *left == 0 || out.len() > MOST_TEXT {
+        return false;
+    }
+    *left -= 1;
+    let key = |vm: &Vm, out: &mut String, k: &Value, open: &mut Vec<Value>, left: &mut usize| match k {
         // a name as it is; `@` can be in a name, but not in one that is written so
         Value::Str(s) if print::is_name(s.as_str()) && !s.as_str().starts_with('$') && !s.as_str().contains('@') => {
             out.push_str(s.as_str());
             true
         }
-        k => write_code(vm, out, k, open),
+        k => write_code(vm, out, k, open, left),
     };
     match v {
         Value::Null | Value::Str(_) | Value::Float(_) => out.push_str(&print::repr(v)),
@@ -400,24 +408,24 @@ fn write_code(vm: &Vm, out: &mut String, v: &Value, open: &mut Vec<Value>) -> bo
                 return false;
             }
             open.push(v.clone());
-            let entry = |out: &mut String, (k, v): &(Value, Value), open: &mut Vec<Value>| {
-                key(vm, out, k, open) && {
+            let entry = |out: &mut String, (k, v): &(Value, Value), open: &mut Vec<Value>, left: &mut usize| {
+                key(vm, out, k, open, left) && {
                     out.push('=');
-                    write_code(vm, out, v, open)
+                    write_code(vm, out, v, open, left)
                 }
             };
             let done = match v {
-                Value::List(l) => write_parts(out, "[", l.items.iter(), "]", |out, v| write_code(vm, out, v, open)),
-                Value::MList(l) => write_parts(out, "[", l.items.borrow().iter(), "]", |out, v| write_code(vm, out, v, open)),
-                Value::Set(s) => write_parts(out, "[|", s.table.entries.iter(), "|]", |out, e| write_code(vm, out, &e.0, open)),
+                Value::List(l) => write_parts(out, "[", l.items.iter(), "]", |out, v| write_code(vm, out, v, open, left)),
+                Value::MList(l) => write_parts(out, "[", l.items.borrow().iter(), "]", |out, v| write_code(vm, out, v, open, left)),
+                Value::Set(s) => write_parts(out, "[|", s.table.entries.iter(), "|]", |out, e| write_code(vm, out, &e.0, open, left)),
                 Value::MSet(s) => {
-                    write_parts(out, "[|", s.table.borrow().entries.iter(), "|]", |out, e| write_code(vm, out, &e.0, open))
+                    write_parts(out, "[|", s.table.borrow().entries.iter(), "|]", |out, e| write_code(vm, out, &e.0, open, left))
                 }
                 Value::Map(m) if m.table.len() > 0 => {
-                    write_parts(out, "[", m.table.entries.iter(), "]", |out, e| entry(out, e, open))
+                    write_parts(out, "[", m.table.entries.iter(), "]", |out, e| entry(out, e, open, left))
                 }
                 Value::MMap(m) if m.table.borrow().len() > 0 => {
-                    write_parts(out, "[", m.table.borrow().entries.iter(), "]", |out, e| entry(out, e, open))
+                    write_parts(out, "[", m.table.borrow().entries.iter(), "]", |out, e| entry(out, e, open, left))
                 }
                 Value::Map(_) | Value::MMap(_) => {
                     out.push_str("[=]");
@@ -428,7 +436,7 @@ fn write_code(vm: &Vm, out: &mut String, v: &Value, open: &mut Vec<Value>) -> bo
                     let asked = o.keys.iter().any(|k| matches!(k.as_str(), "class" | "toString" | "_get"));
                     !asked
                         && write_parts(out, "{", o.pairs().into_iter(), "}", |out, (k, v)| {
-                            entry(out, &(Value::Str(k), v), open)
+                            entry(out, &(Value::Str(k), v), open, left)
                         })
                 }
                 _ => false,
@@ -441,10 +449,11 @@ fn write_code(vm: &Vm, out: &mut String, v: &Value, open: &mut Vec<Value>) -> bo
     true
 }
 
-/// _plain_text(collection): its text as hotel code, or null when hotel has to work it out
+/// _plain_text(value, most=100_000): its text as hotel code, or null when hotel has to work it out, as for one
+/// that is too large to do at once
 pub fn plain_text(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut out = String::new();
-    match write_code(vm, &mut out, &args.arg(0), &mut vec![]) {
+    match write_code(vm, &mut out, &args.arg(0), &mut vec![], &mut super::iterate::budget(args, 1)) {
         true => Value::string(out).into(),
         false => Value::Null.into(),
     }

@@ -197,7 +197,7 @@ fn write_text(out: &mut String, text: &str) {
     out.push('"');
 }
 
-fn write_entries<'a>(out: &mut String, entries: impl Iterator<Item = (&'a Value, Option<&'a Value>)>, depth: usize) -> bool {
+fn write_entries<'a>(out: &mut String, entries: impl Iterator<Item = (&'a Value, Option<&'a Value>)>, depth: usize, left: &mut usize) -> bool {
     out.push('{');
     for (i, (k, v)) in entries.enumerate() {
         if i > 0 {
@@ -210,7 +210,7 @@ fn write_entries<'a>(out: &mut String, entries: impl Iterator<Item = (&'a Value,
         }
         out.push(':');
         // the elements of a set are true
-        if !write(out, v.unwrap_or(&Value::Bool(true)), depth) {
+        if !write(out, v.unwrap_or(&Value::Bool(true)), depth, left) {
             return false;
         }
     }
@@ -218,11 +218,12 @@ fn write_entries<'a>(out: &mut String, entries: impl Iterator<Item = (&'a Value,
     true
 }
 
-/// write v as json; false when something in it is not plain
-fn write(out: &mut String, v: &Value, depth: usize) -> bool {
-    if depth > MAX_DEPTH {
+/// write v as json; false when something in it is not plain, or there are more than left elements in it
+fn write(out: &mut String, v: &Value, depth: usize, left: &mut usize) -> bool {
+    if depth > MAX_DEPTH || *left == 0 || out.len() > super::strings::MOST_TEXT {
         return false;
     }
+    *left -= 1;
     match v {
         Value::Null | Value::Undef(_) => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -234,7 +235,7 @@ fn write(out: &mut String, v: &Value, depth: usize) -> bool {
                 if i > 0 {
                     out.push(',');
                 }
-                if !write(out, v, depth + 1) {
+                if !write(out, v, depth + 1, left) {
                     return false;
                 }
             }
@@ -248,23 +249,24 @@ fn write(out: &mut String, v: &Value, depth: usize) -> bool {
                 }
                 write_text(out, k.as_str());
                 out.push(':');
-                if !write(out, &o.vals.borrow()[i], depth + 1) {
+                if !write(out, &o.vals.borrow()[i], depth + 1, left) {
                     return false;
                 }
             }
             out.push('}');
         }
-        Value::Map(m) => return write_entries(out, m.table.entries.iter().map(|(k, v)| (k, Some(v))), depth + 1),
-        Value::Set(s) => return write_entries(out, s.table.entries.iter().map(|(k, _)| (k, None)), depth + 1),
+        Value::Map(m) => return write_entries(out, m.table.entries.iter().map(|(k, v)| (k, Some(v))), depth + 1, left),
+        Value::Set(s) => return write_entries(out, s.table.entries.iter().map(|(k, _)| (k, None)), depth + 1, left),
         _ => return false,
     }
     true
 }
 
-/// _json_text(value): a plain value as json, else null
+/// _json_text(value, most=100_000): a plain value as json; null for any other, or one that is too large to
+/// do at once
 pub fn json_text(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut out = String::new();
-    match write(&mut out, &args.arg(0), 0) {
+    match write(&mut out, &args.arg(0), 0, &mut super::iterate::budget(args, 1)) {
         true => Value::string(out).into(),
         false => Value::Null.into(),
     }

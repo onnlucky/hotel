@@ -654,11 +654,24 @@ pub fn sum_plain(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
-/// _flatten_plain(list): the list with the elements of the lists in it, however deep, in their place;
-/// null when one of those is locked by another task, or in itself
+/// how many elements a native goes through at once, when that can be many more than it is given (a list
+/// can have the same list in it many times): with more, hotel does it a part at a time
+const MOST: usize = 100_000;
+
+/// the most a native does at once: argument at, or MOST
+pub fn budget(args: &Args, at: usize) -> usize {
+    match args.get(at) {
+        Some(Value::Int(n)) => *n as usize,
+        _ => MOST,
+    }
+}
+
+/// _flatten_plain(list, most=100_000): the list with the elements of the lists in it, however deep, in
+/// their place; null when one of those is locked by another task, or in itself, or there are too many
 pub fn flatten_plain(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let list = args.arg(0);
-    let mut res = Vec::with_capacity(size_of(vm, &list));
+    let mut left = budget(args, 1);
+    let mut res = Vec::with_capacity(size_of(vm, &list).min(left));
     // the lists being read, the innermost last, and where
     let mut open: Vec<(Value, usize)> = vec![(list, 0)];
     while let Some((list, at)) = open.last_mut() {
@@ -669,6 +682,10 @@ pub fn flatten_plain(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             _ => return Value::Null.into(),
         };
         *at += 1;
+        if left == 0 {
+            return Value::Null.into();
+        }
+        left -= 1;
         match e {
             None => {
                 open.pop();
@@ -846,7 +863,10 @@ fn pairs(args: &Args) -> Vec<Value> {
 }
 //. Map.toList: a list of [key, value] lists
 //. > [a=1, b=2].toList == [["a", 1], ["b", 2]]
-pub fn map_to_list(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn map_to_list(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if size_of(vm, &this(args)) > MOST {
+        return hotel(vm, args, "_map_to_list");
+    }
     Value::list(pairs(args)).into()
 }
 
@@ -957,34 +977,57 @@ fn before(a: &Value, b: &Value) -> Option<bool> {
     }
 }
 
+/// how much a native does before it makes a call, for the task's limits and the other tasks
+const PAUSE: usize = 2000;
+
 /// items in order by a merge sort, when there is only one order for them. Two that are next to each other
 /// in the result were compared, so if any two are alike in order only, that is seen
-fn merge_sort(items: &[Value], before: fn(&Value, &Value) -> Option<bool>) -> Option<Vec<Value>> {
-    let mut from: Vec<Value> = items.to_vec();
-    let mut to: Vec<Value> = Vec::with_capacity(from.len());
-    let mut run = 1;
-    while run < from.len() {
-        let mut start = 0;
-        while start < from.len() {
-            let mid = (start + run).min(from.len());
-            let end = (mid + run).min(from.len());
-            let (mut a, mut b) = (start, mid);
-            while a < mid && b < end {
-                let second = before(&from[b], &from[a])?;
-                let next = if second { &mut b } else { &mut a };
-                to.push(std::mem::replace(&mut from[*next], Value::Null));
-                *next += 1;
-            }
-            for i in (a..mid).chain(b..end) {
-                to.push(std::mem::replace(&mut from[i], Value::Null));
-            }
-            start = end;
-        }
-        from.clear();
-        std::mem::swap(&mut from, &mut to);
-        run *= 2;
+struct Merge {
+    before: fn(&Value, &Value) -> Option<bool>,
+    from: Vec<Value>,
+    to: Vec<Value>,
+    /// the size of the parts of from that are in order, and where the two being merged start
+    run: usize,
+    start: usize,
+    /// how many elements of each of those two are in to
+    taken: (usize, usize),
+}
+impl Merge {
+    fn new(items: &[Value], before: fn(&Value, &Value) -> Option<bool>) -> Merge {
+        Merge { before, from: items.to_vec(), to: Vec::with_capacity(items.len()), run: 1, start: 0, taken: (0, 0) }
     }
-    Some(from)
+    /// go on, for about PAUSE elements: whether from is in order now; None if there is no one order
+    fn go(&mut self) -> Option<bool> {
+        let size = self.from.len();
+        let mut left = PAUSE;
+        while self.run < size {
+            while self.start < size {
+                let mid = (self.start + self.run).min(size);
+                let end = (mid + self.run).min(size);
+                let (mut a, mut b) = (self.start + self.taken.0, mid + self.taken.1);
+                // the rest of the other part, once one has no more, is not much work
+                while a < mid && b < end {
+                    if left == 0 {
+                        self.taken = (a - self.start, b - mid);
+                        return Some(false);
+                    }
+                    left -= 1;
+                    let second = (self.before)(&self.from[b], &self.from[a])?;
+                    let next = if second { &mut b } else { &mut a };
+                    self.to.push(std::mem::replace(&mut self.from[*next], Value::Null));
+                    *next += 1;
+                }
+                for i in (a..mid).chain(b..end) {
+                    self.to.push(std::mem::replace(&mut self.from[i], Value::Null));
+                }
+                (self.start, self.taken) = (end, (0, 0));
+            }
+            self.from.clear();
+            std::mem::swap(&mut self.from, &mut self.to);
+            (self.start, self.run) = (0, self.run * 2);
+        }
+        Some(true)
+    }
 }
 
 /// what the sorted elements become
@@ -1004,6 +1047,8 @@ struct Sort {
     /// the function, or that of a native that compares, called now and then
     f: Value,
     compare: Option<fn(&Value, &Value) -> i64>,
+    /// tried first when it compares: the call it waits for has no answer
+    merge: Option<Merge>,
     /// the parts still to do, the next one last: first and last position
     parts: Vec<(usize, usize)>,
     /// of the part being done: the pivot, taken out of its first position; where the next element to
@@ -1018,7 +1063,7 @@ struct Sort {
 impl Sort {
     fn new(items: Vec<Value>, f: Value, into: Into) -> Sort {
         let parts = if items.len() > 1 { vec![(0, items.len() - 1)] } else { vec![] };
-        Sort { items, into, f, compare: None, parts, part: (0, 0), pivot: Value::Null, at: 0, end: 0, busy: false, started: false }
+        Sort { items, into, f, compare: None, merge: None, parts, part: (0, 0), pivot: Value::Null, at: 0, end: 0, busy: false, started: false }
     }
     /// the next two to compare: the first is before the second if the answer is true
     fn next(&mut self) -> Option<(Value, Value)> {
@@ -1077,8 +1122,28 @@ impl Sort {
             }
         }
     }
+    /// a call that compares two, for the task's limits and the other tasks
+    fn pause(&mut self, vm: &mut Vm, two: (Value, Value)) -> Step {
+        vm.spend(PAUSE as i64);
+        let two = vm.args_for(self.f.clone(), [two.0, two.1]);
+        call(vm, two)
+    }
+    /// go on with the merge sort, if that is what it does
+    fn merge(&mut self, vm: &mut Vm) -> Option<Step> {
+        match self.merge.as_mut()?.go() {
+            Some(true) => {
+                self.items = self.merge.take()?.from;
+                Some(self.end(vm))
+            }
+            Some(false) => Some(self.pause(vm, (Value::Null, Value::Null))),
+            None => {
+                self.merge = None;
+                None
+            }
+        }
+    }
     fn step(&mut self, vm: &mut Vm) -> Step {
-        let mut left = 200;
+        let mut left = PAUSE;
         match self.next() {
             Some((a, b)) if self.compare.is_none() => {
                 let two = vm.args_for(self.f.clone(), [a, b]);
@@ -1087,9 +1152,7 @@ impl Sort {
             Some(mut two) => loop {
                 left -= 1;
                 if left == 0 {
-                    // a call now and then, for the task's limits and the other tasks
-                    let two = vm.args_for(self.f.clone(), [two.0, two.1]);
-                    return call(vm, two);
+                    return self.pause(vm, two);
                 }
                 let order = self.compare.unwrap()(&two.0, &two.1);
                 self.answer(order == -1);
@@ -1114,7 +1177,11 @@ impl NativeFrame for Sort {
         "sort"
     }
     fn resume(&mut self, vm: &mut Vm, value: Value) -> Step {
-        if self.started {
+        if self.merge.is_some() {
+            if let Some(step) = self.merge(vm) {
+                return step;
+            }
+        } else if self.started {
             self.answer(match self.compare {
                 Some(_) => matches!(value, Value::Int(-1)),
                 None => value.first().truthy(),
@@ -1136,6 +1203,10 @@ impl NativeFrame for Sort {
     fn trace(&self, t: &mut Tracer) {
         t.values(&self.items);
         t.values([&self.f, &self.pivot]);
+        if let Some(m) = &self.merge {
+            t.values(&m.from);
+            t.values(&m.to);
+        }
         if let Into::MutableList(l) = &self.into {
             t.gc(l);
         }
@@ -1155,11 +1226,14 @@ fn sort_plain(
     name: &str,
     into: Into,
 ) -> Flow {
-    if let Some(sorted) = merge_sort(&items, before) {
-        return Sort { items: sorted, ..Sort::new(vec![], Value::Null, into) }.result(vm);
-    }
+    let mut merge = Merge::new(&items, before);
+    let merge = match merge.go() {
+        Some(true) => return Sort { items: merge.from, ..Sort::new(vec![], Value::Null, into) }.result(vm),
+        Some(false) => Some(merge),
+        None => None,
+    };
     let f = vm.get_global(name).unwrap_or(Value::Null);
-    Flow::Push(Box::new(Sort { compare: Some(compare), ..Sort::new(items, f, into) }))
+    Flow::Push(Box::new(Sort { compare: Some(compare), merge, ..Sort::new(items, f, into) }))
 }
 
 //. List.sort(fn): a new list with the elements in order, from small to large
@@ -1179,6 +1253,7 @@ pub fn sort(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 //. MutableList.sortInPlace(fn): put the elements in order, see `List.sort`; returns the list
+//. it sorts the elements the list has at the start: what `fn` changes in the list is lost
 pub fn sort_in_place(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if let Some(error) = refused(vm, args, &["fn"]) {
         return error;

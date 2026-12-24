@@ -1208,6 +1208,14 @@ impl Vm {
         true
     }
 
+    /// a native did the work of about n calls: the next call counts for all of them, and looks at the clock
+    pub fn spend(&mut self, n: i64) {
+        self.ticks = ((self.ticks - n) & !255).max(0) + 1;
+        if self.limit > 1 {
+            self.limit = self.limit.saturating_sub(n as u64).max(1);
+        }
+    }
+
     /// take back a tick_quick, for a call that is made after all
     #[inline]
     pub fn untick(&mut self) {

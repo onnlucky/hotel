@@ -47,3 +47,48 @@ test "an undefined argument that a method does have":
     assert fails(-> [1].map(fn=undefined)) == "cannot pass undefined to 'map'"
     assert fails(-> [1].join(undefined)) == "cannot pass undefined to 'join'"
     assert fails(-> "a".split(on=undefined)) == "cannot pass undefined to 'split'"
+
+test "a long sort keeps to the limits of the task, and lets others run":
+    xs = List.fill(60_000): i -> i * 7919 % 100_003
+    t = Task.new(100)
+    t.run(-> xs.sort)
+    assert try(t.value, "stopped") == "stopped"
+    var others = 0
+    var done = false
+    other = !(
+        while not done:
+            others += 1
+            Task.yield
+    )
+    sorted = xs.sort
+    done = true
+    other.value
+    assert others > 1
+    assert sorted.size == 60_000
+    assert(2.to(sorted.size).all(i -> sorted[i - 1] <= sorted[i]))
+    # 1 and 1.0 can be in either order: the elements are sorted as a whole again
+    mixed = List.fill(20_000): i ->
+        { i % 2 == 0 }: i % 100
+        {            }: (i % 100) * 1.0
+    assert mixed.sort.map(x -> x.floor) == mixed.map(x -> x.floor).sort
+
+test "a value that is much larger than what is in it":
+    var x = [1]
+    30.times: x = [x, x]
+    [(-> toString(x)), (-> "$x"), (-> json.toString(x)), (-> x.flatten)].each: work ->
+        t = Task.new(1000)
+        t.run(work)
+        assert try(t.value, "stopped") == "stopped"
+
+test "large values are written as small ones are":
+    part = {a=[1, "x", null], b=[|2|], c=[k=1.5]}
+    xs = List.fill(30_000): i -> part
+    assert toString(xs) == "[" + xs.map(x -> toString(x)).join(", ") + "]"
+    assert json.toString(xs) == "[" + xs.map(x -> json.toString(x)).join(",") + "]"
+    nested = List.fill(60_000): i -> [i, [[i]]]
+    assert nested.flatten.size == 120_000
+    assert nested.flatten[-2:] == [60_000, 60_000]
+    m = Map.mutable
+    1.to(100_001): i -> m[i] = i
+    assert m.toList.size == 100_001
+    assert m.toMap.toList[-1] == [100_001, 100_001]

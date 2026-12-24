@@ -125,8 +125,11 @@ Number = s ->
 # TODO only flatten one level, unless asked?
 _flatten2 = ls, arr ->
     ls.each(e ->
-        if isList(e): _flatten2(e, arr); return
-        if isMutableList(e): _flatten2(e, arr); return
+        if isList(e) or isMutableList(e):
+            flat = _flatten_plain(e, 1000) # small parts at once
+            if flat: arr.cat(flat)
+            else: _flatten2(e, arr)
+            return
         arr.add(e)
     )
 
@@ -226,6 +229,9 @@ _to_any = to, fn ->
 
 _install_global("_to_any", _to_any)
 
+# Map.toList of a very large one
+_install_global("_map_to_list", (-> this.map(k, v -> [k, v])))
+
 _str = o ->
     if isString(o): return o
     if isBytes(o) or isMutableBytes(o): return _bytes_text(o)
@@ -255,7 +261,7 @@ _value_text = (v, seen ->
     if collection or isObject(v):
         if seen.any(s -> _same(s, v)): return "<circular>"
         seen = seen.cat([v])
-        text = x -> _value_text(x, seen)
+        text = x -> _plain_text(x, 1000) or _value_text(x, seen) # small parts at once
         { isList(v) or isMutableList(v) }: return "[" + v.map(text).join(", ") + "]"
         { isSet(v) or isMutableSet(v) }: return "[|" + v.map(text).join(", ") + "|]"
         { isMap(v) or isMutableMap(v) }:
