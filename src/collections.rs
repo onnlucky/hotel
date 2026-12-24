@@ -210,6 +210,12 @@ struct Slot {
 const FREE: u32 = u32::MAX;
 const SMALL: usize = 8; // up to this many entries have no index
 
+/// whether a and b are one key, as the index finds it: equal, with the same hash. A Float is == to each
+/// whole number it is nearest to, past 2 ** 53 to several, but is only one key with the one it is exactly
+fn same_key(a: &Value, b: &Value) -> bool {
+    value_eq(a, b) && (matches!((a, b), (Value::Int(_), Value::Int(_))) || key_hash(a) == key_hash(b))
+}
+
 impl Table {
     pub fn new() -> Table {
         Table::default()
@@ -236,7 +242,7 @@ impl Table {
         match k {
             // most keys: no need to look at the type of both each time
             Value::Str(s) => self.entries.iter().position(|e| matches!(&e.0, Value::Str(t) if s == t)),
-            k => self.entries.iter().position(|e| value_eq(&e.0, k)),
+            k => self.entries.iter().position(|e| same_key(&e.0, k)),
         }
     }
     #[inline]
@@ -346,6 +352,43 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// numbers that are == are found the same way with an index as without
+    #[test]
+    fn numbers_of_all_kinds_are_the_same_keys_in_a_large_table() {
+        let two: num_bigint::BigInt = 2.into();
+        let mut keys = vec![Value::Float(0.5), Value::Float(-0.0), Value::Float(f64::INFINITY), Value::Float(1e300)];
+        for at in [0, 1, 52, 53, 54, 62, 63, 64, 70] {
+            for by in [-1, 0, 1] {
+                for sign in [-1, 1] {
+                    let n = (two.pow(at) + by) * sign;
+                    keys.push(Value::Float(num_traits::ToPrimitive::to_f64(&n).unwrap()));
+                    keys.push(crate::number::int_from_big(n));
+                }
+            }
+        }
+        for f in [9.0e18, -9.0e18, 1.0e19] {
+            keys.push(Value::Float(f));
+            keys.push(crate::number::float_to_number(f));
+        }
+        let nested: Vec<Value> = keys.iter().map(|k| Value::list(vec![k.clone()])).collect();
+        keys.extend(nested);
+        for a in &keys {
+            let (mut small, mut large) = (Table::new(), Table::new());
+            small.set(a.clone(), Value::Null);
+            large.set(a.clone(), Value::Null);
+            (0..20).for_each(|i| drop(large.set(Value::str(&format!("other {i}")), Value::Null)));
+            for b in &keys {
+                assert_eq!(small.has(b), large.has(b), "{a:?} {b:?}");
+            }
+        }
+        for f in [9.0e18, 1.0e19, 1.0e300, -9223372036854775808.0] {
+            let mut t = Table::new();
+            t.set(crate::number::float_to_number(f), Value::Int(1));
+            t.set(Value::Float(f), Value::Int(2));
+            assert_eq!(t.len(), 1);
+        }
+    }
 
     /// a Table against a plain list, through a long row of random changes
     #[test]

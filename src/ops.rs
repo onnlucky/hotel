@@ -87,6 +87,8 @@ pub fn value_eq(a: &Value, b: &Value) -> bool {
 
 /// how the hash of a value starts: of whole numbers and text
 trait HashOf {
+    /// whether a whole Float hashes as the whole number it is, however large (or only up to 9e18)
+    const LARGE_FLOATS: bool;
     fn int(i: i64) -> u64;
     fn text(s: &Str) -> u64;
 }
@@ -94,6 +96,7 @@ trait HashOf {
 /// the hash scripts see (`"a".hash`)
 struct Shown;
 impl HashOf for Shown {
+    const LARGE_FLOATS: bool = false;
     fn int(i: i64) -> u64 {
         let mut h = DefaultHasher::new();
         i.hash(&mut h);
@@ -109,6 +112,7 @@ impl HashOf for Shown {
 /// the hash of keys in a table: quick, and not to be seen
 struct Quick;
 impl HashOf for Quick {
+    const LARGE_FLOATS: bool = true;
     #[inline]
     fn int(i: i64) -> u64 {
         mix((i as u64).wrapping_add(SPREAD))
@@ -198,6 +202,9 @@ fn hash_of<H: HashOf>(v: &Value) -> u64 {
             let d = *f;
             if d.is_finite() && d == d.trunc() && d.abs() < 9.0e18 {
                 return H::int(d as i64);
+            }
+            if H::LARGE_FLOATS && d.is_finite() && d == d.trunc() {
+                return hash_of::<H>(&number::float_to_number(d));
             }
             let d = if d == 0.0 { 0.0 } else { d };
             d.to_bits().wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(3)
