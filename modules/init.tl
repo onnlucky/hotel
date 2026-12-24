@@ -1229,7 +1229,7 @@ Mock = {
 
 test "split":
     sp = "hello world".split
-    assert sp.size == 2, sp[1] == "hello", sp[2] == "world"
+    assert sp.size == 2 and sp[1] == "hello" and sp[2] == "world"
 
 test "Mock object works":
     m = Mock.new

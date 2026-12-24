@@ -10,11 +10,11 @@ out("step 2\n")
 )
 out("step 3\n")
 (
-    assert("must be unequal", "oeps" != "no way")
+    assert("oeps" != "no way", "must be unequal")
 )
 out("step 4\n")
 (
     catch: out("ok\n")
-    assert("last", "is", "false", "so", "fail", false)
+    assert(false, "last", "is", "false", "so", "fail")
 )
 out("done\n")

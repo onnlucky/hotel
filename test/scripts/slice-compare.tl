@@ -1,5 +1,5 @@
-assert 1 < 2, 1 <= 2, 1 <= 1, 1 == 1
-assert 2 > 1, 2 >= 1, 2 >= 2, 2 == 2
+assert 1 < 2 and 1 <= 2 and 1 <= 1 and 1 == 1
+assert 2 > 1 and 2 >= 1 and 2 >= 2 and 2 == 2
 
 STRING = "12345"
 assert STRING[0:] == STRING

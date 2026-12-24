@@ -390,6 +390,70 @@ compile = (text, ast(=null) ->
     memberCall = ref, args, names, block, pos ->
         {type="method",target=ref.target,method=ref.name,args=args,names=names,block=block,pos=pos,member=ref.member}
 
+    # `assert condition, message...` as `_assert(code, check, "message ...")`: it throws unless check is
+    # null, and evaluates the message only then. Null for what the native assert reports itself.
+    # The check keeps both sides of a comparison, so a failing assert shows them, each evaluated once.
+    COMPARISONS = [|"==", "!=", "<", "<=", ">", ">="|]
+    assertCall = scope, term ->
+        given = (term?args or []).filter(a -> not a?n)
+        code = (term?args or []).find(a -> a?n == "string")
+        if term?block or given.isEmpty or not code: return null
+        wrong = what ->
+            line, char = lineFromPos(term.pos)
+            throw "assert on line $line $what"
+        first = given[1].v
+        messages = given[2:].map(a -> a.v)
+        if messages.size > 0 and (first?type == "string" or first?type == "stringlist"):
+            wrong("starts with a text, which is always true: the condition goes first, then the message")
+        messages.each: m ->
+            if m == "true" or m == "false" or m?type == "not" or (m?type == "op" and (COMPARISONS.has(m.op) or [|"and", "or", "xor", "isa"|].has(m.op))):
+                wrong("checks only its first argument, the others are its message: join conditions with 'and'")
+        global = name -> {type="global",name=name,pos=term.pos}
+        call = name, args -> {type="call",target=global(name),args=args,pos=term.pos}
+        _, codearg = (term?args or []).find(a -> a?n == "string")
+        check = [codearg.v, assertCheck(scope, first, false, true)]
+        if messages.isEmpty: return call("_assert", check)
+        # joined with spaces, as print does
+        parts = List.mutable
+        messages.each: m ->
+            if not parts.isEmpty: parts.add({type="string",data=" "})
+            parts.add(lex(scope, m))
+        call("_assert", check.add(call("_String_text", parts.toList)))
+
+    # what a condition comes to: null when it holds (or, with negate, when it does not); only tells
+    # that it is all of the condition
+    assertCheck = scope, term, negate, only ->
+        call = name, args -> {type="call",target={type="global",name=name,pos=term?pos},args=args,pos=term?pos}
+        flag = { negate }: "true"
+               {        }: "false"
+        { term?type == "not" }: assertCheck(scope, term.rhs, not negate, only)
+        { term?type == "op" and COMPARISONS.has(term.op) }:
+            call("_check", [{type="string",data=term.op}, lex(scope, term.lhs), lex(scope, term.rhs), flag])
+        { term?type == "op" and term.op == "isa" }:
+            call("_check_isa", [lex(scope, term.lhs), lex(scope, term.rhs), assertCode(term.rhs), flag, {type="global",name="isa",pos=term.pos}])
+        { term?type == "op" and (term.op == "and" or term.op == "or") }:
+            # not (a and b) is (not a) or (not b)
+            name = { (term.op == "and") != negate }: "_check_and"
+                   {                             }: "_check_or"
+            call(name, [assertCheck(scope, term.lhs, negate, false), assertCheck(scope, term.rhs, negate, false)])
+        { }:
+            isOnly = { only }: "true"
+                     {      }: "false"
+            call("_check_value", [lex(scope, term), assertCode(term), flag, isOnly])
+
+    assertCode = term ->
+        name = assertName(term)
+        { name }: {type="string",data=name}
+        {      }: "null"
+
+    # the code of a name or a call on one, `xs.isEmpty` or `xs.has(...)`; null for others
+    assertName = term ->
+        dots = { (term?args or []).isEmpty and not term?block }: ""
+               {                                              }: "(...)"
+        { term?type == "ref"    }: term.name
+        { term?type == "call"   }: (name = assertName(term.target); if name: "$name$dots")
+        { term?type == "method" }: (name = assertName(term.target); if name: "$name.$(term.method)$dots")
+
     # the members of the classes the compiler has seen, by the id of the name they are bound to
     var lastClassMembers = null
 
@@ -797,6 +861,9 @@ compile = (text, ast(=null) ->
             {type="multiassign",{value,locals,assigns}}
         { term.type == "call" }:
             target = lex(scope, term.target)
+            if target?type == "global" and target.name == "assert":
+                checked = assertCall(scope, term)
+                if checked: return checked
             names = (term?args or []).map: stm -> stm?n
             args = (term?args or []).map: stm -> lex(scope, stm.v)
             block = { term?block }: lex(scope, term.block)

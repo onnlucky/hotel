@@ -12,12 +12,13 @@ const PREVIEW_MAX: usize = 40;
 struct Preview {
     buf: Vec<u8>,
     full: bool,
+    max: usize,
 }
 
 impl Preview {
     fn write(&mut self, s: &[u8]) {
         for b in s {
-            if self.buf.len() >= PREVIEW_MAX {
+            if self.buf.len() >= self.max {
                 self.full = true;
                 return;
             }
@@ -197,7 +198,12 @@ impl Preview {
 }
 
 pub fn preview(v: &Value) -> String {
-    let mut p = Preview { buf: Vec::with_capacity(64), full: false };
+    preview_upto(v, PREVIEW_MAX)
+}
+
+/// cut at about max bytes
+pub fn preview_upto(v: &Value, max: usize) -> String {
+    let mut p = Preview { buf: Vec::with_capacity(64), full: false, max };
     p.value(v, 0);
     if p.full {
         p.buf.extend_from_slice(b"...");

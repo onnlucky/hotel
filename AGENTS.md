@@ -385,6 +385,12 @@ v = (catch: e -> return 0         # 0 if risky() throws, and the function goes o
 v = try(risky(), "fallback")      # value or fallback on error
 assert x > 0, "message"
 ```
+`assert condition, *message` checks only its first argument; the rest is the message, joined with spaces as
+`print` does and evaluated only when it fails, so `assert ok, res` may give a null. The error shows the
+values itself (`Assertion Failed: status == 1`, below it `0 == 1`), so use the message for why the assert
+is there. A later argument that is a condition (`assert a, b == 1`), or a text as the first, is a compile
+error: use `and`. The compiler does this (`assertCall` in `modules/compiler.tl`, `_assert` and `_check…`
+in `src/natives/core.rs`); each side is evaluated once.
 `assert` throws when given a block (`assert f(2): ... == y` gives the block to assert, not f: write
 `assert(f(2): ...) == y`). `assert(x)` alone checks x; with more after it, it is a call like any
 other: `assert(x).abs == 2` checks x and calls `.abs` on its result, `assert (x) == 2` only checks x.

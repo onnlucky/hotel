@@ -499,6 +499,64 @@ test "assert(x) followed by more is a call in an expression, like f(x)":
     # a missing ')' is still reported
     assert try("assert(1 == 1".eval, "threw") == "threw"
 
+test "assert checks its first argument, the others are its message":
+    msgOf = fn -> (catch: e -> return e.msg
+        fn()
+        "passed")
+    none = null
+    assert msgOf(-> assert true, none) == "passed" and msgOf(-> assert 1 == 1, "a", none) == "passed"
+    assert msgOf(-> assert none, "a") == "Assertion Failed: none\n  none is null\n  a"
+    # as print writes them, and evaluated only when it fails
+    var n = 0
+    assert msgOf(-> assert n == 1, "n:", (n += 5), [1, "a"], none) == "Assertion Failed: n == 1\n  0 == 1\n  n: 5 [1, \"a\"] null"
+    assert msgOf(-> assert n == 5, (n += 5)) == "passed" and n == 5
+    assert msgOf(-> assert(false, "two\nlines")) == "Assertion Failed: false\n  two\n  lines"
+    # as a value it is a function like any other
+    f = assert
+    assert msgOf(-> f(1, none)) == "passed" and msgOf(-> f(1 == 2, "a", 3)) == "Assertion Failed: false\n  a 3"
+    assert msgOf(-> f()) == "assert needs a condition"
+
+test "a failing assert shows the values it compared, each evaluated once":
+    shown = fn -> (catch: e -> return e.msg.split("\n")[2:].map(l -> l.trim).join("|")
+        fn()
+        "passed")
+    class P(x)
+    a = 3; xs = [1, 2]; none = null
+    assert shown(-> assert a + 1 == 5) == "4 == 5" and shown(-> assert a != 3) == "3 != 3"
+    assert shown(-> assert a < 3) == "3 < 3" and shown(-> assert xs.size >= 3) == "2 >= 3"
+    assert shown(-> assert P(1) == P("1")) == "P(x=1) == P(x=\"1\")"
+    assert shown(-> assert xs[9] == 1) == "undefined == 1"
+    assert shown(-> assert a isa String) == "3 isa String" and shown(-> assert a isa Number) == "passed"
+    assert shown(-> assert not a isa Number) == "3 isa Number"
+    var n = 0
+    next = -> n += 1
+    assert shown(-> assert next() == next()) == "1 == 2" and n == 2
+    # of an `and` the part that failed, of an `or` all of them
+    assert shown(-> assert a == 3 and xs.size == 3 and next() == 0) == "2 == 3" and n == 2
+    assert shown(-> assert a == 4 or xs.isEmpty) == "3 == 4, xs.isEmpty is false"
+    assert shown(-> assert a == 4 or a == 3 or next() == 0) == "passed" and n == 2
+    assert shown(-> assert a == 3 and none) == "none is null"
+    assert shown(-> assert not (a == 3 and xs.size == 2)) == "3 == 3, 2 == 2"
+    assert shown(-> assert not (a == 3 or xs.size == 3)) == "3 == 3"
+    # nothing to add to a plain true or false
+    assert shown(-> assert xs.has(3)) == "" and shown(-> assert not xs.has(1)) == ""
+    assert shown(-> assert not a) == "a is 3"
+    # undefined is an UndefinedError, that tells where it came from
+    e = (catch: e -> return e
+        assert a == 3 and xs[9], "why")
+    assert e.msg == "Assertion Failed: a == 3 and xs[9] (undefined)\n  why" and isDefined(e.origin)
+
+test "assert with a condition as its message, or a text as its condition, does not compile":
+    failed = code -> (catch: e -> return "$(isString(e) and e or e.msg)"
+        code.eval
+        "passed")
+    ["assert 1 < 2, 2 < 3", "assert(1, not 2)", "assert 1, true", "assert 1, 2 isa Number and 3"].each: code ->
+        assert failed(code).find("checks only its first argument"), code, failed(code)
+    assert failed("x = 1\nassert \"text\", x").find("assert on line 2 starts with a text")
+    assert failed("assert 1, \"text\", 2, [1]") == "passed"
+    # another assert is a function like any other
+    assert failed("assert = a, b -> b\nassert(\"text\", 1 < 2)") == "passed"
+
 test "assert throws when given a block":
     # a block after a call without parentheses goes to the outer call: here to assert
     # (Decimal.precision(2) without its block still ran: it sets the precision for the rest of the

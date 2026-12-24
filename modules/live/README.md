@@ -6,10 +6,8 @@ top-level statement next to it:
 - on the line below the statement, when that line is empty (`↳ 42`) and your cursor is not on
   it (so it never gets in the way of typing there);
 - an `assert` shows a green `✓` when it passes, so every edit rechecks all asserts
-  below it; inside a function or block, in the run that shows (failing there, it shows its error
-  in red, see below). When it fails, its expression is split at the loosest top-level operator and each
-  part is evaluated again, in red: `assert 1 + x == 2` with `x = 2` shows `✗ 3 == 2`, and
-  `assert a == b and c == d` shows `✗ true and false`;
+  at a glance; a failing one shows in red the values its error has, then its message:
+  `assert 1 + x == 2, "one more"` with `x = 2` shows `✗ 3 == 2  one more`;
 - after the statement (`→ 5`) for errors, short expressions that are not an assignment
   (`p.len`), and multiline assignments ending in a closing `)`, `]` or `}`;
 - nothing for an assignment of a value written out as it is: a literal, a name, a list, map or
@@ -97,7 +95,7 @@ statement shows its value too, after its line, from one *run* of that body:
   shows `l.size`, `keys` in `m["x"].keys` shows `m["x"].keys`, `filter` in `xs.filter(x -> x > 1)`
   that call; so do calls further on in a chain, also after arguments of several lines
   (`).map(y -> y)`). That is run (with a quota) on the values of the run that shows, the way a failing
-  assert is explained: what it changes is put back, io is replayed and `print` prints nothing.
+  statement: what it changes is put back, io is replayed and `print` prints nothing.
   Not for a member with a block after it (`xs.each: ...`).
 - What an overlay shows (the name, or the statement) is marked in the code: highlighted for the hover overlay (and for a pinned
   one while the mouse is on it), underlined for pinned ones. Pin it to watch it while switching runs; `not in this run` when the body that

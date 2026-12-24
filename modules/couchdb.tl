@@ -45,7 +45,7 @@ create = db, key, data ->
 save = doc ->
     id = doc._id
     rev = doc._rev
-    assert id, docs[id]
+    assert id and docs[id]
     res = query(doc._db.base, "/$id?rev=$rev", doc._back, method="PUT")
     doc._back["_rev"] = res.rev
 

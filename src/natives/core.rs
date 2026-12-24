@@ -75,6 +75,9 @@ pub fn install(vm: &mut Vm) {
         ("_identity", identity),
         ("_undefined", undefined),
         ("assert", assert),
+        ("_check", check),
+        ("_check_value", check_value),
+        ("_check_isa", check_isa),
     ]);
     let goto = vm.native("goto", goto);
     vm.goto_native = Some(goto);
@@ -91,6 +94,9 @@ pub fn install(vm: &mut Vm) {
     lazy(vm, "and", and as _, 0x2);
     lazy(vm, "or", or as _, 0x2);
     lazy(vm, "while", while_ as _, 0x1);
+    lazy(vm, "_assert", assert_check as _, 0x4);
+    lazy(vm, "_check_and", check_and as _, 0x2);
+    lazy(vm, "_check_or", check_or as _, 0x2);
 
     // the operators the interpreter does itself for two Ints
     use crate::vm::*;
@@ -123,6 +129,7 @@ pub fn allow_undefineds(vm: &mut Vm) {
         "isMap", "isMutableBytes", "isMutableList", "isMutableMap", "isMutableSet", "isNull", "isNumber",
         "isObject", "isRegex", "isSet", "isString", "isVar", "isMutableObject", "_is_user_object",
         "_String_cat", "_names_of", "_fields_of", "_values_of", "out", "isUserClass", "not", "xor", "assert", "print", "show",
+        "_assert", "_check", "_check_value", "_check_isa", "_check_and", "_check_or",
     ] {
         allow_undefined(vm, name, !0);
     }
@@ -1509,26 +1516,241 @@ pub fn tl_text(v: &Value) -> String {
     tl_str(v)
 }
 
-//. assert(*conditions): throw an error when one of the conditions is false; it shows their code
-//. a string after a condition can say what is wrong; put a call with a block in parentheses: `assert(f(x): ...)`
-//. > assert x > 0, "x must be positive"
-//. > assert(xs.any(x -> x > 2))
+//. assert(condition, *message): throw an error if the condition is false, null or undefined
+//. the error shows its code and the values compared, then the message as `print` writes it, evaluated only then
+//. it checks one condition: join more with `and`; a call with a block needs parentheses: `assert(f(x): ...)`
+//. > assert x > 0, "x must be positive, not", x
+//
+// The compiler makes `_assert(code, check, &message)` of it (assertCall in modules/compiler.tl), so
+// this only runs when assert is used as a value, or for what is wrong with a call of it.
 fn assert(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let text = match args.named("string") {
-        Some(Value::Str(s)) => s.to_string(),
-        _ => String::new(),
-    };
     if args.block().is_some() {
         return vm.fail("assert was given a block, so it checks nothing: the block goes to assert, not to the call before the ':'; write assert(call: block)");
     }
-    for v in args.positional() {
-        if v.is_undef() {
-            let e = vm.undefined_error(format!("Assertion Failed: {} (undefined)", text), &v);
-            return Flow::Throw(e);
-        }
-        if !v.truthy() {
-            return vm.fail(format!("Assertion Failed: {}", text));
+    let Some(v) = args.get(0) else { return vm.fail("assert needs a condition") };
+    if v.truthy() {
+        return Value::Null.into();
+    }
+    let text = match args.named("string") {
+        Some(Value::Str(s)) => s.to_string(),
+        _ => crate::preview::preview(v),
+    };
+    let message: Vec<String> = args.positional()[1..].iter().map(|v| print::text_of(v).to_string()).collect();
+    let undef = Some(v.clone()).filter(|v| v.is_undef());
+    let failed = AssertFrame { code: condition_code(&text, !message.is_empty()), shown: String::new(), undef, message: None };
+    Flow::Throw(failed.failure(vm, &message.join(" ")))
+}
+
+/// the code of the condition in the code of all arguments of an assert, on one line
+fn condition_code(text: &str, has_message: bool) -> String {
+    let mut end = text.len();
+    if has_message {
+        let (mut depth, mut quote, mut escaped) = (0, None, false);
+        for (i, c) in text.char_indices() {
+            match quote {
+                Some(_) if escaped => escaped = false,
+                Some(_) if c == '\\' => escaped = true,
+                Some(q) if c == q => quote = None,
+                Some(_) => {}
+                None => match c {
+                    '"' | '\'' => quote = Some(c),
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    ',' if depth == 0 => {
+                        end = i;
+                        break;
+                    }
+                    _ => {}
+                },
+            }
         }
     }
-    Value::Null.into()
+    let line = text[..end].lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(ASSERT_PREVIEW) {
+        Some((at, _)) => format!("{}...", &line[..at]),
+        None => line,
+    }
+}
+
+/// how much of the code and of each value a failing assert shows
+const ASSERT_PREVIEW: usize = 200;
+
+/// a failed assert: evaluates its message, then throws
+struct AssertFrame {
+    code: String,
+    shown: String,
+    undef: Option<Value>,
+    message: Option<Value>,
+}
+impl AssertFrame {
+    fn failure(&self, vm: &mut Vm, message: &str) -> Value {
+        let mut msg = format!("Assertion Failed: {}", self.code);
+        if self.undef.is_some() {
+            msg.push_str(" (undefined)");
+        }
+        for line in self.shown.lines().chain(message.lines()) {
+            msg.push_str("\n  ");
+            msg.push_str(line);
+        }
+        match &self.undef {
+            Some(u) => vm.undefined_error(msg, u),
+            None => vm.error(msg),
+        }
+    }
+}
+impl NativeFrame for AssertFrame {
+    fn name(&self) -> &str {
+        "assert"
+    }
+    fn resume(&mut self, vm: &mut Vm, value: Value) -> Step {
+        match self.message.take() {
+            Some(m) => Step::Call(gc(Args::new(m, vec![]))),
+            None => Step::Throw(self.failure(vm, print::text_of(&value).as_str())),
+        }
+    }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.values(self.undef.iter().chain(self.message.iter()));
+    }
+    fn hidden(&self) -> bool {
+        true
+    }
+}
+
+/// _assert(code, check, &message): throw when check, what one of the _check natives gave, is not null
+fn assert_check(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let check = arg(args, 1);
+    if check.is_null() {
+        return Value::Null.into();
+    }
+    let message = args.get(2).cloned();
+    let code = condition_code(print::text_of(&arg(args, 0)).as_str(), message.is_some());
+    let shown = if check.is_undef() { String::new() } else { print::text_of(&check).to_string() };
+    let mut failed = AssertFrame { code, shown, undef: Some(check).filter(|v| v.is_undef()), message };
+    match &failed.message {
+        Some(Value::Lazy(_)) => Flow::Push(Box::new(failed)),
+        m => {
+            let text = m.as_ref().map_or(String::new(), |m| match m {
+                Value::LazyData(d) => print::text_of(d).to_string(),
+                m => print::text_of(m).to_string(),
+            });
+            failed.message = None;
+            Flow::Throw(failed.failure(vm, &text))
+        }
+    }
+}
+
+// What a condition comes to, for _assert: null when it holds, undefined when it is that, else a String
+// that shows its values.
+
+fn shown(v: &Value) -> String {
+    crate::preview::preview_upto(v, ASSERT_PREVIEW)
+}
+
+/// _check(op, left, right, negate): `left op right`, or `not (left op right)`
+fn check(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let op = print::text_of(&arg(args, 0));
+    let native = match op.as_str() {
+        "==" => eq,
+        "!=" => neq,
+        "<" => lt,
+        "<=" => lte,
+        ">" => gt,
+        ">=" => gte,
+        _ => return vm.fail("_check: unknown operator"),
+    };
+    let (l, r) = (arg(args, 1), arg(args, 2));
+    match native(vm, &gc(Args::new(Value::Null, vec![l.clone(), r.clone()]))) {
+        Flow::Value(v) if v.truthy() != arg(args, 3).truthy() => Value::Null.into(),
+        Flow::Value(_) => Value::string(format!("{} {} {}", shown(&l), op, shown(&r))).into(),
+        thrown => thrown,
+    }
+}
+
+/// _check_value(value, name, negate, only): any other condition; name is its code when short, or null;
+/// only: it is all there is to the assert, then true or false says nothing new
+fn check_value(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let v = arg(args, 0);
+    let negate = arg(args, 2).truthy();
+    if v.truthy() != negate {
+        return Value::Null.into();
+    }
+    if v.is_undef() {
+        return v.into();
+    }
+    Value::string(match args.get(1) {
+        _ if matches!(v, Value::Bool(_)) && arg(args, 3).truthy() => String::new(),
+        Some(Value::Str(name)) => format!("{} is {}", name, shown(&v)),
+        _ => format!("it is {}", shown(&v)),
+    })
+    .into()
+}
+
+/// _check_isa(value, class, code, negate, isa): `value isa class`, code that of the class; isa is hotel code
+fn check_isa(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Flow::Push(Box::new(CheckIsaFrame { args: args.clone(), called: false }))
+}
+struct CheckIsaFrame {
+    args: Gc<Args>,
+    called: bool,
+}
+impl NativeFrame for CheckIsaFrame {
+    fn name(&self) -> &str {
+        "isa"
+    }
+    fn resume(&mut self, _vm: &mut Vm, value: Value) -> Step {
+        let v = arg(&self.args, 0);
+        if !self.called {
+            self.called = true;
+            return Step::Call(gc(Args::new(arg(&self.args, 4), vec![v, arg(&self.args, 1)])));
+        }
+        if value.truthy() != arg(&self.args, 3).truthy() {
+            return Step::Done(Value::Null);
+        }
+        let class = match arg(&self.args, 2) {
+            Value::Str(s) => s.to_string(),
+            _ => shown(&arg(&self.args, 1)),
+        };
+        Step::Done(Value::string(format!("{} isa {}", shown(&v), class)))
+    }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.args);
+    }
+}
+
+/// _check_and(check, &check): the first that does not hold
+fn check_and(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match arg(args, 0) {
+        Value::Null => force(arg(args, 1)),
+        failed => failed.into(),
+    }
+}
+
+/// _check_or(check, &check): all of them when none holds
+fn check_or(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match arg(args, 0) {
+        Value::Null => Value::Null.into(),
+        left => Flow::Push(Box::new(CheckOrFrame { left, right: Some(arg(args, 1)) })),
+    }
+}
+struct CheckOrFrame {
+    left: Value,
+    right: Option<Value>,
+}
+impl NativeFrame for CheckOrFrame {
+    fn name(&self) -> &str {
+        "or"
+    }
+    fn resume(&mut self, _vm: &mut Vm, value: Value) -> Step {
+        if let Some(right) = self.right.take() {
+            return Step::Call(gc(Args::new(right, vec![])));
+        }
+        if value.is_null() || value.is_undef() {
+            return Step::Done(value);
+        }
+        let parts = [if self.left.is_undef() { "undefined".into() } else { print::text_of(&self.left).to_string() }, print::text_of(&value).to_string()];
+        Step::Done(Value::string(parts.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(", ")))
+    }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.values(self.right.iter().chain([&self.left]));
+    }
 }

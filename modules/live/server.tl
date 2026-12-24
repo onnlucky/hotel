@@ -1165,20 +1165,33 @@ summarize = all ->
                 if run[1].has(point) or run[1].has(-point): continue
                 $threw = true
                 if e[3] and not e[2]: continue
-                shown.add({point=point, value=errorText(e[1]), id=keep(e[1]), open=false, error=true, origin=e[2]})
+                shown.add({point=point, value=errorText(e[1], e[2]), id=keep(e[1]), open=false, error=true, origin=e[2]})
             threw = $threw
             kept.add({n=n, seq=run.get(7, null), values=shown.toList, children=summarize(run[2]), threw=threw})
         res.add({body=body, count=count, runs=kept.toList})
     res.toList
 
-# the text of an error, as a statement that failed shows it: its message, on one line
-errorText = e ->
+# what a failing assert shows, `✗ 3 == 2`: the values its error has below the line with its code, then
+# its message
+explainAssert = msg ->
+    lines = msg.split("\n", trim=true, keepempty=false)
+    shown = { lines.size > 1                   }: lines[2:].join("  ")
+            { lines[1].endsWith("(undefined)") }: "undefined"
+            {                                  }: "false"
+    "✗ " + shown
+
+# the text of an error, as a statement that failed shows it: its message, on one line; thrown: it is
+# for the statement that threw it, so an assert shows its values only
+errorText = e, thrown(=false) ->
     # a deadlock: a line for each task (the page shows the first, all of them when hovered)
     if isObject(e) and isList(e?cycle): return try(deadlockLines(e), e.msg)
     text = { isString(e)                        }: e
            { isObject(e) and isString(e?msg)    }: e.msg
            {                                    }: preview(e)
-    line = text.replace("\n", "⏎")
+    isAssert = text.startsWith("Assertion Failed")
+    line = { isAssert and thrown }: explainAssert(text)
+           { isAssert            }: text.replace("\n", "")
+           {                     }: text.replace("\n", "⏎")
     { line.size <= PREVIEW * 2 }: line
     {                          }: line[:PREVIEW * 2 - 3] + "..."
 
@@ -1369,110 +1382,6 @@ isAssert = text -> text.startsWith("assert ") or text.startsWith("assert(")
 
 var $current = null # the task running a statement, aborted when a newer request comes in
 
-# ---- explaining a failing assert ----
-# `assert 1 + x == 2` is split at its loosest top-level operator into `1 + x` and `2`; each part
-# is evaluated again (in the frame before the assert) and shown as `✗ 3 == 2`.
-
-# binary operators, longest first, with how loosely they bind (0 is loosest)
-SYMBOLS = [[">>>", 3], ["**", 6], ["//", 5], ["/.", 5], ["==", 2], ["!=", 2], ["<=", 2], [">=", 2],
-           ["<<", 3], [">>", 3], ["+", 4], ["-", 4], ["*", 5], ["/", 5], ["%", 5], ["<", 2], [">", 2],
-           ["&", 3], ["|", 3], ["^", 3]]
-WORDS = Map.mutable
-WORDS["or"] = 0; WORDS["xor"] = 0; WORDS["and"] = 1; WORDS["isa"] = 2
-DQUOTE = "\""[1]
-QUOTE = "'"[1]
-BACKSLASH = "\\"[1]
-
-isWordChar = c -> (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_' or c == '$'
-
-# index of the quote that closes the string or char starting at i
-skipQuoted = text, i, quote ->
-    var $j = i + 1
-    while $j <= text.size and text[$j] != quote:
-        if text[$j] == BACKSLASH: $j += 1
-        $j += 1
-    $j
-
-# the binary operators outside brackets and strings, as [at, op, level], and where the
-# expression ends (a top-level comma starts the assert's message)
-topOperators = text ->
-    ops = List.mutable
-    var $depth = 0
-    var $i = 1
-    var $operand = false # an operand ended just before, so + and - are binary here
-    while $i <= text.size:
-        c = text[$i]
-        if c == DQUOTE or c == QUOTE:
-            $i = skipQuoted(text, $i, c) + 1
-            $operand = true
-            continue
-        if c == '#': break
-        if $depth == 0 and c == ',': break
-        if c == '(' or c == '[' or c == '{':
-            $depth += 1
-            $i += 1
-            $operand = false
-            continue
-        if c == ')' or c == ']' or c == '}':
-            $depth -= 1
-            $i += 1
-            $operand = true
-            continue
-        if isWordChar(c):
-            var $j = $i
-            while $j <= text.size and isWordChar(text[$j]): $j += 1
-            word = text[$i:$j - 1]
-            level = WORDS[word]
-            if $depth == 0 and $operand and isDefined(level): ops.add([$i, word, level])
-            $operand = isUndefined(level) and word != "not"
-            $i = $j
-            continue
-        if text[$i:$i + 1] == "->":
-            $i += 2
-            $operand = false
-            continue
-        found = SYMBOLS.find(s -> text[$i:$i + s[1].size - 1] == s[1]) # an index
-        if found:
-            sym = SYMBOLS[found]
-            if $depth == 0 and $operand: ops.add([$i, sym[1], sym[2]])
-            $i += sym[1].size
-            $operand = false
-            continue
-        $i += 1
-    return ops.toList, $i
-
-# split an expression at its loosest top-level operators: [parts, operators]
-splitExpression = text ->
-    ops, stop = topOperators(text)
-    if ops.size == 0: return [text[:stop - 1].trim], []
-    loosest = ops.map(o -> o[3]).min
-    cuts = ops.filter(o -> o[3] == loosest)
-    parts = List.mutable
-    var $from = 1
-    cuts.each: o ->
-        parts.add(text[$from:o[1] - 1].trim)
-        $from = o[1] + o[2].size
-    parts.add(text[$from:stop - 1].trim)
-    return parts.toList, cuts.map(o -> o[2])
-
-# `✗ 3 == 2`: the parts of a failing assert, each evaluated on top of the frame before it
-explainAssert = text, prev ->
-    parts, ops = splitExpression(text.trim[7:])
-    journal = newJournal()
-    t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time)
-    $current = t
-    t.run(-> parts.map(p -> try(preview(p.eval(frame=prev, {}).run), "?")))
-    values = try(t.value, null)
-    # evaluating the parts may change things, put them back
-    undo({{ journal }})
-    if not values: throw "cannot explain"
-
-    shown = List.mutable
-    values.each: v, n ->
-        if n > 1: shown.add(ops[n - 1])
-        shown.add(v)
-    "✗ " + shown.join(" ")
-
 # finalize a statement task t once it has finished: handles errors, assert explanation,
 # multiple values and top-level returns
 finishTask = statement, prev, trace, shape, frame, all, t ->
@@ -1480,8 +1389,7 @@ finishTask = statement, prev, trace, shape, frame, all, t ->
         _trace_stop(trace)
         msg = messageOf(e)
         if isAssert(statement.text) and msg.startsWith("Assertion Failed"):
-            explained = try(explainAssert(statement.text, prev), "✗ " + msg)
-            return {source=statement.text, frame=prev, status="fail", value=explained, id=null}
+            return {source=statement.text, frame=prev, status="fail", value=explainAssert(msg), id=null}
         status = { isLimit(msg) }: "limit"
                  {              }: "error"
         crash = try(errorFrames(t.errorStack), null)
@@ -3233,7 +3141,7 @@ valueOf = req ->
 
 # the value of an expression the mouse is on (`l.size`, `m["x"].keys`), for hovering it: req {text,
 # source, line, locals [{name, id}]}. Names are the locals (traced values of the run that shows), then
-# those of the statements above line. It runs like a failing assert is explained: with a quota, an
+# those of the statements above line. It runs with a quota, an
 # undo journal that puts back what it changed, and the tape, so io is replayed; print prints nothing.
 # Returns {found, value, id, open, status}
 evalHover = req ->

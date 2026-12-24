@@ -236,7 +236,7 @@ catch: e -> print "failed: $e"        # for the rest of this function
 risky()
 
 v = try(risky(), "fallback")
-assert x > 0, "x must be positive"
+assert x > 0, "x must be positive"    # an error shows both sides too: -1 > 0
 ```
 
 ## Tasks and concurrency
