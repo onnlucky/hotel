@@ -285,6 +285,8 @@ impl CallEntry {
 /// what a loop does next (see Vm::next_round)
 enum Round {
     Run(Box<CodeFrame>),
+    /// run the frame of the last round, that is made ready for it
+    Again,
     Over,
     Ask,
 }
@@ -1801,29 +1803,54 @@ impl Vm {
         true
     }
 
+    /// make f, the frame of a block that is done, the frame of the next round of its loop, as
+    /// free_frame and enter would. False when anything else holds on to its Env or Args
+    #[inline(always)]
+    fn again(&mut self, f: &mut CodeFrame) -> bool {
+        if f.lazy || f.unlock.is_some() {
+            return false;
+        }
+        let Some(e) = Gc::get_mut_acyclic(&mut f.env) else { return false };
+        if !e.args.as_mut().is_some_and(|a| Gc::get_mut_acyclic(a).is_some()) {
+            return false;
+        }
+        let data = e.data.get_mut();
+        data.clear();
+        data.resize(f.code.localnames.items.len(), None);
+        if e.run.get_mut().is_some() {
+            *e.run.get_mut() = None;
+        }
+        e.epoch.set(crate::journal::epoch_now());
+        if f.handler.is_some() {
+            f.handler = None;
+        }
+        f.calls.clear();
+        f.invoke = None;
+        let depth = f.depth;
+        self.start_frame(f, 0, false, depth);
+        true
+    }
+
     /// what runs next when the loop on top of the stack goes on after its block or condition gave
     /// result: the frame for that, or when the loop is done, the one below it, that waits for a null.
-    /// None: the loop itself has to look (see LoopFrame)
+    /// Round::Ask: the loop itself has to look (see LoopFrame). done is the frame that gave result
     #[inline]
-    fn next_round(&mut self, result: &Value, base: usize) -> Option<Box<CodeFrame>> {
+    fn next_round(&mut self, done: Option<&mut CodeFrame>, result: &Value, base: usize) -> Round {
         if self.stack.len() < base + 2 || !matches!(self.stack.last(), Some(Frame::Native(n)) if n.is_loop()) {
-            return None;
+            return Round::Ask;
         }
         let Some(Frame::Native(mut native)) = self.stack.pop() else { unreachable!() };
-        let round = native.as_loop().map_or(Round::Ask, |l| self.round(l, result));
+        let round = native.as_loop().map_or(Round::Ask, |l| self.round(l, done, result));
         if let Round::Over = round {
             let Some(Frame::Code(outer)) = self.stack.pop() else { unreachable!("round saw it") };
-            return Some(outer);
+            return Round::Run(outer);
         }
         self.stack.push(Frame::Native(native));
-        match round {
-            Round::Run(f) => Some(f),
-            _ => None,
-        }
+        round
     }
 
     #[inline(always)]
-    fn round(&mut self, l: &mut crate::natives::core::LoopFrame, result: &Value) -> Round {
+    fn round(&mut self, l: &mut crate::natives::core::LoopFrame, done: Option<&mut CodeFrame>, result: &Value) -> Round {
         let Some(Frame::Code(outer)) = self.stack.last() else { return Round::Ask };
         // ticks: how many calls the condition is
         let (yes, ticks) = match &l.cond {
@@ -1864,6 +1891,11 @@ impl Vm {
             return Round::Ask;
         }
         l.incond = false;
+        if let Some(f) = done {
+            if Gc::ptr_eq(&f.code, &block.code) && f.args().fn_.same(&l.block) && self.again(f) {
+                return Round::Again;
+            }
+        }
         let mut f = self.take_frame(&block.code);
         let call = self.args_for(l.block.clone(), []);
         self.enter(&mut f, call, depth);
@@ -2868,7 +2900,7 @@ impl Vm {
                                     self.recycle(call);
                                     self.stack.push(Frame::Code(f));
                                     self.stack.push(Frame::Native(l));
-                                    if let Some(next) = self.next_round(&Value::Null, base) {
+                                    if let Round::Run(next) = self.next_round(None, &Value::Null, base) {
                                         f = next;
                                         input = Value::Null;
                                         continue 'frame;
@@ -2997,9 +3029,11 @@ impl Vm {
                 return (f, Step::Done(result));
             }
             if let Some(Frame::Native(_)) = self.stack.last() {
-                let Some(next) = self.next_round(&result, base) else { return (f, Step::Done(result)) };
-                drop(result);
-                self.free_frame_now(std::mem::replace(&mut f, next));
+                match self.next_round(Some(&mut f), &result, base) {
+                    Round::Run(next) => self.free_frame_now(std::mem::replace(&mut f, next)),
+                    Round::Again => {}
+                    _ => return (f, Step::Done(result)),
+                }
                 input = Value::Null;
                 continue 'frame;
             }
