@@ -60,6 +60,10 @@ pub const FAST_GTE: u8 = 10;
 pub const FAST_OPS: &[&str] = &["add", "sub", "mul", "mod", "eq", "neq", "lt", "lte", "gt", "gte"];
 
 /// not operators, but natives the interpreter knows
+pub const OP_IS_LIST: u8 = 246;
+pub const OP_IS_BREAK: u8 = 247;
+pub const OP_IS_CONTINUE: u8 = 248;
+pub const OP_IS_LOOP: u8 = 249;
 pub const OP_IS_RETURN: u8 = 250;
 pub const OP_IS_IF: u8 = 251;
 pub const OP_IS_LIST_GET: u8 = 252;
@@ -198,6 +202,8 @@ pub enum Step {
     Pass(Value),
     /// `goto`: unwind down to the scope `depth` scopes up, and make the call there
     Goto(usize, Gc<Args>),
+    /// the frame waits for this one, a new one
+    Push(Box<dyn NativeFrame>),
     /// the frame stays, and the task waits (stopped at a breakpoint, see trace.rs)
     Wait,
 }
@@ -211,6 +217,13 @@ pub trait NativeFrame {
     }
     /// a `return` or `goto` removes this frame (it is no longer on the stack)
     fn unwound(&mut self, _vm: &mut Vm) {}
+    /// a `loop` or `while`: the interpreter knows how it goes on, and a return or break may pass it
+    fn as_loop(&mut self) -> Option<&mut crate::natives::core::LoopFrame> {
+        None
+    }
+    fn is_loop(&self) -> bool {
+        false
+    }
     /// the values it holds, for the cycle collector (heap.rs): one left out only leaks
     fn trace(&self, _t: &mut crate::heap::Tracer) {}
     /// left out of stack traces (a frame the VM adds, not a call)
@@ -265,6 +278,13 @@ impl CallEntry {
         self.args_mut().data.push(v);
         self.at += 1;
     }
+}
+
+/// what a loop does next (see Vm::next_round)
+enum Round {
+    Run(Box<CodeFrame>),
+    Over,
+    Ask,
 }
 
 /// a running call of code. Its arguments, the scope around it and its module are reached through
@@ -1029,6 +1049,11 @@ impl Vm {
                 self.stack.push(frame);
                 self.invoke(call)
             }
+            Step::Push(next) => {
+                self.stack.push(frame);
+                self.stack.push(Frame::Native(next));
+                Ok(Value::Null)
+            }
             Step::TailCall(call) => {
                 self.drop_frame(frame);
                 self.invoke(call)
@@ -1708,8 +1733,10 @@ impl Vm {
     fn quick_return(&mut self, f: &mut Box<CodeFrame>, deep: usize, base: usize) -> bool {
         let Some(to) = self.returns_to(f, deep, base).filter(|_| self.tick_quick()) else { return false };
         while self.stack.len() > to {
-            let Some(Frame::Code(below)) = self.stack.pop() else { unreachable!("returns_to saw a frame of code") };
-            self.free_frame(std::mem::replace(f, below));
+            // (a native one is a loop, that has nothing to let go of)
+            if let Some(Frame::Code(below)) = self.stack.pop() {
+                self.free_frame(std::mem::replace(f, below));
+            }
         }
         true
     }
@@ -1724,12 +1751,121 @@ impl Vm {
             return Some(self.stack.len());
         }
         for i in (base..self.stack.len()).rev() {
-            let Frame::Code(c) = &self.stack[i] else { return None };
-            if !c.lazy && Gc::ptr_eq(&c.env, target) {
-                return Some(i);
+            match &self.stack[i] {
+                Frame::Code(c) if !c.lazy && Gc::ptr_eq(&c.env, target) => return Some(i),
+                Frame::Native(n) if !n.is_loop() => return None,
+                _ => {}
             }
         }
         None
+    }
+
+    /// `break` or `continue` in f, that runs: f is the frame that is done then, for the loop after a
+    /// continue and for what waits for the loop after a break. False when it is not so simple (a
+    /// handler or a native may want to know), and then nothing happened
+    #[inline]
+    fn quick_jump(&mut self, f: &mut Box<CodeFrame>, continues: bool, base: usize) -> bool {
+        if self.trace.is_some() || f.handler.is_some() {
+            return false;
+        }
+        let mut at = self.stack.len();
+        loop {
+            if at <= base {
+                return false;
+            }
+            at -= 1;
+            match &self.stack[at] {
+                Frame::Code(c) if c.handler.is_none() => {}
+                Frame::Native(n) if n.is_loop() => break,
+                _ => return false,
+            }
+        }
+        // (its argument is a call too)
+        if !self.tick_quick_n(2) {
+            return false;
+        }
+        while self.stack.len() > at + 1 {
+            let Some(Frame::Code(below)) = self.stack.pop() else { unreachable!("only code above the loop") };
+            self.free_frame(std::mem::replace(f, below));
+        }
+        if !continues {
+            self.stack.pop();
+        } else if let Some(Frame::Native(n)) = self.stack.last_mut() {
+            if let Some(l) = n.as_loop() {
+                l.incond = false; // as if its block ended
+            }
+        }
+        self.rethrow_stack = None;
+        true
+    }
+
+    /// what runs next when the loop on top of the stack goes on after its block or condition gave
+    /// result: the frame for that, or when the loop is done, the one below it, that waits for a null.
+    /// None: the loop itself has to look (see LoopFrame)
+    #[inline]
+    fn next_round(&mut self, result: &Value, base: usize) -> Option<Box<CodeFrame>> {
+        if self.stack.len() < base + 2 || !matches!(self.stack.last(), Some(Frame::Native(n)) if n.is_loop()) {
+            return None;
+        }
+        let Some(Frame::Native(mut native)) = self.stack.pop() else { unreachable!() };
+        let round = native.as_loop().map_or(Round::Ask, |l| self.round(l, result));
+        if let Round::Over = round {
+            let Some(Frame::Code(outer)) = self.stack.pop() else { unreachable!("round saw it") };
+            return Some(outer);
+        }
+        self.stack.push(Frame::Native(native));
+        match round {
+            Round::Run(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn round(&mut self, l: &mut crate::natives::core::LoopFrame, result: &Value) -> Round {
+        let Some(Frame::Code(outer)) = self.stack.last() else { return Round::Ask };
+        // ticks: how many calls the condition is
+        let (yes, ticks) = match &l.cond {
+            None => (true, 1), // (a round counts, see LoopFrame)
+            Some(_) if l.incond => (result.truthy(), 0),
+            // the condition is read here when it is a value or an operator on Ints
+            Some(Value::Lazy(lazy)) if Gc::ptr_eq(&lazy.env, &outer.env) => {
+                let ins = outer.code.instrs();
+                let i = &ins[lazy.pc];
+                let v = match i.op {
+                    Op::Oper if i.c == i.b => self.oper_value(outer, ins, lazy.pc),
+                    op if op.is_simple() && i.c as usize == lazy.pc + 1 => Some(self.simple_value(outer, i, op as u8)),
+                    _ => None,
+                };
+                match v {
+                    Some(v) => (v.truthy(), 1 + if i.op == Op::Oper { i.d as i64 } else { 0 }),
+                    None => {
+                        let (code, depth) = (outer.code.clone(), outer.depth);
+                        if !self.tick_quick() {
+                            return Round::Ask;
+                        }
+                        l.incond = true;
+                        let mut f = self.take_frame(&code);
+                        f.own_env = Some(std::mem::replace(&mut f.env, lazy.env.clone()));
+                        self.start_frame(&mut f, lazy.pc, true, depth);
+                        return Round::Run(f);
+                    }
+                }
+            }
+            _ => return Round::Ask,
+        };
+        if !yes {
+            return if ticks == 0 || self.tick_quick_n(ticks) { Round::Over } else { Round::Ask };
+        }
+        let Value::Closure(block) = &l.block else { return Round::Ask };
+        let depth = outer.depth + 1;
+        if !self.may_enter(outer) || !self.tick_quick_n(ticks + 1) {
+            return Round::Ask;
+        }
+        l.incond = false;
+        let mut f = self.take_frame(&block.code);
+        let call = self.args_for(l.block.clone(), []);
+        self.enter(&mut f, call, depth);
+        Round::Run(f)
     }
 
     // ---- methods ----
@@ -2161,10 +2297,16 @@ impl Vm {
     /// the result of the Oper at, when all it computes with are Ints (and it is not under a goto)
     #[inline(always)]
     fn quick_oper(&mut self, f: &CodeFrame, ins: &[Instr], at: usize) -> Option<Value> {
+        let r = self.oper_value(f, ins, at)?;
+        self.tick_quick_n(ins[at].d as i64).then_some(r)
+    }
+
+    /// the same, not counted yet as the calls it is
+    #[inline(always)]
+    fn oper_value(&self, f: &CodeFrame, ins: &[Instr], at: usize) -> Option<Value> {
         let op = self.op_of(f, &ins[at + 1]);
         let l = self.int_operand(f, ins, at + 2)?;
-        let r = int_op(op, l, self.int_operand(f, ins, right_operand(ins, at + 2))?)?;
-        self.tick_quick_n(ins[at].d as i64).then_some(r)
+        int_op(op, l, self.int_operand(f, ins, right_operand(ins, at + 2))?)
     }
 
     /// the same for `x op= operand` (see quick_opassign)
@@ -2307,7 +2449,10 @@ impl Vm {
                                 pc = i.b as usize;
                                 r
                             }
-                            Op::CallG | Op::Oper | Op::OpAssign => {
+                            Op::Jump if self.quick_jump(&mut f, i.n == JUMP_CONTINUE, base) => {
+                                break 'run Value::Null;
+                            }
+                            Op::CallG | Op::Oper | Op::OpAssign | Op::Jump => {
                                 if i.op == Op::OpAssign {
                                     match self.quick_opassign_int(&f, ins, pc - 1) {
                                         Some(Ok(r)) => {
@@ -2421,6 +2566,11 @@ impl Vm {
                                                 break 'run val;
                                             }
                                         }
+                                    }
+                                    if ins[at].op == Op::Jump
+                                        && self.quick_jump(&mut f, ins[at].n == JUMP_CONTINUE, base)
+                                    {
+                                        break 'run Value::Null;
                                     }
                                     if ins[at].op.is_simple() && ins[at].c as usize == at + 1 {
                                         let r = self.simple_value(&f, &ins[at], ins[at].op as u8);
@@ -2703,7 +2853,23 @@ impl Vm {
                         // operators and natives done here, without a call
                         Value::Native(n) => {
                             let (op, leaf, inplace) = (n.op.get(), n.leaf.get(), n.inplace.get());
-                            if op == OP_IS_OPASSIGN {
+                            if op == OP_IS_LOOP && self.tick_quick() {
+                                let native = n.f;
+                                if let Flow::Push(l) = native(self, &call) {
+                                    self.recycle(call);
+                                    self.stack.push(Frame::Code(f));
+                                    self.stack.push(Frame::Native(l));
+                                    if let Some(next) = self.next_round(&Value::Null, base) {
+                                        f = next;
+                                        input = Value::Null;
+                                        continue 'frame;
+                                    }
+                                    let Some(Frame::Native(l)) = self.stack.pop() else { unreachable!() };
+                                    let Some(Frame::Code(f)) = self.stack.pop() else { unreachable!() };
+                                    return (f, Step::Push(l));
+                                }
+                                self.untick();
+                            } else if op == OP_IS_OPASSIGN {
                                 match self.quick_opassign(&call) {
                                     Some(Ok(r)) => {
                                         // the frame still holds the env: no possible cycle root
@@ -2817,9 +2983,16 @@ impl Vm {
                 }
             };
 
-            // the frame is done: on with the one that called it, when that is code too
-            if self.stack.len() <= base || !matches!(self.stack.last(), Some(Frame::Code(_))) {
+            // the frame is done: on with the one that called it, when that is code too, or a loop
+            if self.stack.len() <= base {
                 return (f, Step::Done(result));
+            }
+            if let Some(Frame::Native(_)) = self.stack.last() {
+                let Some(next) = self.next_round(&result, base) else { return (f, Step::Done(result)) };
+                drop(result);
+                self.free_frame_now(std::mem::replace(&mut f, next));
+                input = Value::Null;
+                continue 'frame;
             }
             let Some(Frame::Code(caller)) = self.stack.pop() else { unreachable!() };
             self.free_frame_now(std::mem::replace(&mut f, caller));

@@ -82,6 +82,8 @@ pub enum Op {
     Oper,
     /// the same for `x op= operand` on a var, a CallG of _opassign. a: 4
     OpAssign,
+    /// the whole call of `break` or `continue`, else the CallG it is. n: JUMP_CONTINUE, b: past it
+    Jump,
     Invoke,
     /// of a guard: on from b when it returns
     InvokeC,
@@ -118,7 +120,7 @@ impl Op {
     }
     /// is it the start of a call
     pub fn is_call(self) -> bool {
-        self == Op::CCall || (self >= Op::MethodCall && self <= Op::OpAssign)
+        self == Op::CCall || (self >= Op::MethodCall && self <= Op::Jump)
     }
     /// is it the end of a call
     pub fn is_invoke(self) -> bool {
@@ -569,6 +571,9 @@ pub const IF_AS_CALL: u8 = 4;
 /// in Instr::n of a Bind, with an op
 pub const BLOCK_RETURNS: u8 = 128;
 
+/// Instr::n of a Jump
+pub const JUMP_CONTINUE: u8 = 32;
+
 /// Instr::n of a CCall: what it calls is the block that follows
 pub const GUARD_BLOCK: u8 = 32;
 
@@ -618,6 +623,17 @@ fn mark_operators(ins: &mut [Instr], module: &Module, close: &[(usize, usize)]) 
                 let right = &mut ins[invoke - 1];
                 *right = Instr { op: Op::OperRight, n: right.op as u8, b: at as u32, c: invoke as u32 + 1, ..*right };
                 ins[at].op = Op::OperCall;
+            }
+        } else if i.a == 1 && matches!(native(&ins[at + 1]), vm::OP_IS_BREAK | vm::OP_IS_CONTINUE) {
+            // its argument is a list of ints (where to, that it does not use)
+            let list = ins[at + 2];
+            let plain = list.op == Op::CallG
+                && native(&ins[at + 3]) == vm::OP_IS_LIST
+                && at + 4 + list.a as usize == invoke - 1
+                && ins[at + 4..invoke - 1].iter().all(|i| i.op == Op::Int);
+            if plain && !ins[invoke + 1].op.uses_value() {
+                let n = if native(&ins[at + 1]) == vm::OP_IS_CONTINUE { JUMP_CONTINUE } else { 0 };
+                ins[at] = Instr { op: Op::Jump, n, b: invoke as u32 + 1, ..i };
             }
         } else if native(&ins[at + 1]) == vm::OP_IS_RETURN && (i.a == 1 || i.a == 2) && ins[at + 2].op == Op::Int {
             // (the scope is always an int; what follows a value is not part of it)

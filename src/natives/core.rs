@@ -79,9 +79,6 @@ pub fn install(vm: &mut Vm) {
         ("_check_value", check_value),
         ("_check_isa", check_isa),
     ]);
-    if let Some(Value::Native(n)) = vm.get_global("return") {
-        n.op.set(crate::vm::OP_IS_RETURN);
-    }
     vm.native("goto", goto).op.set(crate::vm::OP_IS_GOTO);
     vm.native("_opassign", opassign).op.set(crate::vm::OP_IS_OPASSIGN);
     let envstore = vm.native("_envstore", envstore);
@@ -92,9 +89,6 @@ pub fn install(vm: &mut Vm) {
         n.lazy.set(mask);
     };
     lazy(vm, "if", if_ as _, 0x6);
-    if let Some(Value::Native(n)) = vm.get_global("if") {
-        n.op.set(crate::vm::OP_IS_IF);
-    }
     lazy(vm, "and", and as _, 0x2);
     lazy(vm, "or", or as _, 0x2);
     lazy(vm, "while", while_ as _, 0x1);
@@ -102,8 +96,22 @@ pub fn install(vm: &mut Vm) {
     lazy(vm, "_check_and", check_and as _, 0x2);
     lazy(vm, "_check_or", check_or as _, 0x2);
 
-    // the operators the interpreter does itself for two Ints
+    // what the interpreter knows, and does itself when it can
     use crate::vm::*;
+    for (name, op) in [
+        ("if", OP_IS_IF),
+        ("return", OP_IS_RETURN),
+        ("while", OP_IS_LOOP),
+        ("loop", OP_IS_LOOP),
+        ("break", OP_IS_BREAK),
+        ("continue", OP_IS_CONTINUE),
+        ("__list", OP_IS_LIST),
+    ] {
+        if let Some(Value::Native(n)) = vm.get_global(name) {
+            n.op.set(op);
+        }
+    }
+    // the operators, for two Ints
     for (i, name) in FAST_OPS.iter().enumerate() {
         let op = i as u8 + FAST_ADD;
         if let Some(Value::Native(n)) = vm.get_global(name) {
@@ -266,57 +274,33 @@ pub(crate) fn is_jump(vm: &Vm, e: &Value, which: &Str) -> bool {
     matches!(e, Value::Str(s) if s.ptr_eq(which))
 }
 
-struct LoopFrame {
-    block: Value,
+/// a `loop` or `while` that runs. The interpreter does its rounds itself when it can (see
+/// Vm::next_round), from the same state
+pub struct LoopFrame {
+    /// of a `while`
+    pub cond: Option<Value>,
+    pub block: Value,
+    /// it waits for the condition, not for the block
+    pub incond: bool,
 }
 impl LoopFrame {
-    fn next(&mut self, vm: &mut Vm) -> Step {
-        // a loop body can make no calls: the loop counts against the quota itself
-        match vm.tick_loop() {
-            crate::task::LimitCheck::Go => Step::Call(vm.args_for(self.block.clone(), [])),
-            crate::task::LimitCheck::Pause(kind) => {
-                if vm.nested == 0 {
-                    vm.park_frame_on_limit(kind);
-                    return Step::Wait;
+    fn round(&mut self, vm: &mut Vm) -> Step {
+        let v = match &self.cond {
+            Some(cond) if self.incond => cond,
+            Some(_) => &self.block,
+            // the body of a loop can make no calls: the loop counts against the quota itself
+            None => match vm.tick_loop() {
+                crate::task::LimitCheck::Go => return Step::Call(vm.args_for(self.block.clone(), [])),
+                crate::task::LimitCheck::Pause(kind) => {
+                    if vm.nested == 0 {
+                        vm.park_frame_on_limit(kind);
+                        return Step::Wait;
+                    }
+                    return Step::Throw(vm.error(if kind == "time" { "Out of time" } else { "Out of quota" }));
                 }
-                Step::Throw(vm.error(if kind == "time" { "Out of time" } else { "Out of quota" }))
-            }
-            crate::task::LimitCheck::Throw(e) => Step::Throw(e),
-        }
-    }
-}
-impl NativeFrame for LoopFrame {
-    fn name(&self) -> &str {
-        "loop"
-    }
-    fn resume(&mut self, vm: &mut Vm, _value: Value) -> Step {
-        self.next(vm)
-    }
-    fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
-        if is_jump(vm, &error, &vm.syms.continue_) {
-            return self.next(vm);
-        }
-        if is_jump(vm, &error, &vm.syms.break_) {
-            return Step::Done(Value::Null);
-        }
-        Step::Pass(error)
-    }
-}
-//. loop(block): run the block again and again, until a `break` or `return`
-//. > loop: if done: break
-fn loop_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let Some(block) = args.block().cloned().or_else(|| args.get(0).cloned()) else { return vm.fail("loop requires a block") };
-    Flow::Push(Box::new(LoopFrame { block }))
-}
-
-struct WhileFrame {
-    cond: Value,
-    block: Value,
-    incond: bool,
-}
-impl WhileFrame {
-    fn call(&self, vm: &mut Vm) -> Step {
-        let v = if self.incond { &self.cond } else { &self.block };
+                crate::task::LimitCheck::Throw(e) => return Step::Throw(e),
+            },
+        };
         let f = match v {
             Value::Lazy(_) | Value::LazyData(_) | Value::Closure(_) | Value::Native(_) | Value::Object(_) => v.clone(),
             v => Value::LazyData(gc(v.clone())),
@@ -324,33 +308,49 @@ impl WhileFrame {
         Step::Call(vm.args_for(f, []))
     }
 }
-impl NativeFrame for WhileFrame {
+impl NativeFrame for LoopFrame {
     fn name(&self) -> &str {
-        "while"
+        if self.cond.is_some() { "while" } else { "loop" }
     }
     fn resume(&mut self, vm: &mut Vm, value: Value) -> Step {
         if self.incond && !value.truthy() {
             return Step::Done(Value::Null);
         }
-        self.incond = !self.incond;
-        self.call(vm)
+        self.incond = self.cond.is_some() && !self.incond;
+        self.round(vm)
     }
     fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
         if is_jump(vm, &error, &vm.syms.continue_) {
-            self.incond = true;
-            return self.call(vm);
+            self.incond = self.cond.is_some();
+            return self.round(vm);
         }
         if is_jump(vm, &error, &vm.syms.break_) {
             return Step::Done(Value::Null);
         }
         Step::Pass(error)
     }
+    fn as_loop(&mut self) -> Option<&mut LoopFrame> {
+        Some(self)
+    }
+    fn is_loop(&self) -> bool {
+        true
+    }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.values(self.cond.iter());
+        t.value(&self.block);
+    }
+}
+//. loop(block): run the block again and again, until a `break` or `return`
+//. > loop: if done: break
+fn loop_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(block) = args.block().cloned().or_else(|| args.get(0).cloned()) else { return vm.fail("loop requires a block") };
+    Flow::Push(Box::new(LoopFrame { cond: None, block, incond: false }))
 }
 //. while(condition): run the block as long as the condition is true, checked before each round
 //. > while n < 10: n += 1
 fn while_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(block) = args.block().cloned().or_else(|| args.get(1).cloned()) else { return vm.fail("while expects a block") };
-    Flow::Push(Box::new(WhileFrame { cond: arg(args, 0), block, incond: false }))
+    Flow::Push(Box::new(LoopFrame { cond: Some(arg(args, 0)), block, incond: false }))
 }
 
 // ---- errors, return, goto ----

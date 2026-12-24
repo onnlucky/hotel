@@ -287,3 +287,58 @@ test "a return goes to its function, from any block, value or loop":
         [1].each: x -> if true: return x
         2
     assert h() == 1
+
+test "loops go on and stop from anywhere in them":
+    seen = List.mutable
+    var i = 0
+    while i < 6:
+        i += 1
+        continue if i == 2
+        if i == 3: continue
+        { i == 5 }: break
+        seen.add(i)
+    assert seen.toList == [1, 4]
+    # nested, each its own
+    var out = ""
+    [1, 2, 3].each: a ->
+        [1, 2, 3].each: b ->
+            break if b == a
+            var n = 0
+            loop:
+                n += 1
+                continue if n < b
+                break
+            out += "$a$b$n "
+        continue
+    assert out == "211 311 322 "
+    # a condition that is more than an operator, that throws, or that is a value
+    var left = 3
+    more = -> (left -= 1) >= 0
+    var rounds = 0
+    while more() and rounds < 10: rounds += 1
+    assert rounds == 3
+    no = x -> throw x
+    bad = ->
+        catch: e -> "caught $e"
+        while no("cond"): 1
+    assert bad() == "caught cond"
+    while null: throw "never"
+    nothing = while false: 1
+    assert nothing == null
+    # vars of a block are new each round, also when kept
+    fs = List.mutable
+    var k = 0
+    while k < 3:
+        k += 1
+        var own = k
+        fs.add(-> own += 1)
+    assert fs.map(f -> f()) == [2, 3, 4]
+    assert fs.map(f -> f()) == [3, 4, 5]
+    # a handler in a round is for that round, and sees a break of its own block
+    var caught = 0
+    var j = 0
+    while j < 4:
+        j += 1
+        catch: e -> caught += 1
+        throw "x" if j < 4
+    assert [j, caught] == [4, 3]
