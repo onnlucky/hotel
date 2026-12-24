@@ -372,6 +372,8 @@ inspect = req ->
 
 # ---- copying values: as text, as hotel code, or as json ----
 
+# what a name is made of
+isWordChar = c -> (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_' or c == '$'
 isName = s ->
     if not isString(s) or s.size == 0: return false
     if s[1] >= '0' and s[1] <= '9': return false
