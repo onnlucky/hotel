@@ -66,7 +66,9 @@ impl Hasher for PtrHasher {
         }
     }
     fn write_usize(&mut self, n: usize) {
-        self.0 = ((n as u64) >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        // the low bits of an address are always 0, those of a product hardly mixed: a HashMap looks there
+        let h = (n as u64 >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = h ^ h >> 32;
     }
 }
 
@@ -167,51 +169,188 @@ impl Hash for Key {
 }
 
 /// an ordered hash table: the order keys were added; the base of Map, Set and their mutables
+//
+// The entries are in a list, and the index is an open addressed table of their places: a key is in the
+// first free slot from where its hash says, with (part of) that hash, so most other keys are passed
+// without comparing. A small table has no index, its keys are compared one by one.
 #[derive(Clone, Default)]
 pub struct Table {
     pub entries: Vec<(Value, Value)>,
-    index: HashMap<Key, usize>,
+    slots: Box<[Slot]>, // a power of two of them, at most 3/4 used; empty for a small table
+}
+
+#[derive(Clone, Copy)]
+struct Slot {
+    hash: u32,
+    at: u32, // in entries, or FREE
+}
+const FREE: u32 = u32::MAX;
+const SMALL: usize = 8; // up to this many entries have no index
+
+fn slot_hash(k: &Value) -> u32 {
+    (value_hash(k).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32
 }
 
 impl Table {
     pub fn new() -> Table {
-        Table { entries: vec![], index: HashMap::new() }
+        Table::default()
     }
     pub fn len(&self) -> usize {
         self.entries.len()
     }
     pub fn get(&self, k: &Value) -> Option<&Value> {
-        self.index.get(&Key(k.clone())).map(|i| &self.entries[*i].1)
-    }
-    pub fn position(&self, k: &Value) -> Option<usize> {
-        self.index.get(&Key(k.clone())).copied()
+        self.position(k).map(|i| &self.entries[i].1)
     }
     pub fn has(&self, k: &Value) -> bool {
-        self.index.contains_key(&Key(k.clone()))
+        self.position(k).is_some()
     }
+    pub fn position(&self, k: &Value) -> Option<usize> {
+        if self.slots.is_empty() {
+            return self.scan(k);
+        }
+        self.find(k, slot_hash(k)).ok()
+    }
+
+    /// the place of k in a small table
+    fn scan(&self, k: &Value) -> Option<usize> {
+        if !matches!(k, Value::Str(_) | Value::Int(_) | Value::Null | Value::Bool(_)) {
+            value_hash(k); // notes a key that cannot be one (see ops.rs)
+        }
+        self.entries.iter().position(|e| value_eq(&e.0, k))
+    }
+    #[inline]
+    fn first_slot(&self, hash: u32) -> usize {
+        hash as usize >> (32 - self.slots.len().trailing_zeros())
+    }
+    /// the place of k in entries, or the slot to put it in
+    fn find(&self, k: &Value, hash: u32) -> Result<usize, usize> {
+        let mut s = self.first_slot(hash);
+        loop {
+            let slot = self.slots[s];
+            if slot.at == FREE {
+                return Err(s);
+            }
+            if slot.hash == hash && value_eq(&self.entries[slot.at as usize].0, k) {
+                return Ok(slot.at as usize);
+            }
+            s = (s + 1) & (self.slots.len() - 1);
+        }
+    }
+    /// an index of size slots, for the entries there are
+    fn reindex(&mut self, size: usize) {
+        assert!(size <= FREE as usize / 2, "too many keys");
+        let old = std::mem::replace(&mut self.slots, vec![Slot { hash: 0, at: FREE }; size].into());
+        if old.is_empty() {
+            for at in 0..self.entries.len() {
+                self.place(Slot { hash: slot_hash(&self.entries[at].0), at: at as u32 });
+            }
+        }
+        for slot in old.iter().filter(|s| s.at != FREE) {
+            self.place(*slot);
+        }
+    }
+    fn place(&mut self, slot: Slot) {
+        let mut s = self.first_slot(slot.hash);
+        while self.slots[s].at != FREE {
+            s = (s + 1) & (self.slots.len() - 1);
+        }
+        self.slots[s] = slot;
+    }
+
     /// set k to v; returns the old value
     pub fn set(&mut self, k: Value, v: Value) -> Option<Value> {
-        let key = Key(k.clone());
-        if let Some(i) = self.index.get(&key) {
-            return Some(std::mem::replace(&mut self.entries[*i].1, v));
+        let at = self.entries.len();
+        if self.slots.is_empty() {
+            if let Some(i) = self.scan(&k) {
+                return Some(std::mem::replace(&mut self.entries[i].1, v));
+            }
+            self.entries.push((k, v));
+            if at == SMALL {
+                self.reindex(4 * SMALL);
+            }
+            return None;
         }
-        self.index.insert(key, self.entries.len());
+        let hash = slot_hash(&k);
+        match self.find(&k, hash) {
+            Ok(i) => return Some(std::mem::replace(&mut self.entries[i].1, v)),
+            Err(s) => self.slots[s] = Slot { hash, at: at as u32 },
+        }
         self.entries.push((k, v));
+        if self.entries.len() > self.slots.len() / 4 * 3 {
+            self.reindex(self.slots.len() * 2);
+        }
         None
     }
     pub fn del(&mut self, k: &Value) -> Option<Value> {
-        let i = self.index.remove(&Key(k.clone()))?;
-        let (_, v) = self.entries.remove(i);
-        for e in self.index.values_mut() {
-            if *e > i {
-                *e -= 1;
+        let i = self.position(k)?;
+        if !self.slots.is_empty() {
+            self.free_slot(slot_hash(k), i as u32);
+            if i + 1 < self.entries.len() {
+                for s in self.slots.iter_mut() {
+                    if s.at != FREE && s.at > i as u32 {
+                        s.at -= 1;
+                    }
+                }
             }
         }
-        Some(v)
+        Some(self.entries.remove(i).1)
+    }
+    /// free the slot of the entry at, moving those after it back so none is cut off from its first slot
+    fn free_slot(&mut self, hash: u32, at: u32) {
+        let mask = self.slots.len() - 1;
+        let mut hole = self.first_slot(hash);
+        while self.slots[hole].at != at {
+            hole = (hole + 1) & mask;
+        }
+        let mut s = hole;
+        loop {
+            s = (s + 1) & mask;
+            let slot = self.slots[s];
+            if slot.at == FREE {
+                break;
+            }
+            // it may move to the hole when that is not before its first slot
+            if s.wrapping_sub(self.first_slot(slot.hash)) & mask >= s.wrapping_sub(hole) & mask {
+                self.slots[hole] = slot;
+                hole = s;
+            }
+        }
+        self.slots[hole].at = FREE;
     }
     pub fn clear(&mut self) {
-        self.entries.clear();
-        self.index.clear();
+        *self = Table::new();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// a Table against a plain list, through a long row of random changes
+    #[test]
+    fn table_does_what_a_list_does() {
+        for range in [6, 40, 3000] {
+            let (mut table, mut list) = (Table::new(), Vec::<(i64, i64)>::new());
+            let mut rng = 42u64;
+            for step in 0..20_000i64 {
+                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let k = ((rng >> 33) % range) as i64;
+                let at = list.iter().position(|e| e.0 == k);
+                assert_eq!(table.position(&Value::Int(k)), at);
+                if (rng >> 20) % 5 < 2 {
+                    let old = table.del(&Value::Int(k)).and_then(|v| v.as_int());
+                    assert_eq!(old, at.map(|at| list.remove(at).1));
+                } else {
+                    let old = table.set(Value::Int(k), Value::Int(step)).and_then(|v| v.as_int());
+                    match at {
+                        Some(at) => assert_eq!(old, Some(std::mem::replace(&mut list[at].1, step))),
+                        None => list.push((k, step)),
+                    }
+                }
+                assert_eq!(table.len(), list.len());
+            }
+            assert!(table.entries.iter().zip(&list).all(|(e, l)| e.0.as_int() == Some(l.0) && e.1.as_int() == Some(l.1)));
+        }
     }
 }
 

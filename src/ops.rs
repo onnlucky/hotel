@@ -4,8 +4,6 @@
 // objects of a class with var fields) by identity, and hash by identity too.
 
 use std::cmp::Ordering;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 
 use num_traits::ToPrimitive;
 
@@ -78,10 +76,35 @@ pub fn value_eq(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// every bit of x changes about half of the bits (murmur3's finalizer): the hashes of the elements of
+/// a list are only added up, they must be mixed well or [1, 2] and [2, 1] and all their like collide
+#[inline]
+fn mix(mut x: u64) -> u64 {
+    x = (x ^ x >> 33).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    x = (x ^ x >> 33).wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+    x ^ x >> 33
+}
+
 fn hash_int(i: i64) -> u64 {
-    let mut h = DefaultHasher::new();
-    i.hash(&mut h);
-    h.finish()
+    mix((i as u64).wrapping_add(0x9E37_79B9_7F4A_7C15))
+}
+
+/// the hash of a text, a word at a time. Like the SipHash with a fixed key it was, it does not stop
+/// someone who picks keys that collide; it takes a fraction of the time for short text
+pub fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut h = bytes.len() as u64;
+    let mut add = |w: u64| {
+        h = (h ^ w).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^= h >> 32;
+    };
+    let (words, rest) = bytes.as_chunks::<8>();
+    for w in words {
+        add(u64::from_le_bytes(*w));
+    }
+    if !rest.is_empty() {
+        add(rest.iter().rev().fold(0, |w, b| w << 8 | *b as u64));
+    }
+    mix(h)
 }
 
 pub fn value_hash(v: &Value) -> u64 {
@@ -102,11 +125,7 @@ pub fn value_hash(v: &Value) -> u64 {
         }
         Big(b) => match b.to_i64() {
             Some(i) => hash_int(i),
-            None => {
-                let mut h = DefaultHasher::new();
-                b.hash(&mut h);
-                h.finish()
-            }
+            None => hash_bytes(&b.to_signed_bytes_le()),
         },
         Dec(d) => {
             let v = Dec(d.clone());
@@ -117,11 +136,7 @@ pub fn value_hash(v: &Value) -> u64 {
             let f = number::to_f64(&v);
             f.to_bits().wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(3)
         }
-        Str(s) => {
-            let mut h = DefaultHasher::new();
-            s.as_str().hash(&mut h);
-            h.finish()
-        }
+        Str(s) => hash_bytes(s.as_str().as_bytes()),
         List(l) => l.items.iter().fold(7u64, |acc, e| acc.wrapping_mul(31).wrapping_add(value_hash(e))),
         Result(l) => l.iter().fold(11u64, |acc, e| acc.wrapping_mul(31).wrapping_add(value_hash(e))),
         Object(o) => {
