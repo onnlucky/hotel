@@ -999,8 +999,7 @@ impl Vm {
                         }
                         Step::Done(v) => {
                             self.free_frame(f);
-                            d = Ok(v);
-                            continue;
+                            Ok(v)
                         }
                         step => self.after(Frame::Code(f), step, unwinding),
                     }
@@ -1197,6 +1196,15 @@ impl Vm {
 
     #[inline(always)]
     fn free_frame_now(&mut self, mut f: Box<CodeFrame>) {
+        self.clear_frame(&mut f);
+        if self.frame_pool.len() < POOL_MAX && f.calls.capacity() <= POOL_VEC_MAX {
+            self.frame_pool.push(f);
+        }
+    }
+
+    /// let go of all that f, a frame that is done, holds: it is as one from the pool then
+    #[inline(always)]
+    fn clear_frame(&mut self, f: &mut CodeFrame) {
         if let Some(v) = f.unlock.take() {
             self.unlock(&v);
         }
@@ -1212,6 +1220,7 @@ impl Vm {
         if f.lazy {
             // the env is that of the frame it is part of
             f.env = f.own_env.take().expect("a lazy frame without its env");
+            f.lazy = false;
         } else if let Some(e) = Gc::get_mut_acyclic(&mut f.env) {
             let args = e.args.take();
             if let Some(p) = e.parent.take() {
@@ -1229,11 +1238,8 @@ impl Vm {
             if let Some(a) = args {
                 self.recycle_now(a);
             }
-        } else if self.frame_pool.len() < POOL_MAX {
+        } else {
             f.env = Env::blank();
-        }
-        if self.frame_pool.len() < POOL_MAX && f.calls.capacity() <= POOL_VEC_MAX {
-            self.frame_pool.push(f);
         }
     }
 
@@ -1896,6 +1902,36 @@ impl Vm {
         let call = self.args_for(l.block.clone(), []);
         self.enter(&mut f, call, depth);
         Round::Run(f)
+    }
+
+    /// result is for the native frame on top of the stack (`each`, `sort`, ...), from f that is done and
+    /// cleared. None when f is the frame of the function it calls next; else what is left for
+    /// run_until to do, with f of no use
+    #[inline(never)]
+    fn resume_native(&mut self, f: &mut CodeFrame, result: Value) -> Option<Step> {
+        let Some(Frame::Native(mut native)) = self.stack.pop() else { unreachable!("not a native frame") };
+        let d = match native.resume(self, result) {
+            Step::Call(call) => {
+                self.stack.push(Frame::Native(native));
+                if let (Value::Closure(closure), None, None) = (&call.fn_, &call.target, &self.swap) {
+                    let depth = self.depth() + 1;
+                    if (self.max_depth == 0 || depth <= self.max_depth) && self.tick_quick() {
+                        if !Gc::ptr_eq(&f.code, &closure.code) {
+                            f.code = closure.code.clone();
+                        }
+                        self.enter(f, call, depth);
+                        return None;
+                    }
+                }
+                self.invoke(call)
+            }
+            step => self.after(Frame::Native(native), step, false),
+        };
+        // (Pass: the error was thrown already)
+        Some(match d {
+            Ok(v) => Step::Done(v),
+            Err(e) => Step::Pass(e),
+        })
     }
 
     // ---- methods ----
@@ -3028,7 +3064,13 @@ impl Vm {
                 match self.next_round(Some(&mut f), &result, base) {
                     Round::Run(next) => self.free_frame_now(std::mem::replace(&mut f, next)),
                     Round::Again => {}
-                    _ => return (f, Step::Done(result)),
+                    Round::Ask => {
+                        self.clear_frame(&mut f);
+                        if let Some(step) = self.resume_native(&mut f, result) {
+                            return (f, step);
+                        }
+                    }
+                    Round::Over => unreachable!("next_round gives what runs then"),
                 }
                 input = Value::Null;
                 continue 'frame;
