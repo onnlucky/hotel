@@ -3,7 +3,9 @@
 # 2. run the requests file(s) or start a repl
 # 3. drop into the io runloop, exiting when no tasks are left
 
-catch: e -> print "init exception: $(e.toString)"
+catch: e ->
+    print "init exception: $(e.toString)"
+    _set_exitcode(1)
 
 # `if`, `and`, `or` and `while` are natives with lazy arguments (src/natives/core.rs), the hotel
 # versions they replaced are in test/controlflow-hotel.tl, which shows they still work

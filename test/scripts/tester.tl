@@ -16,6 +16,7 @@ io.Dir(".").each: file ->
     io.File(file).readString.eval
     $pass += 1
 
-if $fail > 0: print "FAIL:", $fail, "PASS:", $pass; return
+print "FAIL:", $fail if $fail > 0
 print "PASS:", $pass
+_set_exitcode(1) if $fail > 0 or $pass == 0
 

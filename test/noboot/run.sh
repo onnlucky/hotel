@@ -1,6 +1,6 @@
 #!/bin/bash
 
-make
+make || exit 1
 
 PASS=0
 FAIL=0

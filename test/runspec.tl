@@ -39,8 +39,12 @@ var $pass = 0
 var $total = 0
 runtest = file ->
     starttest(file[:-4])
-    catch: e -> print "ERROR RUNNING SPEC: $file", e.toString
-    io.File("spec/$file").readString.eval(env)
+    (
+        # a spec that does not run (to its end) is a failed test
+        catch: e -> _results.add({pass=false, name="$(file[:-4]) - running the spec", msg=try(e.toString, e)})
+        io.File("spec/$file").readString.eval(env)
+    )
+    starttest(file[:-4])
     p, t = endtest()
     $pass += p
     $total += t
@@ -59,3 +63,4 @@ percent = { percent >= 100       }: 100
           { percent.round == 100 }: 99
           {                      }: percent.round
 print "specification: $percent% pass (total: $($total) failed: $($total - $pass))"
+_set_exitcode(1) if $pass < $total or $total == 0

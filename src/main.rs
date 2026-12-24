@@ -120,10 +120,13 @@ fn run(init: &[u8], name: &str, compiler: Vec<u8>, module_path: Option<String>, 
         eprintln!("gc: {:?}", hotel::heap::stats());
     }
     match res {
-        Err(e) => match &e {
-            Value::Str(s) => println!("Error: {}", s),
-            e => println!("Error: {}", print::repr(e)),
-        },
+        Err(e) => {
+            match &e {
+                Value::Str(s) => println!("Error: {}", s),
+                e => println!("Error: {}", print::repr(e)),
+            }
+            exit(vm.exit_code.filter(|c| *c != 0).unwrap_or(1));
+        }
         Ok(v) => match &v {
             Value::Str(s) => println!("{}", s),
             v if v.truthy() => println!("{}", print::repr(v)),
