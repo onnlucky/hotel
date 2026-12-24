@@ -73,8 +73,18 @@ pub fn construct(cls: &Gc<UserClass>, call: &Args) -> Gc<Args> {
 
 /// a copy of call with v as its first argument
 fn prepend(call: &Args, v: Value) -> Args {
-    let mut a = call.clone();
-    a.data.insert(0, v);
+    let mut data = Vec::with_capacity(call.data.len() + 1);
+    data.push(v);
+    data.extend(call.data.iter().cloned());
+    let mut a = Args {
+        fn_: call.fn_.clone(),
+        target: call.target.clone(),
+        method: call.method.clone(),
+        names: None,
+        data,
+        nnamed: call.nnamed,
+        setter: call.setter,
+    };
     if let Some(names) = &call.names {
         let mut n = Vec::with_capacity(names.items.len() + 1);
         n.push(Value::Null);

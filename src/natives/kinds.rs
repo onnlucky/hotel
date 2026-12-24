@@ -114,14 +114,6 @@ fn this(args: &Args) -> Value {
     args.target.clone().unwrap_or(Value::Null)
 }
 
-fn list_items(v: &Value) -> Option<Vec<Value>> {
-    match v {
-        Value::List(l) => Some(l.items.clone()),
-        Value::Args(a) => Some(a.positional()),
-        _ => None,
-    }
-}
-
 /// a kind of value with a class: the class is the global (under each name), its
 /// methods those of the values of the kind (init.tl adds more with _install_method)
 pub fn install_class(
@@ -418,9 +410,6 @@ pub fn number_gte(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 // ---- List ----
 
-fn target_list(args: &Args) -> Vec<Value> {
-    list_items(&this(args)).unwrap_or_default()
-}
 //. List.size: how many elements there are
 pub fn list_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match &this(args) {
@@ -452,13 +441,13 @@ fn slice_of(items: &[Value], args: &Args) -> Value {
 //. List.slice(first, last): a new list from index `first` up to and including `last`; `list[2:4]` does the same
 //. > [1, 2, 3, 4][2:3] == [2, 3] and [1, 2, 3, 4][:-2] == [1, 2, 3]
 pub fn list_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    slice_of(&target_list(args), args).into()
+    super::lists::with_items(args, |items| slice_of(items, args)).into()
 }
 pub fn list_first(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    target_list(args).first().cloned().unwrap_or_else(Value::undef).into()
+    super::lists::with_items(args, |items| items.first().cloned()).unwrap_or_else(Value::undef).into()
 }
 pub fn list_last(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    target_list(args).last().cloned().unwrap_or_else(Value::undef).into()
+    super::lists::with_items(args, |items| items.last().cloned()).unwrap_or_else(Value::undef).into()
 }
 /// the capacity of a list made by changing one: room to grow, for when it changes in place later
 fn grow(n: usize) -> usize {
