@@ -38,18 +38,18 @@
 # 1100 0100 oeps ;) it will work, but maybe better have instructions to load those?
 
 encodeLiteral = v ->
-    if isInt(v): return bool(v >= -2 and v <= 0b0011_1111 - 8, 0b1100_0000 | (8 + v), null)
-    { v == null  }: return 0b1100_0000 | 0
-    { v == false }: return 0b1100_0000 | 1
-    { v == true  }: return 0b1100_0000 | 2
-    { v == ""    }: return 0b1100_0000 | 3
-    { v == []    }: return 0b1100_0000 | 4
-    { v == {}    }: return 0b1100_0000 | 5
-    {            }: return null
+    if isInt(v):
+        if v < -2 or v > 0b0011_1111 - 8: return null
+        return 0b1100_1000 + v
+    { v == null  }: 0b1100_0000 | 0
+    { isList(v)  }: { v.isEmpty }: 0b1100_0000 | 4
+    { v == false }: 0b1100_0000 | 1
+    { v == true  }: 0b1100_0000 | 2
+    { v == ""    }: 0b1100_0000 | 3
+    { v == {}    }: 0b1100_0000 | 5
 
 encodeInt = i ->
-    if i >= 0 and i < 1 << 7: return i
-    assert i >= 0
+    if i < 128: return i # a negative one is no byte: writing it throws
     if i >>  7 < 1 << 6: return Bytes(0b1000_0000 | i >> 7, i & 0b0111_1111)
     if i >> 13 < 1 << 6: return Bytes(0b1000_0000 | i >> 13, 0b1000_0000 | (i >> 7 & 0b0011_1111), i & 0b0111_1111)
     if i >> 19 < 1 << 6: return Bytes(0b1000_0000 | i >> 19, 0b1000_0000 | (i >> 13 & 0b0011_1111),
@@ -67,8 +67,8 @@ encodeDecimal = d ->
 
 encodeNumber = num ->
     # most are positions in the source
-    if num >= 0 and num < 1 << 15:
-        if num < 1 << 7: return Bytes(0b1100_0000, num << 1)
+    if num >= 0 and num < 32768:
+        if num < 128: return Bytes(0b1100_0000, num << 1)
         return Bytes(0b1100_0001, num >> 7, num << 1 & 0xFF)
     pos = num >= 0
     n = num.abs
@@ -1029,6 +1029,9 @@ compile = (text, ast(=null) ->
 
     # a reference to a value without a Decimal or Float in it
     plainData = v, code(=false) ->
+        # most are positions in the source, too big to be a direct literal
+        if isInt(v):
+            if v > 0b0011_1111: return dataIndex[v] or dataIndex.set(v, addData(encodeNumber(v)))
         if not code:
             ref = encodeLiteral(v)
             if ref: return ref
