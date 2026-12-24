@@ -105,3 +105,25 @@ test "flatten waits for a list that another task holds":
     Task.yield
     assert x.flatten == [1, 2, 8, 3]
     t.value
+
+test "counts and positions past 32 bits (a size in wasm has 32)":
+    test "times":
+        var n = 0
+        (2 ** 32 + 3).times:
+            n += 1
+            break if n == 10
+        assert n == 10
+    test "to with a block":
+        var n = 0
+        1.to(2 ** 32 + 5): i ->
+            n += 1
+            break if n == 10
+        assert n == 10
+    test "to makes its list a bit at a time":
+        assert try(Task.new(1000, -> 1.to(2 ** 32 + 1)).value.size, "stopped") == "stopped"
+    test "List.fill":
+        assert try(Task.new(1000, -> List.fill(2 ** 32 + 1, (i -> i))).value.size, "stopped") == "stopped"
+    test "find from":
+        assert [1, 2, 3].find(3, from=2 ** 32 + 1) == null
+        assert [1, 2, 3].find(from=2 ** 32 + 1, (x -> true)) == null
+        assert [1, 2, 3].find(3, from=-(2 ** 32)) == 3

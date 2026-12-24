@@ -195,9 +195,10 @@ struct Each {
     f: Value,
     /// f gets the index too
     indexed: bool,
-    /// the elements that had their turn, and how many there are
-    at: usize,
-    size: usize,
+    /// the elements that had their turn, and how many there are: more than a usize holds in wasm, for
+    /// From::Numbers
+    at: u64,
+    size: u64,
     /// the element (and value of an entry) f was called with, when needed after
     current: Option<(Value, Value)>,
     started: bool,
@@ -205,7 +206,11 @@ struct Each {
 
 impl Each {
     fn new(name: &'static str, from: From, size: usize, f: (Value, bool), to: To) -> Each {
-        Each { name, from, to, f: f.0, indexed: f.1, at: 0, size, current: None, started: false }
+        Each { name, from, to, f: f.0, indexed: f.1, at: 0, size: size as u64, current: None, started: false }
+    }
+    /// fn(first), fn(first + 1), ...: size numbers
+    fn numbers(name: &'static str, first: i64, size: u64, f: Value, to: To) -> Each {
+        Each { size, ..Each::new(name, From::Numbers(first), 0, (f, false), to) }
     }
     fn push(self) -> Flow {
         Flow::Push(Box::new(self))
@@ -216,13 +221,14 @@ impl Each {
     }
     fn next(&mut self, vm: &mut Vm) -> Step {
         let size = match &self.from {
-            From::Elements(v) if self.live() => size_of(vm, v),
+            From::Elements(v) if self.live() => size_of(vm, v) as u64,
             _ => self.size,
         };
         if self.at >= size {
             return self.done();
         }
-        let at = self.at;
+        let count = self.at as i64;
+        let at = self.at as usize; // of an element, not of a number
         self.at += 1;
         let mut args = vm.args_for(self.f.clone(), []);
         let data = &mut Gc::get_mut_acyclic(&mut args).expect("new Args is shared").data;
@@ -256,10 +262,10 @@ impl Each {
                 }
                 data.extend([k, v]);
             }
-            From::Numbers(n) => data.push(Value::Int(n + at as i64 + 1)),
+            From::Numbers(first) => data.push(Value::Int(first + count)),
         }
         if self.indexed {
-            data.push(Value::Int(at as i64 + 1));
+            data.push(Value::Int(count + 1));
         }
         call(vm, args)
     }
@@ -527,7 +533,7 @@ pub fn reduce(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         first.unwrap_or_else(Value::undef)
     });
     let mut frame = Each::new("reduce", from, size, (f, false), To::Last(start));
-    frame.at = at;
+    frame.at = at as u64;
     frame.push()
 }
 
@@ -550,14 +556,14 @@ pub fn find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Some(v) if v.is_number() => number::to_i64(v),
         Some(v) => return vm.fail(format!("cannot compare {} < 0", vm.preview(v))),
     };
-    let at = if at < 0 { size as i64 + 1 + at } else { at }.max(1) as usize - 1;
+    let at = if at < 0 { size as i64 + 1 + at } else { at }.clamp(1, size as i64 + 1) as usize - 1;
     let what = param(args, 0, "element");
     if args.size() == 0 || matches!(what, Some(Value::Closure(_))) {
         let Some(f) = block_or(args, what.filter(|f| matches!(f, Value::Closure(_)))) else {
             return throw("find expects an element or a block");
         };
         let mut frame = Each::new("find", From::Elements(on), size, (f, true), To::Found);
-        frame.at = at;
+        frame.at = at as u64;
         return frame.push();
     }
     let what = what.unwrap_or(Value::Null);
@@ -919,13 +925,13 @@ pub fn times(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         _ => return Value::Null.into(),
     };
     match block_or(args, param(args, 0, "fn")) {
-        Some(f) => Each::new("times", From::Numbers(0), n as usize, (f, false), To::Nothing).push(),
+        Some(f) => Each::numbers("times", 1, n as u64, f, To::Nothing).push(),
         None => throw("times expects a block or fn"),
     }
 }
 
 /// the most elements a native makes a list of at once
-const MAX_LIST: usize = 1 << 20;
+const MAX_LIST: u64 = 1 << 20;
 
 //. Number.to(last, fn): a list of the whole numbers from this one up to and including `last`
 //. [fn] a function or block `fn(number)` to call for each number instead of making a list
@@ -941,15 +947,15 @@ pub fn to(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         // a decimal, or no number
         _ => return hotel(vm, args, "_to_any"),
     };
-    let size = last.wrapping_sub(first) as u64 as usize;
+    let size = last.wrapping_sub(first) as u64;
     let f = block_or(args, param(args, 1, "fn"));
-    if size >= if f.is_some() { usize::MAX } else { MAX_LIST } {
+    if size >= if f.is_some() { u64::MAX } else { MAX_LIST } {
         // hotel makes a long list a bit at a time, so the task can be stopped
         return hotel(vm, args, "_to_any");
     }
     let size = size + 1;
     match f {
-        Some(f) => Each::new("to", From::Numbers(first - 1), size, (f, false), To::Nothing).push(),
+        Some(f) => Each::numbers("to", first, size, f, To::Nothing).push(),
         None => Value::list((first..=last).map(Value::Int).collect()).into(),
     }
 }
@@ -964,9 +970,9 @@ pub fn hotel(vm: &mut Vm, args: &Gc<Args>, name: &str) -> Flow {
 
 /// _fill(n, fn): a List of the results of fn(index) for 1 up to n
 pub fn fill(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let n = number::to_i64(&args.arg(0)).max(0) as usize;
-    let to = To::Results(Vec::with_capacity(n.min(1 << 16)));
-    Each::new("List.fill", From::Numbers(0), n, (args.arg(1), false), to).push()
+    let n = number::to_i64(&args.arg(0)).max(0) as u64;
+    let to = To::Results(Vec::with_capacity(n.min(1 << 16) as usize));
+    Each::numbers("List.fill", 1, n, args.arg(1), to).push()
 }
 
 // ---- sort ----
