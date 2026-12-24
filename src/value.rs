@@ -4,10 +4,10 @@
 // others a `Gc` pointer to the heap. Strings and symbols are one type: a symbol is an interned
 // String (one per text), compared by identity where the VM uses names (object keys, methods).
 
-use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
 use std::fmt;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 use num_bigint::BigInt;
 
@@ -17,17 +17,21 @@ use crate::collections::{List, MList, MMap, MSet, Map, Object, Set};
 use crate::env::Env;
 use crate::heap::{addr, gc, same, AnyOpaque, Gc, Header};
 use crate::number::Decimal;
+use crate::ops::hash_bytes;
 use crate::undefined::Undef;
 use crate::vm::{Class, Native};
 
 // ---- strings and symbols ----
 
+/// a String: the text itself is behind this, in the same box (Gc::with_bytes)
 pub struct StrData {
-    s: Box<str>,
+    len: usize, // in bytes
     chars: usize,
+    /// the hash of the text, 0 when nothing asked for it yet
+    hash: Cell<u32>,
     interned: bool,
     /// a long string past ascii: where every INDEX_STEP'th character starts (see Str::index)
-    index: OnceCell<Box<[u32]>>,
+    index: OnceCell<Box<Vec<u32>>>,
 }
 
 // Positions are characters, the text is utf8: a position is found by walking the characters before
@@ -43,16 +47,49 @@ pub struct Str(Gc<StrData>);
 pub type Sym = Str;
 
 thread_local! {
-    static SYMBOLS: RefCell<HashMap<Box<str>, Str>> = RefCell::new(HashMap::new());
-    static EMPTY: Str = Str::new_plain("");
+    static SYMBOLS: RefCell<HashSet<SymText, BuildHasherDefault<TextHasher>>> = Default::default();
+    static EMPTY: Str = Str::new("");
+}
+
+/// a symbol in the table of all symbols, found by its text
+struct SymText(Str);
+impl std::borrow::Borrow<str> for SymText {
+    fn borrow(&self) -> &str {
+        self.0.as_str()
+    }
+}
+impl PartialEq for SymText {
+    fn eq(&self, other: &SymText) -> bool {
+        self.0.as_str() == other.0.as_str()
+    }
+}
+impl Eq for SymText {}
+impl Hash for SymText {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.0.as_str().hash(h) // as the str it is found by
+    }
+}
+/// the hasher of one text
+#[derive(Default)]
+struct TextHasher(u64);
+impl Hasher for TextHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        self.0 ^= hash_bytes(bytes);
+    }
+    fn write_u8(&mut self, _: u8) {} // the end of a str
 }
 
 impl Str {
-    fn new_plain(s: &str) -> Str {
-        Str(gc(StrData { chars: s.chars().count(), s: s.into(), interned: false, index: OnceCell::new() }))
+    fn make(s: &str, interned: bool) -> Str {
+        let chars = if s.is_ascii() { s.len() } else { s.chars().count() };
+        let data = StrData { len: s.len(), chars, hash: Cell::new(0), interned, index: OnceCell::new() };
+        Str(Gc::with_bytes(data, s.as_bytes()))
     }
     pub fn new(s: &str) -> Str {
-        Str::new_plain(s)
+        Str::make(s, false)
     }
     /// the String of one character; for ascii always the same one
     pub fn of_char(c: char) -> Str {
@@ -65,8 +102,7 @@ impl Str {
         Str::new(c.encode_utf8(&mut [0; 4]))
     }
     pub fn from_string(s: String) -> Str {
-        let chars = s.chars().count();
-        Str(gc(StrData { s: s.into_boxed_str(), chars, interned: false, index: OnceCell::new() }))
+        Str::new(&s)
     }
     pub fn empty() -> Str {
         EMPTY.with(|e| e.clone())
@@ -76,10 +112,10 @@ impl Str {
         SYMBOLS.with(|syms| {
             let mut syms = syms.borrow_mut();
             if let Some(v) = syms.get(s) {
-                return v.clone();
+                return v.0.clone();
             }
-            let v = Str(gc(StrData { chars: s.chars().count(), s: s.into(), interned: true, index: OnceCell::new() }));
-            syms.insert(s.into(), v.clone());
+            let v = Str::make(s, true);
+            syms.insert(SymText(v.clone()));
             v
         })
     }
@@ -88,11 +124,24 @@ impl Str {
         if self.0.interned {
             return self.clone();
         }
-        Str::sym(&self.0.s)
+        Str::sym(self.as_str())
     }
     #[inline]
     pub fn as_str(&self) -> &str {
-        &self.0.s
+        // make put the bytes of a str there
+        unsafe { std::str::from_utf8_unchecked(Gc::bytes(&self.0)) }
+    }
+    /// the hash of the text (kept, so a key is hashed once)
+    #[inline]
+    pub fn text_hash(&self) -> u32 {
+        match self.0.hash.get() {
+            0 => {
+                let h = (hash_bytes(self.as_str().as_bytes()) as u32).max(1);
+                self.0.hash.set(h);
+                h
+            }
+            h => h,
+        }
     }
     #[inline]
     pub fn is_sym(&self) -> bool {
@@ -105,14 +154,14 @@ impl Str {
     }
     #[inline]
     pub fn byte_len(&self) -> usize {
-        self.0.s.len()
+        self.0.len
     }
     #[inline]
     pub fn is_ascii(&self) -> bool {
-        self.0.chars == self.0.s.len()
+        self.0.chars == self.0.len
     }
     pub fn is_empty(&self) -> bool {
-        self.0.s.is_empty()
+        self.0.len == 0
     }
     #[inline]
     pub fn ptr_eq(&self, other: &Str) -> bool {
@@ -125,42 +174,42 @@ impl Str {
     fn index(&self) -> &[u32] {
         self.0.index.get_or_init(|| {
             let mut index = Vec::with_capacity(self.0.chars / INDEX_STEP + 1);
-            for (c, (i, _)) in self.0.s.char_indices().enumerate() {
+            for (c, (i, _)) in self.as_str().char_indices().enumerate() {
                 if c % INDEX_STEP == 0 {
                     index.push(i as u32);
                 }
             }
             if self.0.chars % INDEX_STEP == 0 {
-                index.push(self.0.s.len() as u32);
+                index.push(self.0.len as u32);
             }
-            index.into_boxed_slice()
+            Box::new(index)
         })
     }
     /// the byte offset of character at (0 based); len() gives the end
     pub fn byte_offset(&self, at: usize) -> usize {
         if self.is_ascii() {
-            return at.min(self.0.s.len());
+            return at.min(self.0.len);
         }
         if at >= self.0.chars {
-            return self.0.s.len();
+            return self.0.len;
         }
-        let (start, skip) = if self.0.s.len() >= INDEX_MIN && at >= INDEX_STEP {
+        let (start, skip) = if self.0.len >= INDEX_MIN && at >= INDEX_STEP {
             (self.index()[at / INDEX_STEP] as usize, at % INDEX_STEP)
         } else {
             (0, at)
         };
-        match self.0.s[start..].char_indices().nth(skip) {
+        match self.as_str()[start..].char_indices().nth(skip) {
             Some((i, _)) => start + i,
-            None => self.0.s.len(),
+            None => self.0.len,
         }
     }
     /// the character (0 based) that byte offset byte is in; a character it cuts counts whole, the
     /// end gives len()
     pub fn char_at_byte(&self, byte: usize) -> usize {
         if self.is_ascii() {
-            return byte.min(self.0.s.len());
+            return byte.min(self.0.len);
         }
-        let (mut c, start) = if self.0.s.len() >= INDEX_MIN {
+        let (mut c, start) = if self.0.len >= INDEX_MIN {
             let index = self.index();
             // the last indexed character at or before byte
             let k = index.partition_point(|&b| b as usize <= byte).max(1) - 1;
@@ -168,7 +217,7 @@ impl Str {
         } else {
             (0, 0)
         };
-        for (i, _) in self.0.s[start..].char_indices() {
+        for (i, _) in self.as_str()[start..].char_indices() {
             if start + i >= byte {
                 break;
             }
@@ -183,39 +232,39 @@ impl Str {
         }
         let a = self.byte_offset(first);
         let b = self.byte_offset(first + count);
-        Str::new(&self.0.s[a..b])
+        Str::new(&self.as_str()[a..b])
     }
     /// the code point of the character at (0 based)
     pub fn code_at(&self, at: usize) -> Option<u32> {
         if self.is_ascii() {
-            return self.0.s.as_bytes().get(at).map(|b| *b as u32);
+            return self.as_str().as_bytes().get(at).map(|b| *b as u32);
         }
         if at >= self.0.chars {
             return None;
         }
-        self.0.s[self.byte_offset(at)..].chars().next().map(|c| c as u32)
+        self.as_str()[self.byte_offset(at)..].chars().next().map(|c| c as u32)
     }
 }
 
 impl PartialEq for Str {
     fn eq(&self, other: &Str) -> bool {
-        self.ptr_eq(other) || (!(self.0.interned && other.0.interned) && self.0.s == other.0.s)
+        self.ptr_eq(other) || (!(self.0.interned && other.0.interned) && self.as_str() == other.as_str())
     }
 }
 impl Eq for Str {}
 impl Hash for Str {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        self.0.s.hash(h)
+        self.as_str().hash(h)
     }
 }
 impl fmt::Debug for Str {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{:?}", &*self.0.s)
+        write!(f, "{:?}", self.as_str())
     }
 }
 impl fmt::Display for Str {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(&self.0.s)
+        f.write_str(self.as_str())
     }
 }
 
@@ -593,4 +642,8 @@ impl fmt::Debug for Value {
 
 impl crate::heap::Trace for StrData {
     const MAY_CYCLE: bool = false;
+    #[inline]
+    fn bytes(&self) -> usize {
+        self.len
+    }
 }

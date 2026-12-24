@@ -115,7 +115,7 @@ impl HashOf for Quick {
     }
     #[inline]
     fn text(s: &Str) -> u64 {
-        hash_bytes(s.as_str().as_bytes())
+        s.text_hash() as u64
     }
 }
 const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;

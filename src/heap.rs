@@ -23,6 +23,7 @@
 // through a cell written after its value was made) and lets go, so the counts free them as usual. A
 // `trace` that leaves out a value makes it look held from outside: a leak, never a wrong free.
 
+use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::any::TypeId;
 use std::cell::{Cell, UnsafeCell};
 use std::marker::PhantomData;
@@ -47,6 +48,10 @@ pub trait Trace {
     /// see `Gc::get_mut`)
     fn acyclic(&self) -> bool {
         false
+    }
+    /// how many bytes are behind the value in its box: as many as Gc::with_bytes put there, always
+    fn bytes(&self) -> usize {
+        0
     }
 }
 
@@ -225,8 +230,10 @@ unsafe fn free_of<T: Trace>(h: NonNull<Header>) {
     if h.as_ref().bits.get() & (ROOT | WEAK) != 0 {
         leaving(h);
     }
-    // as a Box it is dropped, and its memory freed, also when the drop panics
-    drop(Box::from_raw(h.cast::<GcBox<T>>().as_ptr()));
+    let b = h.cast::<GcBox<T>>().as_ptr();
+    let layout = layout_of::<T>((*b).value.bytes());
+    ptr::drop_in_place(ptr::addr_of_mut!((*b).value));
+    dealloc(b.cast(), layout);
 }
 unsafe fn opaque_of<T: Opaque>(h: NonNull<Header>) -> *const dyn Opaque {
     ptr::addr_of!((*h.cast::<GcBox<T>>().as_ptr()).value)
@@ -264,6 +271,15 @@ struct GcBox<T> {
     value: T,
 }
 
+/// the box of a T with so many bytes behind it
+#[inline]
+fn layout_of<T>(bytes: usize) -> Layout {
+    let b = Layout::new::<GcBox<T>>();
+    let size = b.size().checked_add(bytes).filter(|n| *n <= isize::MAX as usize - 16);
+    // not larger than isize::MAX, and aligned as a GcBox
+    unsafe { Layout::from_size_align_unchecked(size.expect("value too large"), b.align()) }
+}
+
 fn header_for<T: Trace>() -> Header {
     Header {
         rc: Cell::new(if T::MAY_CYCLE { TRAP | 1 } else { 1 }),
@@ -295,9 +311,36 @@ pub fn addr<T>(a: &Gc<T>) -> usize {
 }
 
 impl<T: Trace> Gc<T> {
+    #[inline]
     pub fn new(v: T) -> Gc<T> {
-        let b = Box::new(GcBox { h: header_for::<T>(), value: v });
-        Gc { ptr: NonNull::from(Box::leak(b)), _p: PhantomData }
+        debug_assert!(v.bytes() == 0);
+        unsafe { Gc::alloc(v, 0) }
+    }
+    /// a value with bytes behind it, in one box; v.bytes() must give how many
+    pub fn with_bytes(v: T, bytes: &[u8]) -> Gc<T> {
+        assert!(v.bytes() == bytes.len());
+        unsafe {
+            let g = Gc::alloc(v, bytes.len());
+            ptr::copy_nonoverlapping(bytes.as_ptr(), g.behind(), bytes.len());
+            g
+        }
+    }
+    /// the bytes put behind the value
+    #[inline]
+    pub fn bytes(a: &Gc<T>) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(a.behind(), (**a).bytes()) }
+    }
+    #[inline]
+    unsafe fn behind(&self) -> *mut u8 {
+        self.ptr.as_ptr().add(1).cast()
+    }
+    /// n must be v.bytes()
+    #[inline]
+    unsafe fn alloc(v: T, n: usize) -> Gc<T> {
+        let layout = layout_of::<T>(n);
+        let Some(ptr) = NonNull::new(alloc(layout).cast::<GcBox<T>>()) else { handle_alloc_error(layout) };
+        ptr.write(GcBox { h: header_for::<T>(), value: v });
+        Gc { ptr, _p: PhantomData }
     }
 }
 
