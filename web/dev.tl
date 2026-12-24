@@ -104,12 +104,12 @@ watch = ->
     var $seen = stamps()
     tryBuild(["(start)"])
     loop:
-        io.wait(0.3)
+        Task.sleep(0.3)
         var $now = stamps()
         if changed($seen, $now).isEmpty: continue
         # wait for the edits to settle (an editor saving several files, a git checkout)
         loop:
-            io.wait(0.3)
+            Task.sleep(0.3)
             later = stamps()
             if changed($now, later).isEmpty: break
             $now = later

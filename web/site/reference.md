@@ -272,7 +272,7 @@ t.value                               # throws "Out of quota"
 
 | | |
 | --- | --- |
-| `sleep(s)`, `Task.yield` | wait, or let others run |
+| `Task.sleep(s)`, `Task.yield` | wait, or let others run |
 | `t.abort`, `t.isDone` | stop a task, see if it ended |
 | `t.add(v)`, `Task.current.get` | send to a task, take the next message |
 

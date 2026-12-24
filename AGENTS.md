@@ -455,6 +455,7 @@ ts = List.fill(10): !work()   # ten tasks
 Task.waitAll(ts)          # wait for all: a List of their values (also Task.waitAll(!a(), !b()))
 bg = !( ...block... )     # background block
 Task.yield
+Task.sleep(0.5)           # pause this task, in seconds, while others go on
 t = Task.new(100_000, depth=1000)   # sandbox: throws Error "Out of quota" after 100k calls,
 t.run: loop: 1 + 1                  # "Out of recursion" past 1000 nested calls
 Task.new(time=0.5)                  # "Out of time" after running 0.5 s (waiting does not count)
@@ -502,7 +503,7 @@ A new global goes in there; keep them few, all other names in the file are only 
 
 | Module | Exports |
 |---|---|
-| `io` | `File`, `Dir`, `Path`, `Socket`, `stdin/stdout/stderr`, `shell`, `run`, `getenv`, `chdir`, `mkdir`, `wait` |
+| `io` | `File`, `Dir`, `Path`, `Socket`, `stdin/stdout/stderr`, `shell`, `run`, `getenv`, `chdir`, `mkdir` |
 | `json` | `parse`, `toString`, `toBuffer`, `toBytes` |
 | `http` | `get`, `post`, `send`, `listen`, `Server`, `WebSocket` |
 | `html` | `parse`, `escape`, `unescape` |

@@ -343,7 +343,7 @@ test "journals track started tasks and can abort unfinished ones":
     root = Task.new(journal=j).run:
         a = !1
         b = !2
-        $c = !(io.wait(30); 3)
+        $c = !(Task.sleep(30); 3)
         a.value + b.value
     assert root.value == 3
     ts = _journal_tasks(j)

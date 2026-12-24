@@ -21,7 +21,7 @@ test "task time stops endless loops, also ones that allocate":
 test "task time counts running, not waiting, and cannot be caught away":
     t = Task.new(time=0.05)
     t.run:
-        io.wait(0.2)
+        Task.sleep(0.2)
         42
     assert t.value == 42
     c = Task.new(time=0.05)
@@ -215,9 +215,30 @@ test "child tasks inherit the original quota and time limit":
         child.value
     assert t3.value == 60_000
 
-test "abort cancels a sleeping io.wait timer":
+test "Task.sleep pauses this task while others go on":
     start = time()
-    t = !(io.wait(30); "finished")
+    order = List.mutable
+    slow = !(Task.sleep(0.1); order.add("slow"))
+    quick = !(Task.sleep(0.02); order.add("quick"))
+    Task.waitAll(slow, quick)
+    assert order.toList == ["quick", "slow"]
+    assert time() - start >= 0.09
+    assert Task.sleep(0) == null
+
+test "Task.sleep wants a number":
+    ["1", null].each: v -> assert try(Task.sleep(v), "threw") == "threw"
+    assert try(Task.sleep(), "threw") == "threw"
+
+test "sleep and wait are Task.sleep now":
+    ["sleep(1)", "wait(1)"].each: code ->
+        msg = (catch: e -> return e.msg
+            code.eval)
+        assert msg.find("Task.sleep"), msg
+    assert io?wait == null
+
+test "abort cancels a Task.sleep":
+    start = time()
+    t = !(Task.sleep(30); "finished")
     2.times: Task.yield
     t.abort
     r = t.result

@@ -3399,7 +3399,7 @@ reload = req ->
     f = $file
     !(
         catch: e -> print "hotel live editor: reload failed: $(try(e.msg, e))"
-        io.wait(0.2) # let the reply go out first
+        Task.sleep(0.2) # let the reply go out first
         print "hotel live editor: reloading $exe"
         io.chdir(cwd)
         { f }: _io_exec(exe, "--editor", f, "$actualPort")

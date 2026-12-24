@@ -10,7 +10,7 @@ mutable class Counter(var count(=0)):
         count = c + 1
     incWait = ->
         c = count
-        io.wait(0.001)
+        Task.sleep(0.001)
         count = c + 1
     # no explicit yield: enough calls that the task's ticks run out and it is preempted
     incBusy = ->
@@ -94,7 +94,7 @@ test "two tasks that wait for the lock the other holds: one gets a deadlock erro
     mutable class Cell(var other(=null)):
         poke = -> 1
         hold = ->
-            io.wait(0.01)
+            Task.sleep(0.01)
             other.poke
     a = Cell()
     b = Cell()
@@ -241,11 +241,11 @@ test "reading a field waits while another task holds the object, then reads it a
         var n = 0
         change = ->
             n = 1
-            io.wait(0.05)
+            Task.sleep(0.05)
             n = 2
     s = Slow()
     t = !s.change
-    io.wait(0.01)
+    Task.sleep(0.01)
     assert s.n == 2
     t.value
 

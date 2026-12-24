@@ -1203,12 +1203,6 @@ assert filename("/hello.html") == "hello.html"
 assert filename("./hello.html") == "hello.html"
 assert filename("../foo/test/hello.html") == "hello.html"
 
-#. sleep(seconds): pause this task while others go on
-#. > sleep(0.5)
-sleep = s -> io.wait(s)
-#. wait(seconds): the same as `sleep`
-wait  = s -> io.wait(s)
-
 #. test(name, block): run a block as a test: if it throws an error, print that the test failed, and go on
 #. > test "adding": assert 1 + 1 == 2
 test = ->
@@ -1297,7 +1291,7 @@ compiler = (
 # what this file exports, as the last line of any other module does; in the middle, as the rest of the
 # file runs code that needs it. All other names here are only for this file. The second line is for
 # completion and the live editor
-_exports = {{ Number, try, min, max, toString, isa, sleep, wait, test, dirname, filename, Mock,
+_exports = {{ Number, try, min, max, toString, isa, test, dirname, filename, Mock,
     compiler, fileFromModulePath, _module_paths }}
 
 # the global names of all scripts and modules: the natives of the VM and the exports

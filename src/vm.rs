@@ -2289,6 +2289,7 @@ impl Vm {
             "isArray" => "isMutableList now",
             "isHashMap" => "isMutableMap now",
             "isBin" => "isBytes now",
+            "sleep" | "wait" => "Task.sleep(seconds) now",
             _ => "",
         };
         if !now.is_empty() {

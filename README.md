@@ -93,7 +93,7 @@ Hotel is also good at running many tasks in parallel:
 # Simulating slow server where each request takes a second.
 server = http.listen(8123)
 !server.serve: req ->
-    sleep(1)
+    Task.sleep(1)
     req.write("hello from $(req.url.path)")
 
 # Do five requests at once, each in its own task.

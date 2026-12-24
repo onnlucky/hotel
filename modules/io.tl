@@ -428,8 +428,12 @@ mkdir = name, parents(=false) ->
     if parent != "" and parent != $p and parent != ".": mkdir(parent, parents=true)
     if not Path($p).isDir: effect(["mkdir", $p], -> _io_mkdir($p))
 
-#. wait(seconds): pause this task while others go on, the same as `sleep`
-wait = s -> _io.wait(s)
+# Task.sleep(seconds), here as the io task keeps the timers; its doc is in src/natives/tasks.rs
+_install(Task, "sleep", (s(=null) ->
+    if not isNumber(s): throw "Task.sleep: expected a number of seconds"
+    _io.wait(s)
+    null
+))
 
 Terminal = {
     new = file -> { file = file, class = this.class, rbuf = Buffer.new, wbuf = Buffer.new, _buffering = Var.new(false), id = _unique() }
@@ -481,7 +485,6 @@ return {
         shell
         effect
 
-        wait
         ioloop
 
         #. stdin: the input of the program, a `Stream`: `io.stdin.readLine` reads a line that is typed

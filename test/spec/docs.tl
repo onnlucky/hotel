@@ -15,9 +15,9 @@ test "globals":
 
 test "init.tl exports only what it says":
     names = completion.globalNames()
-    ["asBool", "asBoolInv", "isSmaller", "qsort", "randomize", "_blockOr", "_exports"].each: n ->
+    ["asBool", "asBoolInv", "isSmaller", "qsort", "randomize", "_blockOr", "_exports", "sleep", "wait"].each: n ->
         assert not names.has(n), n
-    ["try", "min", "toString", "Number", "sleep", "Mock"].each: n -> assert names.has(n), n
+    ["try", "min", "toString", "Number", "Mock"].each: n -> assert names.has(n), n
 
 test "members":
     values = [

@@ -196,6 +196,9 @@ fn task_class_id(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     Value::Int(vm.task.id as i64).into()
 }
 
+//. Task.sleep(seconds): pause this task while others go on
+//. > Task.sleep(0.5)
+
 //. Task.yield: let other tasks that are ready run first
 fn task_yield(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     let me = vm.task.clone();
@@ -962,6 +965,7 @@ pub fn install(vm: &mut Vm) {
         ("bindToThread", Some(task_bind_to_thread)),
         ("holdsLock", Some(task_holds_lock)),
         ("waitAll", None),
+        ("sleep", None),
     ]);
     vm.global("Task", Value::Object(class));
     let klass = Vm::methods(&[

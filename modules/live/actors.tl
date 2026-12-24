@@ -77,7 +77,7 @@ mutable class Bridge(crossed):
                 {              }: END - 24
         while START <= car.x and car.x <= END - 24:
             car.x += car.step
-            io.wait(0.025)
+            Task.sleep(0.025)
         crossed.add(car.n)
         car.state = "driving"
 
@@ -87,19 +87,19 @@ slot = side, i ->
     {                }: END + 6 + 30 * (i - 1)
 
 drive = car, bridge, lines, arrived, delay ->
-    io.wait(delay)
+    Task.sleep(delay)
     line = lines[car.from]
     # up to the end of the line, which moves up as cars get on the bridge
     while car.before(slot(car.from, line.size + 1)):
         car.x += car.step
-        io.wait(0.025)
+        Task.sleep(0.025)
     arrived.add(car.n)
     line.add(car)
     car.state = "waiting"
     bridge.cross(car, line)
     while -24 <= car.x and car.x <= W:
         car.x += car.step
-        io.wait(0.025)
+        Task.sleep(0.025)
     car.state = "done"
 
 paint = c, cars, lines, arrived, crossed ->
@@ -143,7 +143,7 @@ traffic = n ->
     painter = !(loop:
         paint(c, cars, lines, arrived, crossed)
         if cars.all(car -> car.state == "done"): break
-        io.wait(0.025))
+        Task.sleep(0.025))
     Task.waitAll(drivers)
     painter.value
     {arrived=arrived, crossed=crossed}

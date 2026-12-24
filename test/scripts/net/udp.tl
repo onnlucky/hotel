@@ -14,5 +14,5 @@ catch: e ->
 
 sender = io.Socket.udp()
 sender.send("localhost", port, Buffer.new("hello world!"))
-sleep(0.1)
+Task.sleep(0.1)
 assert bg.isDone
