@@ -670,7 +670,6 @@ pub fn m_Object(kvlist: Value) -> Value {
         let Some(k) = take(&mut kv, "k") else { continue };
         let v = take(&mut kv, "v").unwrap_or(Value::Null);
         let Value::Str(k) = k else { continue };
-        pairs.retain(|(pk, _)| pk.as_str() != k.as_str());
         pairs.push((k.intern(), v));
     }
     Value::Object(Object::from_pairs(pairs))

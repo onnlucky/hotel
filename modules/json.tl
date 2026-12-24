@@ -53,7 +53,9 @@ into_buf = buf, x, d, set ->
 #. toBuffer(value): the value as json, in a new `Buffer`
 toBuffer = o ->
     buf = Buffer.new
-    into_buf(buf, o, 0, IdentitySet.new)
+    text = _json_text(o) # null if it holds something mutable, or an object of a class
+    if text: buf.write(text)
+    else: into_buf(buf, o, 0, IdentitySet.new)
     return buf
 #. toBytes(value): the value as json, as utf8 `Bytes`
 toBytes = o -> toBuffer(o).read
