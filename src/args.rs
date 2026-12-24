@@ -4,12 +4,15 @@
 // arguments; when some are named, `names` has an entry per raw argument: its name, or null for a
 // positional one.
 
+use crate::code::Code;
 use crate::collections::List;
 use crate::heap::{gc, Gc};
 use crate::value::{Sym, Value};
 
 #[derive(Clone)]
 pub struct Args {
+    /// what is called; for a block that the interpreter runs itself (as that of an `if`) it is only
+    /// the Code: see Env::function
     pub fn_: Value,
     pub target: Option<Value>,
     pub method: Option<Sym>,
@@ -46,6 +49,16 @@ impl Args {
             a.target = None;
         }
         a
+    }
+
+    /// the code of the function of hotel this is a call of
+    #[inline]
+    pub fn code(&self) -> Option<&Gc<Code>> {
+        match &self.fn_ {
+            Value::Closure(c) => Some(&c.code),
+            Value::Code(c) => Some(c),
+            _ => None,
+        }
     }
 
     /// the count of positional arguments

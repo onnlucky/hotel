@@ -22,13 +22,19 @@ pub enum Op {
     EVStore,  // d: depth, a: slot
     EVRStore, // d: depth, a: slot, b: which result
     /// a guard: its call when the value is true, else on from b
-    CCall, // a: size
+    CCall, // a: size, n: GUARD_BLOCK
     /// the name of the method (or field) to call on the value, the target of the MethodCall at b;
     /// c: past its invoke, n: MEMBER_INDEX for `value[i]` with a simple i
     Member, // a: index of the name in the data
     /// the right operand, of the OperCall at b, that the value is the left operand of. n: the op it
     /// is itself (a simple one), c: past the invoke
     OperRight,
+    /// the condition of the IfCall is there: the one to do starts at b when it is true, at c when it
+    /// is not (0: there is none); a: past the invoke, n: IF_ flags, d: the OP_IS_ of its function. Of an
+    /// `and` or `or` too: that has only one to do, or it gives the condition
+    IfThen,
+    /// the invoke of the ReturnCall at b: return the value, from d scopes up; a: of its Global
+    ReturnValue,
     /// the invoke of the OpAssignCall at b: the value is that of `x op= value`
     OpAssignValue,
     // these give a value; a lazy argument that starts with it ends at c. n: PLAIN_ARG for a simple one
@@ -48,7 +54,10 @@ pub enum Op {
     EnvArgs, // d: depth
     This,
     EnvThis, // d: depth
-    Bind,    // a: index in the data
+    /// a: index in the data. When the block only reads one value: n: the simple op that reads it from
+    /// here, with d and b: its a (n 0: it does more). When it returns that value from the function
+    /// around it n also has BLOCK_RETURNS, and d in its upper byte from how many scopes up of here
+    Bind,
     VEnv,    // a: slot
     EVEnv,   // d: depth, a: slot
     EVGet,   // d: depth, a: slot
@@ -56,8 +65,14 @@ pub enum Op {
     MethodCall,
     /// a CallG of an operator, that is done by its OperRight when its left operand is there
     OperCall,
+    /// a CallG of `return` with one value or none, that is done by its ReturnValue; b: where the value
+    /// starts, or the ReturnValue
+    ReturnCall,
     /// a CallG of _opassign, that is done by its OpAssignValue
     OpAssignCall,
+    /// a call of `if`, `and` or `or`, that is done by its IfThen when its condition is there. (Its Global is left
+    /// out, for the IfThen; its invoke has the Global's a, and as b where this is)
+    IfCall,
     // calls: n CALL_ flags, a: size, b: index of the names in the data, d: how many are names
     Call,
     /// a call of a function (not a method): the next op gives it, a Global or a simple one
@@ -68,6 +83,8 @@ pub enum Op {
     Oper,
     /// the same for `x op= operand` on a var, a CallG of _opassign. a: 4
     OpAssign,
+    /// the whole call of `break` or `continue`, else the CallG it is. n: JUMP_CONTINUE, b: past it
+    Jump,
     Invoke,
     /// of a guard: on from b when it returns
     InvokeC,
@@ -104,11 +121,11 @@ impl Op {
     }
     /// is it the start of a call
     pub fn is_call(self) -> bool {
-        self == Op::CCall || (self >= Op::MethodCall && self <= Op::OpAssign)
+        self == Op::CCall || (self >= Op::MethodCall && self <= Op::Jump)
     }
     /// is it the end of a call
     pub fn is_invoke(self) -> bool {
-        matches!(self, Op::Invoke | Op::InvokeC | Op::OpAssignValue)
+        matches!(self, Op::Invoke | Op::InvokeC | Op::OpAssignValue | Op::ReturnValue)
     }
     /// only reads one value, and never throws (see Vm::simple_value)
     pub fn is_simple(self) -> bool {
@@ -131,7 +148,7 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
     let data = &module.data;
     let mut ins: Vec<Instr> = Vec::with_capacity(ops.len() / 2 + 1);
     let mut pc = 0;
-    let mut open: Vec<usize> = vec![]; // the calls not yet invoked
+    let mut open: Vec<(usize, usize)> = vec![]; // the calls not yet invoked, how many parts they have
     let mut close: Vec<(usize, usize)> = vec![]; // calls, each with its invoke
     loop {
         let op = ops[pc];
@@ -213,7 +230,7 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
                 Op::EVRStore
             }
             OP_INVOKE => {
-                let call = open.pop().expect("invoke without call");
+                let (call, _) = open.pop().expect("invoke without call");
                 close.push((call, ins.len()));
                 if ins[call].op == Op::CCall { Op::InvokeC } else { Op::Invoke }
             }
@@ -239,7 +256,7 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
                 if op == OP_BCALL {
                     i.n |= CALL_BCALL;
                 }
-                open.push(ins.len());
+                open.push((ins.len(), 0));
                 if op == OP_CCALL {
                     Op::CCall
                 } else {
@@ -250,6 +267,25 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
         ins.push(i);
         if i.op == Op::End {
             break;
+        }
+        // a value is there: a part of the innermost call, when nothing uses it first
+        let used = matches!(ops[pc], OP_STORE | OP_RSTORE | OP_VSTORE | OP_VRSTORE | OP_EVSTORE | OP_EVRSTORE | OP_CCALL);
+        if used || matches!(i.op, Op::Call | Op::CCall | Op::InvokeC | Op::Stmt) {
+            continue;
+        }
+        if let Some((call, parts)) = open.last_mut() {
+            *parts += 1;
+            let native = if *parts == 2 { known_if(&ins[*call..], module) } else { None };
+            if let Some(native) = native {
+                let global = ins.remove(*call + 1);
+                ins[*call].op = Op::IfCall;
+                for (c, invoke) in close.iter_mut().filter(|(c, _)| *c > *call) {
+                    *c -= 1;
+                    *invoke -= 1;
+                }
+                let past = (ins.len() - *call) as u32;
+                ins.push(Instr { op: Op::IfThen, n: 0, d: native as u16, a: global.a, b: past, c: 0 });
+            }
         }
     }
     // where a guard goes on: past the next Invoke when not taken, past the next Cerr when taken
@@ -296,8 +332,26 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
             ins[at].op = Op::CallG;
         }
     }
+    for at in 0..ins.len() {
+        match ins[at].op {
+            Op::Bind => {
+                let read = match data.get(ins[at].a as usize) {
+                    Some(Value::Code(block)) => read_of(block, code, module),
+                    _ => None,
+                };
+                if let Some(r) = read {
+                    ins[at] = Instr { n: r.op as u8 | r.n, d: r.d, b: r.a, ..ins[at] };
+                }
+            }
+            Op::CCall if ins[at].a == 0 && ins[at + 1].op == Op::Bind && ins[at + 2].op == Op::InvokeC => {
+                ins[at].n = GUARD_BLOCK;
+            }
+            _ => {}
+        }
+    }
     // (last: what uses a value changes with these)
     mark_methods(&mut ins, module);
+    mark_ifs(&mut ins, module, &close);
     mark_operators(&mut ins, module, &close);
     for at in 0..ins.len() - 1 {
         let next = ins[at + 1].op;
@@ -312,6 +366,162 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
         }
     }
     ins.into()
+}
+
+/// the simple op that gives in outer what block does, when that is all it does: read one value, and
+/// maybe return it
+fn read_of(block: &Code, outer: &Code, module: &Module) -> Option<Instr> {
+    let ops = &block.ops;
+    if ops.first() != Some(&OP_STMT) || !block.args.is_empty() {
+        return None;
+    }
+    let mut pc = 1;
+    let mut i = Instr { op: Op::Null, n: 0, d: 0, a: 0, b: 0, c: 0 };
+    // `return x`, or `return`
+    let mut returns = None;
+    if ops[pc] == OP_FCALL {
+        pc += 1;
+        let size = read_size(ops, &mut pc);
+        if size > 2 || ops[pc] != OP_GLOBAL {
+            return None;
+        }
+        pc += 1;
+        let native = match module.linked.borrow().get(read_size(ops, &mut pc)) {
+            Some(Value::Native(n)) => n.op.get(),
+            _ => 0,
+        };
+        if native != vm::OP_IS_RETURN || ops[pc] != OP_INT {
+            return None;
+        }
+        pc += 1;
+        let depth = read_size(ops, &mut pc);
+        if depth == 0 || depth > 255 {
+            return None;
+        }
+        returns = Some(depth as u16 - 1);
+        if size == 1 {
+            i.n = BLOCK_RETURNS;
+            i.d = (depth as u16 - 1) << 8;
+            return (ops[pc..] == [OP_INVOKE, OP_END]).then_some(i);
+        }
+    }
+    let op = *ops.get(pc)?;
+    pc += 1;
+    match op {
+        OP_NULL => {}
+        OP_TRUE => i.op = Op::True,
+        OP_FALSE => i.op = Op::False,
+        OP_INT => {
+            i.op = Op::Int;
+            i.a = read_size(ops, &mut pc) as u32;
+        }
+        OP_MODULE => match read_ref(ops, &mut pc) {
+            Ref::Data(at) => {
+                i.op = Op::Module;
+                i.a = at as u32;
+            }
+            Ref::Lit(Value::Null) => {}
+            Ref::Lit(Value::Bool(b)) => i.op = if b { Op::True } else { Op::False },
+            _ => return None,
+        },
+        op @ (OP_ENV | OP_EVGET | OP_ENVARG) => {
+            let depth = read_size(ops, &mut pc);
+            i.a = read_size(ops, &mut pc) as u32;
+            i.d = depth.saturating_sub(1) as u16;
+            i.op = match (op, depth) {
+                (OP_ENVARG, 0) if outer.args.get(i.a as usize).is_some_and(|s| !s.this) => Op::Arg,
+                (OP_ENVARG, 0) => return None,
+                (OP_ENVARG, _) => Op::EnvArg,
+                (_, 0) => Op::Local,
+                (OP_ENV, _) => Op::Env,
+                _ => Op::EVGet,
+            };
+        }
+        _ => return None,
+    }
+    let Some(depth) = returns else { return (ops.get(pc) == Some(&OP_END)).then_some(i) };
+    if i.d > 255 {
+        return None;
+    }
+    i.n = BLOCK_RETURNS;
+    i.d |= depth << 8;
+    (ops[pc..] == [OP_INVOKE, OP_END]).then_some(i)
+}
+
+/// which of the native `if`, `and` and `or` ins is a call of, up to its condition (OP_IS_)
+fn known_if(ins: &[Instr], module: &Module) -> Option<u8> {
+    let native = match module.linked.borrow().get(ins[1].a as usize) {
+        Some(Value::Native(n)) if ins[1].op == Op::Global => n.op.get(),
+        _ => 0,
+    };
+    let call = &ins[0];
+    let known = match native {
+        vm::OP_IS_IF => call.n & !CALL_NAMES == 0,
+        vm::OP_IS_AND | vm::OP_IS_OR => call.n == 0 && call.a == 2,
+        _ => false,
+    };
+    (known && call.op == Op::Call && !ins.iter().any(|i| i.op == Op::Stmt)).then_some(native)
+}
+
+/// where the IfThen of each `if` goes on
+fn mark_ifs(ins: &mut [Instr], module: &Module, close: &[(usize, usize)]) {
+    let mut invokes = vec![0; ins.len()];
+    for &(call, invoke) in close {
+        invokes[call] = invoke;
+    }
+    for at in 0..ins.len() {
+        if ins[at].op != Op::IfThen {
+            continue;
+        }
+        let (global, call) = (ins[at].a, at - ins[at].b as usize);
+        let invoke = invokes[call];
+        let i = match if_parts(ins, module, call, at, invoke) {
+            Some([(then, then_lazy), (els, else_lazy)]) => {
+                let n = if then_lazy { IF_THEN_LAZY } else { 0 } | if else_lazy { IF_ELSE_LAZY } else { 0 };
+                Instr { n, b: then as u32, c: els as u32, ..ins[at] }
+            }
+            None => Instr { n: IF_AS_CALL, ..ins[at] },
+        };
+        let i = match i.d as u8 {
+            _ if i.n == IF_AS_CALL => i,
+            vm::OP_IS_AND => Instr { n: i.n | IF_ELSE_ITSELF, ..i },
+            vm::OP_IS_OR => Instr { n: i.n << 1 | IF_ELSE_ITSELF, b: 0, c: i.b, ..i },
+            _ => i,
+        };
+        ins[at] = Instr { a: invoke as u32 + 1, ..i };
+        ins[invoke].a = global;
+        ins[invoke].b = call as u32;
+    }
+}
+
+/// where the then and the else of an `if` start, and if that is a lazy argument (else it is the Bind
+/// of a block); None when its arguments are any others
+fn if_parts(ins: &[Instr], module: &Module, call: usize, at: usize, invoke: usize) -> Option<[(usize, bool); 2]> {
+    let i = &ins[call];
+    let names = match module.data.get(i.b as usize) {
+        Some(Value::List(names)) if i.n & CALL_NAMES != 0 => &names.items[..],
+        _ => &[],
+    };
+    let mut parts = [(0, false); 2];
+    let (mut pc, mut positional) = (at + 1, 0);
+    for arg in 0..i.a as usize {
+        let (part, block) = match names.get(arg) {
+            Some(Value::Str(s)) if arg > 0 && s.as_str() == "block" => (0, true),
+            Some(Value::Str(s)) if arg > 0 && s.as_str() == "else" => (1, true),
+            Some(Value::Str(_)) => return None,
+            _ if arg == 0 => continue, // the condition
+            _ => {
+                positional += 1;
+                (positional - 1, false)
+            }
+        };
+        if part > 1 || parts[part].0 != 0 || block && (ins[pc].op != Op::Bind || ins[pc + 1].op.uses_value()) {
+            return None;
+        }
+        parts[part] = (pc, !block);
+        pc = if block { pc + 1 } else { ins[pc].c as usize };
+    }
+    (pc == invoke).then_some(parts)
 }
 
 /// a call of a method by name is started where the name is, when its target is known: until then it
@@ -365,6 +575,23 @@ pub const NOT_THIS: u8 = 1;
 /// function, this is an argument of it as it is
 pub const PLAIN_ARG: u8 = 32;
 
+/// Instr::n of an IfThen: the then or the else is a lazy argument, not a block
+pub const IF_THEN_LAZY: u8 = 1;
+pub const IF_ELSE_LAZY: u8 = 2;
+/// Instr::n of an IfThen: where there is nothing to do it gives the condition, not null
+pub const IF_ELSE_ITSELF: u8 = 4;
+/// Instr::n of an IfThen: always make the call
+pub const IF_AS_CALL: u8 = 8;
+
+/// in Instr::n of a Bind, with an op
+pub const BLOCK_RETURNS: u8 = 128;
+
+/// Instr::n of a Jump
+pub const JUMP_CONTINUE: u8 = 32;
+
+/// Instr::n of a CCall: what it calls is the block that follows
+pub const GUARD_BLOCK: u8 = 32;
+
 /// Instr::n of a Member
 pub const MEMBER_INDEX: u8 = 1;
 
@@ -411,6 +638,24 @@ fn mark_operators(ins: &mut [Instr], module: &Module, close: &[(usize, usize)]) 
                 let right = &mut ins[invoke - 1];
                 *right = Instr { op: Op::OperRight, n: right.op as u8, b: at as u32, c: invoke as u32 + 1, ..*right };
                 ins[at].op = Op::OperCall;
+            }
+        } else if i.a == 1 && matches!(native(&ins[at + 1]), vm::OP_IS_BREAK | vm::OP_IS_CONTINUE) {
+            // its argument is a list of ints (where to, that it does not use)
+            let list = ins[at + 2];
+            let plain = list.op == Op::CallG
+                && native(&ins[at + 3]) == vm::OP_IS_LIST
+                && at + 4 + list.a as usize == invoke - 1
+                && ins[at + 4..invoke - 1].iter().all(|i| i.op == Op::Int);
+            if plain && !ins[invoke + 1].op.uses_value() {
+                let n = if native(&ins[at + 1]) == vm::OP_IS_CONTINUE { JUMP_CONTINUE } else { 0 };
+                ins[at] = Instr { op: Op::Jump, n, b: invoke as u32 + 1, ..i };
+            }
+        } else if native(&ins[at + 1]) == vm::OP_IS_RETURN && (i.a == 1 || i.a == 2) && ins[at + 2].op == Op::Int {
+            // (the scope is always an int; what follows a value is not part of it)
+            let depth = ins[at + 2].a as u16;
+            if depth as u32 == ins[at + 2].a && !ins[at + 3].op.uses_value() {
+                ins[invoke] = Instr { op: Op::ReturnValue, a: ins[at + 1].a, b: at as u32, d: depth, ..ins[invoke] };
+                ins[at] = Instr { op: Op::ReturnCall, b: at as u32 + 3, ..i };
             }
         } else if i.a == 4 && native(&ins[at + 1]) == vm::OP_IS_OPASSIGN {
             let [env, slot, op] = ins[at + 2..at + 5] else { continue };

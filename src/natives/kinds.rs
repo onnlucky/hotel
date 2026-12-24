@@ -1007,10 +1007,10 @@ pub fn stacktrace_frame(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let (file, function, line) = crate::vm::entry_info(e);
     let (mut offset, mut locals, mut lazy, mut fn_, mut call, mut run) =
         (Value::Null, Value::Null, Value::Bool(false), Value::Null, Value::Null, Value::Null);
-    if let crate::vm::TraceEntry::Code { code, env, args: fargs, pc, lazy: l } = e {
+    if let crate::vm::TraceEntry::Code { code, env, pc, lazy: l, .. } = e {
         run = env.run.borrow().clone().unwrap_or(Value::Null);
         lazy = Value::Bool(*l);
-        fn_ = fargs.fn_.clone();
+        fn_ = env.function();
         call = env.args.clone().map(Value::Args).unwrap_or(Value::Null);
         if let Some(o) = code.offset_at(*pc) {
             offset = Value::Int(o);

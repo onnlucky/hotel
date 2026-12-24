@@ -218,9 +218,12 @@ impl Code {
     }
     /// how many calls, invokes and globals are before pc: the compiler notes a position for each
     fn pos_ops_for_pc(&self, pc: usize) -> usize {
-        let positioned = |i: &&Instr| i.op == Op::Global || i.op.is_call() || i.op.is_invoke();
+        let count = |i: &Instr| match i.op {
+            Op::IfCall => 2, // with its Global
+            op => (op == Op::Global || op.is_call() || op.is_invoke()) as usize,
+        };
         let instrs = self.instrs();
-        instrs[..pc.min(instrs.len())].iter().filter(positioned).count()
+        instrs[..pc.min(instrs.len())].iter().map(count).sum()
     }
     /// the byte offset in the source of the call at pc, or None
     pub fn offset_at(&self, pc: usize) -> Option<i64> {
