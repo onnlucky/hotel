@@ -153,6 +153,23 @@ mutable class WebSocket(socket, local req):
         { n < 1 << 16 }: socket.write(129, 126, n >> 8, n & 0xFF, bytes)
         {             }: socket.write(129, 127, [56, 48, 40, 32, 24, 16, 8, 0].map(s -> n >> s & 0xFF), bytes)
 
+# end a connection the server answered on. Closing it while something of the request is still unread
+# (the handler need not look at it) resets it, and the client can lose the answer. So say that the
+# answer is complete, read what is left until the client closes its side, and only then close; a client
+# that does not is given LINGER seconds
+LINGER = 2
+finish = conn -> io.effect(["finish", conn.id], ->
+    late = !(Task.sleep(LINGER); conn.close)
+    try((
+        conn.writeclose
+        rest = Buffer.new
+        while conn.readInto(rest) > 0: rest.clear
+    ), null)
+    late.abort
+    conn.close
+    null
+)
+
 HttpConnection = conn ->
     _Mutable_new {
         port = -> conn.port
@@ -205,22 +222,25 @@ HttpConnection = conn ->
             this.status = 500
             this._didend = true
             this._body.clear
-            this._body.write("500 internal error")
-            this.flush(true)
-            conn.close
+            # too late to say so when part of an answer went out
+            if not this._didhead:
+                this._body.write("500 internal error")
+                this.flush(true)
+            finish(conn)
 
         end = ->
             this._didend = true
             this.flush(true)
             # TODO don't always close
-            conn.close
+            finish(conn)
 
         write = ->
             if this._didend: Error("Already ended response").throw
-            if this._didhead: conn.write(args)
-            this._body.write(args)
+            { this._didhead }: conn.write(args)
+            {               }: this._body.write(args)
 
-        flush = ending ->
+        # send what was written so far; what is written after it goes out at once
+        flush = ending(=false) ->
             if not this._didhead: this._sendheaders(ending)
             conn.write(this._body)
             conn.flush
@@ -238,6 +258,7 @@ HttpConnection = conn ->
 #. object Server: a web server, made with `http.listen(port)`
 #. Server.serve(fn): call function or block `fn(request)` for each request, in a task of its own; does not return
 #. the request has `method`, `url.path`, `headers` and `body`; answer with `write`, `status` and `setHeader`
+#. the answer goes out when the function ends; `flush` sends what is written so far, for one that comes in parts
 #. Server.close: stop listening
 Server = {
     new = port(=null) -> { sock = io.Socket.listen(port, host=args.get("host", "::")), class = this.class }
@@ -317,6 +338,6 @@ post = url, data ->
 
 #. listen(port): a web server on this port, or on a free one without `port`; see `Server`
 #. > http.listen(8080).serve: request -> request.write("hello")
-listen = port -> Server.new(port)
+listen = port(=null) -> Server.new(port)
 {{ Server, WebSocket, listen, get, post, send }}
 
