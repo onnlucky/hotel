@@ -308,3 +308,20 @@ pub fn kind_index(v: &Value) -> i32 {
         _ => 0,
     }
 }
+
+/// compare(a, b): -1, 0 or 1, for any two values. A total order: by kind index, the higher first, then
+/// kind name; values of one kind that do not compare give 1
+pub fn total_cmp(l: &Value, r: &Value) -> i64 {
+    if let Some(o) = value_cmp(l, r) {
+        return o as i64;
+    }
+    let (a, b) = (kind_index(l), kind_index(r));
+    if a != b {
+        return if b < a { -1 } else { 1 };
+    }
+    if l.kind_name() < r.kind_name() {
+        -1
+    } else {
+        1
+    }
+}

@@ -145,6 +145,7 @@ pub fn escape(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(print::escape(s.as_str(), cstr)).into()
 }
 
+//. String.reverse: a string with the characters in the opposite order
 pub fn reverse(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(target(args).as_str().chars().rev().collect::<String>()).into()
 }
@@ -170,25 +171,125 @@ pub fn times(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 /// one of them needs hotel's toString
 pub fn join_text(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let items = match args.get(0) {
-        Some(Value::Args(a)) => a.positional(),
-        Some(v) => super::sets::elements_of(v).unwrap_or_default(),
+        Some(v) => super::iterate::elements(vm, v),
         None => vec![],
     };
     let Some(Value::Str(sep)) = args.get(1) else { return vm.fail("join: expected a String") };
+    join_items(vm, &items, sep.as_str()).unwrap_or(Value::Null.into())
+}
+/// the texts of items with sep between them; None when one has a toString in hotel
+fn join_items(vm: &mut Vm, items: &[Value], sep: &str) -> Option<Flow> {
     if !items.iter().all(super::boot::is_plain) {
-        return Value::Null.into();
+        return None;
     }
     let mut res = String::new();
     for (i, v) in items.iter().enumerate() {
         if i > 0 {
-            res.push_str(sep.as_str());
+            res.push_str(sep);
         }
-        res.push_str(print::text_of(v).as_str());
+        match v {
+            Value::Str(s) => res.push_str(s.as_str()),
+            v => res.push_str(&print::tl_str(v)),
+        }
         if res.len() > MAX_BYTES {
-            return vm.fail("join: the string would be larger than 1 GB");
+            return Some(vm.fail("join: the string would be larger than 1 GB"));
         }
     }
-    Value::string(res).into()
+    Some(Value::string(res).into())
+}
+//. List.join(separator=""): all elements as text in one string, with `separator` between them
+//. > ["hello", "world"].join(" ") == "hello world"
+pub fn join(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let items = args.target.as_ref().map(|v| super::iterate::elements(vm, v)).unwrap_or_default();
+    let sep = match args.get(0).or_else(|| args.named("sep")) {
+        Some(Value::Str(s)) => s.as_str(),
+        None | Some(Value::Null) => "",
+        _ => return super::iterate::hotel(vm, args, "_join_any"),
+    };
+    join_items(vm, &items, sep).unwrap_or_else(|| super::iterate::hotel(vm, args, "_join_any"))
+}
+
+//. String.split(on=" ", trim=false, keepempty=true, limit): a list of the parts between each `on`
+//. [on] a string or `Regex`; "" gives all characters
+//. [trim] true to remove the spaces around each part, or a string of the characters to remove
+//. [keepempty] false to leave out empty parts
+//. [limit] make at most this many parts; the last one has the rest of the string
+//. > "a, b,, c".split(",", trim=true, keepempty=false) == ["a", "b", "c"]
+//. > "a=b=c".split("=", limit=2) == ["a", "b=c"]
+pub fn split(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let on = args.get(0).or_else(|| args.named("on"));
+    let on = match on {
+        Some(Value::Str(s)) => s.as_str(),
+        None | Some(Value::Null) => " ",
+        _ => return super::iterate::hotel(vm, args, "_split_any"),
+    };
+    let trim = match args.named("trim") {
+        Some(Value::Str(s)) => Some(Some(s.as_str())),
+        Some(Value::Bool(true)) => Some(None),
+        None | Some(Value::Null | Value::Undef(_) | Value::Bool(false)) => None,
+        _ => return super::iterate::hotel(vm, args, "_split_any"),
+    };
+    let limit = match args.named("limit") {
+        Some(Value::Int(n)) => *n,
+        None | Some(Value::Null | Value::Undef(_)) => i64::MAX,
+        _ => return super::iterate::hotel(vm, args, "_split_any"),
+    };
+    let empty = args.named("keepempty").map_or(true, |v| v.truthy());
+    let s = target(args);
+    let text = s.as_str();
+    let mut res: Vec<Value> = vec![];
+    let add = |res: &mut Vec<Value>, part: &str| {
+        let part = match trim {
+            Some(chars) => super::kinds::trimmed(part, chars),
+            None => part,
+        };
+        if empty || !part.is_empty() {
+            let mut chars = part.chars();
+            res.push(Value::Str(match (chars.next(), chars.next()) {
+                (Some(c), None) => Str::of_char(c),
+                _ => Str::new(part),
+            }));
+        }
+    };
+    if on.is_empty() {
+        for (at, c) in text.char_indices() {
+            if res.len() as i64 >= limit.saturating_sub(1) {
+                add(&mut res, &text[at..]);
+                break;
+            }
+            add(&mut res, &text[at..at + c.len_utf8()]);
+        }
+        return Value::list(res).into();
+    }
+    let mut rest = text;
+    while let Some(at) = rest.find(on) {
+        add(&mut res, &rest[..at]);
+        rest = &rest[at + on.len()..];
+        if res.len() as i64 >= limit.saturating_sub(1) {
+            break;
+        }
+    }
+    add(&mut res, rest);
+    Value::list(res).into()
+}
+
+//. String.replace(from, to): a new string with every `from` replaced by the string `to`
+//. [from] a string or `Regex`
+//. > "a-b-c".replace("-", "+") == "a+b+c"
+//. > "a1b22".replace(Regex("[0-9]+"), "#") == "a#b#"
+pub fn replace(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let (Some(Value::Str(from)), Some(Value::Str(to)), None) = (args.get(0), args.get(1), &args.names) {
+        let s = target(args);
+        let (from, to) = (from.as_str(), to.as_str());
+        let found = if from.is_empty() { 0 } else { s.as_str().matches(from).count() };
+        if found == 0 {
+            return Value::Str(s).into();
+        }
+        if s.byte_len().saturating_add(found.saturating_mul(to.len())) <= MAX_BYTES {
+            return Value::string(s.as_str().replace(from, to)).into();
+        }
+    }
+    super::iterate::hotel(vm, args, "_replace_any")
 }
 
 /// upper and lower map one character to one ("ß".upper == "ß")

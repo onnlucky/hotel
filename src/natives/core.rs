@@ -867,25 +867,8 @@ fn compare_or_throw(vm: &mut Vm, args: &Gc<Args>, op: &str) -> Result<Ordering, 
 //. compare(a, b): -1 if `a` comes before `b`, 1 if it comes after, 0 if they are equal
 //. unlike `<` it orders any two values, also of different kinds; that order can differ between runs
 //. > compare(1, 2) == -1
-fn compare(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let l = arg(args, 0);
-    let r = arg(args, 1);
-    match value_cmp(&l, &r) {
-        Some(o) => Value::Int(o as i64).into(),
-        None => {
-            // a total order: by kind index, the higher first, then kind name; values
-            // of one kind that do not compare give 1
-            let _ = vm;
-            let (a, b) = (crate::ops::kind_index(&l), crate::ops::kind_index(&r));
-            if a != b {
-                return Value::Int(if b < a { -1 } else { 1 }).into();
-            }
-            match l.kind_name().cmp(r.kind_name()) {
-                std::cmp::Ordering::Less => Value::Int(-1).into(),
-                _ => Value::Int(1).into(),
-            }
-        }
-    }
+fn compare(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Int(crate::ops::total_cmp(&arg(args, 0), &arg(args, 1))).into()
 }
 
 macro_rules! cmp_native {

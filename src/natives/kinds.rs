@@ -309,21 +309,22 @@ fn is_space_code(c: char) -> bool {
     c <= 32 || c == 127 || matches!(c, 0x85 | 0xA0 | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF) || (0x2000..=0x200A).contains(&c)
 }
 
+/// text without the spaces, or else chars, at its start and end
+pub fn trimmed<'a>(text: &'a str, chars: Option<&str>) -> &'a str {
+    text.trim_matches(|c: char| match chars {
+        Some(cs) => cs.contains(c),
+        None => is_space_code(c),
+    })
+}
+
 //. String.trim(chars): the string without the spaces, tabs and new lines at its start and end
 //. [chars] a string of the characters to remove instead
 //. > " hi\n".trim == "hi"
 //. > "--hi-".trim("-") == "hi"
 pub fn string_trim(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Str(s)) = args.target.clone() else { return Value::Null.into() };
-    let chars: Option<Vec<char>> = match args.get(0) {
-        Some(Value::Str(c)) => Some(c.as_str().chars().collect()),
-        _ => None,
-    };
-    let trimmed = |c: char| match &chars {
-        Some(cs) => cs.contains(&c),
-        None => is_space_code(c),
-    };
-    let t = s.as_str().trim_matches(trimmed);
+    let chars = args.get(0).and_then(|c| c.as_str()).map(|c| c.as_str());
+    let t = trimmed(s.as_str(), chars);
     if t.len() == s.as_str().len() {
         return Value::Str(s).into();
     }
