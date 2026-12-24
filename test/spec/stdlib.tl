@@ -45,6 +45,8 @@ test "an undefined argument that a method does have":
                    null)
     assert fails(-> [1].map(undefined)) == "cannot pass undefined to 'map'"
     assert fails(-> [1].map(fn=undefined)) == "cannot pass undefined to 'map'"
+    assert fails(-> [1].any(undefined)) == "cannot pass undefined to 'any'"
+    assert fails(-> "a".find(undefined)) == "cannot pass undefined to 'find'"
     assert fails(-> [1].join(undefined)) == "cannot pass undefined to 'join'"
     assert fails(-> "a".split(on=undefined)) == "cannot pass undefined to 'split'"
 
@@ -92,3 +94,14 @@ test "large values are written as small ones are":
     1.to(100_001): i -> m[i] = i
     assert m.toList.size == 100_001
     assert m.toMap.toList[-1] == [100_001, 100_001]
+
+test "flatten waits for a list that another task holds":
+    x = [[1, 2].mutable, 3]
+    t = !(x[1].each: e ->
+        Task.yield
+        x[1].add(8) if e == 2
+        Task.yield
+    )
+    Task.yield
+    assert x.flatten == [1, 2, 8, 3]
+    t.value

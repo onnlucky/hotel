@@ -442,6 +442,9 @@ pub fn filter(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. without `fn`, true if at least one element is not null or false
 //. > [1, 2, 3].any(x -> x > 2)
 pub fn any(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     match callee(args, param(args, 0, "fn")) {
         Some(f) => over(vm, args, "any", f, To::Any),
         None => Value::Bool(elements(vm, &this(args)).iter().any(|e| e.truthy())).into(),
@@ -452,6 +455,9 @@ pub fn any(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. without `fn`, true if no element is null or false
 //. > [1, 2, 3].all(x -> x > 0)
 pub fn all(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     match callee(args, param(args, 0, "fn")) {
         Some(f) => over(vm, args, "all", f, To::All),
         None => Value::Bool(elements(vm, &this(args)).iter().all(|e| e.truthy())).into(),
@@ -462,6 +468,9 @@ pub fn all(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. without `fn`, how many elements are not null or false
 //. > [1, 2, 3, 4].count(x -> x % 2 == 0) == 2
 pub fn count(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     match callee(args, param(args, 0, "fn")) {
         Some(f) => over(vm, args, "count", f, To::Count(0)),
         None => Value::Int(elements(vm, &this(args)).iter().filter(|e| e.truthy()).count() as i64).into(),
@@ -670,6 +679,10 @@ pub fn budget(args: &Args, at: usize) -> usize {
 /// their place; null when one of those is locked by another task, or in itself, or there are too many
 pub fn flatten_plain(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let list = args.arg(0);
+    let locked = |vm: &Vm, l: &Value| crate::task::lock_of(l).is_some_and(|l| !l.is_free() && !l.owned_by(&vm.task));
+    if locked(vm, &list) {
+        return Value::Null.into();
+    }
     let mut left = budget(args, 1);
     let mut res = Vec::with_capacity(size_of(vm, &list).min(left));
     // the lists being read, the innermost last, and where
@@ -691,10 +704,8 @@ pub fn flatten_plain(vm: &mut Vm, args: &Gc<Args>) -> Flow {
                 open.pop();
             }
             Some(e @ (Value::List(_) | Value::MList(_))) => {
-                if let Some(l) = crate::task::lock_of(&e) {
-                    if !l.is_free() && !l.owned_by(&vm.task) || open.iter().any(|(o, _)| o.same(&e)) {
-                        return Value::Null.into();
-                    }
+                if locked(vm, &e) || matches!(e, Value::MList(_)) && open.iter().any(|(o, _)| o.same(&e)) {
+                    return Value::Null.into();
                 }
                 open.push((e, 0));
             }
@@ -770,7 +781,10 @@ fn truths(args: &Args) -> Vec<bool> {
 //. Map.any(fn): true if function or block `fn(key, value, index)` gives true for at least one key
 //. without `fn`, true if at least one value is not null or false
 //. > [a=1, b=2].any(k, v -> v > 1)
-pub fn map_any(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn map_any(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     match block_or(args, param(args, 0, "fn")) {
         Some(f) => over_keys(args, "any", f, To::Any),
         None => Value::Bool(truths(args).contains(&true)).into(),
@@ -779,7 +793,10 @@ pub fn map_any(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. Map.all(fn): true if function or block `fn(key, value, index)` gives true for every key, or there are none
 //. without `fn`, true if no value is null or false
 //. > [a=1, b=2].all(k, v -> v > 0)
-pub fn map_all(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn map_all(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     match block_or(args, param(args, 0, "fn")) {
         Some(f) => over_keys(args, "all", f, To::All),
         None => Value::Bool(!truths(args).contains(&false)).into(),
@@ -788,7 +805,10 @@ pub fn map_all(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. Map.count(fn): for how many keys function or block `fn(key, value, index)` gives true
 //. without `fn`, how many values are not null or false
 //. > [a=1, b=2, c=3].count(k, v -> v > 1) == 2
-pub fn map_count(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn map_count(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     match block_or(args, param(args, 0, "fn")) {
         Some(f) => over_keys(args, "count", f, To::Count(0)),
         None => Value::Int(truths(args).iter().filter(|t| **t).count() as i64).into(),
@@ -1306,17 +1326,24 @@ pub fn entry_cmp_native(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 /// what these methods get more than their parameters may be undefined, as for a function in hotel; they
 /// look at their parameters themselves (refused)
 pub fn allow_undefineds(vm: &mut Vm) {
+    // natives of other files
+    let others = [
+        ("String", "find"), ("String", "times"), ("Bytes", "find"), ("MutableBytes", "find"), ("MutableMap", "each"),
+        ("Set", "indexOf"), ("MutableSet", "indexOf"),
+    ];
     for name in [
         "each", "map", "filter", "find", "reduce", "sort", "sortInPlace", "min", "max", "times", "split", "replace", "join",
         "any", "all", "count", "to", "isEmpty", "indexOf",
     ] {
-        let name = Str::sym(name);
         for kind in [
             "List", "MutableList", "Map", "MutableMap", "Set", "MutableSet", "Args", "Bytes", "MutableBytes",
             "IdentitySet", "String", "Int",
         ] {
+            if others.contains(&(kind, name)) {
+                continue;
+            }
             let methods = super::methods_of(vm, kind);
-            if let Some(Value::Native(n)) = methods.as_ref().and_then(|m| m.get(&name)) {
+            if let Some(Value::Native(n)) = methods.as_ref().and_then(|m| m.get(&Str::sym(name))) {
                 n.undef.set(!0);
             }
         }
