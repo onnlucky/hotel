@@ -26,6 +26,11 @@ impl Args {
     pub fn new(fn_: Value, data: Vec<Value>) -> Args {
         Args { fn_, target: None, method: None, names: None, data, nnamed: 0, setter: false }
     }
+    /// the call of fn_ with nothing: no arguments, and not as a method
+    pub fn is_bare(&self) -> bool {
+        self.data.is_empty() && self.names.is_none() && self.target.is_none() && self.method.is_none()
+            && self.nnamed == 0 && !self.setter
+    }
     pub fn empty() -> Gc<Args> {
         gc(Args::new(Value::Null, vec![]))
     }

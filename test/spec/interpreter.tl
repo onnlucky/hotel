@@ -441,3 +441,48 @@ test "a constructor of a mutable class may start tasks that wait for the object"
     w = Waits()
     w.t.value
     assert w.n == 6
+
+test "a goto to the function of a loop gives its arguments to that round only":
+    seen = List.mutable
+    var n = 0
+    f = x(=0), y(=0) ->
+        n += 1
+        seen.add([x, y, args.size])
+        throw "stop" if n == 4
+        if n == 1: goto f(5, 6)
+    assert try(loop(f), "end") == "end"
+    assert seen.toList == [[0, 0, 0], [5, 6, 2], [0, 0, 0], [0, 0, 0]]
+    seen.clear
+    n = 0
+    g = x(=0) ->
+        n += 1
+        seen.add([x, args.size, args.get("x", null)])
+        throw "stop" if n == 4
+        if n == 2: goto g(x=7)
+    assert try(while(true, g), "end") == "end"
+    assert seen.toList == [[0, 0, null], [0, 0, null], [7, 0, 7], [0, 0, null]]
+    seen.clear
+    n = 0
+    var holder = null
+    h = ->
+        n += 1
+        seen.add(try("$(this)".startsWith("{"), null))
+        throw "stop" if n == 4
+        if n == 1: goto holder.h
+    holder = {h=h}
+    assert try(loop(h), "end") == "end"
+    assert seen.toList == [seen[1], true, seen[1], seen[1]]
+    assert seen[1] != true
+
+test "a handler that is the function of the loop gets its error in that round only":
+    seen = List.mutable
+    var n = 0
+    var f = null
+    f = e(=null) ->
+        n += 1
+        seen.add(e)
+        break if n == 5
+        catch f
+        throw "first" if n == 1
+    loop(f)
+    assert seen.toList == [null, "first", null, null, null]

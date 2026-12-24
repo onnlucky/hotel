@@ -1841,7 +1841,8 @@ impl Vm {
             return false;
         }
         let Some(e) = Gc::get_mut_acyclic(&mut f.env) else { return false };
-        if !e.args.as_mut().is_some_and(|a| Gc::get_mut_acyclic(a).is_some()) {
+        // (a goto or a handler may have called the function of the loop with arguments, in this frame)
+        if !e.args.as_mut().is_some_and(|a| Gc::get_mut_acyclic(a).is_some_and(|a| a.is_bare())) {
             return false;
         }
         let data = e.data.get_mut();
@@ -2514,6 +2515,10 @@ impl Vm {
                                 pc = i.b as usize;
                                 r
                             }
+                            // (its global was `break` or `continue` when this was decoded, and still is: the
+                            // links of a module are filled in as it is loaded, before its code runs. Only
+                            // _install_global changes them later, in init.tl, for what that installs. So
+                            // the ones an IfThen finds in what it runs are not looked at again either)
                             Op::Jump if self.quick_jump(&mut f, i.n == JUMP_CONTINUE, base) => {
                                 break 'run Value::Null;
                             }
