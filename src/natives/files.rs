@@ -63,7 +63,7 @@ macro_rules! opaque_kind {
             fn kind_name(&self) -> &'static str {
                 $name
             }
-                }
+        }
     };
 }
 impl Opaque for File {
