@@ -116,7 +116,11 @@ _randomize = -> randomize(this.mutable).toList
 #. > Number("42") == 42 and Number("x") == null
 Number = s ->
     if isNumber(s): return s
-    return _json_number(s.toString)
+    if isString(s): return _json_number(s)
+    # not everything has a toString
+    text = try(s.toString)
+    if isString(text): return _json_number(text)
+    return null
 
 # TODO only flatten one level, unless asked?
 _flatten2 = ls, arr ->

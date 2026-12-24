@@ -81,6 +81,14 @@ fn param(args: &Args, at: usize, name: &str) -> Option<Value> {
     args.get(at).or_else(|| args.names.as_ref().and_then(|_| args.named(name))).cloned()
 }
 
+/// the error for a call that gives undefined for one of the parameters of a method, in their order. What
+/// it gives more (`split(",", trim=undefined)`) may be: the native has the undef mask !0
+pub fn refused(vm: &mut Vm, args: &Args, params: &[&str]) -> Option<Flow> {
+    let v = (params.iter().enumerate()).find_map(|(at, name)| param(args, at, name).filter(|v| v.is_undef()))?;
+    let name = args.method.as_ref().map_or(String::new(), |m| m.to_string());
+    Some(Flow::Throw(vm.undefined_error(format!("cannot pass undefined to '{}'", name), &v)))
+}
+
 /// the block, or else a function given as the argument
 fn block_or(args: &Args, fn_: Option<Value>) -> Option<Value> {
     args.block().filter(|b| b.truthy()).cloned().or(fn_.filter(|f| f.truthy()))
@@ -334,10 +342,6 @@ impl NativeFrame for Each {
     fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
         if is_jump(vm, &error, &vm.syms.continue_) {
             self.current = None;
-            if self.live() {
-                // find and reduce only go on to the next element after a call that gave something
-                self.at -= 1;
-            }
             return self.next(vm);
         }
         if is_jump(vm, &error, &vm.syms.break_) {
@@ -384,6 +388,9 @@ fn over(vm: &mut Vm, args: &Gc<Args>, name: &'static str, f: (Value, bool), to: 
 //
 //. String.each(fn): call function or block `fn(character, index)` for each character
 pub fn each(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     match callee(args, param(args, 0, "fn")) {
         Some(f) => over(vm, args, "each", f, To::Nothing),
         None => throw("each expects a block or fn"),
@@ -397,6 +404,9 @@ pub fn each(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //
 //. String.map(fn): a list of the results of function or block `fn(character, index)` for each character
 pub fn map(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     match callee(args, param(args, 0, "fn")) {
         Some(f) => {
             let size = size_of(vm, &this(args));
@@ -412,6 +422,9 @@ pub fn map(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //
 //. Set.filter(fn): a new set of only the elements for which function or block `fn(element, index)` gives true
 pub fn filter(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["predicate"]) {
+        return error;
+    }
     match callee(args, param(args, 0, "predicate")) {
         Some(f) => over(vm, args, "filter", f, To::Kept(vec![])),
         None => {
@@ -478,6 +491,9 @@ fn initial(args: &Args) -> Option<Value> {
 //. [initial] the first `result`, given by name or before a block; default the first value
 //. > ([a=1, b=2].reduce(0): result, k, v -> result + v) == 3
 pub fn reduce(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     let Some(f) = block_or(args, param(args, 0, "fn")) else { return throw("reduce expects a block or fn") };
     if args.block().is_some_and(|b| b.truthy()) && args.size() > 0 && args.named("initial").is_some() {
         return throw("reduce expects the initial value once: as initial= or before the block");
@@ -512,6 +528,9 @@ pub fn reduce(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. > [5, 6, 7].find(6) == 2
 //. > index, x = [1, 2, 4, 8].find(x -> x > 2); index == 3 and x == 4
 pub fn find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["element"]) {
+        return error;
+    }
     let on = this(args);
     let size = size_of(vm, &on);
     if size == 0 {
@@ -545,6 +564,9 @@ pub fn find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. [element] what to look for, or a function or block `fn(element, index)` that gives true for it
 //. > index, x = [|5, 6, 7|].find(x -> x > 5); index == 2 and x == 6
 pub fn set_find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["element"]) {
+        return error;
+    }
     let what = param(args, 0, "element");
     if args.size() == 0 || matches!(what, Some(Value::Closure(_))) {
         let Some(f) = block_or(args, what.filter(|f| matches!(f, Value::Closure(_)))) else {
@@ -569,6 +591,9 @@ pub fn set_find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. List.indexOf(element): the index of the first element that equals `element`, or null if there is none
 //. > [5, 6, 7].indexOf(6) == 2
 pub fn index_of(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["element"]) {
+        return error;
+    }
     let what = param(args, 0, "element").unwrap_or_else(Value::undef);
     match elements(vm, &this(args)).iter().position(|e| value_eq(e, &what)) {
         Some(at) => Value::Int(at as i64 + 1).into(),
@@ -599,10 +624,16 @@ fn extreme(vm: &mut Vm, args: &Gc<Args>, side: i64) -> Flow {
 }
 //. List.min(default=undefined): the smallest element, or `default` if the list is empty
 pub fn min(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["default"]) {
+        return error;
+    }
     extreme(vm, args, -1)
 }
 //. List.max(default=undefined): the largest element, or `default` if the list is empty
 pub fn max(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["default"]) {
+        return error;
+    }
     extreme(vm, args, 1)
 }
 
@@ -684,7 +715,10 @@ fn over_keys(args: &Args, name: &'static str, f: Value, to: To) -> Flow {
 
 //. Map.each(fn): call function or block `fn(key, value, index)` for each key, in order
 //. > [a=1, b=2].each: k, v -> print k, v
-pub fn map_each(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn map_each(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     match block_or(args, param(args, 0, "fn")) {
         Some(f) => over_entries(args, "each", f, To::Nothing),
         None => throw("each expects a block or fn"),
@@ -692,7 +726,10 @@ pub fn map_each(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 //. Map.map(fn): a list of the results of function or block `fn(key, value, index)` for each key
 //. > [a=1, b=2].map(k, v -> "$k$v") == ["a1", "b2"]
-pub fn map_map(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn map_map(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     match block_or(args, param(args, 0, "fn")) {
         Some(f) => over_entries(args, "map", f, To::Results(vec![])),
         None => throw("map expects a block or fn"),
@@ -700,7 +737,10 @@ pub fn map_map(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 //. Map.filter(fn): a new map of only the keys for which function or block `fn(key, value, index)` gives true
 //. > [a=1, b=2].filter(k, v -> v > 1) == [b=2]
-pub fn map_filter(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn map_filter(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     match block_or(args, param(args, 0, "fn")) {
         Some(f) => over_entries(args, "filter", f, To::KeptEntries(Table::new())),
         None => throw("filter expects a block or fn"),
@@ -741,7 +781,10 @@ pub fn map_count(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. [value] what to look for, or a function or block `fn(key, value, index)` that gives true for it
 //. > [a=1, b=2].find(2) == "b"
 //. > key, value = [a=1, b=2].find(k, v -> v > 1); key == "b" and value == 2
-pub fn map_find(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn map_find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["value"]) {
+        return error;
+    }
     let what = param(args, 0, "value");
     if let Some(f) = block_or(args, what.clone().filter(|f| matches!(f, Value::Closure(_)))) {
         return over_keys(args, "find", f, To::Found);
@@ -782,13 +825,19 @@ fn map_extreme(args: &Gc<Args>, side: i64) -> Flow {
 //. Map.min(default=undefined): the key with the smallest value, and that value, as two results
 //. [default] what to give when the map is empty
 //. > key, value = [a=3, b=1, c=2].min; key == "b" and value == 1
-pub fn map_min(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn map_min(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["default"]) {
+        return error;
+    }
     map_extreme(args, -1)
 }
 //. Map.max(default=undefined): the key with the largest value, and that value, as two results
 //. [default] what to give when the map is empty
 //. > key, value = [a=1, b=3, c=2].max; key == "b" and value == 3
-pub fn map_max(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn map_max(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["default"]) {
+        return error;
+    }
     map_extreme(args, 1)
 }
 /// the entries as [key, value] lists
@@ -821,7 +870,10 @@ pub fn object_map(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 //. Number.times(fn): call function or block `fn(index)` this many times, with `index` from 1
 //. > 3.times: i -> print i
-pub fn times(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+pub fn times(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     let n = match &args.target {
         Some(Value::Int(n)) if *n > 0 => *n,
         _ => return Value::Null.into(),
@@ -841,6 +893,9 @@ const MAX_LIST: usize = 1 << 20;
 //. > 1.to(4) == [1, 2, 3, 4]
 //. > 1.to(3): i -> print i
 pub fn to(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["to", "fn"]) {
+        return error;
+    }
     let (first, last) = match (&args.target, param(args, 0, "to")) {
         (Some(Value::Int(a)), Some(Value::Int(b))) => (*a.min(&b), *a.max(&b)),
         // a decimal, or no number
@@ -1114,6 +1169,9 @@ fn sort_plain(
 //
 //. Set.sort(fn): a list of the elements in order, from small to large, see `List.sort`
 pub fn sort(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     let items = elements(vm, &this(args));
     match block_or(args, param(args, 0, "fn")) {
         Some(f) => sort_by(items, f, Into::List),
@@ -1122,6 +1180,9 @@ pub fn sort(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 //. MutableList.sortInPlace(fn): put the elements in order, see `List.sort`; returns the list
 pub fn sort_in_place(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     let Some(Value::MList(list)) = &args.target else { return vm.fail("expected a MutableList") };
     let items = list.items.borrow().clone();
     let into = Into::MutableList(list.clone());
@@ -1146,6 +1207,9 @@ fn entry_before(a: &Value, b: &Value) -> Option<bool> {
 //. > [a=3, b=1, c=2].sort == [b=1, c=2, a=3]
 //. > [b=1, a=2].sort(x, y -> x[1] < y[1]) == [a=2, b=1]
 pub fn map_sort(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = refused(vm, args, &["fn"]) {
+        return error;
+    }
     let items = pairs(args);
     if let Some(f) = block_or(args, param(args, 0, "fn")) {
         return sort_by(items, f, Into::Map);
@@ -1164,20 +1228,30 @@ pub fn entry_cmp_native(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(entry_cmp(&args.arg(0), &args.arg(1))).into()
 }
 
-/// what these methods get more than they name may be undefined, as for a function in hotel
+/// what these methods get more than their parameters may be undefined, as for a function in hotel; they
+/// look at their parameters themselves (refused)
 pub fn allow_undefineds(vm: &mut Vm) {
-    for (name, mask) in [
-        ("each", !1), ("map", !1), ("filter", !1), ("find", !1), ("reduce", !1), ("sort", !1), ("min", !1),
-        ("max", !1), ("times", !1), ("split", !1), ("join", !1), ("any", !0), ("all", !0), ("count", !0), ("to", !3),
+    for name in [
+        "each", "map", "filter", "find", "reduce", "sort", "sortInPlace", "min", "max", "times", "split", "replace", "join",
+        "any", "all", "count", "to", "isEmpty", "indexOf",
     ] {
         let name = Str::sym(name);
         for kind in [
             "List", "MutableList", "Map", "MutableMap", "Set", "MutableSet", "Args", "Bytes", "MutableBytes",
             "IdentitySet", "String", "Int",
         ] {
-            let methods = vm.kind(kind).klass.borrow().clone();
+            let methods = super::methods_of(vm, kind);
             if let Some(Value::Native(n)) = methods.as_ref().and_then(|m| m.get(&name)) {
-                n.undef.set(mask);
+                n.undef.set(!0);
+            }
+        }
+    }
+    // these have no parameters, so what they are given is not looked at
+    for (kind, names) in [("Map", ["first", "last", "toList"].as_slice()), ("MutableMap", &["toList"])] {
+        let methods = super::methods_of(vm, kind);
+        for name in names {
+            if let Some(Value::Native(n)) = methods.as_ref().and_then(|m| m.get(&Str::sym(name))) {
+                n.undef.set(!0);
             }
         }
     }

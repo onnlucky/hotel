@@ -200,6 +200,9 @@ fn join_items(vm: &mut Vm, items: &[Value], sep: &str) -> Option<Flow> {
 //. List.join(separator=""): all elements as text in one string, with `separator` between them
 //. > ["hello", "world"].join(" ") == "hello world"
 pub fn join(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = super::iterate::refused(vm, args, &["sep"]) {
+        return error;
+    }
     let items = args.target.as_ref().map(|v| super::iterate::elements(vm, v)).unwrap_or_default();
     let sep = match args.get(0).or_else(|| args.named("sep")) {
         Some(Value::Str(s)) => s.as_str(),
@@ -217,6 +220,9 @@ pub fn join(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. > "a, b,, c".split(",", trim=true, keepempty=false) == ["a", "b", "c"]
 //. > "a=b=c".split("=", limit=2) == ["a", "b=c"]
 pub fn split(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = super::iterate::refused(vm, args, &["on"]) {
+        return error;
+    }
     let on = args.get(0).or_else(|| args.named("on"));
     let on = match on {
         Some(Value::Str(s)) => s.as_str(),
@@ -278,6 +284,9 @@ pub fn split(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. > "a-b-c".replace("-", "+") == "a+b+c"
 //. > "a1b22".replace(Regex("[0-9]+"), "#") == "a#b#"
 pub fn replace(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(error) = super::iterate::refused(vm, args, &["from", "to"]) {
+        return error;
+    }
     if let (Some(Value::Str(from)), Some(Value::Str(to)), None) = (args.get(0), args.get(1), &args.names) {
         let s = target(args);
         let (from, to) = (from.as_str(), to.as_str());

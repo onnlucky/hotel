@@ -81,6 +81,13 @@ pub fn install(vm: &mut Vm) {
     mark_leafs(vm);
 }
 
+/// the methods of a kind
+fn methods_of(vm: &mut Vm, kind: &'static str) -> Option<Gc<crate::collections::Object>> {
+    let kind = vm.kind(kind);
+    let cls = kind.cls.borrow().as_ref().map(|c| c.methods.borrow().clone());
+    cls.or_else(|| kind.klass.borrow().clone())
+}
+
 /// the natives that scripts call most, of those that end at once: see Native::leaf
 fn mark_leafs(vm: &mut Vm) {
     for name in [
@@ -114,12 +121,7 @@ fn mark_leafs(vm: &mut Vm) {
         ("Float", &["abs", "floor", "round", "ceil", "trunc"]),
     ];
     for &(table_kind, names) in methods {
-        let kind = vm.kind(table_kind);
-        let table = match kind.cls.borrow().as_ref() {
-            Some(c) => Some(c.methods.borrow().clone()),
-            None => kind.klass.borrow().clone(),
-        };
-        let table = table.expect("a kind without methods");
+        let table = methods_of(vm, table_kind).expect("a kind without methods");
         for name in names {
             if let Some(Value::Native(n)) = table.get_str(name) {
                 n.leaf.set(true);
