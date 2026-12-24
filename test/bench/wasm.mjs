@@ -1,6 +1,7 @@
 // Run a script on the VM in wasm, in node: the host of web/hotel.js without a page.
-//   node test/bench/wasm.mjs [--wasm file.wasm] [--modules dir] [script.tl] [args...]
-// The script is test/bench/suite.tl unless the first argument names a .tl file. The wasm is that of
+//   node test/bench/wasm.mjs [--wasm file.wasm] [--modules dir] [--home dir] [script.tl] [args...]
+// The script is test/bench/suite.tl unless the first argument names a .tl file; it finds the files of
+// --home in its working directory (--home test test/runspec.tl string runs a spec). The wasm is that of
 //   cd wasm && cargo build --release --target wasm32-unknown-unknown
 import { readFileSync, readdirSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -14,6 +15,7 @@ const option = (name, value) => {
 }
 const wasm = option("--wasm", join(root, "wasm/target/wasm32-unknown-unknown/release/hotel_wasm.wasm"))
 const modules = option("--modules", join(root, "modules"))
+const home = option("--home", null)
 const script = args[0]?.endsWith(".tl") ? args.shift() : join(root, "test/bench/suite.tl")
 
 const Hotel = new Function("document", readFileSync(join(root, "web/hotel.js"), "utf8") + "\nreturn Hotel")(undefined)
@@ -24,6 +26,9 @@ for (const name of readdirSync(modules)) {
 // init and compiler as built into tl, not the ones make compiled: the same code as natively
 for (const name of ["init.tlb", "compiler.tlb"]) vm.putFile("/modules/" + name, readFileSync(join(modules, "../src/boot", name)))
 vm.putFile("/home/script.tl", readFileSync(script))
+for (const name of home ? readdirSync(home, { recursive: true }) : []) {
+  if (name.endsWith(".tl")) vm.putFile("/home/" + name, readFileSync(join(home, name)))
+}
 let text = ""
 vm.onoutput = t => {
   text += t
