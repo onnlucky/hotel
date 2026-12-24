@@ -98,18 +98,8 @@ pub fn install(vm: &mut Vm) {
 
     // the operators the interpreter does itself for two Ints
     use crate::vm::*;
-    for (name, op) in [
-        ("add", FAST_ADD),
-        ("sub", FAST_SUB),
-        ("mul", FAST_MUL),
-        ("mod", FAST_MOD),
-        ("eq", FAST_EQ),
-        ("neq", FAST_NEQ),
-        ("lt", FAST_LT),
-        ("lte", FAST_LTE),
-        ("gt", FAST_GT),
-        ("gte", FAST_GTE),
-    ] {
+    for (i, name) in FAST_OPS.iter().enumerate() {
+        let op = i as u8 + FAST_ADD;
         if let Some(Value::Native(n)) = vm.get_global(name) {
             n.op.set(op);
         }

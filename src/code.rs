@@ -190,6 +190,12 @@ pub enum Op {
     Call,
     /// a call of a function (not a method): the next op is the Global of it
     CallG,
+    /// a CallG of an operator with operands that only read (a var, an argument, an int, or such an
+    /// operator again): done as a whole when all are Ints, else as the CallG it is. a: 2, b: past
+    /// its invoke, d: how many calls it is
+    Oper,
+    /// the same for `x op= operand` on a var, a CallG of _opassign. a: 4
+    OpAssign,
     Invoke,
     /// of a guard: on from b when it returns
     InvokeC,
@@ -226,7 +232,7 @@ impl Op {
 /// decode the ops of code (well formed, see scan). A pc everywhere in the VM is an index in this
 fn decode(code: &Code) -> Box<[Instr]> {
     let ops = &code.ops;
-    let module = code.module();
+    let module = &code.module();
     let data = &module.data;
     let mut ins: Vec<Instr> = Vec::with_capacity(ops.len() / 2 + 1);
     let mut pc = 0;
@@ -348,6 +354,7 @@ fn decode(code: &Code) -> Box<[Instr]> {
             break;
         }
     }
+    mark_operators(&mut ins, module);
     // where a guard goes on: past the next Invoke when not taken, past the next Cerr when taken
     let (mut invoke, mut cerr) = (ins.len(), ins.len());
     for at in (0..ins.len()).rev() {
@@ -388,6 +395,55 @@ fn decode(code: &Code) -> Box<[Instr]> {
     ins.into()
 }
 
+/// how many calls an Oper may be: working it out nests on the host stack
+const MAX_OPER: u16 = 8;
+
+/// make calls of operators on simple operands an Oper, or OpAssign. The names of the operators are
+/// only a guess of what the globals are: the interpreter checks that when it runs one
+fn mark_operators(ins: &mut [Instr], module: &Module) {
+    let is_global = |i: &Instr, names: &[&str]| {
+        i.op == Op::Global && module.links.get(i.a as usize).is_some_and(|n| names.contains(&n.as_str()))
+    };
+    // the operand at: past it, and how many calls it is
+    let operand = |ins: &[Instr], at: usize| -> Option<(usize, u16)> {
+        let i = ins.get(at)?;
+        match i.op {
+            Op::Int | Op::Local | Op::Arg | Op::Env | Op::EVGet | Op::EnvArg => Some((at + 1, 0)),
+            Op::Oper => Some((i.b as usize, i.d)),
+            _ => None,
+        }
+    };
+    let find = |ins: &[Instr], at: usize| -> Option<(Op, usize, u16)> {
+        let i = &ins[at];
+        if i.op != Op::CallG || i.n != 0 {
+            return None;
+        }
+        let (op, end, calls) = if i.a == 2 && is_global(&ins[at + 1], crate::vm::FAST_OPS) {
+            let (r, n) = operand(ins, at + 2)?;
+            let (end, m) = operand(ins, r)?;
+            (Op::Oper, end, n + m + 1)
+        } else if i.a == 4 && is_global(&ins[at + 1], &["_opassign"]) {
+            let [env, slot, op] = ins.get(at + 2..at + 5)? else { return None };
+            if !matches!(env.op, Op::VEnv | Op::EVEnv) || slot.op != Op::Int || !is_global(op, crate::vm::FAST_OPS) {
+                return None;
+            }
+            let (end, n) = operand(ins, at + 5)?;
+            (Op::OpAssign, end, n + 1)
+        } else {
+            return None;
+        };
+        (ins.get(end)?.op == Op::Invoke && calls <= MAX_OPER).then_some((op, end + 1, calls))
+    };
+    // from the end: operands before the operator they are of
+    for at in (0..ins.len()).rev() {
+        if let Some((op, end, calls)) = find(ins, at) {
+            ins[at].op = op;
+            ins[at].b = end as u32;
+            ins[at].d = calls;
+        }
+    }
+}
+
 // ---- modules and code ----
 
 pub struct Module {
@@ -402,6 +458,7 @@ pub struct ArgSpec {
     pub name: Option<Sym>,
     pub default: Option<Value>, // None: a missing argument is undefined "missing argument 'x'"
     pub lazy: bool,
+    pub this: bool,  // named `this`: the target of the call
     pub undef: bool, // a missing argument is undefined: `x(=undefined)` or a default evaluated by the function
 }
 
@@ -452,7 +509,7 @@ impl Code {
     /// how many calls, invokes and globals are before pc: the compiler notes a position for each
     fn pos_ops_for_pc(&self, pc: usize) -> usize {
         let positioned = |i: &&Instr| {
-            matches!(i.op, Op::Global | Op::Call | Op::CallG | Op::CCall | Op::Invoke | Op::InvokeC)
+            matches!(i.op, Op::Global | Op::Call | Op::CallG | Op::Oper | Op::OpAssign | Op::CCall | Op::Invoke | Op::InvokeC)
         };
         let instrs = self.instrs();
         instrs[..pc.min(instrs.len())].iter().filter(positioned).count()
@@ -660,14 +717,16 @@ impl<'a> Reader<'a> {
                 Value::List(l) => {
                     let lazy = l.items.get(2).map_or(false, |v| v.truthy());
                     has_lazy |= lazy;
+                    let name = l.items.first().and_then(|n| n.as_sym());
                     args.push(ArgSpec {
-                        name: l.items.first().and_then(|n| n.as_sym()),
+                        this: name.as_ref().is_some_and(|n| n.as_str() == "this"),
+                        name,
                         default: l.items.get(1).cloned(),
                         lazy,
                         undef: l.items.get(3).map_or(false, |v| v.truthy()),
                     });
                 }
-                _ => args.push(ArgSpec { name: None, default: None, lazy: false, undef: false }),
+                _ => args.push(ArgSpec { name: None, default: None, lazy: false, this: false, undef: false }),
             }
         }
         let (calldepth, stmts) = scan(&ops)?;

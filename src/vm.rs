@@ -52,6 +52,9 @@ pub const FAST_LTE: u8 = 8;
 pub const FAST_GT: u8 = 9;
 pub const FAST_GTE: u8 = 10;
 
+/// their names, in the order of the numbers above
+pub const FAST_OPS: &[&str] = &["add", "sub", "mul", "mod", "eq", "neq", "lt", "lte", "gt", "gte"];
+
 /// not operators, but natives the interpreter knows
 pub const OP_IS_OPASSIGN: u8 = 254;
 pub const OP_IS_GOTO: u8 = 255;
@@ -60,27 +63,37 @@ pub const OP_IS_GOTO: u8 = 255;
 /// has to do it (an overflow to a bignum, a modulo by zero)
 #[inline(always)]
 fn fast_op(op: u8, l: &Value, r: &Value) -> Option<Value> {
-    let (Value::Int(a), Value::Int(b)) = (l, r) else { return None };
-    let (a, b) = (*a, *b);
+    match (l, r) {
+        (Value::Int(a), Value::Int(b)) => int_op(op, *a, *b),
+        _ => None,
+    }
+}
+
+#[inline(always)]
+fn int_op(op: u8, a: i64, b: i64) -> Option<Value> {
     Some(match op {
-        FAST_ADD => Value::Int(a.checked_add(b)?),
-        FAST_SUB => Value::Int(a.checked_sub(b)?),
-        FAST_MUL => Value::Int(a.checked_mul(b)?),
-        FAST_MOD => {
-            if b == 0 {
-                return None;
-            }
-            let m = a.checked_rem(b)?;
-            Value::Int(if m != 0 && (m < 0) != (b < 0) { m + b } else { m })
-        }
         FAST_EQ => Value::Bool(a == b),
         FAST_NEQ => Value::Bool(a != b),
         FAST_LT => Value::Bool(a < b),
         FAST_LTE => Value::Bool(a <= b),
         FAST_GT => Value::Bool(a > b),
         FAST_GTE => Value::Bool(a >= b),
-        _ => return None,
+        op => Value::Int(int_arith(op, a, b)?),
     })
+}
+
+#[inline(always)]
+fn int_arith(op: u8, a: i64, b: i64) -> Option<i64> {
+    match op {
+        FAST_ADD => a.checked_add(b),
+        FAST_SUB => a.checked_sub(b),
+        FAST_MUL => a.checked_mul(b),
+        FAST_MOD if b != 0 => {
+            let m = a.checked_rem(b)?;
+            Some(if m != 0 && (m < 0) != (b < 0) { m + b } else { m })
+        }
+        _ => None,
+    }
 }
 
 /// a class of native values: methods for its values, statics for the class itself
@@ -1728,6 +1741,83 @@ impl Vm {
         Some(Ok(r))
     }
 
+    /// the number of the operator (or OP_IS_) that the Global at i is, 0 for anything else
+    #[inline(always)]
+    fn op_of(&self, f: &CodeFrame, i: &Instr) -> u8 {
+        match f.module.linked.borrow().get(i.a as usize) {
+            Some(Value::Native(n)) => n.op.get(),
+            _ => 0,
+        }
+    }
+
+    /// the operand of an Oper at, when it is an Int. Only reads: a None leaves nothing to undo
+    #[inline(always)]
+    fn int_operand(&self, f: &CodeFrame, ins: &[Instr], at: usize) -> Option<i64> {
+        let i = &ins[at];
+        let scope = |depth: u16| f.closure_env.as_deref().and_then(|e| e.parent_ref(depth as usize));
+        let slot = |env: &Env| match env.data.borrow().get(i.a as usize) {
+            Some(Some(Value::Int(n))) => Some(*n),
+            _ => None,
+        };
+        let arg = |args: &Args| match quick_arg(args, i.a as usize) {
+            Some(Value::Int(n)) => Some(*n),
+            _ => None,
+        };
+        match i.op {
+            Op::Int => Some(i.a as i32 as i64),
+            Op::Local => slot(&f.env),
+            Op::Arg => arg(&f.args),
+            Op::Env | Op::EVGet => slot(scope(i.d)?),
+            Op::EnvArg => arg(scope(i.d)?.args.borrow().as_ref()?),
+            Op::Oper => self.int_oper(f, ins, at),
+            _ => None,
+        }
+    }
+
+    /// an Oper in an Oper: this nests on the host stack, at most MAX_OPER deep
+    fn int_oper(&self, f: &CodeFrame, ins: &[Instr], at: usize) -> Option<i64> {
+        let op = self.op_of(f, &ins[at + 1]);
+        let l = self.int_operand(f, ins, at + 2)?;
+        int_arith(op, l, self.int_operand(f, ins, right_operand(ins, at + 2))?)
+    }
+
+    /// the result of the Oper at, when all it computes with are Ints
+    #[inline(always)]
+    fn quick_oper(&mut self, f: &CodeFrame, ins: &[Instr], at: usize) -> Option<Value> {
+        let op = self.op_of(f, &ins[at + 1]);
+        let l = self.int_operand(f, ins, at + 2)?;
+        let r = int_op(op, l, self.int_operand(f, ins, right_operand(ins, at + 2))?)?;
+        (!self.under_goto(f) && self.tick_quick_n(ins[at].d as i64)).then_some(r)
+    }
+
+    /// the same for `x op= operand` (see quick_opassign)
+    #[inline(always)]
+    fn quick_opassign_int(&mut self, f: &CodeFrame, ins: &[Instr], at: usize) -> Option<Result<Value, Value>> {
+        if self.op_of(f, &ins[at + 1]) != OP_IS_OPASSIGN || self.under_goto(f) {
+            return None;
+        }
+        let env = match ins[at + 2].op {
+            Op::VEnv => &f.env,
+            _ => f.closure_env.as_ref()?.parent_at(ins[at + 2].d as usize)?,
+        };
+        let slot = ins[at + 3].a as usize;
+        let val = self.int_operand(f, ins, at + 5)?;
+        let old = match env.data.borrow().get(slot) {
+            Some(Some(Value::Int(n))) => *n,
+            _ => return None,
+        };
+        let r = int_op(self.op_of(f, &ins[at + 4]), old, val)?;
+        // (a linked env of the repl may hold the var elsewhere)
+        if env.link.borrow().is_some() || !env.lock.is_free() || !self.tick_quick_n(ins[at].d as i64) {
+            return None;
+        }
+        if let Some(e) = self.record_env(env) {
+            return Some(Err(e));
+        }
+        env.set(slot, r.clone());
+        Some(Ok(r))
+    }
+
     /// `x = x.add(...)`: the result goes into the slot that holds the target; the slot lets go of it
     /// for the call, so a target nothing else refers to can change in place (nothing but the native
     /// runs before the store). The result, or the call as it was for the native
@@ -1806,7 +1896,26 @@ impl Vm {
                     }
 
                     // ---- calls: start one, its parts are the values that follow ----
-                    Op::Call | Op::CallG | Op::CCall => {
+                    Op::Oper if let Some(r) = self.quick_oper(f, ins, pc - 1) => {
+                        v = r;
+                        pc = i.b as usize;
+                    }
+                    Op::Call | Op::CallG | Op::Oper | Op::OpAssign | Op::CCall => {
+                        if i.op == Op::OpAssign {
+                            match self.quick_opassign_int(f, ins, pc - 1) {
+                                Some(Ok(r)) => {
+                                    v = r;
+                                    pc = i.b as usize;
+                                    ready = true;
+                                    continue;
+                                }
+                                Some(Err(e)) => {
+                                    f.pc = i.b as usize;
+                                    return Step::Throw(e);
+                                }
+                                None => {}
+                            }
+                        }
                         if i.op == Op::CCall && !v.truthy() {
                             pc = i.b as usize;
                             continue;
@@ -1827,7 +1936,7 @@ impl Vm {
                         }
                         let at = (i.n & CALL_METHOD == 0) as u32;
                         let mut call = CallEntry { args, at, size: i.a, flags: i.n };
-                        if i.op != Op::CallG {
+                        if matches!(i.op, Op::Call | Op::CCall) {
                             f.calls.push(call);
                             continue;
                         }
@@ -2174,13 +2283,14 @@ impl Vm {
 
     /// the value of parameter `at` of a call to code
     pub fn arg_value(&self, call: &Args, at: usize) -> Value {
+        if let Some(v) = quick_arg(call, at) {
+            return v.clone();
+        }
         let Value::Closure(c) = &call.fn_ else { return Value::Null };
         let code = &c.code;
         let Some(spec) = code.args.get(at) else { return Value::Null };
-        if let Some(name) = &spec.name {
-            if name.ptr_eq(&self.syms.this) {
-                return call.target.clone().unwrap_or_else(Value::undef);
-            }
+        if spec.this {
+            return call.target.clone().unwrap_or_else(Value::undef);
         }
         let mut pos = at;
         if let Some(names) = &call.names {
@@ -2404,6 +2514,25 @@ fn store_slot(f: &CodeFrame, i: &Instr, target: Option<&Value>) -> Option<(Gc<En
     }
 }
 
+/// the right operand of an Oper, its left one is at left
+#[inline(always)]
+fn right_operand(ins: &[Instr], left: usize) -> usize {
+    match ins[left].op {
+        Op::Oper => ins[left].b as usize,
+        _ => left + 1,
+    }
+}
+
+/// parameter at of a call, when it is given and needs no looking up (see Vm::arg_value)
+#[inline(always)]
+fn quick_arg(args: &Args, at: usize) -> Option<&Value> {
+    let Value::Closure(c) = &args.fn_ else { return None };
+    match c.code.args.get(at) {
+        Some(spec) if !spec.this && args.names.is_none() => args.data.get(at),
+        _ => None,
+    }
+}
+
 /// add the arguments at pc that the function of call takes lazily; the pc after them
 #[inline(never)]
 fn add_lazy(vm: &Vm, call: &mut CallEntry, env: &Gc<Env>, ins: &[Instr], mut pc: usize) -> usize {
@@ -2430,7 +2559,7 @@ fn skip_invokes(ins: &[Instr], mut pc: usize, mut depth: usize) -> usize {
     while depth > 0 {
         match ins[pc].op {
             Op::Invoke | Op::InvokeC => depth -= 1,
-            Op::Call | Op::CallG | Op::CCall => depth += 1,
+            Op::Call | Op::CallG | Op::Oper | Op::OpAssign | Op::CCall => depth += 1,
             _ => {}
         }
         pc += 1;
