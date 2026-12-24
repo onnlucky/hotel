@@ -22,6 +22,8 @@ make web                 # the editor in the browser (VM in wasm) into target/we
 make install             # installs to /usr/local (bin/tl, bin/tlmeta, lib/tl/*.tl, *.tlb, tldoc.txt, live/)
 make BUILD=debug         # cargo's dev profile (target/debug) instead of --release
 ./tl test/bench/controlflow.tl  # benchmarks control flow, calls and sorting; test/bench/run.sh the --init ones
+./tl test/bench/suite.tl         # the whole interpreter, 22 benchmarks; in wasm: node test/bench/wasm.mjs
+node test/bench/ab.mjs A B       # two built checkouts side by side, natively and in wasm
 ```
 
 - `./tl` is a copy of `target/release/tl`; `target/release/tl` itself also finds the checkout's modules
@@ -62,11 +64,11 @@ make BUILD=debug         # cargo's dev profile (target/debug) instead of --relea
 
 | Path | What |
 |---|---|
-| `src/` | The VM in Rust: values (`value.rs`, `collections.rs`, `number.rs`), counting, collecting cycles and memory (`heap.rs`, `pool.rs`), bytecode loader and interpreter (`code.rs`, `vm.rs`, `ops.rs`), tasks and locks (`task.rs`), tracing (`trace.rs`), journals (`journal.rs`), the event loop of the native host (`native_host.rs`, `posix.rs`, `net.rs`) and the wasm one (`host.rs`), the globals and methods (`natives/`), `main.rs` = `tl` |
+| `src/` | The VM in Rust: values (`value.rs`, `collections.rs`, `number.rs`), counting, collecting cycles and memory (`heap.rs`, `pool.rs`), bytecode loader, what it is decoded to and the interpreter (`code.rs`, `decode.rs`, `vm.rs`, `ops.rs`; see "The interpreter" below), tasks and locks (`task.rs`), tracing (`trace.rs`), journals (`journal.rs`), the event loop of the native host (`native_host.rs`, `posix.rs`, `net.rs`) and the wasm one (`host.rs`), the globals and methods (`natives/`), `main.rs` = `tl` |
 | `src/raster/`, `src/color.rs` | Canvas in the native tl: `mod.rs` the canvas, `path.rs`, `cover.rs` (antialiasing), `paint.rs` (gradients, blends, filters), `font.rs`; CSS colors |
 | `src/parser/` | The parsers (hotel, json, xml), generated from `tools/parser/*.tlg` by `make parsers`, and their runtime `meta.rs` |
 | `src/boot/` | `init.tlb` and `compiler.tlb`, the compiled `modules/init.tl` and `modules/compiler.tl` that `tl` boots (`make pregen`) |
-| `modules/init.tl` | Boot script: defines the std lib in hotel itself (`if`, `while`, `try`, `List.map/filter/sort/…`, `String.split`, `toString`, module resolution, `eval`) then runs the main script or the REPL |
+| `modules/init.tl` | Boot script: defines the part of the std lib that is hotel (`try`, `min`, `max`, `toString`, `List.sum/mean/flatten/…`, `Map.each`, module resolution, `eval`; what calls a block per element, like `map` and `sort`, is in `src/natives/iterate.rs`) then runs the main script or the REPL |
 | `modules/compiler.tl` | Compiler from parse tree to bytecode (written in hotel) |
 | `modules/io.tl`, `json.tl`, `http.tl`, `html.tl`, `log.tl`, … | Std modules, auto-loaded on first reference by name (`io.File(...)` just works) |
 | `modules/commandline.tl` | The interactive REPL: line editor, history (`~/.tlhistory`), tab completion, `/help` `/modules` `/doc` `/vars` `/quit` |
@@ -371,8 +373,11 @@ call argument. With no `{}` branch and nothing true their value is `null`.
 Elsewhere the `{ }:` lines must line up; in parentheses holding only guards they need not
 (`xs + ({ c }: a` then `{ }: b)` on the next line at any column).
 `if`, `and`, `or` and `while` are ordinary functions taking lazy arguments and blocks, but native
-(`lazy(vm, "if", ...)` in `src/natives/core.rs`): an `if` costs 2 calls (itself and its block), guards about
-2, which counts against a `Task.new(limit)` quota. Their hotel versions are in
+(`lazy(vm, "if", ...)` in `src/natives/core.rs`). As long as the global is that native, the interpreter
+does them in place and makes no function for their blocks; `return`, `break` and `continue` drop the
+frames in between. They still count against a `Task.new(limit)` quota: an `if` 2 calls (itself and its
+block), guards about 2. Such a count is no contract: a quota has to stop any program, at the same call
+each time; `test/noboot/taskquota.ref` has a few exact ones. Their hotel versions are in
 `test/scripts/controlflow-hotel.tl`; `./tl test/bench/controlflow.tl` benchmarks them against the natives.
 
 ### Errors
@@ -495,8 +500,8 @@ and letting go change the same word). A task has a `LockOwner` per lock it holds
 the task, more boxed in a list that only grows. Unit tests: `cargo test lock_tests`.
 An op-assign is one message too: its value is evaluated first, then the target is read, combined and
 written with no other task's write in between. `o.f op= v` and `x[k] op= v` hold the lock of o or x
-(`_with_lock`; `_setindexop` in `modules/init.tl`, the VM does a MutableList or MutableMap in a
-native of that name); `x op= v` on a var is `_opassign(env, at, op, v)`, the env from `OP_VENV` /
+(`_with_lock`; the native `_setindexop` in `src/natives/core.rs` does a MutableList or MutableMap whose lock
+is free, anything else goes to `_setindexop_locked` in `modules/init.tl`); `x op= v` on a var is `_opassign(env, at, op, v)`, the env from `OP_VENV` /
 `OP_EVENV` (an Int op is done inline). The vars closures share make an env an actor too
 (`Env.lock`): an operator of hotel code runs holding the lock of the env, and a store to a var
 of it waits while another task holds it (`_envstore`, `EnvFrame` in `src/natives/core.rs`).
@@ -627,6 +632,32 @@ Error messages write values with `preview(v)` (`src/preview.rs`): short hotel co
 `"text"`, `Point(x=1, y=2)`, cut at about 40 characters, never an address; a name or member that is
 not there gets a close one from `suggest_member` and `Vm::suggest_name` ("did you mean").
 Operators that do not apply say `'*' is not an operator for: "ab" and 3`.
+
+## The interpreter
+
+What keeps it fast, and what a change has to respect:
+- **Decoded code** (`src/decode.rs`): the bytes of a function are decoded the first time it runs, to
+  `Instr`s; a frame's `pc` is an index in those, not in the bytes. Common patterns (an operator on two
+  locals, `xs[i]`, `x op= v`, `if`) become one op, which leaves its work to the ordinary ops when a value
+  is not of the usual kind, a name is not the native it expects, or there is a trace or handler.
+- **`Vm::exec`** runs hotel calls, returns and loop rounds itself, without going to the scheduler. Its fast ways
+  (`enters`, `quick_return`, `quick_jump`, `again`, `round`, `resume_native` in `src/vm.rs`) must agree with
+  `invoke` about locks, depth, quota and journals. Each hotel call and loop round ticks, or a program could not
+  be stopped.
+- **Reuse**: frames, their Env and Args go back to a pool when nothing else holds them, else they are left to
+  whoever captured them. Whatever is reused must be cleared of the last call (its data, names, target, method).
+- **Blocks without a function**: `Args.fn_` of a block of an `if` or guard is its Code; the function is made
+  when something asks for it (`Env::function`).
+- **Leaf natives** (`mark_leafs` in `src/natives/mod.rs`) are called without a frame. Only mark one that ends
+  at once, does not look at the stack, and throws or makes a call before it changed anything.
+- **Natives that call back** (`src/natives/iterate.rs`) are a `NativeFrame`, resumed with the result of each
+  call, so they never hold the host stack. One that can work long without calling hotel code has to count
+  that (`Vm::spend`), so that limits and other tasks get their turn.
+- **In place** (`Native::inplace`): `xs.add(x)` on a value nothing else holds changes it, so an extra
+  reference in the VM costs a copy.
+- **Memory** (`src/heap.rs`, `src/pool.rs`): a value is freed when its last reference goes, scripts see that
+  through WeakMap. The pool keeps empty blocks by size, in wasm for everything, in tl for the heap.
+- A panic ends `tl` (`panic = "abort"`), also one in a helper thread.
 
 ## Conventions for changes
 - Rust natives: `fn name(vm: &mut Vm, args: &Gc<Args>) -> Flow`, registered with `vm.native("name", f)`
