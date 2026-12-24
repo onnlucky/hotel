@@ -1422,50 +1422,10 @@ impl Vm {
                     return self.push_lazy_frame(&l);
                 }
                 Value::LazyData(d) => return Ok((**d).clone()),
-                fn_ => {
-                    let fn_ = fn_.clone();
-                    // a field already resolved that is not callable: its value
-                    // (a class is called, `o.Inner(1)`, but `o.class` is the class)
-                    let is_class = call.method.as_ref() == Some(&self.syms.class);
-                    if call.target.is_some() && !self.is_callable(&fn_) && (is_class || !matches!(fn_, Value::Class(_))) {
-                        // a class in a field (an inner class) called with arguments makes an
-                        // object: `grid.Cell(1)`
-                        let construct = !is_class && matches!(fn_, Value::UClass(_)) && call.raw_size() > 0;
-                        if !construct {
-                            return Ok(fn_);
-                        }
-                    }
-                    match &fn_ {
-                        Value::UClass(c) => Flow::Call(crate::natives::classes::construct(c, call.clone())),
-                        Value::UObject(o) => match crate::natives::classes::resolve(o, &self.syms.call) {
-                            Some(f) => Flow::Call(gc(Args::from(&call, f, Some(self.syms.call.clone()), Some(fn_.clone())))),
-                            None => self.not_callable(&call, &fn_),
-                        },
-                        Value::Object(o) => match o.get(&self.syms.call) {
-                            Some(field) => {
-                                if !self.is_callable(&field) {
-                                    return Ok(field);
-                                }
-                                let mut a = (*call).clone();
-                                a.fn_ = field;
-                                a.target = Some(fn_.clone());
-                                if a.method.is_none() {
-                                    a.method = Some(self.syms.call.clone());
-                                }
-                                Flow::Call(gc(a))
-                            }
-                            None => self.fail(format!("{} is not a function, it cannot be called", self.preview(&fn_))),
-                        },
-                        Value::Class(c) => {
-                            let ctor = c.constructor.borrow().clone();
-                            match ctor {
-                                Some(ctor) => Flow::Call(gc(Args::from(&call, ctor, None, None))),
-                                None => self.not_callable(&call, &fn_),
-                            }
-                        }
-                        _ => self.not_callable(&call, &fn_),
-                    }
-                }
+                _ => match self.call_other(&call) {
+                    Ok(flow) => flow,
+                    Err(v) => return Ok(v),
+                },
             };
             if lock_free {
                 // a native that goes on after it returns holds the lock until it is done; one that
@@ -1528,6 +1488,54 @@ impl Vm {
                 }
             }
         }
+    }
+
+    /// what a call of anything but a function, native or lazy argument does: a class, an object with a
+    /// `call`, ...; Err is the value of a call that is no call (a field that is not a function)
+    #[inline(never)]
+    fn call_other(&mut self, call: &Gc<Args>) -> Result<Flow, Value> {
+        let fn_ = call.fn_.clone();
+        // a field already resolved that is not callable: its value
+        // (a class is called, `o.Inner(1)`, but `o.class` is the class)
+        let is_class = call.method.as_ref() == Some(&self.syms.class);
+        if call.target.is_some() && !self.is_callable(&fn_) && (is_class || !matches!(fn_, Value::Class(_))) {
+            // a class in a field (an inner class) called with arguments makes an
+            // object: `grid.Cell(1)`
+            let construct = !is_class && matches!(fn_, Value::UClass(_)) && call.raw_size() > 0;
+            if !construct {
+                return Err(fn_);
+            }
+        }
+        Ok(match &fn_ {
+            Value::UClass(c) => Flow::Call(crate::natives::classes::construct(c, call.clone())),
+            Value::UObject(o) => match crate::natives::classes::resolve(o, &self.syms.call) {
+                Some(f) => Flow::Call(gc(Args::from(call, f, Some(self.syms.call.clone()), Some(fn_.clone())))),
+                None => self.not_callable(call, &fn_),
+            },
+            Value::Object(o) => match o.get(&self.syms.call) {
+                Some(field) => {
+                    if !self.is_callable(&field) {
+                        return Err(field);
+                    }
+                    let mut a = (**call).clone();
+                    a.fn_ = field;
+                    a.target = Some(fn_.clone());
+                    if a.method.is_none() {
+                        a.method = Some(self.syms.call.clone());
+                    }
+                    Flow::Call(gc(a))
+                }
+                None => self.fail(format!("{} is not a function, it cannot be called", self.preview(&fn_))),
+            },
+            Value::Class(c) => {
+                let ctor = c.constructor.borrow().clone();
+                match ctor {
+                    Some(ctor) => Flow::Call(gc(Args::from(call, ctor, None, None))),
+                    None => self.not_callable(call, &fn_),
+                }
+            }
+            _ => self.not_callable(call, &fn_),
+        })
     }
 
     /// the function of hotel just pushed is a call on v, whose lock is free: it holds the lock
