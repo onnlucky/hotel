@@ -153,9 +153,6 @@ impl Opaque for Scheduler {
     fn kind_name(&self) -> &'static str {
         "Scheduler"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
     fn to_text(&self, v: &Value) -> String {
         format!("<Scheduler@{}>", crate::print::addr_text(v))
     }
@@ -667,9 +664,6 @@ impl Task {
 impl Opaque for Task {
     fn kind_name(&self) -> &'static str {
         "Task"
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
     fn to_text(&self, v: &Value) -> String {
         format!("<Task@{} - {}>", crate::print::addr_text(v), self.state.get().name())
@@ -1213,6 +1207,14 @@ impl Vm {
             self.limit -= n as u64;
         }
         true
+    }
+
+    /// a native did the work of about n calls: the next call counts for all of them, and looks at the clock
+    pub fn spend(&mut self, n: i64) {
+        self.ticks = ((self.ticks - n) & !255).max(0) + 1;
+        if self.limit > 1 {
+            self.limit = self.limit.saturating_sub(n as u64).max(1);
+        }
     }
 
     /// take back a tick_quick, for a call that is made after all

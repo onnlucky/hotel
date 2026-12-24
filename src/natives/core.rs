@@ -632,6 +632,9 @@ fn setindexop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             return fallback(vm);
         }
     }
+    if let Some(f) = add_to_slot(vm, args) {
+        return f;
+    }
     let (key, op, value) = (arg(args, 1), arg(args, 2), arg(args, 3));
     // call a native, as invoke does: its Args is used again
     let native = |vm: &mut Vm, n: &Gc<crate::vm::Native>, mut call: Gc<Args>, method: Option<&crate::value::Sym>| {
@@ -667,6 +670,38 @@ fn setindexop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Flow::Throw(e) => Flow::Throw(e),
         _ => vm.fail("_setindexop: set did not end at once"),
     }
+}
+
+/// `m[k] += n` and `m[k] -= n` for Ints, in a slot that is there or has a default; None for anything else
+fn add_to_slot(vm: &mut Vm, args: &Gc<Args>) -> Option<Flow> {
+    let (key, Value::Native(op), Value::Int(n)) = (args.get(1)?, args.get(2)?, args.get(3)?) else { return None };
+    let sum = |old: &Value| match (old, op.op.get()) {
+        (Value::Int(old), crate::vm::FAST_ADD) => old.checked_add(*n),
+        (Value::Int(old), crate::vm::FAST_SUB) => old.checked_sub(*n),
+        _ => None,
+    };
+    let new = match args.get(0)? {
+        Value::MMap(m) => {
+            let new = Value::Int(sum(m.table.borrow().get(key).or(m.default.as_ref())?)?);
+            if let Some(f) = vm.change(m) {
+                return Some(f);
+            }
+            m.table.borrow_mut().set(key.clone(), new.clone());
+            new
+        }
+        Value::MList(l) => {
+            let Value::Int(at) = key else { return None };
+            let at = usize::try_from(*at).ok()?.checked_sub(1)?;
+            let new = Value::Int(sum(l.items.borrow().get(at)?)?);
+            if let Some(f) = vm.change(l) {
+                return Some(f);
+            }
+            l.items.borrow_mut()[at] = new.clone();
+            new
+        }
+        _ => return None,
+    };
+    Some(new.into())
 }
 
 #[derive(PartialEq)]
@@ -871,25 +906,8 @@ fn compare_or_throw(vm: &mut Vm, args: &Gc<Args>, op: &str) -> Result<Ordering, 
 //. compare(a, b): -1 if `a` comes before `b`, 1 if it comes after, 0 if they are equal
 //. unlike `<` it orders any two values, also of different kinds; that order can differ between runs
 //. > compare(1, 2) == -1
-fn compare(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let l = arg(args, 0);
-    let r = arg(args, 1);
-    match value_cmp(&l, &r) {
-        Some(o) => Value::Int(o as i64).into(),
-        None => {
-            // a total order: by kind index, the higher first, then kind name; values
-            // of one kind that do not compare give 1
-            let _ = vm;
-            let (a, b) = (crate::ops::kind_index(&l), crate::ops::kind_index(&r));
-            if a != b {
-                return Value::Int(if b < a { -1 } else { 1 }).into();
-            }
-            match l.kind_name().cmp(r.kind_name()) {
-                std::cmp::Ordering::Less => Value::Int(-1).into(),
-                _ => Value::Int(1).into(),
-            }
-        }
-    }
+fn compare(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    Value::Int(crate::ops::total_cmp(&arg(args, 0), &arg(args, 1))).into()
 }
 
 macro_rules! cmp_native {
@@ -1175,13 +1193,18 @@ bit_native!(rrsh, ">>>", |a: i64, b: i64| {
 
 pub fn string_text(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if let Some(f) = vm.text_fallback.clone() {
-        if !(0..args.size()).all(|i| crate::natives::boot::is_plain(&args.arg(i))) {
+        if !(0..args.size()).all(|i| args.get(i).map_or(true, crate::natives::boot::is_plain)) {
             return crate::natives::boot::fallback_call(&f, args);
         }
     }
-    let mut s = String::new();
-    for i in 0..args.size() {
-        s.push_str(print::text_of(&arg(args, i)).as_str());
+    let parts = || (0..args.size()).filter_map(|i| args.get(i));
+    // room for all of it: numbers are short
+    let mut s = String::with_capacity(parts().map(|v| v.as_str().map_or(8, |s| s.byte_len())).sum());
+    for v in parts() {
+        match v {
+            Value::Str(part) => s.push_str(part.as_str()),
+            v => s.push_str(&print::tl_str(v)),
+        }
     }
     Value::string(s).into()
 }

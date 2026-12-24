@@ -27,6 +27,7 @@ pub mod raster;
 pub mod regex;
 pub mod trace;
 pub mod userclass;
+pub mod pool;
 pub mod preview;
 pub mod print;
 pub mod task;

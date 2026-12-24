@@ -16,6 +16,9 @@ use hotel::memfs::MemFs;
 use hotel::value::{Str, Value};
 use hotel::vm::Vm;
 
+#[global_allocator]
+static POOL: hotel::pool::Pool = hotel::pool::Pool::new();
+
 #[link(wasm_import_module = "env")]
 extern "C" {
     /// milliseconds, monotonic (performance.now)

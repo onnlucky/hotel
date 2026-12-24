@@ -1,6 +1,5 @@
 // Buffer, and Bytes: immutable bytes compared by value.
 
-use std::any::Any;
 use std::cmp::Ordering;
 
 use crate::args::Args;
@@ -19,9 +18,6 @@ pub struct Bytes(pub Box<[u8]>);
 impl Opaque for Bytes {
     fn kind_name(&self) -> &'static str {
         "Bytes"
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
     }
     fn to_text(&self, _v: &Value) -> String {
         bytes_code(&self.0)
@@ -128,9 +124,6 @@ impl Opaque for MutableBytes {
     }
     fn lock(&self) -> Option<&crate::task::Lock> {
         Some(&self.lock)
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
     }
     fn to_text(&self, _v: &Value) -> String {
         bytes_code(&self.data.borrow())

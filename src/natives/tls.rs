@@ -1,7 +1,6 @@
 // TLS client codec backed by rustls + Mozilla root certificates (webpki-roots): the
 // buffer-to-buffer codec interface modules/ssl.tl uses.
 
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::io::{ErrorKind, Read, Write};
 use std::sync::{Arc, OnceLock};
@@ -46,9 +45,6 @@ pub struct TlsCodec {
 impl Opaque for TlsCodec {
     fn kind_name(&self) -> &'static str {
         "SSL"
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
     }
     fn to_text(&self, _v: &Value) -> String {
         "<SSL>".into()

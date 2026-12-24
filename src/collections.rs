@@ -1,11 +1,11 @@
 // The collections: List, Object (keyed by symbols), Map, Set and their mutable kinds.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use crate::heap::{gc, Gc};
-use crate::ops::{value_eq, value_hash};
+use crate::ops::{check_hashable, key_hash, value_eq};
 use crate::value::{Sym, Value};
 
 // ---- List: immutable ----
@@ -28,7 +28,7 @@ impl List {
 
 thread_local! {
     static EMPTY_LIST: Gc<List> = gc(List::new(vec![]));
-    static EMPTY_OBJECT: Gc<Object> = gc(Object::from_sorted(Gc::from(vec![]), vec![]));
+    static EMPTY_OBJECT: Gc<Object> = gc(Object::from_sorted(Keys::new(vec![]), vec![]));
 }
 
 pub fn empty_list() -> Gc<List> {
@@ -41,32 +41,57 @@ pub fn empty_list() -> Gc<List> {
 // installed into a class's methods by the boot script).
 
 pub struct Object {
-    pub keys: Gc<[Sym]>,
+    pub keys: Gc<Keys>,
     pub vals: RefCell<Vec<Value>>,
-    index: std::cell::OnceCell<HashMap<usize, usize, PtrHash>>, // key address -> position, for big objects
 }
 
-/// a hasher for addresses: they are unique already, only spread them
-#[derive(Default, Clone, Copy)]
-pub struct PtrHash;
-pub struct PtrHasher(u64);
-impl std::hash::BuildHasher for PtrHash {
-    type Hasher = PtrHasher;
-    fn build_hasher(&self) -> PtrHasher {
-        PtrHasher(0)
+/// the keys of an Object, shared by those made from it with other values
+pub struct Keys {
+    names: Box<[Sym]>,
+    index: OnceCell<HashMap<usize, usize, NumHash>>, // key address -> position, for big objects
+}
+
+impl Keys {
+    pub fn new(names: Vec<Sym>) -> Gc<Keys> {
+        gc(Keys { names: names.into(), index: OnceCell::new() })
     }
 }
-impl Hasher for PtrHasher {
+impl std::ops::Deref for Keys {
+    type Target = [Sym];
+    #[inline]
+    fn deref(&self) -> &[Sym] {
+        &self.names
+    }
+}
+impl Trace for Keys {
+    const MAY_CYCLE: bool = false;
+}
+
+/// a hasher for keys of one or a few numbers (addresses, positions): they only need to be spread
+#[derive(Default, Clone, Copy)]
+pub struct NumHash;
+pub struct NumHasher(u64);
+impl std::hash::BuildHasher for NumHash {
+    type Hasher = NumHasher;
+    fn build_hasher(&self) -> NumHasher {
+        NumHasher(0)
+    }
+}
+impl Hasher for NumHasher {
     fn finish(&self) -> u64 {
-        self.0
+        // the low bits of an address are always 0, those of a product hardly mixed: a HashMap looks there
+        self.0 ^ self.0 >> 32
     }
     fn write(&mut self, bytes: &[u8]) {
         for b in bytes {
-            self.0 = (self.0 << 8 | *b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            self.write_usize(*b as usize);
         }
     }
+    fn write_u32(&mut self, n: u32) {
+        self.write_usize(n as usize);
+    }
     fn write_usize(&mut self, n: usize) {
-        self.0 = ((n as u64) >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = (self.0.rotate_left(23) ^ n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     }
 }
 
@@ -76,8 +101,8 @@ impl Object {
     pub fn empty() -> Gc<Object> {
         EMPTY_OBJECT.with(|o| o.clone())
     }
-    pub fn from_sorted(keys: Gc<[Sym]>, vals: Vec<Value>) -> Object {
-        Object { keys, vals: RefCell::new(vals), index: std::cell::OnceCell::new() }
+    pub fn from_sorted(keys: Gc<Keys>, vals: Vec<Value>) -> Object {
+        Object { keys, vals: RefCell::new(vals) }
     }
     /// from pairs in any order; a later key wins
     pub fn from_pairs(pairs: Vec<(Sym, Value)>) -> Gc<Object> {
@@ -95,7 +120,7 @@ impl Object {
             keys.push(k);
             vals.push(v);
         }
-        gc(Object::from_sorted(Gc::from(keys), vals))
+        gc(Object::from_sorted(Keys::new(keys), vals))
     }
     pub fn len(&self) -> usize {
         self.keys.len()
@@ -106,7 +131,7 @@ impl Object {
         if self.keys.len() <= OBJECT_SCAN {
             return self.keys.iter().position(|k| k.ptr_eq(key));
         }
-        let index = self.index.get_or_init(|| self.keys.iter().enumerate().map(|(i, k)| (k.addr(), i)).collect());
+        let index = self.keys.index.get_or_init(|| self.keys.iter().enumerate().map(|(i, k)| (k.addr(), i)).collect());
         index.get(&key.addr()).copied()
     }
     pub fn get(&self, key: &Sym) -> Option<Value> {
@@ -162,56 +187,234 @@ impl PartialEq for Key {
 impl Eq for Key {}
 impl Hash for Key {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        h.write_u64(value_hash(&self.0))
+        h.write_u64(key_hash(&self.0) as u64)
     }
 }
 
 /// an ordered hash table: the order keys were added; the base of Map, Set and their mutables
+//
+// The entries are in a list, and the index is an open addressed table of their places: a key is in the
+// first free slot from where its hash says, with (part of) that hash, so most other keys are passed
+// without comparing. A small table has no index, its keys are compared one by one.
 #[derive(Clone, Default)]
 pub struct Table {
     pub entries: Vec<(Value, Value)>,
-    index: HashMap<Key, usize>,
+    slots: Box<[Slot]>, // a power of two of them, at most 3/4 used; empty for a small table
+}
+
+#[derive(Clone, Copy)]
+struct Slot {
+    hash: u32,
+    at: u32, // in entries, or FREE
+}
+const FREE: u32 = u32::MAX;
+const SMALL: usize = 8; // up to this many entries have no index
+
+/// whether a and b are one key, as the index finds it: equal, with the same hash. A Float is == to each
+/// whole number it is nearest to, past 2 ** 53 to several, but is only one key with the one it is exactly
+fn same_key(a: &Value, b: &Value) -> bool {
+    value_eq(a, b) && (matches!((a, b), (Value::Int(_), Value::Int(_))) || key_hash(a) == key_hash(b))
 }
 
 impl Table {
     pub fn new() -> Table {
-        Table { entries: vec![], index: HashMap::new() }
+        Table::default()
     }
     pub fn len(&self) -> usize {
         self.entries.len()
     }
     pub fn get(&self, k: &Value) -> Option<&Value> {
-        self.index.get(&Key(k.clone())).map(|i| &self.entries[*i].1)
-    }
-    pub fn position(&self, k: &Value) -> Option<usize> {
-        self.index.get(&Key(k.clone())).copied()
+        self.position(k).map(|i| &self.entries[i].1)
     }
     pub fn has(&self, k: &Value) -> bool {
-        self.index.contains_key(&Key(k.clone()))
+        self.position(k).is_some()
     }
+    pub fn position(&self, k: &Value) -> Option<usize> {
+        if self.slots.is_empty() {
+            return self.scan(k);
+        }
+        self.find(k, key_hash(k)).ok()
+    }
+
+    /// the place of k in a small table
+    fn scan(&self, k: &Value) -> Option<usize> {
+        check_hashable(k);
+        match k {
+            // most keys: no need to look at the type of both each time
+            Value::Str(s) => self.entries.iter().position(|e| matches!(&e.0, Value::Str(t) if s == t)),
+            k => self.entries.iter().position(|e| same_key(&e.0, k)),
+        }
+    }
+    #[inline]
+    fn first_slot(&self, hash: u32) -> usize {
+        hash as usize >> (32 - self.slots.len().trailing_zeros())
+    }
+    /// the place of k in entries, or the slot to put it in
+    fn find(&self, k: &Value, hash: u32) -> Result<usize, usize> {
+        let mut s = self.first_slot(hash);
+        loop {
+            let slot = self.slots[s];
+            if slot.at == FREE {
+                return Err(s);
+            }
+            if slot.hash == hash && value_eq(&self.entries[slot.at as usize].0, k) {
+                return Ok(slot.at as usize);
+            }
+            s = (s + 1) & (self.slots.len() - 1);
+        }
+    }
+    /// an index of size slots, for the entries there are
+    fn reindex(&mut self, size: usize) {
+        assert!(size <= FREE as usize / 2, "too many keys");
+        let old = std::mem::replace(&mut self.slots, vec![Slot { hash: 0, at: FREE }; size].into());
+        if old.is_empty() {
+            for at in 0..self.entries.len() {
+                self.place(Slot { hash: key_hash(&self.entries[at].0), at: at as u32 });
+            }
+        }
+        for slot in old.iter().filter(|s| s.at != FREE) {
+            self.place(*slot);
+        }
+    }
+    fn place(&mut self, slot: Slot) {
+        let mut s = self.first_slot(slot.hash);
+        while self.slots[s].at != FREE {
+            s = (s + 1) & (self.slots.len() - 1);
+        }
+        self.slots[s] = slot;
+    }
+
     /// set k to v; returns the old value
     pub fn set(&mut self, k: Value, v: Value) -> Option<Value> {
-        let key = Key(k.clone());
-        if let Some(i) = self.index.get(&key) {
-            return Some(std::mem::replace(&mut self.entries[*i].1, v));
+        let at = self.entries.len();
+        if self.slots.is_empty() {
+            if let Some(i) = self.scan(&k) {
+                return Some(std::mem::replace(&mut self.entries[i].1, v));
+            }
+            self.entries.push((k, v));
+            if at == SMALL {
+                self.reindex(4 * SMALL);
+            }
+            return None;
         }
-        self.index.insert(key, self.entries.len());
+        let hash = key_hash(&k);
+        match self.find(&k, hash) {
+            Ok(i) => return Some(std::mem::replace(&mut self.entries[i].1, v)),
+            Err(s) => self.slots[s] = Slot { hash, at: at as u32 },
+        }
         self.entries.push((k, v));
+        if self.entries.len() > self.slots.len() / 4 * 3 {
+            self.reindex(self.slots.len() * 2);
+        }
         None
     }
     pub fn del(&mut self, k: &Value) -> Option<Value> {
-        let i = self.index.remove(&Key(k.clone()))?;
-        let (_, v) = self.entries.remove(i);
-        for e in self.index.values_mut() {
-            if *e > i {
-                *e -= 1;
+        let i = self.position(k)?;
+        if !self.slots.is_empty() {
+            self.free_slot(key_hash(k), i as u32);
+            if i + 1 < self.entries.len() {
+                // those after i move down one. Without a branch: which they are is as good as random
+                let next = i as u32 + 1;
+                for s in self.slots.iter_mut() {
+                    s.at -= (s.at.wrapping_sub(next) < FREE - next) as u32;
+                }
             }
         }
-        Some(v)
+        Some(self.entries.remove(i).1)
+    }
+    /// free the slot of the entry at, moving those after it back so none is cut off from its first slot
+    fn free_slot(&mut self, hash: u32, at: u32) {
+        let mask = self.slots.len() - 1;
+        let mut hole = self.first_slot(hash);
+        while self.slots[hole].at != at {
+            hole = (hole + 1) & mask;
+        }
+        let mut s = hole;
+        loop {
+            s = (s + 1) & mask;
+            let slot = self.slots[s];
+            if slot.at == FREE {
+                break;
+            }
+            // it may move to the hole when that is not before its first slot
+            if s.wrapping_sub(self.first_slot(slot.hash)) & mask >= s.wrapping_sub(hole) & mask {
+                self.slots[hole] = slot;
+                hole = s;
+            }
+        }
+        self.slots[hole].at = FREE;
     }
     pub fn clear(&mut self) {
-        self.entries.clear();
-        self.index.clear();
+        *self = Table::new();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// numbers that are == are found the same way with an index as without
+    #[test]
+    fn numbers_of_all_kinds_are_the_same_keys_in_a_large_table() {
+        let two: num_bigint::BigInt = 2.into();
+        let mut keys = vec![Value::Float(0.5), Value::Float(-0.0), Value::Float(f64::INFINITY), Value::Float(1e300)];
+        for at in [0, 1, 52, 53, 54, 62, 63, 64, 70] {
+            for by in [-1, 0, 1] {
+                for sign in [-1, 1] {
+                    let n = (two.pow(at) + by) * sign;
+                    keys.push(Value::Float(num_traits::ToPrimitive::to_f64(&n).unwrap()));
+                    keys.push(crate::number::int_from_big(n));
+                }
+            }
+        }
+        for f in [9.0e18, -9.0e18, 1.0e19] {
+            keys.push(Value::Float(f));
+            keys.push(crate::number::float_to_number(f));
+        }
+        let nested: Vec<Value> = keys.iter().map(|k| Value::list(vec![k.clone()])).collect();
+        keys.extend(nested);
+        for a in &keys {
+            let (mut small, mut large) = (Table::new(), Table::new());
+            small.set(a.clone(), Value::Null);
+            large.set(a.clone(), Value::Null);
+            (0..20).for_each(|i| drop(large.set(Value::str(&format!("other {i}")), Value::Null)));
+            for b in &keys {
+                assert_eq!(small.has(b), large.has(b), "{a:?} {b:?}");
+            }
+        }
+        for f in [9.0e18, 1.0e19, 1.0e300, -9223372036854775808.0] {
+            let mut t = Table::new();
+            t.set(crate::number::float_to_number(f), Value::Int(1));
+            t.set(Value::Float(f), Value::Int(2));
+            assert_eq!(t.len(), 1);
+        }
+    }
+
+    /// a Table against a plain list, through a long row of random changes
+    #[test]
+    fn table_does_what_a_list_does() {
+        for range in [6, 40, 3000] {
+            let (mut table, mut list) = (Table::new(), Vec::<(i64, i64)>::new());
+            let mut rng = 42u64;
+            for step in 0..20_000i64 {
+                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let k = ((rng >> 33) % range) as i64;
+                let at = list.iter().position(|e| e.0 == k);
+                assert_eq!(table.position(&Value::Int(k)), at);
+                if (rng >> 20) % 5 < 2 {
+                    let old = table.del(&Value::Int(k)).and_then(|v| v.as_int());
+                    assert_eq!(old, at.map(|at| list.remove(at).1));
+                } else {
+                    let old = table.set(Value::Int(k), Value::Int(step)).and_then(|v| v.as_int());
+                    match at {
+                        Some(at) => assert_eq!(old, Some(std::mem::replace(&mut list[at].1, step))),
+                        None => list.push((k, step)),
+                    }
+                }
+                assert_eq!(table.len(), list.len());
+            }
+            assert!(table.entries.iter().zip(&list).all(|(e, l)| e.0.as_int() == Some(l.0) && e.1.as_int() == Some(l.1)));
+        }
     }
 }
 

@@ -7,8 +7,9 @@
 //
 // The weak side is held without counting it (`ManuallyDrop`, never dropped). That is safe because no
 // entry outlives it: such a value has the WEAK bit in its header, and freeing one (heap.rs) calls `died`
-// first, which removes the entries it is in. HOLDERS says which those are. So whatever is in a table is
-// alive, and `get` only has to clone it.
+// first, which removes the entries it is in. HOLDERS says which those are. That is done as soon as its
+// count is zero, also when the value then waits to be freed. So whatever is in a table is alive, and `get`
+// (or `clear`, which runs while values are freed) only has to clone it.
 //
 // In a WeakMap a value often refers to its key (`meta[node] = [node]`). If the map held the value, the
 // key would never go. So for the cycle collector the key holds it: tracing a key names its values
@@ -203,28 +204,38 @@ fn forget(v: &Value, which: Which) -> Option<Holder> {
     r.ok().flatten()
 }
 
-/// a value with the WEAK bit is about to be freed (heap.rs): remove the entries it is in
+/// the entries a dead value was in, taken out of their tables; dropping it drops what they held
+#[derive(Default)]
+pub struct Dead {
+    keyed: Vec<KeyEntry>,
+    valued: Vec<(Key, Entry)>,
+    tables: (Vec<Rc<KeyTable>>, Vec<Rc<ValueTable>>),
+    _holders: Option<Holders>,
+}
+
+/// a value with the WEAK bit is dead (heap.rs): take the entries it is in out of their tables, so that
+/// none has it any more. This drops nothing: dropping an entry can free another map the value is in, and
+/// needs the host's stack, so the caller does it when it can
 #[cold]
-pub fn died(addr: usize) {
-    let Ok(Some(holders)) = HOLDERS.try_with(|h| h.borrow_mut().remove(&addr)) else { return };
-    // all tables let go of it before anything is dropped: dropping an entry can free another map it is in
-    let (mut tables, mut keyed, mut valued) = ((vec![], vec![]), vec![], vec![]);
+pub fn died(addr: usize) -> Dead {
+    let mut dead = Dead::default();
+    let Ok(Some(holders)) = HOLDERS.try_with(|h| h.borrow_mut().remove(&addr)) else { return dead };
     holders.each(|h| match h {
         Holder::Key(t) => {
             if let Some(t) = t.upgrade() {
-                keyed.push(t.remove_at(addr));
-                tables.0.push(t);
+                dead.keyed.extend(t.remove_at(addr));
+                dead.tables.0.push(t);
             }
         }
         Holder::Value(t, k) => {
             if let Some(t) = t.upgrade() {
-                valued.push(t.remove_dead(k, addr));
-                tables.1.push(t);
+                dead.valued.extend(t.remove_dead(k, addr));
+                dead.tables.1.push(t);
             }
         }
     });
-    drop((keyed, valued));
-    drop(tables);
+    dead._holders = Some(holders);
+    dead
 }
 
 /// name the values a key with the WEAK bit holds, for the cycle collector (heap.rs)
@@ -530,9 +541,6 @@ impl Opaque for WeakMap {
             Weakly::Values(_) => "WeakValueMap",
         }
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
     fn to_text(&self, v: &Value) -> String {
         format!("<{}@{} {}>", self.kind_name(), crate::print::addr_text(v), self.len())
     }
@@ -775,6 +783,48 @@ mod tests {
         drop(v);
         assert_eq!(m.pairs().len(), 0);
         assert_eq!(holders(), 0);
+    }
+
+    /// v in so many lists in each other, that hold nothing else
+    fn deep(v: Value, depth: usize) -> Value {
+        (0..depth).fold(v, |v, _| Value::list(vec![v]))
+    }
+
+    #[test]
+    fn a_map_freed_while_what_it_has_waits() {
+        // freed in one go: the map, and deep in a list its only key or value, around the depth from which
+        // values wait to be freed (heap.rs); the map goes before or after it
+        for depth in (0..5).chain(90..110).chain([250]) {
+            for (weak_keys, map_first) in [(true, true), (true, false), (false, true), (false, false)] {
+                let (m, v) = (if weak_keys { keys() } else { values() }, mlist(vec![]));
+                // what the entry holds is in another map again
+                let (other, held) = (keys(), mlist(vec![]));
+                other.set(&held, &Value::Int(1));
+                match weak_keys {
+                    true => m.set(&v, &deep(held, depth)),
+                    false => m.set(&{ held }, &v),
+                }
+                let (m, v) = (Value::Opaque(Gc::new(m).into_opaque()), deep(v, depth));
+                drop(Value::list(if map_first { vec![m, v] } else { vec![v, m] }));
+                assert_eq!(other.pairs().len(), 0);
+                assert_eq!(holders(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_chain_through_maps_goes_at_once() {
+        // each key is the only one to hold the next: through its entry, and as its element
+        let (m, by_name) = (keys(), values());
+        let mut first = mlist(vec![]);
+        for i in 0..100_000 {
+            let next = if i % 2 == 0 { mlist(vec![first]) } else { let k = mlist(vec![]); m.set(&k, &first); k };
+            by_name.set(&Value::Int(i), &next);
+            first = next;
+        }
+        assert_eq!(by_name.pairs().len(), 100_000);
+        drop(first);
+        assert_eq!((m.pairs().len(), by_name.pairs().len(), holders()), (0, 0, 0));
     }
 
     #[test]

@@ -1,7 +1,5 @@
 //! Regex and Match
 
-use std::any::Any;
-
 use crate::args::Args;
 use crate::heap::{gc, Gc};
 use crate::print;
@@ -17,9 +15,6 @@ impl Opaque for RegexValue {
     fn kind_name(&self) -> &'static str {
         "Regex"
     }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
 }
 
 pub struct Match {
@@ -30,9 +25,6 @@ pub struct Match {
 impl Opaque for Match {
     fn kind_name(&self) -> &'static str {
         "Match"
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 }
 

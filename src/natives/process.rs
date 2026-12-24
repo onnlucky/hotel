@@ -2,7 +2,6 @@
 // that can (HostInfo::processes) starts them with Op::Launch; their stdin, stdout and stderr are
 // Files over host handles, and their end comes as the reply to an Op::Wait sent when they start.
 
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 
 use crate::args::Args;
@@ -28,9 +27,6 @@ pub struct Child {
 impl Opaque for Child {
     fn kind_name(&self) -> &'static str {
         "Child"
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
     }
     fn to_text(&self, _v: &Value) -> String {
         format!("<Child@{}>", self.pid)

@@ -62,7 +62,7 @@ make BUILD=debug         # cargo's dev profile (target/debug) instead of --relea
 
 | Path | What |
 |---|---|
-| `src/` | The VM in Rust: values (`value.rs`, `collections.rs`, `number.rs`), bytecode loader and interpreter (`code.rs`, `vm.rs`, `ops.rs`), tasks and locks (`task.rs`), tracing (`trace.rs`), journals (`journal.rs`), the event loop of the native host (`native_host.rs`, `posix.rs`, `net.rs`) and the wasm one (`host.rs`), the globals and methods (`natives/`), `main.rs` = `tl` |
+| `src/` | The VM in Rust: values (`value.rs`, `collections.rs`, `number.rs`), counting, collecting cycles and memory (`heap.rs`, `pool.rs`), bytecode loader and interpreter (`code.rs`, `vm.rs`, `ops.rs`), tasks and locks (`task.rs`), tracing (`trace.rs`), journals (`journal.rs`), the event loop of the native host (`native_host.rs`, `posix.rs`, `net.rs`) and the wasm one (`host.rs`), the globals and methods (`natives/`), `main.rs` = `tl` |
 | `src/raster/`, `src/color.rs` | Canvas in the native tl: `mod.rs` the canvas, `path.rs`, `cover.rs` (antialiasing), `paint.rs` (gradients, blends, filters), `font.rs`; CSS colors |
 | `src/parser/` | The parsers (hotel, json, xml), generated from `tools/parser/*.tlg` by `make parsers`, and their runtime `meta.rs` |
 | `src/boot/` | `init.tlb` and `compiler.tlb`, the compiled `modules/init.tl` and `modules/compiler.tl` that `tl` boots (`make pregen`) |

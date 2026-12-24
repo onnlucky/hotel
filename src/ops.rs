@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 use num_traits::ToPrimitive;
 
 use crate::number;
-use crate::value::Value;
+use crate::value::{Str, Value};
 
 // an object that is not fully constructed cannot be hashed; value_hash notes the first one it
 // meets, and the VM throws when the native that hashed it returns (take_unhashable)
@@ -79,36 +79,138 @@ pub fn value_eq(a: &Value, b: &Value) -> bool {
             crate::heap::same(x, y)
                 || (x.table.len() == y.table.len() && x.table.entries.iter().all(|(k, _)| y.table.has(k)))
         }
-        (Opaque(x), Opaque(y)) => crate::heap::same(x, y) || x.equals(b),
+        (Opaque(x), Opaque(_)) => a.same(b) || x.equals(b),
         (UObject(x), UObject(y)) => crate::userclass::equals(x, y, &value_eq),
         _ => a.same(b),
     }
 }
 
-fn hash_int(i: i64) -> u64 {
-    let mut h = DefaultHasher::new();
-    i.hash(&mut h);
-    h.finish()
+/// how the hash of a value starts: of whole numbers and text
+trait HashOf {
+    /// whether a whole Float hashes as the whole number it is, however large (or only up to 9e18)
+    const LARGE_FLOATS: bool;
+    fn int(i: i64) -> u64;
+    fn text(s: &Str) -> u64;
 }
 
+/// the hash scripts see (`"a".hash`)
+struct Shown;
+impl HashOf for Shown {
+    const LARGE_FLOATS: bool = false;
+    fn int(i: i64) -> u64 {
+        let mut h = DefaultHasher::new();
+        i.hash(&mut h);
+        h.finish()
+    }
+    fn text(s: &Str) -> u64 {
+        let mut h = DefaultHasher::new();
+        s.as_str().hash(&mut h);
+        h.finish()
+    }
+}
+
+/// the hash of keys in a table: quick, and not to be seen
+struct Quick;
+impl HashOf for Quick {
+    const LARGE_FLOATS: bool = true;
+    #[inline]
+    fn int(i: i64) -> u64 {
+        mix((i as u64).wrapping_add(SPREAD))
+    }
+    #[inline]
+    fn text(s: &Str) -> u64 {
+        s.text_hash() as u64
+    }
+}
+const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// every bit of x changes about half of the bits (murmur3's finalizer): the hashes of the elements of
+/// a list are only added up, they must be mixed well or [1, 2] and [2, 1] and all their like collide
+#[inline]
+fn mix(mut x: u64) -> u64 {
+    x = (x ^ x >> 33).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    x = (x ^ x >> 33).wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+    x ^ x >> 33
+}
+
+/// the quick hash of a text, a word at a time. Like SipHash with a fixed key, it does not stop someone
+/// who picks keys that collide; it takes a fraction of the time for short text
+pub fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut h = bytes.len() as u64;
+    let mut add = |w: u64| {
+        h = (h ^ w).wrapping_mul(SPREAD);
+        h ^= h >> 32;
+    };
+    let (words, rest) = bytes.as_chunks::<8>();
+    for w in words {
+        add(u64::from_le_bytes(*w));
+    }
+    if !rest.is_empty() {
+        add(rest.iter().rev().fold(0, |w, b| w << 8 | *b as u64));
+    }
+    mix(h)
+}
+
+/// a hash that is the same for values that are ==
 pub fn value_hash(v: &Value) -> u64 {
+    hash_of::<Shown>(v)
+}
+
+/// the hash of a value as the key of a table (collections.rs)
+#[inline]
+pub fn key_hash(v: &Value) -> u32 {
+    let h = hash_of::<Quick>(v).wrapping_mul(SPREAD);
+    (h >> 32) as u32
+}
+
+/// what hashing v does for a value that cannot be hashed, for a table that does not need the hash
+#[inline]
+pub fn check_hashable(v: &Value) {
+    if matches!(v, Value::List(_) | Value::Result(_) | Value::Object(_) | Value::Map(_) | Value::Set(_) | Value::UObject(_)) {
+        check_parts(v);
+    }
+}
+fn check_parts(v: &Value) {
+    use Value::*;
+    match v {
+        List(l) => l.items.iter().for_each(check_hashable),
+        Result(l) => l.iter().for_each(check_hashable),
+        Object(o) => o.vals.borrow().iter().for_each(check_hashable),
+        // the elements and keys were hashed when they were added
+        Map(m) => m.table.entries.iter().for_each(|(_, e)| check_hashable(e)),
+        UObject(o) if !o.cls.mutable => {
+            let fields = o.fields.borrow();
+            let visible = || fields.iter().zip(&o.cls.hidden).filter(|(_, hidden)| !**hidden).map(|(f, _)| f);
+            if visible().any(|f| f.is_none()) {
+                return note_unhashable(v);
+            }
+            visible().flatten().for_each(check_hashable);
+        }
+        _ => {}
+    }
+}
+
+fn hash_of<H: HashOf>(v: &Value) -> u64 {
     use Value::*;
     match v {
         Null => 1,
         Bool(b) => 2 + *b as u64,
         Undef(_) => 5,
         Unknown => 6,
-        Int(i) => hash_int(*i),
+        Int(i) => H::int(*i),
         Float(f) => {
             let d = *f;
             if d.is_finite() && d == d.trunc() && d.abs() < 9.0e18 {
-                return hash_int(d as i64);
+                return H::int(d as i64);
+            }
+            if H::LARGE_FLOATS && d.is_finite() && d == d.trunc() {
+                return hash_of::<H>(&number::float_to_number(d));
             }
             let d = if d == 0.0 { 0.0 } else { d };
             d.to_bits().wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(3)
         }
         Big(b) => match b.to_i64() {
-            Some(i) => hash_int(i),
+            Some(i) => H::int(i),
             None => {
                 let mut h = DefaultHasher::new();
                 b.hash(&mut h);
@@ -119,29 +221,25 @@ pub fn value_hash(v: &Value) -> u64 {
             let v = Dec(d.clone());
             let t = number::trunc(&v);
             if number::compare(&t, &v) == Some(Ordering::Equal) {
-                return value_hash(&t);
+                return hash_of::<H>(&t);
             }
             let f = number::to_f64(&v);
             f.to_bits().wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(3)
         }
-        Str(s) => {
-            let mut h = DefaultHasher::new();
-            s.as_str().hash(&mut h);
-            h.finish()
-        }
-        List(l) => l.items.iter().fold(7u64, |acc, e| acc.wrapping_mul(31).wrapping_add(value_hash(e))),
-        Result(l) => l.iter().fold(11u64, |acc, e| acc.wrapping_mul(31).wrapping_add(value_hash(e))),
+        Str(s) => H::text(s),
+        List(l) => l.items.iter().fold(7u64, |acc, e| acc.wrapping_mul(31).wrapping_add(hash_of::<H>(e))),
+        Result(l) => l.iter().fold(11u64, |acc, e| acc.wrapping_mul(31).wrapping_add(hash_of::<H>(e))),
         Object(o) => {
             let vals = o.vals.borrow();
             o.keys.iter().zip(vals.iter()).fold(13u64, |acc, (k, e)| {
-                acc.wrapping_mul(31).wrapping_add(value_hash(&Value::Str(k.clone()))).wrapping_mul(31).wrapping_add(value_hash(e))
+                acc.wrapping_mul(31).wrapping_add(H::text(k)).wrapping_mul(31).wrapping_add(hash_of::<H>(e))
             })
         }
         // order independent
         Map(m) => m.table.entries.iter().fold(17u64, |acc, (k, e)| {
-            acc.wrapping_add(value_hash(k).wrapping_mul(31).wrapping_add(value_hash(e)))
+            acc.wrapping_add(hash_of::<H>(k).wrapping_mul(31).wrapping_add(hash_of::<H>(e)))
         }),
-        Set(s) => s.table.entries.iter().fold(19u64, |acc, (k, _)| acc.wrapping_add(value_hash(k))),
+        Set(s) => s.table.entries.iter().fold(19u64, |acc, (k, _)| acc.wrapping_add(hash_of::<H>(k))),
         Opaque(o) => o.hash().unwrap_or_else(|| v.heap_addr().unwrap_or(0) as u64),
         UObject(o) if !o.cls.mutable => {
             let fields = o.visible();
@@ -151,9 +249,9 @@ pub fn value_hash(v: &Value) -> u64 {
             }
             fields.iter().fold(23u64, |acc, (k, e)| {
                 acc.wrapping_mul(31)
-                    .wrapping_add(value_hash(&Value::Str(k.clone())))
+                    .wrapping_add(H::text(k))
                     .wrapping_mul(31)
-                    .wrapping_add(e.as_ref().map_or(0, value_hash))
+                    .wrapping_add(e.as_ref().map_or(0, hash_of::<H>))
             })
         }
         _ => (v.heap_addr().unwrap_or(0) as u64).wrapping_mul(0x9E3779B97F4A7C15),
@@ -237,5 +335,22 @@ pub fn kind_index(v: &Value) -> i32 {
         Value::Big(_) => -5,
         Value::Str(_) => -11,
         _ => 0,
+    }
+}
+
+/// compare(a, b): -1, 0 or 1, for any two values. A total order: by kind index, the higher first, then
+/// kind name; values of one kind that do not compare give 1
+pub fn total_cmp(l: &Value, r: &Value) -> i64 {
+    if let Some(o) = value_cmp(l, r) {
+        return o as i64;
+    }
+    let (a, b) = (kind_index(l), kind_index(r));
+    if a != b {
+        return if b < a { -1 } else { 1 };
+    }
+    if l.kind_name() < r.kind_name() {
+        -1
+    } else {
+        1
     }
 }

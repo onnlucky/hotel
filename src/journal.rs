@@ -69,9 +69,6 @@ impl Opaque for Journal {
     fn kind_name(&self) -> &'static str {
         "Journal"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
     fn to_text(&self, v: &Value) -> String {
         format!("<Journal@{}>", crate::print::addr_text(v))
     }
@@ -276,9 +273,6 @@ pub struct Tape {
 impl Opaque for Tape {
     fn kind_name(&self) -> &'static str {
         "Tape"
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
     fn to_text(&self, v: &Value) -> String {
         format!("<Tape@{}>", crate::print::addr_text(v))
