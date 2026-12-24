@@ -32,6 +32,8 @@ pub enum Op {
     /// the condition of the IfCall is there: the one to do starts at b when it is true, at c when it
     /// is not (0: there is none); a: past the invoke, n: IF_ flags
     IfThen,
+    /// the invoke of the ReturnCall at b: return the value, from d scopes up; a: of its Global
+    ReturnValue,
     /// the invoke of the OpAssignCall at b: the value is that of `x op= value`
     OpAssignValue,
     // these give a value; a lazy argument that starts with it ends at c. n: PLAIN_ARG for a simple one
@@ -52,7 +54,8 @@ pub enum Op {
     This,
     EnvThis, // d: depth
     /// a: index in the data. When the block only reads one value: n: the simple op that reads it from
-    /// here, with d and b: its a (n 0: it does more)
+    /// here, with d and b: its a (n 0: it does more). When it returns that value from the function
+    /// around it n also has BLOCK_RETURNS, and d in its upper byte from how many scopes up of here
     Bind,
     VEnv,    // a: slot
     EVEnv,   // d: depth, a: slot
@@ -61,6 +64,9 @@ pub enum Op {
     MethodCall,
     /// a CallG of an operator, that is done by its OperRight when its left operand is there
     OperCall,
+    /// a CallG of `return` with one value or none, that is done by its ReturnValue; b: where the value
+    /// starts, or the ReturnValue
+    ReturnCall,
     /// a CallG of _opassign, that is done by its OpAssignValue
     OpAssignCall,
     /// a call of `if`, that is done by its IfThen when its condition is there. (Its Global is left
@@ -116,7 +122,7 @@ impl Op {
     }
     /// is it the end of a call
     pub fn is_invoke(self) -> bool {
-        matches!(self, Op::Invoke | Op::InvokeC | Op::OpAssignValue)
+        matches!(self, Op::Invoke | Op::InvokeC | Op::OpAssignValue | Op::ReturnValue)
     }
     /// only reads one value, and never throws (see Vm::simple_value)
     pub fn is_simple(self) -> bool {
@@ -326,11 +332,11 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
         match ins[at].op {
             Op::Bind => {
                 let read = match data.get(ins[at].a as usize) {
-                    Some(Value::Code(block)) => read_of(block, code),
+                    Some(Value::Code(block)) => read_of(block, code, module),
                     _ => None,
                 };
                 if let Some(r) = read {
-                    ins[at] = Instr { n: r.op as u8, d: r.d, b: r.a, ..ins[at] };
+                    ins[at] = Instr { n: r.op as u8 | r.n, d: r.d, b: r.a, ..ins[at] };
                 }
             }
             Op::CCall if ins[at].a == 0 && ins[at + 1].op == Op::Bind && ins[at + 2].op == Op::InvokeC => {
@@ -358,15 +364,46 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
     ins.into()
 }
 
-/// the simple op that gives in outer what block does, when that is all it does: read one value
-fn read_of(block: &Code, outer: &Code) -> Option<Instr> {
+/// the simple op that gives in outer what block does, when that is all it does: read one value, and
+/// maybe return it
+fn read_of(block: &Code, outer: &Code, module: &Module) -> Option<Instr> {
     let ops = &block.ops;
     if ops.first() != Some(&OP_STMT) || !block.args.is_empty() {
         return None;
     }
-    let mut pc = 2;
+    let mut pc = 1;
     let mut i = Instr { op: Op::Null, n: 0, d: 0, a: 0, b: 0, c: 0 };
-    match *ops.get(1)? {
+    // `return x`, or `return`
+    let mut returns = None;
+    if ops[pc] == OP_FCALL {
+        pc += 1;
+        let size = read_size(ops, &mut pc);
+        if size > 2 || ops[pc] != OP_GLOBAL {
+            return None;
+        }
+        pc += 1;
+        let native = match module.linked.borrow().get(read_size(ops, &mut pc)) {
+            Some(Value::Native(n)) => n.op.get(),
+            _ => 0,
+        };
+        if native != vm::OP_IS_RETURN || ops[pc] != OP_INT {
+            return None;
+        }
+        pc += 1;
+        let depth = read_size(ops, &mut pc);
+        if depth == 0 || depth > 255 {
+            return None;
+        }
+        returns = Some(depth as u16 - 1);
+        if size == 1 {
+            i.n = BLOCK_RETURNS;
+            i.d = (depth as u16 - 1) << 8;
+            return (ops[pc..] == [OP_INVOKE, OP_END]).then_some(i);
+        }
+    }
+    let op = *ops.get(pc)?;
+    pc += 1;
+    match op {
         OP_NULL => {}
         OP_TRUE => i.op = Op::True,
         OP_FALSE => i.op = Op::False,
@@ -398,7 +435,13 @@ fn read_of(block: &Code, outer: &Code) -> Option<Instr> {
         }
         _ => return None,
     }
-    (ops.get(pc) == Some(&OP_END)).then_some(i)
+    let Some(depth) = returns else { return (ops.get(pc) == Some(&OP_END)).then_some(i) };
+    if i.d > 255 {
+        return None;
+    }
+    i.n = BLOCK_RETURNS;
+    i.d |= depth << 8;
+    (ops[pc..] == [OP_INVOKE, OP_END]).then_some(i)
 }
 
 /// is ins a call of the `if` that is the native one now, up to its condition
@@ -523,6 +566,9 @@ pub const IF_ELSE_LAZY: u8 = 2;
 /// Instr::n of an IfThen: always make the call
 pub const IF_AS_CALL: u8 = 4;
 
+/// in Instr::n of a Bind, with an op
+pub const BLOCK_RETURNS: u8 = 128;
+
 /// Instr::n of a CCall: what it calls is the block that follows
 pub const GUARD_BLOCK: u8 = 32;
 
@@ -572,6 +618,13 @@ fn mark_operators(ins: &mut [Instr], module: &Module, close: &[(usize, usize)]) 
                 let right = &mut ins[invoke - 1];
                 *right = Instr { op: Op::OperRight, n: right.op as u8, b: at as u32, c: invoke as u32 + 1, ..*right };
                 ins[at].op = Op::OperCall;
+            }
+        } else if native(&ins[at + 1]) == vm::OP_IS_RETURN && (i.a == 1 || i.a == 2) && ins[at + 2].op == Op::Int {
+            // (the scope is always an int; what follows a value is not part of it)
+            let depth = ins[at + 2].a as u16;
+            if depth as u32 == ins[at + 2].a && !ins[at + 3].op.uses_value() {
+                ins[invoke] = Instr { op: Op::ReturnValue, a: ins[at + 1].a, b: at as u32, d: depth, ..ins[invoke] };
+                ins[at] = Instr { op: Op::ReturnCall, b: at as u32 + 3, ..i };
             }
         } else if i.a == 4 && native(&ins[at + 1]) == vm::OP_IS_OPASSIGN {
             let [env, slot, op] = ins[at + 2..at + 5] else { continue };

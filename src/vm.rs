@@ -60,6 +60,7 @@ pub const FAST_GTE: u8 = 10;
 pub const FAST_OPS: &[&str] = &["add", "sub", "mul", "mod", "eq", "neq", "lt", "lte", "gt", "gte"];
 
 /// not operators, but natives the interpreter knows
+pub const OP_IS_RETURN: u8 = 250;
 pub const OP_IS_IF: u8 = 251;
 pub const OP_IS_LIST_GET: u8 = 252;
 pub const OP_IS_MLIST_GET: u8 = 253;
@@ -1357,7 +1358,9 @@ impl Vm {
         if i.n == 0 || self.trace.is_some() {
             return None;
         }
-        let v = self.simple_value(f, &Instr { a: i.b, ..*i }, i.n);
+        let returns = i.n & BLOCK_RETURNS != 0;
+        let (n, d) = if returns { (i.n - BLOCK_RETURNS, i.d & 255) } else { (i.n, i.d) };
+        let v = self.simple_value(f, &Instr { a: i.b, d, ..*i }, n);
         (!v.is_undef()).then_some(v)
     }
 
@@ -1697,6 +1700,36 @@ impl Vm {
             }
         }
         Some(scope)
+    }
+
+    /// return from f, that runs, to the function deep scopes up: f is its frame then, that is done.
+    /// False when it is not so simple, and then nothing happened
+    #[inline(always)]
+    fn quick_return(&mut self, f: &mut Box<CodeFrame>, deep: usize, base: usize) -> bool {
+        let Some(to) = self.returns_to(f, deep, base).filter(|_| self.tick_quick()) else { return false };
+        while self.stack.len() > to {
+            let Some(Frame::Code(below)) = self.stack.pop() else { unreachable!("returns_to saw a frame of code") };
+            self.free_frame(std::mem::replace(f, below));
+        }
+        true
+    }
+
+    /// the length of the stack where a return from f, that runs, to the function deep scopes up goes
+    /// on: only the frames from there up, and f, are to be let go of. None when it is not so simple: a
+    /// native has frames in between, or it has returned already
+    #[inline(always)]
+    fn returns_to(&self, f: &CodeFrame, deep: usize, base: usize) -> Option<usize> {
+        let target = f.env.parent_at(deep)?;
+        if !f.lazy && Gc::ptr_eq(&f.env, target) {
+            return Some(self.stack.len());
+        }
+        for i in (base..self.stack.len()).rev() {
+            let Frame::Code(c) = &self.stack[i] else { return None };
+            if !c.lazy && Gc::ptr_eq(&c.env, target) {
+                return Some(i);
+            }
+        }
+        None
     }
 
     // ---- methods ----
@@ -2316,18 +2349,21 @@ impl Vm {
                                 v = Value::Null;
                                 let block = &ins[pc];
                                 let next = ins[pc + 1].b as usize;
-                                if !self.under_goto(&f, &ins[next]) && self.may_enter(&f) {
-                                    if let Some(r) = self.block_value(&f, block) {
-                                        if self.tick_quick() {
+                                if !self.under_goto(&f, &ins[next]) && self.may_enter(&f) && self.tick_quick() {
+                                    match self.block_value(&f, block) {
+                                        Some(r) if block.n & BLOCK_RETURNS == 0 => {
                                             pc = next;
                                             break 'value r;
                                         }
-                                    } else if self.tick_quick() {
-                                        f.pc = next;
-                                        self.enter_block(&mut f, block.a as usize);
-                                        input = Value::Null;
-                                        continue 'frame;
+                                        Some(r) if self.quick_return(&mut f, (block.d >> 8) as usize, base) => {
+                                            break 'run r;
+                                        }
+                                        _ => {}
                                     }
+                                    f.pc = next;
+                                    self.enter_block(&mut f, block.a as usize);
+                                    input = Value::Null;
+                                    continue 'frame;
                                 }
                                 // (the block is made and called as it is)
                                 let call = self.start_call(&f, i);
@@ -2370,6 +2406,22 @@ impl Vm {
                                     break 'value Value::Null;
                                 }
                                 if quick && at != 0 && lazy && self.tick_quick_n(2) {
+                                    // `return x if y`
+                                    let start = ins[at].b as usize;
+                                    if ins[at].op == Op::ReturnCall && self.trace.is_none() {
+                                        let val = match ins[start].op {
+                                            Op::ReturnValue => Some((Value::Null, start)),
+                                            op if op.is_simple() && ins[start + 1].op == Op::ReturnValue => {
+                                                Some((self.simple_value(&f, &ins[start], op as u8), start + 1))
+                                            }
+                                            _ => None,
+                                        };
+                                        if let Some((val, end)) = val.filter(|(val, _)| !val.is_undef()) {
+                                            if self.quick_return(&mut f, ins[end].d as usize, base) {
+                                                break 'run val;
+                                            }
+                                        }
+                                    }
                                     if ins[at].op.is_simple() && ins[at].c as usize == at + 1 {
                                         let r = self.simple_value(&f, &ins[at], ins[at].op as u8);
                                         if !r.is_undef() {
@@ -2383,9 +2435,15 @@ impl Vm {
                                     continue 'frame;
                                 }
                                 if quick && at != 0 && !lazy && self.may_enter(&f) && self.tick_quick_n(2) {
-                                    if let Some(r) = self.block_value(&f, &ins[at]) {
-                                        pc = a;
-                                        break 'value r;
+                                    match self.block_value(&f, &ins[at]) {
+                                        Some(r) if ins[at].n & BLOCK_RETURNS == 0 => {
+                                            pc = a;
+                                            break 'value r;
+                                        }
+                                        Some(r) if self.quick_return(&mut f, (ins[at].d >> 8) as usize, base) => {
+                                            break 'run r;
+                                        }
+                                        _ => {}
                                     }
                                     f.pc = a;
                                     self.enter_block(&mut f, ins[at].a as usize);
@@ -2401,6 +2459,28 @@ impl Vm {
                                 }
                                 f.calls.push(call);
                                 continue 'run;
+                            }
+                            Op::ReturnCall => {
+                                v = Value::Null;
+                                pc = i.b as usize;
+                                continue 'run;
+                            }
+                            Op::ReturnValue => {
+                                let val = take(&mut v).first();
+                                let quick = self.op_of(&f, i) == OP_IS_RETURN
+                                    && self.trace.is_none()
+                                    && !self.under_goto(&f, &ins[pc]);
+                                if quick && self.quick_return(&mut f, d, base) {
+                                    break 'run val;
+                                }
+                                let start = &ins[i.b as usize];
+                                let mut call = self.start_call(&f, start);
+                                call.set_fn(code.module_ref().linked.borrow()[a].clone());
+                                call.add(Value::Int(d as i64));
+                                if start.a == 2 {
+                                    call.add(val);
+                                }
+                                break 'invoke call;
                             }
                             Op::OpAssignCall => {
                                 v = Value::Null;

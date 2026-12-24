@@ -249,3 +249,41 @@ test "a block that only reads a value gives that":
     assert f(2)[4] == 5
     this_ = {x=3, get=(-> if(true, block=(-> this)))}
     assert this_.get.x == 3
+
+test "a return goes to its function, from any block, value or loop":
+    f = n, xs ->
+        return if n == 0
+        return n * 10 if n == 1
+        if n == 2: return xs
+        if n == 3:
+            if xs: return 1, 2
+        { n == 4 }: return "four"
+        if n == 5:
+            v = (if xs: return "inner"; 3)
+            return v
+        xs.each: x ->
+            if x > 1:
+                while true:
+                    return x if n == 6
+                    { x > 2 }: return -x
+                    break
+        if n == 7: catch: e -> return "caught $e"
+        catch: e -> return "caught in f $e"
+        throw "it" if n == 8
+        "end"
+    xs = [1, 2, 3]
+    assert [f(0, xs), f(1, xs), f(2, xs), f(4, xs), f(5, xs)] == [null, 10, xs, "four", "inner"]
+    a, b = f(3, xs)
+    assert [a, b] == [1, 2]
+    assert [f(6, xs), f(7, xs), f(8, []), f(9, [])] == [2, -3, "caught in f it", "end"]
+    # from a block that is kept, after its function ended
+    kept = -> (-> if true: return 5)
+    assert kept()() == 5
+    # from a block another function runs
+    twice = (fn -> [fn(), fn()])
+    g = -> twice(-> if true: return 1)
+    assert g() == [1, 1]
+    h = ->
+        [1].each: x -> if true: return x
+        2
+    assert h() == 1
