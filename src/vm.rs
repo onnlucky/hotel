@@ -59,6 +59,8 @@ pub const FAST_GTE: u8 = 10;
 pub const FAST_OPS: &[&str] = &["add", "sub", "mul", "mod", "eq", "neq", "lt", "lte", "gt", "gte"];
 
 /// not operators, but natives the interpreter knows
+pub const OP_IS_LIST_GET: u8 = 252;
+pub const OP_IS_MLIST_GET: u8 = 253;
 pub const OP_IS_OPASSIGN: u8 = 254;
 pub const OP_IS_GOTO: u8 = 255;
 
@@ -1738,6 +1740,20 @@ impl Vm {
         Step::Throw(self.undefined_error(format!("cannot pass undefined to '{}'", name), v))
     }
 
+    /// the step that makes a call; `goto f(x)` unwinds to the scope first, then makes the call there
+    #[inline(always)]
+    fn make_call(&mut self, f: &CodeFrame, call: Gc<Args>, under_goto: bool) -> Step {
+        if !under_goto {
+            return Step::Call(call);
+        }
+        let goto = &f.calls.last().unwrap().args;
+        if goto.data.len() != 1 {
+            return Step::Throw(self.error("goto requires a single argument"));
+        }
+        let depth = crate::number::to_i64(&goto.data[0]).max(0) as usize;
+        Step::Goto(depth, call)
+    }
+
     /// start the call of i: nothing of it is there yet
     #[inline(always)]
     fn start_call(&mut self, f: &CodeFrame, i: &Instr) -> CallEntry {
@@ -1778,6 +1794,27 @@ impl Vm {
             _ => false,
         };
         plain && !self.is_callable(m) && self.may_call_now(target)
+    }
+
+    /// the element of `list[i]` (method m of target, i its simple argument), when there is one and
+    /// get is the native one
+    #[inline(always)]
+    fn quick_index(&mut self, f: &CodeFrame, m: &Value, target: &Value, i: &Instr, next: &Instr) -> Option<Value> {
+        let Value::Native(m) = m else { return None };
+        let at = |v: Value, size: usize| match v {
+            Value::Int(n) if n > 0 && n as u64 <= size as u64 => Some(n as usize - 1),
+            Value::Int(n) if n < 0 && n.unsigned_abs() <= size as u64 => Some((size as i64 + n) as usize),
+            _ => None,
+        };
+        let v = match (target, m.op.get()) {
+            (Value::List(l), OP_IS_LIST_GET) => l.items[at(self.simple_value(f, i, i.op as u8), l.items.len())?].clone(),
+            (Value::MList(l), OP_IS_MLIST_GET) if self.may_call_now(target) => {
+                let items = l.items.borrow();
+                items[at(self.simple_value(f, i, i.op as u8), items.len())?].clone()
+            }
+            _ => return None,
+        };
+        (!v.is_undef() && !self.under_goto(f, next) && self.tick_quick()).then_some(v)
     }
 
     /// call native n, a leaf, from the code frame that runs (it is not on the stack meanwhile). Its
@@ -1833,6 +1870,47 @@ impl Vm {
         Some(Ok(r))
     }
 
+    /// the value of an op that only reads (op, of i; f.pc is at it): Op::is_simple
+    #[inline(always)]
+    fn simple_value(&self, f: &CodeFrame, i: &Instr, op: u8) -> Value {
+        const NULL: u8 = Op::Null as u8;
+        const TRUE: u8 = Op::True as u8;
+        const FALSE: u8 = Op::False as u8;
+        const INT: u8 = Op::Int as u8;
+        const MODULE: u8 = Op::Module as u8;
+        const LOCAL: u8 = Op::Local as u8;
+        const ARG: u8 = Op::Arg as u8;
+        const ENV: u8 = Op::Env as u8;
+        const EVGET: u8 = Op::EVGet as u8;
+        const ENVARG: u8 = Op::EnvArg as u8;
+        let a = i.a as usize;
+        let scope = |depth: u16| f.closure_env.as_deref().and_then(|e| e.parent_ref(depth as usize));
+        // an undefined was made or read here
+        let step = |v: Value, read: bool| match &v {
+            Value::Undef(u) => Value::Undef(u.step(f.id, &f.code, f.pc, read)),
+            _ => v,
+        };
+        match op {
+            INT => Value::Int(i.a as i32 as i64),
+            LOCAL => env_value(&f.env, a),
+            ARG => match f.args.data.get(a) {
+                Some(v) if i.n != 0 && f.args.names.is_none() => step(v.clone(), false),
+                _ => step(self.arg_value(&f.args, a), false),
+            },
+            ENV => scope(i.d).map_or(Value::Null, |e| env_value(e, a)),
+            EVGET => step(scope(i.d).map_or(Value::Null, |e| env_value(e, a)), true),
+            ENVARG => {
+                let args = scope(i.d).map(|p| p.args.borrow());
+                step(args.as_deref().and_then(|a| a.as_ref()).map_or(Value::Null, |args| self.arg_value(args, a)), true)
+            }
+            MODULE => f.module.data.get(a).cloned().unwrap_or(Value::Null),
+            NULL => Value::Null,
+            TRUE => Value::Bool(true),
+            FALSE => Value::Bool(false),
+            _ => unreachable!("not a simple op"),
+        }
+    }
+
     /// the number of the operator (or OP_IS_) that the Global at i is, 0 for anything else
     #[inline(always)]
     fn op_of(&self, f: &CodeFrame, i: &Instr) -> u8 {
@@ -1851,16 +1929,16 @@ impl Vm {
             Some(Some(Value::Int(n))) => Some(*n),
             _ => None,
         };
-        let arg = |args: &Args| match quick_arg(args, i.a as usize) {
+        let int = |v: Option<&Value>| match v {
             Some(Value::Int(n)) => Some(*n),
             _ => None,
         };
         match i.op {
             Op::Int => Some(i.a as i32 as i64),
             Op::Local => slot(&f.env),
-            Op::Arg => arg(&f.args),
+            Op::Arg => int(f.args.data.get(i.a as usize).filter(|_| i.n != 0 && f.args.names.is_none())),
             Op::Env | Op::EVGet => slot(scope(i.d)?),
-            Op::EnvArg => arg(scope(i.d)?.args.borrow().as_ref()?),
+            Op::EnvArg => int(quick_arg(scope(i.d)?.args.borrow().as_ref()?, i.a as usize)),
             Op::Oper => self.int_oper(f, ins, at),
             _ => None,
         }
@@ -1885,7 +1963,14 @@ impl Vm {
     /// the same for `x op= operand` (see quick_opassign)
     #[inline(always)]
     fn quick_opassign_int(&mut self, f: &CodeFrame, ins: &[Instr], at: usize) -> Option<Result<Value, Value>> {
-        if self.op_of(f, &ins[at + 1]) != OP_IS_OPASSIGN || self.under_goto(f, &ins[ins[at].b as usize]) {
+        let val = self.int_operand(f, ins, at + 5)?;
+        self.opassign_int(f, ins, at, val, ins[at].d as i64, ins[at].b as usize)
+    }
+
+    /// `x op= val`, of the call at that goes on at next, taking ticks for n calls
+    #[inline(always)]
+    fn opassign_int(&mut self, f: &CodeFrame, ins: &[Instr], at: usize, val: i64, n: i64, next: usize) -> Option<Result<Value, Value>> {
+        if self.op_of(f, &ins[at + 1]) != OP_IS_OPASSIGN || self.under_goto(f, &ins[next]) {
             return None;
         }
         let env = match ins[at + 2].op {
@@ -1893,14 +1978,13 @@ impl Vm {
             _ => f.closure_env.as_ref()?.parent_at(ins[at + 2].d as usize)?,
         };
         let slot = ins[at + 3].a as usize;
-        let val = self.int_operand(f, ins, at + 5)?;
         let old = match env.data.borrow().get(slot) {
             Some(Some(Value::Int(n))) => *n,
             _ => return None,
         };
         let r = int_op(self.op_of(f, &ins[at + 4]), old, val)?;
         // (a linked env of the repl may hold the var elsewhere)
-        if env.link.borrow().is_some() || !env.lock.is_free() || !self.tick_quick_n(ins[at].d as i64) {
+        if env.link.borrow().is_some() || !env.lock.is_free() || !self.tick_quick_n(n) {
             return None;
         }
         if let Some(e) = self.record_env(env) {
@@ -1962,13 +2046,13 @@ impl Vm {
             ready = true;
         }
 
-        loop {
+        'run: loop {
             if !std::mem::replace(&mut ready, false) {
                 let i = &ins[pc];
                 f.pc = pc;
                 pc += 1;
                 let (a, d) = (i.a as usize, i.d as usize);
-                match i.op {
+                'op: { match i.op {
                     // ---- statements and the end ----
                     Op::Stmt => {
                         if self.trace.is_some() {
@@ -1976,7 +2060,7 @@ impl Vm {
                                 return step;
                             }
                         }
-                        continue;
+                        continue 'run;
                     }
                     Op::End => {
                         if self.trace.is_some() && !f.lazy {
@@ -1999,7 +2083,7 @@ impl Vm {
                                     v = r;
                                     pc = i.b as usize;
                                     ready = true;
-                                    continue;
+                                    continue 'run;
                                 }
                                 Some(Err(e)) => {
                                     f.pc = i.b as usize;
@@ -2010,12 +2094,12 @@ impl Vm {
                         }
                         if i.op == Op::CCall && !v.truthy() {
                             pc = i.b as usize;
-                            continue;
+                            continue 'run;
                         }
                         let mut call = self.start_call(f, i);
                         if matches!(i.op, Op::Call | Op::CCall) {
                             f.calls.push(call);
-                            continue;
+                            continue 'run;
                         }
                         // the next op is its function
                         let at = ins[pc].a as usize;
@@ -2031,9 +2115,69 @@ impl Vm {
                             pc = add_lazy(self, &mut call, &f.env, ins, pc);
                         }
                         f.calls.push(call);
-                        continue;
+                        continue 'run;
                     }
-                    Op::MethodCall => continue,
+                    Op::MethodCall => continue 'run,
+                    // decoding saw that its function is one the interpreter knows: on with the operand
+                    Op::OperCall => {
+                        pc += 1;
+                        continue 'run;
+                    }
+                    Op::OpAssignCall => {
+                        pc += 4;
+                        continue 'run;
+                    }
+                    Op::OperRight => {
+                        let left = std::mem::replace(&mut v, Value::Null).first();
+                        let right = self.simple_value(f, i, i.n);
+                        let (at, next) = (i.b as usize, i.c as usize);
+                        f.pc = next;
+                        let op = self.op_of(f, &ins[at + 1]);
+                        match fast_op(op, &left, &right) {
+                            Some(r) if !self.under_goto(f, &ins[next]) && self.tick_quick() => {
+                                v = r;
+                                pc = next;
+                            }
+                            _ => {
+                                let mut call = self.start_call(f, &ins[at]);
+                                call.set_fn(f.module.linked.borrow()[ins[at + 1].a as usize].clone());
+                                call.add(left);
+                                call.add(right);
+                                f.calls.push(call);
+                                pc = next - 1;
+                                continue 'run;
+                            }
+                        }
+                    }
+                    Op::OpAssignValue => {
+                        let val = std::mem::replace(&mut v, Value::Null).first();
+                        let (at, next) = (i.b as usize, i.c as usize);
+                        f.pc = next;
+                        let done = match &val {
+                            Value::Int(val) => self.opassign_int(f, ins, at, *val, 1, next),
+                            _ => None,
+                        };
+                        match done {
+                            Some(Ok(r)) => v = r,
+                            Some(Err(e)) => return Step::Throw(e),
+                            None => {
+                                let global = |i: &Instr| f.module.linked.borrow()[i.a as usize].clone();
+                                let env = match (ins[at + 2].op, ins[at + 2].d as usize) {
+                                    (Op::VEnv, _) => Some(&f.env),
+                                    (_, depth) => f.closure_env.as_ref().and_then(|e| e.parent_at(depth)),
+                                };
+                                let Some(env) = env else { return Step::Throw(self.error("no scope to store into")) };
+                                let mut call = self.start_call(f, &ins[at]);
+                                call.set_fn(global(&ins[at + 1]));
+                                call.add(Value::Env(env.var_target(ins[at + 2].a as usize)));
+                                call.add(Value::Int(ins[at + 3].a as i64));
+                                call.add(global(&ins[at + 4]));
+                                call.add(val);
+                                let under_goto = self.under_goto(f, &ins[next]);
+                                return self.make_call(f, call.args, under_goto);
+                            }
+                        }
+                    }
                     Op::Member => {
                         let c = &ins[i.b as usize];
                         let Some(Value::Str(name)) = f.module.data.get(a) else { unreachable!("a Member without a name") };
@@ -2041,6 +2185,13 @@ impl Vm {
                         match self.resolve(&target, name) {
                             Some(m) => {
                                 let next = i.c as usize;
+                                if i.n == MEMBER_INDEX {
+                                    if let Some(e) = self.quick_index(f, &m, &target, &ins[pc], &ins[next]) {
+                                        v = e;
+                                        pc = next;
+                                        break 'op;
+                                    }
+                                }
                                 if c.a == 0 && !self.under_goto(f, &ins[next]) && self.is_field(&target, &m) && self.tick_quick() {
                                     v = m;
                                     pc = next;
@@ -2054,7 +2205,7 @@ impl Vm {
                                         pc = add_lazy(self, &mut call, &f.env, ins, pc);
                                     }
                                     f.calls.push(call);
-                                    continue;
+                                    continue 'run;
                                 }
                             }
                             None if c.n & CALL_SAFE != 0 => pc = skip_missing(f, ins, i.c as usize),
@@ -2086,7 +2237,7 @@ impl Vm {
                                         self.recycle(call);
                                         v = r;
                                         ready = true;
-                                        continue;
+                                        continue 'run;
                                     }
                                     Some(Err(e)) => return Step::Throw(e),
                                     None => {}
@@ -2096,7 +2247,7 @@ impl Vm {
                                     self.recycle(call);
                                     v = r;
                                     ready = true;
-                                    continue;
+                                    continue 'run;
                                 }
                             }
                             if let (Some(inplace), true) = (inplace, flags & CALL_METHOD != 0) {
@@ -2104,7 +2255,7 @@ impl Vm {
                                     Ok(r) => {
                                         v = r;
                                         ready = true;
-                                        continue;
+                                        continue 'run;
                                     }
                                     Err(c) => call = c,
                                 }
@@ -2116,19 +2267,10 @@ impl Vm {
                                     Err(step) => return step,
                                 };
                                 ready = true;
-                                continue;
+                                continue 'run;
                             }
                         }
-                        // `goto f(x)`: unwind to the scope, then make the call there
-                        if under_goto {
-                            let goto = &f.calls.last().unwrap().args;
-                            if goto.data.len() != 1 {
-                                return Step::Throw(self.error("goto requires a single argument"));
-                            }
-                            let depth = crate::number::to_i64(&goto.data[0]).max(0) as usize;
-                            return Step::Goto(depth, call);
-                        }
-                        if flags & CALL_BCALL != 0 && call.fn_.is_str() {
+                        if flags & CALL_BCALL != 0 && call.fn_.is_str() && !under_goto {
                             f.bcall = 1;
                             f.invoke = Some(call.clone());
                             match self.binop_call(&call, true) {
@@ -2139,11 +2281,11 @@ impl Vm {
                                         Err(step) => return step,
                                     };
                                     ready = true;
-                                    continue;
+                                    continue 'run;
                                 }
                             }
                         }
-                        return Step::Call(call);
+                        return self.make_call(f, call, under_goto);
                     }
                     Op::Cerr => v = Value::Null,
 
@@ -2152,38 +2294,18 @@ impl Vm {
                     Op::False => v = Value::Bool(false),
                     Op::Null => v = Value::Null,
                     Op::Undef => v = Value::Undef(Undef::new(None).step(f.id, &code, f.pc, false)),
-                    Op::Int => v = Value::Int(i.a as i32 as i64),
-                    Op::Module => v = f.module.data.get(a).cloned().unwrap_or(Value::Null),
+                    Op::Int => v = self.simple_value(f, i, Op::Int as u8),
+                    Op::Module => v = self.simple_value(f, i, Op::Module as u8),
+                    Op::Local => v = self.simple_value(f, i, Op::Local as u8),
+                    Op::Arg => v = self.simple_value(f, i, Op::Arg as u8),
+                    Op::Env => v = self.simple_value(f, i, Op::Env as u8),
+                    Op::EVGet => v = self.simple_value(f, i, Op::EVGet as u8),
+                    Op::EnvArg => v = self.simple_value(f, i, Op::EnvArg as u8),
                     Op::Global => {
                         v = f.module.linked.borrow()[a].clone();
                         if let Value::Unknown = v {
                             f.pc = pc;
                             return self.unknown_global(f, a);
-                        }
-                    }
-                    Op::Local => v = f.env.get_var(a).unwrap_or(Value::Null),
-                    Op::Arg => {
-                        v = self.arg_value(&f.args, a);
-                        if let Value::Undef(u) = &v {
-                            v = Value::Undef(u.step(f.id, &code, f.pc, false));
-                        }
-                    }
-                    Op::Env => {
-                        v = f.closure_env.as_deref().and_then(|e| e.parent_ref(d)).and_then(|e| e.get_var(a)).unwrap_or(Value::Null);
-                    }
-                    Op::EVGet => {
-                        v = f.closure_env.as_deref().and_then(|e| e.parent_ref(d)).and_then(|e| e.get_var(a)).unwrap_or(Value::Null);
-                        if let Value::Undef(u) = &v {
-                            v = Value::Undef(u.step(f.id, &code, f.pc, true));
-                        }
-                    }
-                    Op::EnvArg => {
-                        v = match f.closure_env.as_deref().and_then(|e| e.parent_ref(d)) {
-                            Some(p) => p.args.borrow().as_ref().map_or(Value::Null, |a_| self.arg_value(a_, a)),
-                            None => Value::Null,
-                        };
-                        if let Value::Undef(u) = &v {
-                            v = Value::Undef(u.step(f.id, &code, f.pc, true));
                         }
                     }
                     Op::Args => v = Value::Args(f.args.clone()),
@@ -2250,20 +2372,20 @@ impl Vm {
                         }
                         env.set(a, val);
                     }
-                }
+                } }
             }
 
             // a value is ready: a store or guard uses v first, only then is v an argument or the
             // result of a lazy argument
             if ins[pc].op.uses_value() {
-                continue;
+                continue 'run;
             }
             let Some(call) = f.calls.last_mut() else {
                 if f.lazy {
                     f.pc = pc;
                     return Step::Done(v);
                 }
-                continue;
+                continue 'run;
             };
 
             // v is not read again until an op sets it: move it into the call
@@ -2272,7 +2394,7 @@ impl Vm {
                 0 => {
                     call.args_mut().target = Some(part);
                     call.at = 1;
-                    continue;
+                    continue 'run;
                 }
                 1 => {
                     // the function, or the name of a method of the target
@@ -2299,7 +2421,7 @@ impl Vm {
                             pc = skip_invokes(ins, pc, 1);
                             pc = skip_missing(f, ins, pc);
                             ready = true;
-                            continue;
+                            continue 'run;
                         }
                     }
                 }
@@ -2323,7 +2445,7 @@ impl Vm {
     /// what the op before next gives is an argument of a goto (not the target of a method)
     #[inline]
     fn under_goto(&self, f: &CodeFrame, next: &Instr) -> bool {
-        next.op != Op::Member && f.calls.last().is_some_and(|c| c.flags & ENTRY_GOTO != 0)
+        !next.op.takes_part() && f.calls.last().is_some_and(|c| c.flags & ENTRY_GOTO != 0)
     }
 
     /// the call of an operator method of a value, for the legacy BCALL
@@ -2542,25 +2664,26 @@ pub fn arg_spec_for(code: &Code, names: Option<&Gc<List>>, arg: usize) -> Option
 
 /// resolve a name in an object, then its class chain, then a `_get` getter (objectResolve)
 pub fn object_resolve(object: &Gc<Object>, name: &Sym, syms: &Syms) -> Option<Value> {
-    let mut cls = Some(object.clone());
+    if let Some(v) = object.get(name) {
+        return Some(v);
+    }
+    let class_of = |o: &Object| match o.get(&syms.class) {
+        Some(Value::Object(c)) => Some(c),
+        _ => None,
+    };
+    let mut cls = class_of(object);
     while let Some(c) = cls {
         if let Some(v) = c.get(name) {
             return Some(v);
         }
-        cls = match c.get(&syms.class) {
-            Some(Value::Object(o)) => Some(o),
-            _ => None,
-        };
+        cls = class_of(&c);
     }
     let mut cls = Some(object.clone());
     while let Some(c) = cls {
         if let Some(v) = c.get(&syms.get) {
             return Some(v);
         }
-        cls = match c.get(&syms.class) {
-            Some(Value::Object(o)) => Some(o),
-            _ => None,
-        };
+        cls = class_of(&c);
     }
     None
 }
@@ -2570,7 +2693,7 @@ pub fn class_resolve(cls: &Gc<Class>, name: &Sym) -> Option<Value> {
     if name.as_str() == "class" {
         return Some(Value::Class(cls.clone()));
     }
-    let mut c = Some(cls.clone());
+    let mut c = Some(cls);
     while let Some(k) = c {
         for m in k.mixins.borrow().iter() {
             match m {
@@ -2590,7 +2713,7 @@ pub fn class_resolve(cls: &Gc<Class>, name: &Sym) -> Option<Value> {
         if let Some(v) = k.methods.borrow().get(name) {
             return Some(v);
         }
-        c = k.superclass.clone();
+        c = k.superclass.as_ref();
     }
     None
 }
@@ -2611,6 +2734,15 @@ fn store_slot(f: &CodeFrame, i: &Instr, target: Option<&Value>) -> Option<(Gc<En
     } else {
         None
     }
+}
+
+/// the value in slot at of env, null when it has none yet
+#[inline(always)]
+fn env_value(env: &Env, at: usize) -> Value {
+    if let Some(Some(v)) = env.data.borrow().get(at) {
+        return v.clone();
+    }
+    env.get_var(at).unwrap_or(Value::Null)
 }
 
 /// the right operand of an Oper, its left one is at left
@@ -2673,8 +2805,8 @@ fn skip_missing(f: &mut CodeFrame, ins: &[Instr], mut pc: usize) -> usize {
 fn skip_invokes(ins: &[Instr], mut pc: usize, mut depth: usize) -> usize {
     while depth > 0 {
         match ins[pc].op {
-            Op::Invoke | Op::InvokeC => depth -= 1,
-            Op::Call | Op::CallG | Op::Oper | Op::OpAssign | Op::MethodCall | Op::CCall => depth += 1,
+            op if op.is_invoke() => depth -= 1,
+            op if op.is_call() => depth += 1,
             _ => {}
         }
         pc += 1;

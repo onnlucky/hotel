@@ -70,3 +70,27 @@ test "a missing member skips the calls on it":
     assert [o?c.d, 1] == [null, 1]
     assert [{ o?c }: 1] == [null]
     assert 5 == (o?c or 5)
+
+test "an operator with a call on its left reads its right side after it":
+    var n = 1
+    bump = -> (n += 1; n)
+    assert (bump() + n) == 4
+    assert (bump() * 2) == 6
+    assert ("n" + bump() + n) == "n44"
+
+test "an op-assign of what a call gives reads the var after the call":
+    var n = 1
+    set = -> (n = 10; 5)
+    n += set()
+    assert n == 15
+    var s = "a"
+    s += "b".upper
+    assert s == "aB"
+
+test "an index that is a var, on a list and a mutable one":
+    xs = [1, 2, 3]
+    ms = xs.mutable
+    i = 2; last = -1; past = 4
+    assert [xs[i], ms[i], xs[last], ms[last]] == [2, 2, 3, 3]
+    assert isUndefined(xs[past])
+    assert isUndefined(ms[past])

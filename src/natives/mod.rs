@@ -98,16 +98,21 @@ fn mark_leafs(vm: &mut Vm) {
         ("Decimal", &["abs", "floor", "round", "ceil", "trunc"]),
         ("Float", &["abs", "floor", "round", "ceil", "trunc"]),
     ];
-    for (kind, names) in methods {
-        let kind = vm.kind(kind);
+    for &(table_kind, names) in methods {
+        let kind = vm.kind(table_kind);
         let table = match kind.cls.borrow().as_ref() {
             Some(c) => Some(c.methods.borrow().clone()),
             None => kind.klass.borrow().clone(),
         };
         let table = table.expect("a kind without methods");
-        for name in *names {
+        for name in names {
             if let Some(Value::Native(n)) = table.get_str(name) {
                 n.leaf.set(true);
+                match (table_kind, *name) {
+                    ("List", "get") => n.op.set(crate::vm::OP_IS_LIST_GET),
+                    ("MutableList", "get") => n.op.set(crate::vm::OP_IS_MLIST_GET),
+                    _ => {}
+                }
             }
         }
     }
