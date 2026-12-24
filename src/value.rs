@@ -412,12 +412,12 @@ impl Value {
     }
 
     /// the first of multiple results, or the value itself
-    #[inline]
+    #[inline(always)]
     pub fn first(self) -> Value {
-        match self {
-            Value::Result(r) => r.first().cloned().unwrap_or(Value::Null),
-            v => v,
+        if let Value::Result(_) = self {
+            return self.result(0);
         }
+        self
     }
     /// result at (0 based) of multiple results; a plain value is result 0
     #[inline]

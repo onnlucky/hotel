@@ -14,7 +14,7 @@ use crate::vm;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 #[repr(u8)]
 pub enum Op {
-    // these use the value before them, and leave it as it is
+    // these use the value before them, and leave it as it is. n: LAST_USE for a store
     Store,    // a: slot
     RStore,   // a: slot, b: which result
     VStore,   // a: slot
@@ -31,7 +31,7 @@ pub enum Op {
     OperRight,
     /// the invoke of the OpAssignCall at b: the value is that of `x op= value`
     OpAssignValue,
-    // these give a value; a lazy argument that starts with it ends at c
+    // these give a value; a lazy argument that starts with it ends at c. n: PLAIN_ARG for a simple one
     Null,
     True,
     False,
@@ -42,7 +42,7 @@ pub enum Op {
     Global, // a: index in the links
     EnvArg, // d: depth, a: parameter
     Env,    // d: depth, a: slot
-    Arg,    // a: parameter, n: 1 when it is not `this`
+    Arg,    // a: parameter, n: also NOT_THIS
     Local,  // a: slot
     Args,
     EnvArgs, // d: depth
@@ -60,7 +60,7 @@ pub enum Op {
     OpAssignCall,
     // calls: n CALL_ flags, a: size, b: index of the names in the data, d: how many are names
     Call,
-    /// a call of a function (not a method): the next op is the Global of it
+    /// a call of a function (not a method): the next op gives it, a Global or a simple one
     CallG,
     /// a CallG of an operator with operands that only read (a var, an argument, an int, or such an
     /// operator again): done as a whole when all are Ints, else as the CallG it is. a: 2, b: past
@@ -99,6 +99,9 @@ impl Op {
     pub fn takes_part(self) -> bool {
         self >= Op::Member && self <= Op::OpAssignValue
     }
+    fn is_store(self) -> bool {
+        self <= Op::EVRStore
+    }
     /// is it the start of a call
     pub fn is_call(self) -> bool {
         self == Op::CCall || (self >= Op::MethodCall && self <= Op::OpAssign)
@@ -107,8 +110,8 @@ impl Op {
     pub fn is_invoke(self) -> bool {
         matches!(self, Op::Invoke | Op::InvokeC | Op::OpAssignValue)
     }
-    /// only reads, and never throws (see Vm::simple_value)
-    fn is_simple(self) -> bool {
+    /// only reads one value, and never throws (see Vm::simple_value)
+    pub fn is_simple(self) -> bool {
         matches!(
             self,
             Op::Null | Op::True | Op::False | Op::Int | Op::Module | Op::Local | Op::Arg | Op::Env | Op::EVGet | Op::EnvArg
@@ -152,7 +155,9 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
                     OP_SYSTEM => Op::System,
                     OP_GLOBAL => Op::Global,
                     OP_ARG => {
-                        i.n = code.args.get(i.a as usize).is_some_and(|s| !s.this) as u8;
+                        if code.args.get(i.a as usize).is_some_and(|s| !s.this) {
+                            i.n = NOT_THIS;
+                        }
                         Op::Arg
                     }
                     OP_STORE => Op::Store,
@@ -237,8 +242,6 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
                 open.push(ins.len());
                 if op == OP_CCALL {
                     Op::CCall
-                } else if i.n & CALL_METHOD == 0 && ops[pc] == OP_GLOBAL {
-                    Op::CallG
                 } else {
                     Op::Call
                 }
@@ -286,9 +289,27 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
     for &(call, invoke) in close.iter() {
         ins[call].c = ends[invoke + 1];
     }
+    for at in 0..ins.len() {
+        let next = ins.get(at + 1);
+        let gives_fn = |i: &Instr| i.op == Op::Global || i.op.is_simple();
+        if ins[at].op == Op::Call && ins[at].n & CALL_METHOD == 0 && next.is_some_and(gives_fn) && !ins[at + 2].op.uses_value() {
+            ins[at].op = Op::CallG;
+        }
+    }
     // (last: what uses a value changes with these)
     mark_methods(&mut ins, module);
     mark_operators(&mut ins, module, &close);
+    for at in 0..ins.len() - 1 {
+        let next = ins[at + 1].op;
+        if ins[at].op.is_simple() && !next.uses_value() {
+            ins[at].n |= PLAIN_ARG;
+        } else if ins[at].op.is_store() && next == Op::Stmt {
+            // a last statement leaves its value for the end of the code
+            if ins[at + 1..].iter().find(|i| i.op != Op::Stmt).is_some_and(|i| i.op != Op::End) {
+                ins[at].n = LAST_USE;
+            }
+        }
+    }
     ins.into()
 }
 
@@ -335,6 +356,13 @@ fn mark_methods(ins: &mut [Instr], module: &Module) {
     }
 }
 
+/// Instr::n of a store: nothing reads the value after it
+pub const LAST_USE: u8 = 1;
+/// Instr::n of an Arg: it is not `this`
+pub const NOT_THIS: u8 = 1;
+/// Instr::n of a simple op: where a call has its function, this is an argument of it as it is
+pub const PLAIN_ARG: u8 = 2;
+
 /// Instr::n of a Member
 pub const MEMBER_INDEX: u8 = 1;
 
@@ -377,7 +405,7 @@ fn mark_operators(ins: &mut [Instr], module: &Module, close: &[(usize, usize)]) 
             });
             if let Some(oper) = both.and_then(|n| whole(n, Op::Oper)) {
                 ins[at] = oper;
-            } else if ins[invoke - 1].op.is_simple() {
+            } else if ins[invoke - 1].op.is_simple() && (ins[invoke - 1].op != Op::Arg || ins[invoke - 1].n & NOT_THIS != 0) {
                 let right = &mut ins[invoke - 1];
                 *right = Instr { op: Op::OperRight, n: right.op as u8, b: at as u32, c: invoke as u32 + 1, ..*right };
                 ins[at].op = Op::OperCall;

@@ -55,10 +55,13 @@ pub fn is_immutable_field(o: &Gc<UserObject>, name: &Sym, vm: &Vm) -> bool {
 
 /// a method or field of a user object: methods first
 pub fn resolve(o: &Gc<UserObject>, name: &Sym) -> Option<Value> {
-    if let Some(m) = o.cls.method(name) {
-        return Some(m);
+    let slot = o.cls.slot(name);
+    if !slot.is_some_and(|i| !o.cls.covered[i]) {
+        if let Some(m) = o.cls.method(name) {
+            return Some(m);
+        }
     }
-    match o.cls.slot(name) {
+    match slot {
         Some(i) => Some(o.get(i).unwrap_or_else(|| UNSET.with(|u| u.clone()))),
         None if name.as_str() == "_set" => Some(SET.with(|s| s.clone())),
         None => None,
@@ -174,6 +177,7 @@ fn class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         name,
         mutable,
         constructor,
+        covered: UserClass::covered(&order, &methods, &extends),
         extends,
         order,
         var,
