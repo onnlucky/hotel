@@ -70,6 +70,24 @@ test "a missing member skips the calls on it":
     assert [o?c.d, 1] == [null, 1]
     assert [{ o?c }: 1] == [null]
     assert 5 == (o?c or 5)
+    # as a condition of guards it is false like any other, whatever the guards are a part of
+    first = -> return { o?c }: 1
+                      { }: 2
+    assert first() == 2
+    many = [{ o?c }: 1
+            { }: 2]
+    assert many == [2]
+    several = { o?c }: 1
+              { o?c.d }: 2
+              { o?a.b }: 3
+    assert several == 3
+    joined = "k" + ({ o?c.d }: 1
+                    { }: 2)
+    assert joined == "k2"
+    var n = 1
+    n += ({ o?c.d }: 1
+          { }: 2)
+    assert n == 3
 
 test "an operator with a call on its left reads its right side after it":
     var n = 1

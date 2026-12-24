@@ -30,7 +30,8 @@ pub struct Native {
     pub lazy: Cell<u32>,  // bit n: positional argument n is passed lazily
     pub undef: Cell<u32>, // bit n: positional argument n may be undefined
     /// it ends at once, does not look at the stack, and throws or makes a call only before it changed
-    /// anything (see Vm::call_leaf)
+    /// anything: one that does either is run a second time as any other call is, so until there it must
+    /// be cheap, and change nothing (see Vm::call_leaf)
     pub leaf: Cell<bool>,
     pub op: Cell<u8>,     // an operator the interpreter does itself (see fast_op), or an OP_IS_
     /// for a method of an immutable value: the same operation done on the target itself, when it
