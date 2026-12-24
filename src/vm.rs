@@ -60,6 +60,8 @@ pub const FAST_GTE: u8 = 10;
 pub const FAST_OPS: &[&str] = &["add", "sub", "mul", "mod", "eq", "neq", "lt", "lte", "gt", "gte"];
 
 /// not operators, but natives the interpreter knows
+pub const OP_IS_AND: u8 = 244;
+pub const OP_IS_OR: u8 = 245;
 pub const OP_IS_LIST: u8 = 246;
 pub const OP_IS_BREAK: u8 = 247;
 pub const OP_IS_CONTINUE: u8 = 248;
@@ -2544,11 +2546,13 @@ impl Vm {
                                 let lazy = i.n & if yes { IF_THEN_LAZY } else { IF_ELSE_LAZY } != 0;
                                 let invoke = &ins[a - 1];
                                 let quick = i.n & IF_AS_CALL == 0
-                                    && self.op_of(&f, invoke) == OP_IS_IF
+                                    && self.op_of(&f, invoke) as usize == d
                                     && !self.under_goto(&f, &ins[a]);
-                                if quick && at == 0 && self.tick_quick() {
+                                // (an undefined that is given notes where)
+                                let itself = i.n & IF_ELSE_ITSELF != 0;
+                                if quick && at == 0 && !(itself && cond.is_undef()) && self.tick_quick() {
                                     pc = a;
-                                    break 'value Value::Null;
+                                    break 'value if itself { cond } else { Value::Null };
                                 }
                                 if quick && at != 0 && lazy && self.tick_quick_n(2) {
                                     // `return x if y`
@@ -2572,7 +2576,12 @@ impl Vm {
                                     {
                                         break 'run Value::Null;
                                     }
-                                    if ins[at].op.is_simple() && ins[at].c as usize == at + 1 {
+                                    if ins[at].op == Op::Oper && ins[at].c == ins[at].b {
+                                        if let Some(r) = self.quick_oper(&f, ins, at) {
+                                            pc = a;
+                                            break 'value r;
+                                        }
+                                    } else if ins[at].op.is_simple() && ins[at].c as usize == at + 1 {
                                         let r = self.simple_value(&f, &ins[at], ins[at].op as u8);
                                         if !r.is_undef() {
                                             pc = a;

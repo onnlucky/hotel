@@ -100,6 +100,8 @@ pub fn install(vm: &mut Vm) {
     use crate::vm::*;
     for (name, op) in [
         ("if", OP_IS_IF),
+        ("and", OP_IS_AND),
+        ("or", OP_IS_OR),
         ("return", OP_IS_RETURN),
         ("while", OP_IS_LOOP),
         ("loop", OP_IS_LOOP),

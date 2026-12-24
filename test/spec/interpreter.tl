@@ -342,3 +342,26 @@ test "loops go on and stop from anywhere in them":
         catch: e -> caught += 1
         throw "x" if j < 4
     assert [j, caught] == [4, 3]
+
+test "and and or give a side as it is, and evaluate the right one only when it is needed":
+    var asked = 0
+    ask = v ->
+        asked += 1
+        v
+    values = [true, false, null, 0, "", "a", 2]
+    values.each: a ->
+        values.each: b ->
+            asked = 0
+            both = a and ask(b)
+            either = a or ask(b)
+            assert [both, either, asked] == if(a, [b, a, 1], [a, b, 1])
+    f = n ->
+        n > 1 and n * 2 or n + 1 > 1 and "one" or "none"
+    assert [f(2), f(1), f(0)] == [4, "one", "none"]
+    g = n ->
+        big = n > 1 or n > 0 and 5
+        big
+    assert [g(0), g(1), g(2)] == [false, 5, true]
+    assert 5 == ([1][2] or 5)
+    assert isUndefined([1][2] and 5)
+    assert isUndefined(null or [1][2])

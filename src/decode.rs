@@ -30,7 +30,8 @@ pub enum Op {
     /// is itself (a simple one), c: past the invoke
     OperRight,
     /// the condition of the IfCall is there: the one to do starts at b when it is true, at c when it
-    /// is not (0: there is none); a: past the invoke, n: IF_ flags
+    /// is not (0: there is none); a: past the invoke, n: IF_ flags, d: the OP_IS_ of its function. Of an
+    /// `and` or `or` too: that has only one to do, or it gives the condition
     IfThen,
     /// the invoke of the ReturnCall at b: return the value, from d scopes up; a: of its Global
     ReturnValue,
@@ -69,7 +70,7 @@ pub enum Op {
     ReturnCall,
     /// a CallG of _opassign, that is done by its OpAssignValue
     OpAssignCall,
-    /// a call of `if`, that is done by its IfThen when its condition is there. (Its Global is left
+    /// a call of `if`, `and` or `or`, that is done by its IfThen when its condition is there. (Its Global is left
     /// out, for the IfThen; its invoke has the Global's a, and as b where this is)
     IfCall,
     // calls: n CALL_ flags, a: size, b: index of the names in the data, d: how many are names
@@ -274,7 +275,8 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
         }
         if let Some((call, parts)) = open.last_mut() {
             *parts += 1;
-            if *parts == 2 && is_if(&ins[*call..], module) {
+            let native = if *parts == 2 { known_if(&ins[*call..], module) } else { None };
+            if let Some(native) = native {
                 let global = ins.remove(*call + 1);
                 ins[*call].op = Op::IfCall;
                 for (c, invoke) in close.iter_mut().filter(|(c, _)| *c > *call) {
@@ -282,7 +284,7 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
                     *invoke -= 1;
                 }
                 let past = (ins.len() - *call) as u32;
-                ins.push(Instr { op: Op::IfThen, n: 0, d: 0, a: global.a, b: past, c: 0 });
+                ins.push(Instr { op: Op::IfThen, n: 0, d: native as u16, a: global.a, b: past, c: 0 });
             }
         }
     }
@@ -446,14 +448,19 @@ fn read_of(block: &Code, outer: &Code, module: &Module) -> Option<Instr> {
     (ops[pc..] == [OP_INVOKE, OP_END]).then_some(i)
 }
 
-/// is ins a call of the `if` that is the native one now, up to its condition
-fn is_if(ins: &[Instr], module: &Module) -> bool {
+/// which of the native `if`, `and` and `or` ins is a call of, up to its condition (OP_IS_)
+fn known_if(ins: &[Instr], module: &Module) -> Option<u8> {
     let native = match module.linked.borrow().get(ins[1].a as usize) {
-        Some(Value::Native(n)) => ins[1].op == Op::Global && n.op.get() == vm::OP_IS_IF,
-        _ => false,
+        Some(Value::Native(n)) if ins[1].op == Op::Global => n.op.get(),
+        _ => 0,
     };
     let call = &ins[0];
-    native && call.op == Op::Call && call.n & !CALL_NAMES == 0 && !ins.iter().any(|i| i.op == Op::Stmt)
+    let known = match native {
+        vm::OP_IS_IF => call.n & !CALL_NAMES == 0,
+        vm::OP_IS_AND | vm::OP_IS_OR => call.n == 0 && call.a == 2,
+        _ => false,
+    };
+    (known && call.op == Op::Call && !ins.iter().any(|i| i.op == Op::Stmt)).then_some(native)
 }
 
 /// where the IfThen of each `if` goes on
@@ -474,6 +481,12 @@ fn mark_ifs(ins: &mut [Instr], module: &Module, close: &[(usize, usize)]) {
                 Instr { n, b: then as u32, c: els as u32, ..ins[at] }
             }
             None => Instr { n: IF_AS_CALL, ..ins[at] },
+        };
+        let i = match i.d as u8 {
+            _ if i.n == IF_AS_CALL => i,
+            vm::OP_IS_AND => Instr { n: i.n | IF_ELSE_ITSELF, ..i },
+            vm::OP_IS_OR => Instr { n: i.n << 1 | IF_ELSE_ITSELF, b: 0, c: i.b, ..i },
+            _ => i,
         };
         ins[at] = Instr { a: invoke as u32 + 1, ..i };
         ins[invoke].a = global;
@@ -565,8 +578,10 @@ pub const PLAIN_ARG: u8 = 32;
 /// Instr::n of an IfThen: the then or the else is a lazy argument, not a block
 pub const IF_THEN_LAZY: u8 = 1;
 pub const IF_ELSE_LAZY: u8 = 2;
+/// Instr::n of an IfThen: where there is nothing to do it gives the condition, not null
+pub const IF_ELSE_ITSELF: u8 = 4;
 /// Instr::n of an IfThen: always make the call
-pub const IF_AS_CALL: u8 = 4;
+pub const IF_AS_CALL: u8 = 8;
 
 /// in Instr::n of a Bind, with an op
 pub const BLOCK_RETURNS: u8 = 128;
