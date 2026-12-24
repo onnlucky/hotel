@@ -38,20 +38,18 @@
 # 1100 0100 oeps ;) it will work, but maybe better have instructions to load those?
 
 encodeLiteral = v ->
+    if isInt(v): return bool(v >= -2 and v <= 0b0011_1111 - 8, 0b1100_0000 | (8 + v), null)
     { v == null  }: return 0b1100_0000 | 0
     { v == false }: return 0b1100_0000 | 1
     { v == true  }: return 0b1100_0000 | 2
     { v == ""    }: return 0b1100_0000 | 3
     { v == []    }: return 0b1100_0000 | 4
     { v == {}    }: return 0b1100_0000 | 5
-    { v == -2    }: return 0b1100_0000 | 6
-    { v == -1    }: return 0b1100_0000 | 7
-    { isInt(v) and v >= 0 and v <= 0b0011_1111 - 8 }: return 0b1100_0000 | (8 + v)
     {            }: return null
 
 encodeInt = i ->
+    if i >= 0 and i < 1 << 7: return i
     assert i >= 0
-    if i >>  0 < 1 << 7: return i
     if i >>  7 < 1 << 6: return Bytes(0b1000_0000 | i >> 7, i & 0b0111_1111)
     if i >> 13 < 1 << 6: return Bytes(0b1000_0000 | i >> 13, 0b1000_0000 | (i >> 7 & 0b0011_1111), i & 0b0111_1111)
     if i >> 19 < 1 << 6: return Bytes(0b1000_0000 | i >> 19, 0b1000_0000 | (i >> 13 & 0b0011_1111),
@@ -68,6 +66,10 @@ encodeDecimal = d ->
     Bytes(0b1110_0111, encodeInt(s.byteSize), s)
 
 encodeNumber = num ->
+    # most are positions in the source
+    if num >= 0 and num < 1 << 15:
+        if num < 1 << 7: return Bytes(0b1100_0000, num << 1)
+        return Bytes(0b1100_0001, num >> 7, num << 1 & 0xFF)
     pos = num >= 0
     n = num.abs
     # the number in 1 to 8 bytes, highest first; the last byte has the sign in its lowest bit
@@ -93,102 +95,49 @@ encodeString = s ->
     if s.byteSize < 32: return Bytes(0b0000_0000 | s.byteSize, s)
     return Bytes(0b1110_0000, encodeInt(s.byteSize), s)
 
+# the elements of lists and maps are references already
 encodeList = l ->
-    if l.size < 32:
-        buf = Buffer.new(0b0010_0000 | l.size)
-        l.each: e -> buf.write(e)
-        return buf.read
-    buf = Buffer.new(0b1110_0001, encodeInt(l.size))
-    l.each: e -> buf.write(e)
-    return buf.read
+    if l.size < 32: return Bytes(0b0010_0000 | l.size, l)
+    Bytes(0b1110_0001, encodeInt(l.size), l)
 
 encodeMap = m ->
     size = m.size >> 1
     assert size * 2 == m.size
-    if size < 32:
-        buf = Buffer.new(0b0110_0000 | size)
-        m.each: e -> buf.write(e)
-        return buf.read
-    buf = Buffer.new(0b1110_0011, encodeInt(size))
-    m.each: e -> buf.write(e)
-    return buf.read
+    if size < 32: return Bytes(0b0110_0000 | size, m)
+    Bytes(0b1110_0011, encodeInt(size), m)
 
-writeCode = mod, c, scope ->
-    buf = Buffer.new
-    var $pc = 0
-    calls = List.mutable
-    loop:
-        op = c.code[($pc += 1)]
-        { op == "end"    }: # end
-            buf.write(0)
-            break
-        { op == "system" }: # system call, references a string
-            buf.write(0b1100_0000 + 5)
-            buf.write(mod.data(c.code[($pc += 1)]))
-        { op == "data"   }: # a reference module data
-            buf.write(0b1100_0000 + 6)
-            buf.write(mod.data(c.code[($pc += 1)], true))
-        { op == "global" }: # a reference to the linked list (a string)
-            calls.add(c.code[($pc += 1)])
-            buf.write(0b1100_0000 + 7)
-            buf.write(mod.global(c.code[($pc += 1)]))
-        { op == "bind"   }: # bind a body into a closure, references bytecode stored in module data
-            buf.write(0b1100_0000 + 16)
-            buf.write(mod.code(c.code[($pc += 1)]))
-        { op == "true"   }: buf.write(0b1100_0000 + 0)
-        { op == "false"  }: buf.write(0b1100_0000 + 1)
-        { op == "null"   }: buf.write(0b1100_0000 + 2)
-        { op == "undef"  }: buf.write(0b1100_0000 + 3)
-        { op == "int"    }: buf.write(0b1100_0000 + 4); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "envarg" }: buf.write(0b1100_0000 + 8); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "env"    }: buf.write(0b1100_0000 + 9); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "arg"    }: buf.write(0b1100_0000 + 10); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "local"  }: buf.write(0b1100_0000 + 11); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "args"   }: buf.write(0b1100_0000 + 12)
-        { op == "envargs"}: buf.write(0b1100_0000 + 13); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "this"   }: buf.write(0b1100_0000 + 14)
-        { op == "envthis"}: buf.write(0b1100_0000 + 15); buf.write(encodeInt(c.code[($pc += 1)]))
-
-        { op == "store"  }: buf.write(0b1100_0000 + 17); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "rstore" }: buf.write(0b1100_0000 + 18); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "invoke" }: buf.write(0b1100_0000 + 19); calls.add(c.code[($pc += 1)])
-        { op == "cerr"   }: buf.write(0b1100_0000 + 20)
-        { op == "stmt"   }: buf.write(0b1100_0000 + 27)
-        { op == "venv"   }: buf.write(0b1100_0000 + 28); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "evenv"  }: buf.write(0b1100_0000 + 29); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(encodeInt(c.code[($pc += 1)]))
-
-        { op == "vget"    }: buf.write(0b1100_0000 + 21); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "vstore"  }: buf.write(0b1100_0000 + 22); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "vrstore" }: buf.write(0b1100_0000 + 23); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "evget"   }: buf.write(0b1100_0000 + 24); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "evstore" }: buf.write(0b1100_0000 + 25); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "evrstore"}: buf.write(0b1100_0000 + 26); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(encodeInt(c.code[($pc += 1)]))
-
-        { op == "mcall"  }: calls.add(c.code[($pc += 1)]); buf.write(0b1110_0000 + 0); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "mcalls" }: calls.add(c.code[($pc += 1)]); buf.write(0b1110_1000 + 0); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "fcall"  }: calls.add(c.code[($pc += 1)]); buf.write(0b1110_0000 + 1); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "bcall"  }: calls.add(c.code[($pc += 1)]); buf.write(0b1110_0000 + 2); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "ccall"  }: calls.add(c.code[($pc += 1)]); buf.write(0b1110_0000 + 3); buf.write(encodeInt(c.code[($pc += 1)]))
-        { op == "mcalln" }: calls.add(c.code[($pc += 1)]); buf.write(0b1111_0000 + 0); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(mod.data(c.code[($pc += 1)].ns))
-        { op == "mcallns"}: calls.add(c.code[($pc += 1)]); buf.write(0b1111_1000 + 0); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(mod.data(c.code[($pc += 1)].ns))
-        { op == "fcalln" }: calls.add(c.code[($pc += 1)]); buf.write(0b1111_0000 + 1); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(mod.data(c.code[($pc += 1)].ns))
-        { op == "bcalln" }: calls.add(c.code[($pc += 1)]); buf.write(0b1111_0000 + 2); buf.write(encodeInt(c.code[($pc += 1)])); buf.write(mod.data(c.code[($pc += 1)].ns))
-
-        {                }: throw "unknown op: $op $(repr(op))"
-
-    head = Buffer.new
-    head.write(mod.data(c.name))
-    head.write(mod.data(c.argspecs)) # TODO split up in 3 lists argnames, argdefaults, arglazy, null should be fine for any
-    head.write(mod.data(c.locals))
-    { scope }:
-        head.write(mod.data(scope?localvars)) # mutable or not, null is fine if no mutables
-    {       }:
-        head.write(mod.data(null))
-    debuginfo = Object.set(c.debuginfo or {}, {pos=calls.toList})
-    head.write(mod.data(debuginfo))
-
-    if head.size + buf.size < 32: return Bytes(0b1010_0000 | (head.size + buf.size), head, buf)
-    return Bytes(0b1110_0101, encodeInt(head.size + buf.size), head, buf)
+# the instructions, see src/code.rs; an operand that is a number is written by encodeInt
+OP_END      = 0
+OP_WORDS    = ["true"=0b1100_0000 + 0, "false"=0b1100_0000 + 1, "null"=0b1100_0000 + 2, "undefined"=0b1100_0000 + 3]
+OP_INT      = 0b1100_0000 + 4
+OP_DATA     = 0b1100_0000 + 6  # a literal of the module
+OP_GLOBAL   = 0b1100_0000 + 7  # a name of the linked list
+OP_ENVARG   = 0b1100_0000 + 8
+OP_ENV      = 0b1100_0000 + 9
+OP_ARG      = 0b1100_0000 + 10
+OP_LOCAL    = 0b1100_0000 + 11
+OP_ARGS     = 0b1100_0000 + 12
+OP_ENVARGS  = 0b1100_0000 + 13
+OP_THIS     = 0b1100_0000 + 14
+OP_ENVTHIS  = 0b1100_0000 + 15
+OP_BIND     = 0b1100_0000 + 16 # a function, bytecode among the literals, as a closure
+OP_STORE    = 0b1100_0000 + 17
+OP_RSTORE   = 0b1100_0000 + 18
+OP_INVOKE   = 0b1100_0000 + 19
+OP_CERR     = 0b1100_0000 + 20
+OP_VGET     = 0b1100_0000 + 21
+OP_VSTORE   = 0b1100_0000 + 22
+OP_VRSTORE  = 0b1100_0000 + 23
+OP_EVGET    = 0b1100_0000 + 24
+OP_EVSTORE  = 0b1100_0000 + 25
+OP_EVRSTORE = 0b1100_0000 + 26
+OP_STMT     = 0b1100_0000 + 27
+OP_VENV     = 0b1100_0000 + 28
+OP_EVENV    = 0b1100_0000 + 29
+OP_MCALL    = 0b1110_0000 + 0  # calls: with names 0b1_0000 more
+OP_MCALLS   = 0b1110_0000 + 8
+OP_FCALL    = 0b1110_0000 + 1
+OP_CCALL    = 0b1110_0000 + 3
 
 # `c += 1 if done` is `(c += 1) if done`: the parser puts a postfix if (or unless) on the value,
 # `c += (1 if done)`, which adds null when not done, and null takes no operator; if the value of an
@@ -234,7 +183,7 @@ opname = op ->
 compile = (text, ast(=null) ->
     globals = Map.mutable
     functions = List.mutable
-    ids = List.mutable
+    ids = List.mutable                # what is known of each name, by its id
 
     var closefn
     ScopeClass = {
@@ -323,6 +272,28 @@ compile = (text, ast(=null) ->
             globals[name] = true
             return {type="global",{name,pos}}
     }
+    # cache the position to line information for a little bit
+    lines = (
+        var $at = 0
+        lines = List.mutable
+        loop:
+            $at = text.find('\n', $at + 1)
+            if not $at:
+                lines.add(text.size)
+                break
+            if $at: lines.add($at)
+        lines.toList
+    )
+
+    lineFromPos = pos ->
+        var $min = 1
+        var $max = lines.size
+        while $min < $max:
+            mid = ($min + $max) // 2
+            { lines[mid] < pos }: $min = mid + 1
+            {                  }: $max = mid
+        return $min, pos - $min
+
     # block: args and this are those of the parent; returns: return ends this scope (a function,
     # or a ( ) scope, which is a block otherwise)
     Scope = parent, block(=null), returns(=null), ctor -> {
@@ -557,682 +528,688 @@ compile = (text, ast(=null) ->
             stmts = sourceStatements(term, defaults.size, body.size)
             {type="scope",{scope,args,body,stmts},locals=scope.locals.toList,pos=term.pos}
 
+    # what lex does with a term, by the type of the term: a function(scope, term, name, pos)
+    lexers = Map.mutable
     lex = scope, term, name(=null), pos(=null) ->
-        { term == null              }: "null"
-        { not term?type             }: term
-        { term.type == "string"     }: term
-        { term.type == "stringlist" }:
-            data = term.data.map(s ->
-                { isString(s) }: {type="string",data=s}
-                { s?type == "ref" and [|"true", "false", "null", "undefined"|].has(s.name) }:
-                    line, _ = lineFromPos(s.pos)
-                    throw "'\$$(s.name)' in a string on line $line: $(s.name) is no variable; write $(s.name), or \$(...) for an expression"
-                {             }: lex(scope, s)
-            )
-            {type="call",target={type="global",name="_String_text", pos=term?pos},args=data, pos=term?pos}
-        { term.type == "scope" }:
-            function = lextop(scope, term)
-            _, fn = functions.add({name="",open=false,function=function})
-            {type="call",target={type="function",function=fn}}
-        { term.type == "function" or term.type == "block" }:
-            function = scope.addOpen(term, name, pos)
-            if not name: closefn(function)
-            {type="function",{function}}
-        { term.type == "class" }:
-            outerscope = scope
-            body = term?body or []
-            fargs = term?as or []
+        if term == null: return "null"
+        type = term?type
+        if not type: return term
+        fn = lexers[type]
+        if fn: return fn(scope, term, name, pos)
+        print "ERROR"
+        print repr(term)
+        throw "unknown term $(type)"
 
-            # what the class declares, all at its top: its arguments are fields, unless `local x`
-            # (`var x` is a var field); `name = <function>` is a method, `name = <class>` an inner
-            # class, `x = v` a field and `var x = v` a var field; `local x = v` is a local of the
-            # constructor; everything else is code of the constructor
-            fields = List.mutable        # its own fields, in the order declared
-            members = Map.mutable     # name -> "field", "var", "method" or "class"
-            varpos = Map.mutable      # var field name -> pos
-            hidden = List.mutable        # inner classes
-            cname = name or "<Anon>"
-            isMutable = term?mutable != null
-            declare = member, kind, pos ->
-                if members[member]:
-                    line, char = lineFromPos(pos)
-                    hint = { kind == "method" or kind == "class" }: ""
-                           {                                       }: "; use 'local $member' for a local of the constructor"
-                    throw "'$member' on line $line is already declared in class $(cname)$(hint)"
-                if kind != "method": fields.add(member)
-                members[member] = kind
-                if kind == "var": varpos[member] = pos
-            isField = arg -> arg?type == "eager" or arg?type == "varfield"
-            fargs.each: arg ->
-                { arg.type == "eager"    }: declare(arg.name, "field", arg.pos)
-                { arg.type == "varfield" }: declare(arg.name, "var", arg.pos)
-            isMethod = stm -> stm?type == "assign" and stm.to.type == "local" and stm?value?type == "function"
-            isInner = stm -> stm?type == "assign" and stm.to.type == "local" and stm?value?type == "class"
-            isCall = stm, name -> stm?type == "call" and stm.target?type == "ref" and stm.target.name == name
-            declOf = to ->
-                { to.type == "local"  }: declare(to.name, "field", to.pos)
-                { to.type == "newvar" }: declare(to.name, "var", to.pos)
-            body.each: stm ->
-                { isMethod(stm) }: declare(stm.to.name, "method", stm.to.pos)
-                { isInner(stm)  }: declare(stm.to.name, "class", stm.to.pos); hidden.add(stm.to.name)
-                { stm?type == "assign"      }: declOf(stm.to)
-                { stm?type == "multiassign" }: stm.multi.each(declOf)
-            if not isMutable:
-                fields.each: f ->
-                    if members[f] == "var":
-                        line, char = lineFromPos(varpos[f])
-                        how = { name }: "declare it as 'mutable class $(cname)'"
-                              {      }: "use 'mutable { ... }'"
-                        throw "class $(cname) has var field '$f' on line $line; $(how)"
+    lexers["string"] = scope, term, name, pos -> term
+    lexers["stringlist"] = scope, term, name, pos ->
+        data = term.data.map(s ->
+            { isString(s) }: {type="string",data=s}
+            { s?type == "ref" and [|"true", "false", "null", "undefined"|].has(s.name) }:
+                line, _ = lineFromPos(s.pos)
+                throw "'\$$(s.name)' in a string on line $line: $(s.name) is no variable; write $(s.name), or \$(...) for an expression"
+            {             }: lex(scope, s)
+        )
+        {type="call",target={type="global",name="_String_text", pos=term?pos},args=data, pos=term?pos}
+    lexers["scope"] = scope, term, name, pos ->
+        function = lextop(scope, term)
+        _, fn = functions.add({name="",open=false,function=function})
+        {type="call",target={type="function",function=fn}}
+    lexers["function"] = scope, term, name, pos ->
+        function = scope.addOpen(term, name, pos)
+        if not name: closefn(function)
+        {type="function",{function}}
+    lexers["block"] = lexers["function"]
+    lexers["class"] = scope, term, name, pos ->
+        outerscope = scope
+        body = term?body or []
+        fargs = term?as or []
 
-            # members of the classes it extends, if the compiler knows them
-            inherited = Map.mutable
-            body.each: stm ->
-                if not isCall(stm, "extend"): continue
-                t = stm.args[1]?v
-                base = { t?type == "call" }: t.target
-                       {                  }: t
-                if base?type != "ref": continue
-                r = outerscope.ref(base.name, peek=true)
-                bases = ids[r?id]?members
-                if bases: bases.each: k, v -> if not inherited[k]: inherited[k] = v
-            all = Map.mutable
-            inherited.each: k, v -> all[k] = v
-            members.each: k, v -> all[k] = v
+        # what the class declares, all at its top: its arguments are fields, unless `local x`
+        # (`var x` is a var field); `name = <function>` is a method, `name = <class>` an inner
+        # class, `x = v` a field and `var x = v` a var field; `local x = v` is a local of the
+        # constructor; everything else is code of the constructor
+        fields = List.mutable        # its own fields, in the order declared
+        members = Map.mutable     # name -> "field", "var", "method" or "class"
+        varpos = Map.mutable      # var field name -> pos
+        hidden = List.mutable        # inner classes
+        cname = name or "<Anon>"
+        isMutable = term?mutable != null
+        declare = member, kind, pos ->
+            if members[member]:
+                line, char = lineFromPos(pos)
+                hint = { kind == "method" or kind == "class" }: ""
+                       {                                       }: "; use 'local $member' for a local of the constructor"
+                throw "'$member' on line $line is already declared in class $(cname)$(hint)"
+            if kind != "method": fields.add(member)
+            members[member] = kind
+            if kind == "var": varpos[member] = pos
+        isField = arg -> arg?type == "eager" or arg?type == "varfield"
+        fargs.each: arg ->
+            { arg.type == "eager"    }: declare(arg.name, "field", arg.pos)
+            { arg.type == "varfield" }: declare(arg.name, "var", arg.pos)
+        isMethod = stm -> stm?type == "assign" and stm.to.type == "local" and stm?value?type == "function"
+        isInner = stm -> stm?type == "assign" and stm.to.type == "local" and stm?value?type == "class"
+        isCall = stm, name -> stm?type == "call" and stm.target?type == "ref" and stm.target.name == name
+        declOf = to ->
+            { to.type == "local"  }: declare(to.name, "field", to.pos)
+            { to.type == "newvar" }: declare(to.name, "var", to.pos)
+        body.each: stm ->
+            { isMethod(stm) }: declare(stm.to.name, "method", stm.to.pos)
+            { isInner(stm)  }: declare(stm.to.name, "class", stm.to.pos); hidden.add(stm.to.name)
+            { stm?type == "assign"      }: declOf(stm.to)
+            { stm?type == "multiassign" }: stm.multi.each(declOf)
+        if not isMutable:
+            fields.each: f ->
+                if members[f] == "var":
+                    line, char = lineFromPos(varpos[f])
+                    how = { name }: "declare it as 'mutable class $(cname)'"
+                          {      }: "use 'mutable { ... }'"
+                    throw "class $(cname) has var field '$f' on line $line; $(how)"
 
-            cscope = ClassScope(outerscope, members.toMap, inherited.toMap)
-            scope = Scope(cscope, false, false, true)
-            args = ([{name="class",pos=term.pos}] + fargs).map(arg, n ->
-                scope.addarg(arg.name, arg.pos, isField(arg)); argspec(arg))
+        # members of the classes it extends, if the compiler knows them
+        inherited = Map.mutable
+        body.each: stm ->
+            if not isCall(stm, "extend"): continue
+            t = stm.args[1]?v
+            base = { t?type == "call" }: t.target
+                   {                  }: t
+            if base?type != "ref": continue
+            r = outerscope.ref(base.name, peek=true)
+            bases = ids[r?id]?members
+            if bases: bases.each: k, v -> if not inherited[k]: inherited[k] = v
+        all = Map.mutable
+        inherited.each: k, v -> all[k] = v
+        members.each: k, v -> all[k] = v
 
-            methods = Map.mutable
-            extends = List.mutable
-            classfields = Map.mutable
-            inner = List.mutable
+        cscope = ClassScope(outerscope, members.toMap, inherited.toMap)
+        scope = Scope(cscope, false, false, true)
+        args = ([{name="class",pos=term.pos}] + fargs).map(arg, n ->
+            scope.addarg(arg.name, arg.pos, isField(arg)); argspec(arg))
 
-            # each argument in order: its default when it is an expression, then its field
-            argfieldinit = fargs.map(arg, n ->
-                d = argdefault(scope, arg, isField)
-                f = { isField(arg) }: setfield(scope, arg.name, lex(scope, {type="ref", pos=arg.pos, name=arg.name}), arg.pos)
-                d + [f].filter
-            ).flatten
+        methods = Map.mutable
+        extends = List.mutable
+        classfields = Map.mutable
+        inner = List.mutable
 
-            # a constructor that can return runs in a ( ) scope of its own, so it still ends sealing
-            # the object and giving it
-            hasReturn = node ->
-                { isList(node)                                     }: node.any(n -> hasReturn(n))
-                { not isObject(node)                               }: false
-                { node?type == "function" or node?type == "class" }: false
-                { node?type == "ref" and node?name == "return"     }: true
-                {                                                  }: Object.values(node).any(n -> hasReturn(n))
-            returns = hasReturn(body)
-            bscope = { returns }: Scope(scope, true, true)
-                     {         }: scope
+        # each argument in order: its default when it is an expression, then its field
+        argfieldinit = fargs.map(arg, n ->
+            d = argdefault(scope, arg, isField)
+            f = { isField(arg) }: setfield(scope, arg.name, lex(scope, {type="ref", pos=arg.pos, name=arg.name}), arg.pos)
+            d + [f].filter
+        ).flatten
 
-            body = body.map(stm, n ->
-                # split in methods, inner classes, class properties, extends, and what is left over is
-                # the constructor
-                { isMethod(stm) }:
-                    _, fn = functions.add({name=stm.to.name, open=stm.value, scope=cscope})
-                    methods[stm.to.name] = fn
+        # a constructor that can return runs in a ( ) scope of its own, so it still ends sealing
+        # the object and giving it
+        hasReturn = node ->
+            { isList(node)                                     }: node.any(n -> hasReturn(n))
+            { not isObject(node)                               }: false
+            { node?type == "function" or node?type == "class" }: false
+            { node?type == "ref" and node?name == "return"     }: true
+            {                                                  }: Object.values(node).any(n -> hasReturn(n))
+        returns = hasReturn(body)
+        bscope = { returns }: Scope(scope, true, true)
+                 {         }: scope
+
+        body = body.map(stm, n ->
+            # split in methods, inner classes, class properties, extends, and what is left over is
+            # the constructor
+            { isMethod(stm) }:
+                _, fn = functions.add({name=stm.to.name, open=stm.value, scope=cscope})
+                methods[stm.to.name] = fn
+                continue
+            { isInner(stm) }:
+                value = lex(scope, stm.value, stm.to.name, stm.to.pos)
+                inner.add(setfield(scope, stm.to.name, value, stm.to.pos))
+                continue
+            { isCall(stm, "static") or isCall(stm, "class") }:
+                if stm.args.size != 1 or not stm.args[1]?n:
+                    line, char = lineFromPos(stm.pos)
+                    throw "'static' without a 'name = value' on line $line"
+                field = stm.args[1].n
+                value = stm.args[1].v
+                if value?type == "function":
+                    _, fn = functions.add({name=field, open=value, scope=outerscope})
+                    classfields[field] = {type="function", function=fn}
                     continue
-                { isInner(stm) }:
-                    value = lex(scope, stm.value, stm.to.name, stm.to.pos)
-                    inner.add(setfield(scope, stm.to.name, value, stm.to.pos))
-                    continue
-                { isCall(stm, "static") or isCall(stm, "class") }:
-                    if stm.args.size != 1 or not stm.args[1]?n:
-                        line, char = lineFromPos(stm.pos)
-                        throw "'static' without a 'name = value' on line $line"
-                    field = stm.args[1].n
-                    value = stm.args[1].v
-                    if value?type == "function":
-                        _, fn = functions.add({name=field, open=value, scope=outerscope})
-                        classfields[field] = {type="function", function=fn}
-                        continue
-                    value = lex(outerscope, value)
-                    classfields[field] = value
-                    continue
-                { isCall(stm, "extend") }:
-                    if stm.args.size != 1 or stm.args[1]?n:
-                        line, char = lineFromPos(stm.pos)
-                        throw "invalid extend specifier on line $line"
-                    t = stm.args[1].v
-                    target = { t.type == "call" }: lex(outerscope, t.target)
-                             { t.type == "ref"  }: lex(outerscope, t)
-                             {                  }: line, char = lineFromPos(stm.pos)
-                                                   throw "invalid extend specifier on line $line"
-                    extends.add(target)
-                    cls = lex(bscope, {type="ref",pos=stm.pos,name="class"})
-                    ths = lex(bscope, {type="ref",pos=stm.pos,name="this"})
-                    names = ([null, null, null] + (t?args or [])).map: stm -> stm?n
-                    args = (t?args or []).map: stm -> lex(bscope, stm.v)
-                    return {type="call",target={type="global",pos=stm.pos,name="_extend"},args=[cls,ths,extends.size - 1] + args,pos=stm.pos,names=names}
-                { stm?type == "assign" and (stm.to.type == "local" or stm.to.type == "newvar") }:
-                    # a field, or a var field
-                    return setfield(bscope, stm.to.name, lex(bscope, stm?value), stm.to.pos)
-                { stm?type == "multiassign" }:
-                    multi = stm.multi.map: to ->
-                        { to.type == "local" or to.type == "newvar" }: Object.set(to, "type", "declfield")
-                        {                                           }: to
-                    return lex(bscope, Object.set(stm, "multi", multi))
-                { }: null
+                value = lex(outerscope, value)
+                classfields[field] = value
+                continue
+            { isCall(stm, "extend") }:
+                if stm.args.size != 1 or stm.args[1]?n:
+                    line, char = lineFromPos(stm.pos)
+                    throw "invalid extend specifier on line $line"
+                t = stm.args[1].v
+                target = { t.type == "call" }: lex(outerscope, t.target)
+                         { t.type == "ref"  }: lex(outerscope, t)
+                         {                  }: line, char = lineFromPos(stm.pos)
+                                               throw "invalid extend specifier on line $line"
+                extends.add(target)
+                cls = lex(bscope, {type="ref",pos=stm.pos,name="class"})
+                ths = lex(bscope, {type="ref",pos=stm.pos,name="this"})
+                names = ([null, null, null] + (t?args or [])).map: stm -> stm?n
+                args = (t?args or []).map: stm -> lex(bscope, stm.v)
+                return {type="call",target={type="global",pos=stm.pos,name="_extend"},args=[cls,ths,extends.size - 1] + args,pos=stm.pos,names=names}
+            { stm?type == "assign" and (stm.to.type == "local" or stm.to.type == "newvar") }:
+                # a field, or a var field
+                return setfield(bscope, stm.to.name, lex(bscope, stm?value), stm.to.pos)
+            { stm?type == "multiassign" }:
+                multi = stm.multi.map: to ->
+                    { to.type == "local" or to.type == "newvar" }: Object.set(to, "type", "declfield")
+                    {                                           }: to
+                return lex(bscope, Object.set(stm, "multi", multi))
+            { }: null
 
-                # otherwise just a constructor statement
-                lex(bscope, stm)
-            )
-            # the constructor ends sealing the object, and returns it
-            seal = {type="call",target={type="global",pos=term.pos,name="_seal"},args=[
-                lex(scope, {type="ref",pos=term.pos,name="this"})
-                lex(scope, {type="ref",pos=term.pos,name="class"})
-            ],pos=term.pos}
-            wrapped = { returns }: bscope.close
-                                   fn = {type="scope",scope=bscope,args=[],body=body,locals=bscope.locals.toList,pos=term.pos,stmts=[1, body.size]}
-                                   _, n = functions.add({name="",open=false,function=fn})
-                                   [{type="call",target={type="function",function=n}}]
-                      {         }: body
-            body = inner.toList + argfieldinit + wrapped + [seal]
-            # the statements of the constructor, unless they run in a scope of their own (returns);
-            # and the seal, so the value of the last one is what it left, not the object
-            before = inner.size + argfieldinit.size
-            stmts = { returns }: null
-                    {         }: [before + 1, before + wrapped.size + 1]
-            constructor = {type="function",{scope,args,body,stmts},locals=scope.locals.toList,pos=term.pos}
-            _, fn = functions.add({name="_constructor",open=false,function=constructor})
-            constructor = {type="function",function=fn}
+            # otherwise just a constructor statement
+            lex(bscope, stm)
+        )
+        # the constructor ends sealing the object, and returns it
+        seal = {type="call",target={type="global",pos=term.pos,name="_seal"},args=[
+            lex(scope, {type="ref",pos=term.pos,name="this"})
+            lex(scope, {type="ref",pos=term.pos,name="class"})
+        ],pos=term.pos}
+        wrapped = { returns }: bscope.close
+                               fn = {type="scope",scope=bscope,args=[],body=body,locals=bscope.locals.toList,pos=term.pos,stmts=[1, body.size]}
+                               _, n = functions.add({name="",open=false,function=fn})
+                               [{type="call",target={type="function",function=n}}]
+                  {         }: body
+        body = inner.toList + argfieldinit + wrapped + [seal]
+        # the statements of the constructor, unless they run in a scope of their own (returns);
+        # and the seal, so the value of the last one is what it left, not the object
+        before = inner.size + argfieldinit.size
+        stmts = { returns }: null
+                {         }: [before + 1, before + wrapped.size + 1]
+        constructor = {type="function",{scope,args,body,stmts},locals=scope.locals.toList,pos=term.pos}
+        _, fn = functions.add({name="_constructor",open=false,function=constructor})
+        constructor = {type="function",function=fn}
 
-            outerscope.addOpenClass({
-                methods = methods.toMap
-                classfields = classfields.map(k, v -> v?function).filter
-                # a method that names its own class (`add = d -> Point(x + d, y + d)`) closes the
-                # class while that method is being closed: skip what is closed or closing already
-                close = ->
-                    this.methods.each(k, v -> if functions[v]?open: closefn(v))
-                    this.classfields.each(v -> if functions[v]?open: closefn(v))
-            }, name)
+        outerscope.addOpenClass({
+            methods = methods.toMap
+            classfields = classfields.map(k, v -> v?function).filter
+            # a method that names its own class (`add = d -> Point(x + d, y + d)`) closes the
+            # class while that method is being closed: skip what is closed or closing already
+            close = ->
+                this.methods.each(k, v -> if functions[v]?open: closefn(v))
+                this.classfields.each(v -> if functions[v]?open: closefn(v))
+        }, name)
 
-            mfill = methods.map(k, v -> [k, {type="function", function=v}])
-            methods.each(k, v -> methods[k] = null)
+        mfill = methods.map(k, v -> [k, {type="function", function=v}])
+        methods.each(k, v -> methods[k] = null)
 
-            cfill = classfields.map(k, v -> [k, v])
-            classfields.each(k, v -> classfields[k] = null)
+        cfill = classfields.map(k, v -> [k, v])
+        classfields.each(k, v -> classfields[k] = null)
 
-            methods = {type="object", fill=mfill, map=methods.toMap}
-            classfields = {type="object", fill=cfill, map=classfields.toMap}
-            varfields = fields.filter(f -> members[f] == "var")
-            data = names -> {type="list",data=names.map(n -> {type="data",data=n})}
+        methods = {type="object", fill=mfill, map=methods.toMap}
+        classfields = {type="object", fill=cfill, map=classfields.toMap}
+        varfields = fields.filter(f -> members[f] == "var")
+        data = names -> {type="list",data=names.map(n -> {type="data",data=n})}
 
-            lastClassMembers = all.toMap
-            #Test = _class("Test", mutable, _constructor, extends, fields, methods, classfields, varfields, hidden)
-            {type="call",pos=term.pos,target={type="global",pos=term.pos,name="_class"},args=[
-                {type="string",data=(name or "<Anon>")}
-                bool(isMutable,"true","false")
-                constructor
-                {type="list",data=extends.toList}
-                data(fields)
-                methods
-                classfields
-                data(varfields)
-                data(hidden)
-            ]}
-        { term.type == "assign" }:
-            { term.to.type == "local" and term.value?type == "class" and not isVarName(scope, term.to.name) }:
-                # a class: its name is bound first, so its constructor can make more of it
-                local, id = scope.add(term.to.name, term.to.pos)
-                lastClassMembers = null
-                value = lex(scope, term.value, term.to.name, term.to.pos)
-                ids[id] = Object.set(ids[id], "members", lastClassMembers)
-                to={type="local",name=term.to.name,pos=term.to.pos,at=local,{id}}
-                {type="assign",{to,value}}
-            { term.to.type == "local" }:
-                lastClassMembers = null
-                value = lex(scope, term.value, term.to.name, term.to.pos)
-                members = { term.value?type == "class" }: lastClassMembers
-                ref = scope.ref(term.to.name, peek=true)
+        lastClassMembers = all.toMap
+        #Test = _class("Test", mutable, _constructor, extends, fields, methods, classfields, varfields, hidden)
+        {type="call",pos=term.pos,target={type="global",pos=term.pos,name="_class"},args=[
+            {type="string",data=(name or "<Anon>")}
+            bool(isMutable,"true","false")
+            constructor
+            {type="list",data=extends.toList}
+            data(fields)
+            methods
+            classfields
+            data(varfields)
+            data(hidden)
+        ]}
+    lexers["assign"] = scope, term, name, pos ->
+        { term.to.type == "local" and term.value?type == "class" and not isVarName(scope, term.to.name) }:
+            # a class: its name is bound first, so its constructor can make more of it
+            local, id = scope.add(term.to.name, term.to.pos)
+            lastClassMembers = null
+            value = lex(scope, term.value, term.to.name, term.to.pos)
+            ids[id] = Object.set(ids[id], "members", lastClassMembers)
+            to={type="local",name=term.to.name,pos=term.to.pos,at=local,{id}}
+            {type="assign",{to,value}}
+        { term.to.type == "local" }:
+            lastClassMembers = null
+            value = lex(scope, term.value, term.to.name, term.to.pos)
+            members = { term.value?type == "class" }: lastClassMembers
+            ref = scope.ref(term.to.name, peek=true)
+            if ref?type == "member" and ref.var:
+                # a var field of the object: `count = 0` is `this.count = 0`
+                return {type="method",target=ref.target,method="_set",args=[{type="string",data=term.to.name},value],pos=term.to.pos}
+            type = ids[ref?id]
+            if type?type == "var" or type?stype == "var":
+                return {type="vset",target=ref,{value},name=term.to.name,pos=term.to.pos}
+            local, id = scope.add(term.to.name, term.to.pos)
+            if members: ids[id] = Object.set(ids[id], "members", members)
+            to={type="local",name=term.to.name,pos=term.to.pos,at=local,{id}}
+            {type="assign",{to,value}}
+        { term.to.type == "localdecl" }:
+            # `local x = v`: always a new local, also where x is a member or a var
+            lastClassMembers = null
+            value = lex(scope, term?value, term.to.name, term.to.pos)
+            members = { term.value?type == "class" }: lastClassMembers
+            local, id = scope.add(term.to.name, term.to.pos)
+            if members: ids[id] = Object.set(ids[id], "members", members)
+            to={type="local",name=term.to.name,pos=term.to.pos,at=local,{id}}
+            {type="assign",{to,value}}
+        { term.to.type == "newvar" or term.to.type == "localvar" }:
+            value = lex(scope, term?value)
+            local, id = scope.add(term.to.name, term.to.pos, type="var")
+            {type="vset",target=scope.ref(term.to.name),{value},name=term.to.name,pos=term.to.pos}
+        { term.to.type == "field" }:
+            value = lex(scope, term?value)
+            target = lex(scope, term.to.target)
+            name = {type="string",data=term.to.name}
+            {type="method",target=target,method="_set",args=[name,value],pos=term.to?pos}
+    lexers["multiassign"] = scope, term, name, pos ->
+        # TODO perhaps function defined this way must stay open?
+        value = lex(scope, term.value)
+        locals = term.multi.map(to ->
+            { to.type == "local" }:
+                ref = scope.ref(to.name, peek=true)
                 if ref?type == "member" and ref.var:
-                    # a var field of the object: `count = 0` is `this.count = 0`
-                    return {type="method",target=ref.target,method="_set",args=[{type="string",data=term.to.name},value],pos=term.to.pos}
+                    return scope.add(".$(to.name)", to.pos) # anonymous local
                 type = ids[ref?id]
                 if type?type == "var" or type?stype == "var":
-                    return {type="vset",target=ref,{value},name=term.to.name,pos=term.to.pos}
-                local, id = scope.add(term.to.name, term.to.pos)
-                if members: ids[id] = Object.set(ids[id], "members", members)
-                to={type="local",name=term.to.name,pos=term.to.pos,at=local,{id}}
-                {type="assign",{to,value}}
-            { term.to.type == "localdecl" }:
-                # `local x = v`: always a new local, also where x is a member or a var
-                lastClassMembers = null
-                value = lex(scope, term?value, term.to.name, term.to.pos)
-                members = { term.value?type == "class" }: lastClassMembers
-                local, id = scope.add(term.to.name, term.to.pos)
-                if members: ids[id] = Object.set(ids[id], "members", members)
-                to={type="local",name=term.to.name,pos=term.to.pos,at=local,{id}}
-                {type="assign",{to,value}}
-            { term.to.type == "newvar" or term.to.type == "localvar" }:
-                value = lex(scope, term?value)
-                local, id = scope.add(term.to.name, term.to.pos, type="var")
-                {type="vset",target=scope.ref(term.to.name),{value},name=term.to.name,pos=term.to.pos}
-            { term.to.type == "field" }:
-                value = lex(scope, term?value)
-                target = lex(scope, term.to.target)
-                name = {type="string",data=term.to.name}
-                {type="method",target=target,method="_set",args=[name,value],pos=term.to?pos}
-        { term.type == "multiassign" }:
-            # TODO perhaps function defined this way must stay open?
-            value = lex(scope, term.value)
-            locals = term.multi.map(to ->
-                { to.type == "local" }:
-                    ref = scope.ref(to.name, peek=true)
-                    if ref?type == "member" and ref.var:
-                        return scope.add(".$(to.name)", to.pos) # anonymous local
-                    type = ids[ref?id]
-                    if type?type == "var" or type?stype == "var":
-                        return ref
-                    scope.add(to.name, to.pos)
-                { to.type == "localdecl" }: scope.add(to.name, to.pos)
-                { to.type == "newvar" or to.type == "localvar" }:
-                    scope.add(to.name, to.pos, type="var")
-                    ref = scope.ref(to.name, peek=true)
-                    type = ids[ref?id]
-                    assert type?type == "var"
                     return ref
-                { to.type == "field" or to.type == "declfield" }:
-                    scope.add(".$(to.name)", to.pos) # anonymous local
-                {                     }:
-                    line, char = lineFromPos(to.pos)
-                    throw "assigning to '$(to.name)' is not yet supported"
-            )
-            assigns = locals.map(l, n ->
-                to = term.multi[n]
-                value = {type="local", at=locals[n]}
-                name = {type="string",data=to.name}
-                { to.type == "local"  }:
-                    if not isNumber(l): return null
-                    ref = scope.ref(to.name, peek=true)
-                    if ref?type != "member": return null
-                    {type="method",target=ref.target,method="_set",args=[name,value],pos=to?pos}
-                { to.type == "newvar" or to.type == "localvar" or to.type == "localdecl" }: null
-                { to.type == "declfield" }: setfield(scope, to.name, value, to.pos)
-                { to.type == "field"  }:
-                    target = lex(scope, to.target)
-                    {type="method",target=target,method="_set",args=[name,value],pos=to?pos}
-                {                     }: assert false # TODO this.x, this.y = ...
-            )
-            {type="multiassign",{value,locals,assigns}}
-        { term.type == "call" }:
-            target = lex(scope, term.target)
-            if target?type == "global" and target.name == "assert":
-                checked = assertCall(scope, term)
-                if checked: return checked
-            names = (term?args or []).map: stm -> stm?n
-            args = (term?args or []).map: stm -> lex(scope, stm.v)
-            block = { term?block }: lex(scope, term.block)
-                    {            }: null
-            if target?member == "class":
-                # an inner class, `Cell(1)` or `Cell()`: get it, then call it
-                return {type="call",{target,args,names,block},pos=term?pos}
-            if target?member:
-                return {type="method",target=target.target,method=target.method,{args,names,block},pos=term?pos}
-            if target?type == "return" or target?type == "goto":
-                t = {type="global",name=target.type,pos=term?pos}
-                return {type="call",target=t,args=[target.scope]+args,names=[null]+names,{block},pos=term?pos}
-            if target?type == "break" or target?type == "continue":
-                t = {type="global",name=target.type, pos=term?pos}
-                s = lex(scope, {type="list",data=target.scope, pos=term?pos})
-                return {type="call",target=t,args=[s]+args,names=[null]+names,{block}, pos=term?pos}
-            {type="call",{target,args,names,block},pos=term?pos}
-        { term.type == "method" and term.target?name == "super" }:
-            # super.foo(as) -> _super(this, "foo").call(this=this, method="foo", Args(as))
-            this = Object.set(term.target, "name", "this")
-            target = {type="call", target=Object.set(term.target, "name", "_super"), args=[{v=this},{v={type="string",data=term.method}}]}
-            callargs = {type="call", target=Object.set(term.target, "name", "Args"), args=term.args}
-            args = [{v=this,n="this"},{v={type="string",data=term.method},n="method"},{v=callargs}]
-            lex(scope, {type="method",method="call",pos=term.pos,{target,args}})
-        { term.type == "method" or term.type == "safemethod" }:
-            target = lex(scope, term.target)
-            names = (term?args or []).map: stm -> stm?n
-            args = (term?args or []).map: stm -> lex(scope, stm.v)
-            # `x[k] = v`: x.set(k, v) only when x can change, a List.set would give a new list
-            if term?index:
-                return {type="method",method="set",target=settable(target, term.pos),{args,names},block=null,pos=term.pos}
-            block = { term?block }: lex(scope, term.block)
-                    {            }: null
-            {type=term.type,method=term.method,{target,args,names,block},pos=term?pos}
-        { term.type == "async" }:
-            body = { term?body }: term.body
-                   {           }: [term.rhs]
-            function = lextop(scope, {type="scope",{body},pos=term?pos})
+                scope.add(to.name, to.pos)
+            { to.type == "localdecl" }: scope.add(to.name, to.pos)
+            { to.type == "newvar" or to.type == "localvar" }:
+                scope.add(to.name, to.pos, type="var")
+                ref = scope.ref(to.name, peek=true)
+                type = ids[ref?id]
+                assert type?type == "var"
+                return ref
+            { to.type == "field" or to.type == "declfield" }:
+                scope.add(".$(to.name)", to.pos) # anonymous local
+            {                     }:
+                line, char = lineFromPos(to.pos)
+                throw "assigning to '$(to.name)' is not yet supported"
+        )
+        assigns = locals.map(l, n ->
+            to = term.multi[n]
+            value = {type="local", at=locals[n]}
+            name = {type="string",data=to.name}
+            { to.type == "local"  }:
+                if not isNumber(l): return null
+                ref = scope.ref(to.name, peek=true)
+                if ref?type != "member": return null
+                {type="method",target=ref.target,method="_set",args=[name,value],pos=to?pos}
+            { to.type == "newvar" or to.type == "localvar" or to.type == "localdecl" }: null
+            { to.type == "declfield" }: setfield(scope, to.name, value, to.pos)
+            { to.type == "field"  }:
+                target = lex(scope, to.target)
+                {type="method",target=target,method="_set",args=[name,value],pos=to?pos}
+            {                     }: assert false # TODO this.x, this.y = ...
+        )
+        {type="multiassign",{value,locals,assigns}}
+    lexers["call"] = scope, term, name, pos ->
+        target = lex(scope, term.target)
+        if target?type == "global" and target.name == "assert":
+            checked = assertCall(scope, term)
+            if checked: return checked
+        names = (term?args or []).map: stm -> stm?n
+        args = (term?args or []).map: stm -> lex(scope, stm.v)
+        block = { term?block }: lex(scope, term.block)
+                {            }: null
+        if target?member == "class":
+            # an inner class, `Cell(1)` or `Cell()`: get it, then call it
+            return {type="call",{target,args,names,block},pos=term?pos}
+        if target?member:
+            return {type="method",target=target.target,method=target.method,{args,names,block},pos=term?pos}
+        if target?type == "return" or target?type == "goto":
+            t = {type="global",name=target.type,pos=term?pos}
+            return {type="call",target=t,args=[target.scope]+args,names=[null]+names,{block},pos=term?pos}
+        if target?type == "break" or target?type == "continue":
+            t = {type="global",name=target.type, pos=term?pos}
+            s = lex(scope, {type="list",data=target.scope, pos=term?pos})
+            return {type="call",target=t,args=[s]+args,names=[null]+names,{block}, pos=term?pos}
+        {type="call",{target,args,names,block},pos=term?pos}
+    lexsuper = scope, term ->
+        # super.foo(as) -> _super(this, "foo").call(this=this, method="foo", Args(as))
+        this = Object.set(term.target, "name", "this")
+        target = {type="call", target=Object.set(term.target, "name", "_super"), args=[{v=this},{v={type="string",data=term.method}}]}
+        callargs = {type="call", target=Object.set(term.target, "name", "Args"), args=term.args}
+        args = [{v=this,n="this"},{v={type="string",data=term.method},n="method"},{v=callargs}]
+        lex(scope, {type="method",method="call",pos=term.pos,{target,args}})
+    lexers["method"] = scope, term, name, pos ->
+        if term.type == "method" and term.target?name == "super": return lexsuper(scope, term)
+        target = lex(scope, term.target)
+        names = (term?args or []).map: stm -> stm?n
+        args = (term?args or []).map: stm -> lex(scope, stm.v)
+        # `x[k] = v`: x.set(k, v) only when x can change, a List.set would give a new list
+        if term?index:
+            return {type="method",method="set",target=settable(target, term.pos),{args,names},block=null,pos=term.pos}
+        block = { term?block }: lex(scope, term.block)
+                {            }: null
+        {type=term.type,method=term.method,{target,args,names,block},pos=term?pos}
+    lexers["safemethod"] = lexers["method"]
+    lexers["async"] = scope, term, name, pos ->
+        body = { term?body }: term.body
+               {           }: [term.rhs]
+        function = lextop(scope, {type="scope",{body},pos=term?pos})
+        _, fn = functions.add({name="",open=false,function=function})
+        {type="async",body={type="function",function=fn}}
+    lexers["not"] = scope, term, name, pos ->
+        rhs = lex(scope, term.rhs)
+        {type="not", {rhs}, pos=term?pos}
+    lexers["~"] = scope, term, name, pos ->
+        rhs = lex(scope, term.rhs)
+        {type="~", {rhs}, pos=term?pos}
+    lexers["-"] = scope, term, name, pos ->
+        rhs = lex(scope, term.rhs)
+        {type="-", {rhs}, pos=term?pos}
+    lexers["op"] = scope, term, name, pos ->
+        lhs = lex(scope, term.lhs)
+        rhs = lex(scope, term.rhs)
+        {type="op", op=term.op, {lhs, rhs}, pos=term.pos}
+    lexers["ref"] = scope, term, name, pos ->
+        # a peek ref reads a name without closing the function or class it names: its body is
+        # still compiled at the first real read, seeing the names defined until then (the
+        # live editor's traces use it, see hiddenTrace in modules/live/server.tl)
+        ref = { term?peek }: scope.ref(term.name, pos=term?pos, peek=true)
+              {           }: scope.ref(term.name, pos=term?pos)
+        if ref.type == "member": return memberCall(ref, [], [], null, term?pos)
+        return ref
+    lexers["varref"] = lexers["ref"]
+    lexers["setfieldop"] = scope, term, name, pos ->
+        postif = conditionalOpAssign(term, term.rhs.v, v -> {rhs={v=v}})
+        if postif: return lex(scope, postif)
+        # o.f op= v is one message to o: v first, then o.f read, changed and written holding the
+        # lock of o, so no other task's call on o comes between (a scope of its own, for the hidden
+        # locals): (.opvalue = v; .opassign = o; _with_lock(.opassign): .opassign._set("f", .opassign.f op .opvalue))
+        pos = term.pos
+        target = {type="ref",name=".opassign",{pos}}
+        value = {type="ref",name=".opvalue",{pos}}
+        lhs = {type="method",method=term.field,{target,pos}}
+        op = {type="op",op=term.op,{lhs},rhs=value,{pos}}
+        set = {type="method",method="_set",args=[{v={type="string",data=term.field}},{v=op}],{target,pos}}
+        locked = {type="call",target={type="ref",name="_with_lock",{pos}},args=[{v=target}],block={type="block",body=[set],{pos}},{pos}}
+        initv = {type="assign",to={type="local",name=".opvalue",{pos}},value=term.rhs.v}
+        inito = {type="assign",to={type="local",name=".opassign",{pos}},value=term.target}
+        lex(scope, {type="scope",body=[initv, inito, locked],{pos},synthetic=true})
+    lexers["setindexop"] = scope, term, name, pos ->
+        postif = conditionalOpAssign(term, term.rhs.v, v -> {rhs={v=v}})
+        if postif: return lex(scope, postif)
+        # x[k] op= v -> _setindexop(x, k, <op function>, v), evaluates x and k once,
+        # and a missing slot (undefined) counts as null, like an unset var
+        key = lex(scope, term.key.v)
+        target = settable(lex(scope, term.target), term.pos)
+        fn = {type="global",name=opname(term.op),pos=term.pos}
+        value = lex(scope, term.rhs.v)
+        {type="call",target={type="global",name="_setindexop",pos=term.pos},args=[target,key,fn,value],pos=term.pos}
+    lexers["assignop"] = scope, term, name, pos ->
+        postif = conditionalOpAssign(term, term.value, v -> {value=v})
+        if postif: return lex(scope, postif)
+        ref = scope.ref(term.to)
+        if ref.type == "member":
+            # `count += 1` on a var field is `this.count = this.count + 1`
+            if not ref.var:
+                line, char = lineFromPos(term.pos)
+                throw "cannot change '$(term.to)' on line $line: it is a field that does not change; declare it 'var $(term.to)' to make it one that can"
+            rhs = lex(scope, term.value)
+            value = {type="op",op=term.op,lhs=memberCall(ref, [], [], null, term.pos),{rhs},pos=term.pos}
+            return {type="method",target=ref.target,method="_set",args=[{type="string",data=term.to},value],pos=term.pos}
+        if ref.type == "global":
+            line, char = lineFromPos(term.pos)
+            throw "cannot change '$(term.to)' on line $line: it is not defined; define it first with 'var $(term.to) = ...'"
+        if ref?stype != "var":
+            line, char = lineFromPos(term.pos)
+            throw "cannot change '$(term.to)' on line $line: it is not a var; define it with 'var $(term.to) = ...' to change it later"
+        # `x op= v` on a var is one message: v first, then one call reads x, applies the operator
+        # and writes the result, so no other task's write comes between (see _opassign); it gets
+        # the env that holds the var ("slotenv") and the slot in it
+        value = lex(scope, term.value)
+        slot = {type="slotenv",target=ref}
+        fn = {type="global",name=opname(term.op),pos=term.pos}
+        {type="call",target={type="global",name="_opassign",pos=term.pos},args=[slot,ref.at - 1,fn,value],pos=term.pos}
+    lexers["list"] = scope, term, name, pos ->
+        data = (term?data or []).map(term -> lex(scope, term))
+        {type=term.type,{data}, pos=term?pos}
+    lexers["set"] = lexers["list"]
+    lexers["object"] = scope, term, name, pos ->
+        map = Map.mutable
+        fill = List.mutable
+        (term?data or []).each: entry ->
+            { entry?names }:
+                entry.names.each(term ->
+                    map[term.name] = null
+                    fill.add([term.name, lex(scope, term)])
+                )
+            {             }:
+                map[entry.n] = null
+                fill.add([entry.n,lex(scope, entry.v)])
+        #if fill.size == 0: return {type="data", data=map.toObject}, true
+        {type=term.type, {fill, map}}
+    lexers["map"] = lexers["object"]
+    lexers["guards"] = scope, term, name, pos ->
+        gs = term.guards.map(guard ->
+            cond = lex(scope, (guard?cond or "true"))
+            function = lextop(scope,{type="block", body=guard.body, pos=guard.pos})
             _, fn = functions.add({name="",open=false,function=function})
-            {type="async",body={type="function",function=fn}}
-        { term.type == "not" }:
-            rhs = lex(scope, term.rhs)
-            {type="not", {rhs}, pos=term?pos}
-        { term.type == "~" }:
-            rhs = lex(scope, term.rhs)
-            {type="~", {rhs}, pos=term?pos}
-        { term.type == "-" }:
-            rhs = lex(scope, term.rhs)
-            {type="-", {rhs}, pos=term?pos}
-        { term.type == "op"  }:
-            lhs = lex(scope, term.lhs)
-            rhs = lex(scope, term.rhs)
-            {type="op", op=term.op, {lhs, rhs}, pos=term.pos}
-        { term.type == "ref" or term.type == "varref" }:
-            # a peek ref reads a name without closing the function or class it names: its body is
-            # still compiled at the first real read, seeing the names defined until then (the
-            # live editor's traces use it, see hiddenTrace in modules/live/server.tl)
-            ref = { term?peek }: scope.ref(term.name, pos=term?pos, peek=true)
-                  {           }: scope.ref(term.name, pos=term?pos)
-            if ref.type == "member": return memberCall(ref, [], [], null, term?pos)
-            return ref
-        { term.type == "setfieldop" }:
-            postif = conditionalOpAssign(term, term.rhs.v, v -> {rhs={v=v}})
-            if postif: return lex(scope, postif)
-            # o.f op= v is one message to o: v first, then o.f read, changed and written holding the
-            # lock of o, so no other task's call on o comes between (a scope of its own, for the hidden
-            # locals): (.opvalue = v; .opassign = o; _with_lock(.opassign): .opassign._set("f", .opassign.f op .opvalue))
-            pos = term.pos
-            target = {type="ref",name=".opassign",{pos}}
-            value = {type="ref",name=".opvalue",{pos}}
-            lhs = {type="method",method=term.field,{target,pos}}
-            op = {type="op",op=term.op,{lhs},rhs=value,{pos}}
-            set = {type="method",method="_set",args=[{v={type="string",data=term.field}},{v=op}],{target,pos}}
-            locked = {type="call",target={type="ref",name="_with_lock",{pos}},args=[{v=target}],block={type="block",body=[set],{pos}},{pos}}
-            initv = {type="assign",to={type="local",name=".opvalue",{pos}},value=term.rhs.v}
-            inito = {type="assign",to={type="local",name=".opassign",{pos}},value=term.target}
-            lex(scope, {type="scope",body=[initv, inito, locked],{pos},synthetic=true})
-        { term.type == "setindexop" }:
-            postif = conditionalOpAssign(term, term.rhs.v, v -> {rhs={v=v}})
-            if postif: return lex(scope, postif)
-            # x[k] op= v -> _setindexop(x, k, <op function>, v), evaluates x and k once,
-            # and a missing slot (undefined) counts as null, like an unset var
-            key = lex(scope, term.key.v)
-            target = settable(lex(scope, term.target), term.pos)
-            fn = {type="global",name=opname(term.op),pos=term.pos}
-            value = lex(scope, term.rhs.v)
-            {type="call",target={type="global",name="_setindexop",pos=term.pos},args=[target,key,fn,value],pos=term.pos}
-        { term.type == "assignop" }:
-            postif = conditionalOpAssign(term, term.value, v -> {value=v})
-            if postif: return lex(scope, postif)
-            ref = scope.ref(term.to)
-            if ref.type == "member":
-                # `count += 1` on a var field is `this.count = this.count + 1`
-                if not ref.var:
-                    line, char = lineFromPos(term.pos)
-                    throw "cannot change '$(term.to)' on line $line: it is a field that does not change; declare it 'var $(term.to)' to make it one that can"
-                rhs = lex(scope, term.value)
-                value = {type="op",op=term.op,lhs=memberCall(ref, [], [], null, term.pos),{rhs},pos=term.pos}
-                return {type="method",target=ref.target,method="_set",args=[{type="string",data=term.to},value],pos=term.pos}
-            if ref.type == "global":
-                line, char = lineFromPos(term.pos)
-                throw "cannot change '$(term.to)' on line $line: it is not defined; define it first with 'var $(term.to) = ...'"
-            if ref?stype != "var":
-                line, char = lineFromPos(term.pos)
-                throw "cannot change '$(term.to)' on line $line: it is not a var; define it with 'var $(term.to) = ...' to change it later"
-            # `x op= v` on a var is one message: v first, then one call reads x, applies the operator
-            # and writes the result, so no other task's write comes between (see _opassign); it gets
-            # the env that holds the var ("slotenv") and the slot in it
-            value = lex(scope, term.value)
-            slot = {type="slotenv",target=ref}
-            fn = {type="global",name=opname(term.op),pos=term.pos}
-            {type="call",target={type="global",name="_opassign",pos=term.pos},args=[slot,ref.at - 1,fn,value],pos=term.pos}
-        { term.type == "list" or term.type == "set" }:
-            data = (term?data or []).map(term -> lex(scope, term))
-            {type=term.type,{data}, pos=term?pos}
-        { term.type == "object" or term.type == "map" }:
-            map = Map.mutable
-            fill = List.mutable
-            (term?data or []).each: entry ->
-                { entry?names }:
-                    entry.names.each(term ->
-                        map[term.name] = null
-                        fill.add([term.name, lex(scope, term)])
-                    )
-                {             }:
-                    map[entry.n] = null
-                    fill.add([entry.n,lex(scope, entry.v)])
-            #if fill.size == 0: return {type="data", data=map.toObject}, true
-            {type=term.type, {fill, map}}
-        { term.type == "guards" }:
-            gs = term.guards.map(guard ->
-                cond = lex(scope, (guard?cond or "true"))
-                function = lextop(scope,{type="block", body=guard.body, pos=guard.pos})
-                _, fn = functions.add({name="",open=false,function=function})
-                block = {type="function",function=fn}
-                {{cond, block}}
-            )
-            {type="guards",guards=gs}
-        { }:
-            print "ERROR"
-            print repr(term)
-            throw "unknown term $(term.type)"
+            block = {type="function",function=fn}
+            {{cond, block}}
+        )
+        {type="guards",guards=gs}
 
-    emit = term ->
-        { term == "undefined" }: ["undef"]
-        { term == "null"      }: ["null"]
-        { term == "false"     }: ["false"]
-        { term == "true"      }: ["true"]
-        { isNumber(term) }:
-            { isFloat(term) or isDecimal(term) }: ["data", term]
-            { term < 0      }: ["data", term]
-            { term >= 2^25  }: ["data", term]
-            {               }: ["int", term]
-        { term.type == "string"   }: ["data", term.data]
-        { term.type == "data"     }: ["data", term.data]
-        { term.type == "function" }: ["bind", term.function]
-        { term.type == "system"   }: ["system", term.name]
-        { term.type == "assign"   }: emit(term.value) + ["store", term.to.at - 1]
-        { term.type == "vset"     }:
-            { term.target.type == "env" }: emit(term.value) + ["evstore", term.target.up - 1, term.target.at - 1]
-            {                           }: emit(term.value) + ["vstore", term.target.at - 1]
-        { term.type == "multiassign" }:
-            v = emit(term.value)
-            ls = term.locals.map(l, n ->
-                { isNumber(l)     }: ["rstore", n - 1, l - 1]
-                { l.type == "env" }: ["evrstore", n - 1, l.up - 1, l.at - 1]
-                {                 }: ["vrstore", n - 1, l.at - 1]
-            ).flatten
-            as = term.assigns.filter.map(a -> emit(a)).flatten
-            v + ls + as
-        { term.type == "field" }:
-            ["mcall", term?pos, 0, "this", "data", term.name, "invoke", term?pos]
-        { term.type == "call" }:
-            target = emit(term.target)
-            args = (term?args or []).map(arg -> emit(arg))
-            if term?block:
-                names = term.names.add("block")
-                args = args.add(emit(term.block))
-                return ["fcalln", term?pos, args.size, {ns=names}] + target + args + ["invoke", term?pos]
-            if try(term.names.filter.size > 0):
-                return ["fcalln", term?pos, args.size, {ns=term.names}] + target + args + ["invoke", term?pos]
-            ["fcall", term?pos, args.size] + target + args + ["invoke", term?pos]
-        { term.type == "method" or term.type == "safemethod" }:
-            target = emit(term.target)
-            args = (term?args or []).map(arg -> emit(arg))
-            s = bool(term.type == "safemethod", "s", "")
-            if term?block:
-                names = term.names.add("block")
-                args = args.add(emit(term.block))
-                return ["mcalln$s", term?pos, args.size, {ns=names}] + target + ["data", term.method] + args + ["invoke", term?pos]
-            if try(term.names.filter.size > 0):
-                return ["mcalln$s", term?pos, args.size, {ns=term.names}] + target + ["data", term.method] + args + ["invoke", term?pos]
-            ["mcall$s", term?pos, args.size] + target + ["data", term.method] + args + ["invoke", term?pos]
-        { term.type == "async" }:
-            body = emit(term.body)
-            ["fcall", term?pos, 1, "global", term?pos, "_Task_new", body, "invoke", term?pos]
-        { term.type == "not" }:
-            rhs = emit(term.rhs)
-            ["fcall", term?pos, 1, "global", term?pos, "not", rhs, "invoke", term?pos]
-        { term.type == "~" }:
-            rhs = emit(term.rhs)
-            ["fcall", term?pos, 1, "global", term?pos, "bnot", rhs, "invoke", term?pos]
-        { term.type == "-" }:
-            rhs = emit(term.rhs)
-            ["fcall", term?pos, 1, "global", term?pos, "neg", rhs, "invoke", term?pos]
-        { term.type == "op"  }:
-            lhs = emit(term.lhs)
-            rhs = emit(term.rhs)
-            ["fcall", term?pos, 2, "global", term?pos, opname(term.op), lhs, rhs, "invoke", term?pos]
-        { term.type == "guards" }:
-            term.guards.map(term ->
-                [emit(term.cond), "ccall", term?pos, 0, emit(term.block), "invoke", term?pos]
-            ).flatten + ["cerr"]
-        { term.type == "local"  }:
-            { term?var }: ["vget", term.at - 1]
-            {          }: ["local", term.at - 1]
-        { term.type == "arg"    }: ["arg", term.at - 1]
-        { term.type == "env"    }:
-            { term?var }: ["evget", term.up - 1, term.at - 1]
-            {          }: ["env", term.up - 1, term.at - 1]
-        { term.type == "envarg" }: ["envarg", term.up - 1, term.at - 1]
-        { term.type == "slotenv" }:
-            { term.target.type == "env" }: ["evenv", term.target.up - 1, term.target.at - 1]
-            {                           }: ["venv", term.target.at - 1]
-        { term.type == "global" }: ["global", term?pos, term.name]
-        { term.type == "args"   }: ["args"]
-        { term.type == "envargs"}: ["envargs", term.up - 1]
-        { term.type == "this"   }: ["this"]
-        { term.type == "envthis"}: ["envthis", term.up - 1]
-        { term.type == "list" }:
-            elements = term.data.map(entry -> emit(entry))
-            ["fcall", term?pos, elements.size, "global", term?pos, "__list"] + elements + ["invoke", term?pos]
-        { term.type == "set" }:
-            elements = term.data.map(entry -> emit(entry))
-            ["fcall", term?pos, elements.size, "global", term?pos, "__set"] + elements + ["invoke", term?pos]
-        { term.type == "object" }:
-            fill = term.fill.map(e -> ["data", e[1]] + emit(e[2]))
-            ["fcall", term?pos, 1 + fill.size * 2, "global", term?pos, "__object", "data", term.map.toObject] + fill + ["invoke", term?pos]
-        { term.type == "map" }:
-            # __map(key, value, ...): keys are values, not only names
-            fill = term.fill.map(e -> ["data", e[1]] + emit(e[2]))
-            ["fcall", term?pos, fill.size * 2, "global", term?pos, "__map"] + fill + ["invoke", term?pos]
-        { term.type == "class" }:
-            ["fcall", term?pos, 2, "global", term?pos, "_bless", emit(term.methods), emit(term.class), "invoke", term?pos]
-        { }:
-            print "ERROR"
-            print repr(term)
-            throw "unknown term $(term?type), $(repr term)"
+    # ---- the bytes: data, and the code of functions ----
 
-    # an OP_STMT before each statement that came from the source (fn.stmts: [first, last] in fn.body),
-    # so the VM knows where statements start (tracing, breakpoints); not before what the compiler adds
-    emittop = fn, name ->
-        stmts = fn?stmts
-        code = fn.body.map(term, n ->
-            if stmts and n >= stmts[1] and n <= stmts[2]: return ["stmt"] + emit(term)
-            emit(term)
-        ).flatten
-        {{code},name=(fn?name or name or ""),locals=fn.locals,args=fn.args,pos=fn.pos,scope=fn?scope}
+    datas = List.mutable              # the literals, functions too, each as bytes
+    dataIndex = Map.mutable           # a value -> its reference
+    fractionIndex = Map.mutable       # the same for values with a Decimal or Float in them, by dataKey
+    globalNames = List.mutable
+    globalsIndex = Map.mutable
 
-    parseemit = text, ast, linkframe ->
-        ast = { ast }: ast
-              {     }: parse(text)
-        ast = lextop(Scope(null), ast, linkframe)
-        # TODO wait until stable? as closing functions might produce new functions ...
-        functions.each: fn, n -> if fn.open: closefn(n)
-        functions.each: fn, n -> if fn.open: closefn(n)
-        functions.each: fn, n -> if fn.open: closefn(n)
-        #functions.each: fn, n -> print "fn $n:", repr(fn)
-        #print "fn 0:", repr(ast)
-        functions.each: fn, n -> functions[n] = emittop(fn.function, fn.name)
-        main = emittop(ast, "<main>")
-        return main, functions
+    # whether there is a Decimal or Float in v, a value of an argspec
+    hasFraction = v ->
+        { isList(v) }: v.any(x -> hasFraction(x))
+        {           }: isDecimal(v) or isFloat(v)
 
-    # cache the position to line information for a little bit
-    lines = (
-        var $at = 0
-        lines = List.mutable
-        loop:
-            $at = text.find('\n', $at + 1)
-            if not $at:
-                lines.add(text.size)
-                break
-            if $at: lines.add($at)
-        lines.toList
-    )
-
-    lineFromPos = pos ->
-        var $min = 1
-        var $max = lines.size
-        while $min < $max:
-            mid = ($min + $max) // 2
-            { lines[mid] < pos }: $min = mid + 1
-            {                  }: $max = mid
-        return $min, pos - $min
-
-    # the key of a value in dataIndex: values that are == but of another type, like 1 and 1.0 or
-    # 99 and 'c', are different data
+    # the key of a value with a fraction: 1 and 1.0 are ==, and so are 0.5 and 0.50, but different data
     dataKey = v ->
-        { isDecimal(v) }: ["Decimal", v.toString] # 0.5 and 0.50 are == but print differently
+        { isDecimal(v) }: ["Decimal", v.toString]
         { isList(v)   }: ["List"] + v.map(x -> dataKey(x))
-        { isObject(v) }: ["Object"] + Object.keys(v).sort.map(k -> [k, dataKey(Object.get(v, k))])
         {             }: [_type_name(v), v]
-    builder_new = functions -> {
-        functions = functions
-        datas = List.mutable
-        dataIndex = Map.mutable
-        globals = List.mutable
-        globalsIndex = Map.mutable
-        functions = Map.mutable
-        data = v, code ->
-            if not code and not isFloat(v) and not isDecimal(v):
-                ref = encodeLiteral v
-                if ref: return ref
+
+    addData = bin ->
+        _, at = datas.add(bin)
+        encodeInt(at - 1)
+
+    # a reference to value v; code: from code, where a direct literal would be an instruction
+    data = v, code(=false) ->
+        if isString(v):
+            if v == "" and not code: return encodeLiteral(v)
+            return dataIndex[v] or dataIndex.set(v, addData(encodeString(v)))
+        if hasFraction(v):
             key = dataKey(v)
-            ref = this.dataIndex[key]
+            ref = fractionIndex[key]
             if ref: return ref
-            bin = { isList(v)   }: encodeList(v.map(v -> this.data(v)))
-                  # keys sorted: an Object keeps the order it was made in, here a MutableMap's, which
-                  # differs between VMs; sorted, any VM writes the same bytes
-                  { isObject(v) }: encodeMap(Object.keys(v).sort.map(k -> [this.data(k), this.data(Object.get(v, k))]).flatten)
-                  { isString(v) }: encodeString(v)
-                  { isFloat(v)  }: encodeFloat(v)
+            bin = { isList(v)    }: encodeList(v.map(x -> data(x)))
                   { isDecimal(v) }: encodeDecimal(v)
-                  { isNumber(v) }: encodeNumber(v)
-                  {             }: Error("don't know how to encode: $(repr(v))").throw
-            _, at = this.datas.add(bin)
-            #print "data", at, repr(v)
-            this.dataIndex[key] = encodeInt(at - 1)
-        global = v ->
-            assert isString(v)
-            ref = this.globalsIndex[v]
+                  {              }: encodeFloat(v)
+            return fractionIndex.set(key, addData(bin))
+        plainData(v, code)
+
+    # a reference to a value without a Decimal or Float in it
+    plainData = v, code(=false) ->
+        if not code:
+            ref = encodeLiteral(v)
             if ref: return ref
-            ref = this.data(v)
-            _, at = this.globals.add(ref)
-            this.globalsIndex[v] = encodeInt(at - 1)
-        function = name, code, locals, argspecs, debuginfo, scope ->
-            code = code.add("end")
-            #print "code:", name, debuginfo.line, repr(code)[:20]
-            bin = writeCode(this, {{name, locals, argspecs, code, debuginfo}}, scope)
-            _, at = this.datas.add(bin)
-            #print "function", at, name
-            this.functions[name] = encodeInt(at - 1)
-        code = v ->
-            fn = functions[v]
-            # offset is where the function starts in the source, so it can be found (_module_code_at)
-            return this.function(fn.name, fn.code, fn.locals, fn.args, {line=lineFromPos(fn.pos),text="",offset=fn.pos or 0,pos=[]}, fn?scope)
-        create = ->
-            buf = Buffer.new
-            buf.write("tl01")
-            buf.write(encodeInt(this.datas.size + 1))
-            this.datas[:-2].each: v -> buf.write(v)
-            buf.write(encodeList(this.globals)) # then globals
-            buf.write(this.datas[-1]) # then main
-            return buf
-    }
+        ref = dataIndex[v]
+        if ref: return ref
+        bin = { isInt(v)    }: encodeNumber(v)
+              { isString(v) }: encodeString(v)
+              { isList(v)   }: encodeList(v.map(x -> plainData(x)))
+              # keys sorted: an Object keeps the order it was made in, here a MutableMap's, which
+              # differs between VMs; sorted, any VM writes the same bytes
+              { isObject(v) }: encodeMap(Object.keys(v).sort.map(k -> [plainData(k), plainData(Object.get(v, k))]).flatten)
+              {             }: Error("don't know how to encode: $(repr(v))").throw
+        dataIndex.set(v, addData(bin))
 
-    compilemain = main, function ->
-        name = main?name or "<main>"
-        locals = main?locals or []
-        argspec = main?args or []
-        text = main?text or ""
-        pos = main?pos or []
+    globalData = name ->
+        ref = globalsIndex[name]
+        if ref: return ref
+        ref = data(name)
+        _, at = globalNames.add(ref)
+        globalsIndex.set(name, encodeInt(at - 1))
 
-        builder = builder_new(functions)
-        builder.function(name, main.code, locals, argspec, {line=lineFromPos(main.pos),text=text,offset=0,pos=[],lines=lines}, main?scope)
-        builder.create
+    # ---- emit: the code of a term into out, a Buffer; pos has the position of each call in it ----
 
-    main, functions2 = parseemit(text, ast, args.get("link", null))
-    buf = compilemain(main, functions2)
+    # the start of a call: op with its number of arguments, and with names when some are named; a
+    # block is an argument named so
+    emitCall = term, op, size, out, pos ->
+        pos.add(term?pos)
+        names = term?names or []
+        if term?block:
+            out.write(op + 0b1_0000, encodeInt(size + 1), data(names.add("block")))
+        else if names.any:
+            out.write(op + 0b1_0000, encodeInt(size), data(names))
+        else: out.write(op, encodeInt(size))
+
+    emitArgs = term, out, pos ->
+        (term?args or []).each: arg -> emit(arg, out, pos)
+        if term?block: emit(term.block, out, pos)
+        out.write(OP_INVOKE)
+        pos.add(term?pos)
+
+    # a call of the global called name, its arguments are terms
+    emitGlobal = term, name, args, out, pos ->
+        pos.add(term?pos, term?pos)
+        out.write(OP_FCALL, encodeInt(args.size), OP_GLOBAL, globalData(name))
+        args.each: arg -> emit(arg, out, pos)
+        out.write(OP_INVOKE)
+        pos.add(term?pos)
+
+    emitters = Map.mutable
+    emit = term, out, pos ->
+        if isString(term): return out.write(OP_WORDS[term])
+        if isNumber(term):
+            if isInt(term) and term >= 0 and term < 27: return out.write(OP_INT, term)
+            return out.write(OP_DATA, data(term, true))
+        fn = emitters[term.type]
+        if fn: return fn(term, out, pos)
+        print "ERROR"
+        print repr(term)
+        throw "unknown term $(term?type), $(repr term)"
+
+    # the code of a function as data, a reference to it: a head with its name, arguments and locals and
+    # what debugging needs, then its instructions
+    writeCode = fn, name, debuginfo ->
+        out = Buffer.new
+        pos = List.mutable
+        # an OP_STMT before each statement that came from the source (fn.stmts: [first, last] in
+        # fn.body), so the VM knows where statements start (tracing, breakpoints); not before what the
+        # compiler adds
+        stmts = fn?stmts
+        fn.body.each: term, n ->
+            if stmts and n >= stmts[1] and n <= stmts[2]: out.write(OP_STMT)
+            emit(term, out, pos)
+        out.write(OP_END)
+
+        head = Buffer.new
+        head.write(data(name))
+        head.write(data(fn.args)) # TODO split up in 3 lists argnames, argdefaults, arglazy, null should be fine for any
+        head.write(plainData(fn.locals))
+        # mutable or not, null is fine if no mutables
+        head.write(plainData(bool(fn?scope, fn?scope?localvars, null)))
+        head.write(plainData(Object.set(debuginfo, {pos=pos.toList})))
+
+        size = head.size + out.size
+        if size < 32: return addData(Bytes(0b1010_0000 | size, head, out))
+        addData(Bytes(0b1110_0101, encodeInt(size), head, out))
+
+    functionData = n ->
+        fn = functions[n].function
+        line, char = lineFromPos(fn.pos)
+        # offset is where the function starts in the source, so it can be found (_module_code_at)
+        writeCode(fn, functions[n]?name or "", {{line},text="",offset=fn.pos or 0})
+
+    emitters["data"] = term, out, pos -> out.write(OP_DATA, data(term.data, true))
+    emitters["string"] = emitters["data"]
+    emitters["function"] = term, out, pos -> out.write(OP_BIND, functionData(term.function))
+    emitters["assign"] = term, out, pos ->
+        emit(term.value, out, pos)
+        out.write(OP_STORE, encodeInt(term.to.at - 1))
+    emitters["vset"] = term, out, pos ->
+        emit(term.value, out, pos)
+        { term.target.type == "env" }: out.write(OP_EVSTORE, encodeInt(term.target.up - 1), encodeInt(term.target.at - 1))
+        {                           }: out.write(OP_VSTORE, encodeInt(term.target.at - 1))
+    emitters["multiassign"] = term, out, pos ->
+        emit(term.value, out, pos)
+        term.locals.each: l, n ->
+            { isNumber(l)     }: out.write(OP_RSTORE, encodeInt(n - 1), encodeInt(l - 1))
+            { l.type == "env" }: out.write(OP_EVRSTORE, encodeInt(n - 1), encodeInt(l.up - 1), encodeInt(l.at - 1))
+            {                 }: out.write(OP_VRSTORE, encodeInt(n - 1), encodeInt(l.at - 1))
+        term.assigns.each: a -> if a: emit(a, out, pos)
+    emitters["call"] = term, out, pos ->
+        emitCall(term, OP_FCALL, (term?args or []).size, out, pos)
+        emit(term.target, out, pos)
+        emitArgs(term, out, pos)
+    emitters["method"] = term, out, pos ->
+        emitCall(term, OP_MCALL, (term?args or []).size, out, pos)
+        emit(term.target, out, pos)
+        out.write(OP_DATA, data(term.method, true))
+        emitArgs(term, out, pos)
+    emitters["safemethod"] = term, out, pos ->
+        emitCall(term, OP_MCALLS, (term?args or []).size, out, pos)
+        emit(term.target, out, pos)
+        out.write(OP_DATA, data(term.method, true))
+        emitArgs(term, out, pos)
+    emitters["async"] = term, out, pos -> emitGlobal(term, "_Task_new", [term.body], out, pos)
+    emitters["not"] = term, out, pos -> emitGlobal(term, "not", [term.rhs], out, pos)
+    emitters["~"] = term, out, pos -> emitGlobal(term, "bnot", [term.rhs], out, pos)
+    emitters["-"] = term, out, pos -> emitGlobal(term, "neg", [term.rhs], out, pos)
+    emitters["op"] = term, out, pos -> emitGlobal(term, opname(term.op), [term.lhs, term.rhs], out, pos)
+    emitters["list"] = term, out, pos -> emitGlobal(term, "__list", term.data, out, pos)
+    emitters["set"] = term, out, pos -> emitGlobal(term, "__set", term.data, out, pos)
+    emitFill = term, out, pos ->
+        term.fill.each: e ->
+            out.write(OP_DATA, data(e[1], true))
+            emit(e[2], out, pos)
+        out.write(OP_INVOKE)
+        pos.add(term?pos)
+    emitters["object"] = term, out, pos ->
+        pos.add(term?pos, term?pos)
+        out.write(OP_FCALL, encodeInt(1 + term.fill.size * 2), OP_GLOBAL, globalData("__object"), OP_DATA, data(term.map.toObject, true))
+        emitFill(term, out, pos)
+    emitters["map"] = term, out, pos ->
+        # __map(key, value, ...): keys are values, not only names
+        pos.add(term?pos, term?pos)
+        out.write(OP_FCALL, encodeInt(term.fill.size * 2), OP_GLOBAL, globalData("__map"))
+        emitFill(term, out, pos)
+    emitters["guards"] = term, out, pos ->
+        term.guards.each: guard ->
+            emit(guard.cond, out, pos)
+            pos.add(term?pos)
+            out.write(OP_CCALL, 0)
+            emit(guard.block, out, pos)
+            out.write(OP_INVOKE)
+            pos.add(term?pos)
+        out.write(OP_CERR)
+    emitters["local"] = term, out, pos ->
+        { term?var }: out.write(OP_VGET, encodeInt(term.at - 1))
+        {          }: out.write(OP_LOCAL, encodeInt(term.at - 1))
+    emitters["arg"] = term, out, pos -> out.write(OP_ARG, encodeInt(term.at - 1))
+    emitters["env"] = term, out, pos ->
+        { term?var }: out.write(OP_EVGET, encodeInt(term.up - 1), encodeInt(term.at - 1))
+        {          }: out.write(OP_ENV, encodeInt(term.up - 1), encodeInt(term.at - 1))
+    emitters["envarg"] = term, out, pos -> out.write(OP_ENVARG, encodeInt(term.up - 1), encodeInt(term.at - 1))
+    emitters["slotenv"] = term, out, pos ->
+        { term.target.type == "env" }: out.write(OP_EVENV, encodeInt(term.target.up - 1), encodeInt(term.target.at - 1))
+        {                           }: out.write(OP_VENV, encodeInt(term.target.at - 1))
+    emitters["global"] = term, out, pos ->
+        pos.add(term?pos)
+        out.write(OP_GLOBAL, globalData(term.name))
+    emitters["args"] = term, out, pos -> out.write(OP_ARGS)
+    emitters["envargs"] = term, out, pos -> out.write(OP_ENVARGS, encodeInt(term.up - 1))
+    emitters["this"] = term, out, pos -> out.write(OP_THIS)
+    emitters["envthis"] = term, out, pos -> out.write(OP_ENVTHIS, encodeInt(term.up - 1))
+
+    # the main code, then all functions in it that are still open
+    main = lextop(Scope(null), ast or parse(text), args.get("link", null))
+    # TODO wait until stable? as closing functions might produce new functions ...
+    3.times: functions.each: fn, n -> if fn.open: closefn(n)
+    writeCode(main, "<main>", {line=lineFromPos(main.pos),text="",offset=0,lines=lines})
+    buf = Buffer.new
+    # the literals, then the globals, then main
+    buf.write("tl01", encodeInt(datas.size + 1), datas[:-2], encodeList(globalNames), datas[-1])
     if args["buffer"]: return buf
     return buf.read
 )
