@@ -395,9 +395,6 @@ impl Opaque for Canvas {
     fn kind_name(&self) -> &'static str {
         "Canvas"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
     fn to_text(&self, _v: &Value) -> String {
         format!("<Canvas {}x{}>", self.state.get(1), self.state.get(2))
     }
@@ -841,9 +838,6 @@ impl Opaque for Path {
     fn kind_name(&self) -> &'static str {
         "Path2D"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
     fn to_text(&self, _v: &Value) -> String {
         format!("<Path2D {}>", self.ops.items.borrow().len())
     }
@@ -918,9 +912,6 @@ impl Opaque for Gradient {
     fn kind_name(&self) -> &'static str {
         "CanvasGradient"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
     fn to_text(&self, _v: &Value) -> String {
         format!("<CanvasGradient {}>", self.kind)
     }
@@ -957,9 +948,6 @@ pub struct Pattern {
 impl Opaque for Pattern {
     fn kind_name(&self) -> &'static str {
         "CanvasPattern"
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 impl crate::heap::Trace for Pattern {

@@ -4,12 +4,15 @@
 // arguments; when some are named, `names` has an entry per raw argument: its name, or null for a
 // positional one.
 
+use crate::code::Code;
 use crate::collections::List;
 use crate::heap::{gc, Gc};
 use crate::value::{Sym, Value};
 
 #[derive(Clone)]
 pub struct Args {
+    /// what is called; for a block that the interpreter runs itself (as that of an `if`) it is only
+    /// the Code: see Env::function
     pub fn_: Value,
     pub target: Option<Value>,
     pub method: Option<Sym>,
@@ -22,6 +25,11 @@ pub struct Args {
 impl Args {
     pub fn new(fn_: Value, data: Vec<Value>) -> Args {
         Args { fn_, target: None, method: None, names: None, data, nnamed: 0, setter: false }
+    }
+    /// the call of fn_ with nothing: no arguments, and not as a method
+    pub fn is_bare(&self) -> bool {
+        self.data.is_empty() && self.names.is_none() && self.target.is_none() && self.method.is_none()
+            && self.nnamed == 0 && !self.setter
     }
     pub fn empty() -> Gc<Args> {
         gc(Args::new(Value::Null, vec![]))
@@ -46,6 +54,16 @@ impl Args {
             a.target = None;
         }
         a
+    }
+
+    /// the code of the function of hotel this is a call of
+    #[inline]
+    pub fn code(&self) -> Option<&Gc<Code>> {
+        match &self.fn_ {
+            Value::Closure(c) => Some(&c.code),
+            Value::Code(c) => Some(c),
+            _ => None,
+        }
     }
 
     /// the count of positional arguments

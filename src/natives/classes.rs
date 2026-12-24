@@ -10,7 +10,11 @@ use crate::value::{Sym, Value};
 use crate::vm::{Flow, Vm};
 
 thread_local! {
-    static SET: Value = Value::Native(Vm::native_fn("_set", uobj_set));
+    static SET: Value = {
+        let n = Vm::native_fn("_set", uobj_set);
+        n.leaf.set(true);
+        Value::Native(n)
+    };
     static UNSET: Value = Value::Native(Vm::native_fn("_unset", uobj_unset));
 }
 
@@ -18,7 +22,6 @@ pub fn install(vm: &mut Vm) {
     vm.natives(&[
         ("_class", class_new),
         ("_extend", extend),
-        ("_seal", seal),
         ("_super", super_),
         ("_isa", isa),
         ("isUserClass", is_user_class),
@@ -32,6 +35,9 @@ pub fn install(vm: &mut Vm) {
     // the value may be undefined: it throws itself, naming the field
     let n = vm.native("_setfield", setfield);
     n.undef.set(0x4);
+    // (the interpreter does these itself when it can)
+    n.op.set(crate::vm::OP_IS_SETFIELD);
+    vm.native("_seal", seal).op.set(crate::vm::OP_IS_SEAL);
 }
 
 /// whether name is a sealed, non-var, non-callable field on o (pure immutable field read)
@@ -51,10 +57,13 @@ pub fn is_immutable_field(o: &Gc<UserObject>, name: &Sym, vm: &Vm) -> bool {
 
 /// a method or field of a user object: methods first
 pub fn resolve(o: &Gc<UserObject>, name: &Sym) -> Option<Value> {
-    if let Some(m) = o.cls.method(name) {
-        return Some(m);
+    let slot = o.cls.slot(name);
+    if !slot.is_some_and(|i| !o.cls.covered[i]) {
+        if let Some(m) = o.cls.method(name) {
+            return Some(m);
+        }
     }
-    match o.cls.slot(name) {
+    match slot {
         Some(i) => Some(o.get(i).unwrap_or_else(|| UNSET.with(|u| u.clone()))),
         None if name.as_str() == "_set" => Some(SET.with(|s| s.clone())),
         None => None,
@@ -170,6 +179,7 @@ fn class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         name,
         mutable,
         constructor,
+        covered: UserClass::covered(&order, &methods, &extends),
         extends,
         order,
         var,
@@ -243,10 +253,39 @@ fn setfield(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     v.into()
 }
 
+/// _setfield as the interpreter does it: false, and nothing happened, when there is more to it (an
+/// error, a journal)
+#[inline]
+pub fn set_new_field(o: &Gc<UserObject>, name: &Sym, v: &Value, journal: bool) -> bool {
+    let cls = &o.cls;
+    let Some(i) = cls.slot(name) else { return false };
+    let mut fields = o.fields.borrow_mut();
+    if v.is_undef() || o.sealed.get() || cls.var[i] && journal || !cls.var[i] && fields[i].is_some() {
+        return false;
+    }
+    let old = fields[i].replace(v.clone());
+    let done = !cls.var[i] && fields.iter().zip(&cls.var).all(|(f, var)| f.is_some() || *var);
+    drop(fields);
+    drop(old);
+    if cls.var[i] {
+        crate::journal::Journaled::bump(&**o);
+    }
+    if done {
+        o.seal();
+    }
+    true
+}
+
 /// _seal(this, class): the end of a constructor; seals this unless it is that of a base class
 fn seal(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = args.arg(0);
-    if let (Value::UObject(o), Some(Value::UClass(c))) = (&v, args.get(1)) {
+    end_constructor(&v, args.get(1));
+    v.into()
+}
+
+#[inline]
+pub fn end_constructor(this: &Value, cls: Option<&Value>) {
+    if let (Value::UObject(o), Some(Value::UClass(c))) = (this, cls) {
         if Gc::ptr_eq(&o.cls, c) {
             if !o.sealed.get() {
                 o.seal();
@@ -254,7 +293,6 @@ fn seal(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
             *o.building.borrow_mut() = None;
         }
     }
-    v.into()
 }
 
 /// _super(this, name): the method of a base class, or a field one declares (as a lazy value)

@@ -1,7 +1,6 @@
 // The methods of the VM's kinds of values: String, List, Map, Set, Args, the mutables, numbers,
 // and the globals that make them (Object, MutableList, MutableMap, Env, Int).
 
-use std::any::Any;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 
@@ -39,9 +38,6 @@ impl Opaque for Buffer {
     }
     fn lock(&self) -> Option<&crate::task::Lock> {
         Some(&self.lock)
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 }
 
@@ -112,14 +108,6 @@ pub fn sub_offset(first: i64, last: i64, size: usize) -> (usize, usize) {
 
 fn this(args: &Args) -> Value {
     args.target.clone().unwrap_or(Value::Null)
-}
-
-fn list_items(v: &Value) -> Option<Vec<Value>> {
-    match v {
-        Value::List(l) => Some(l.items.clone()),
-        Value::Args(a) => Some(a.positional()),
-        _ => None,
-    }
 }
 
 /// a kind of value with a class: the class is the global (under each name), its
@@ -309,21 +297,22 @@ fn is_space_code(c: char) -> bool {
     c <= 32 || c == 127 || matches!(c, 0x85 | 0xA0 | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF) || (0x2000..=0x200A).contains(&c)
 }
 
+/// text without the spaces, or else chars, at its start and end
+pub fn trimmed<'a>(text: &'a str, chars: Option<&str>) -> &'a str {
+    text.trim_matches(|c: char| match chars {
+        Some(cs) => cs.contains(c),
+        None => is_space_code(c),
+    })
+}
+
 //. String.trim(chars): the string without the spaces, tabs and new lines at its start and end
 //. [chars] a string of the characters to remove instead
 //. > " hi\n".trim == "hi"
 //. > "--hi-".trim("-") == "hi"
 pub fn string_trim(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Str(s)) = args.target.clone() else { return Value::Null.into() };
-    let chars: Option<Vec<char>> = match args.get(0) {
-        Some(Value::Str(c)) => Some(c.as_str().chars().collect()),
-        _ => None,
-    };
-    let trimmed = |c: char| match &chars {
-        Some(cs) => cs.contains(&c),
-        None => is_space_code(c),
-    };
-    let t = s.as_str().trim_matches(trimmed);
+    let chars = args.get(0).and_then(|c| c.as_str()).map(|c| c.as_str());
+    let t = trimmed(s.as_str(), chars);
     if t.len() == s.as_str().len() {
         return Value::Str(s).into();
     }
@@ -417,9 +406,6 @@ pub fn number_gte(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 // ---- List ----
 
-fn target_list(args: &Args) -> Vec<Value> {
-    list_items(&this(args)).unwrap_or_default()
-}
 //. List.size: how many elements there are
 pub fn list_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match &this(args) {
@@ -451,13 +437,13 @@ fn slice_of(items: &[Value], args: &Args) -> Value {
 //. List.slice(first, last): a new list from index `first` up to and including `last`; `list[2:4]` does the same
 //. > [1, 2, 3, 4][2:3] == [2, 3] and [1, 2, 3, 4][:-2] == [1, 2, 3]
 pub fn list_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    slice_of(&target_list(args), args).into()
+    super::lists::with_items(args, |items| slice_of(items, args)).into()
 }
 pub fn list_first(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    target_list(args).first().cloned().unwrap_or_else(Value::undef).into()
+    super::lists::with_items(args, |items| items.first().cloned()).unwrap_or_else(Value::undef).into()
 }
 pub fn list_last(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    target_list(args).last().cloned().unwrap_or_else(Value::undef).into()
+    super::lists::with_items(args, |items| items.last().cloned()).unwrap_or_else(Value::undef).into()
 }
 /// the capacity of a list made by changing one: room to grow, for when it changes in place later
 fn grow(n: usize) -> usize {
@@ -708,15 +694,15 @@ pub fn mlist_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(l) = target_mlist(args) else { return vm.fail("set expects a MutableList") };
     let at = tl_int_or(args.get(0), 0);
     let v = args.arg(1);
-    if let Some(f) = vm.change(&l) {
-        return f;
-    }
-    let mut items = l.items.borrow_mut();
-    let len = items.len() as i64;
+    let len = l.items.borrow().len() as i64;
     let at = if at < 0 { len + at + 1 } else { at };
     if at <= 0 {
         return vm.fail("index out of range");
     }
+    if let Some(f) = vm.change(&l) {
+        return f;
+    }
+    let mut items = l.items.borrow_mut();
     let at = at as usize - 1;
     if at >= items.len() {
         items.resize(at + 1, Value::Null);
@@ -991,7 +977,7 @@ fn unused(_: List) {}
 
 fn target_trace(args: &Args) -> Option<&crate::vm::StackTrace> {
     match &args.target {
-        Some(Value::Opaque(o)) => o.as_any().downcast_ref::<crate::vm::StackTrace>(),
+        Some(Value::Opaque(o)) => o.downcast_ref::<crate::vm::StackTrace>(),
         _ => None,
     }
 }
@@ -1021,10 +1007,10 @@ pub fn stacktrace_frame(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let (file, function, line) = crate::vm::entry_info(e);
     let (mut offset, mut locals, mut lazy, mut fn_, mut call, mut run) =
         (Value::Null, Value::Null, Value::Bool(false), Value::Null, Value::Null, Value::Null);
-    if let crate::vm::TraceEntry::Code { code, env, args: fargs, pc, lazy: l } = e {
+    if let crate::vm::TraceEntry::Code { code, env, pc, lazy: l, .. } = e {
         run = env.run.borrow().clone().unwrap_or(Value::Null);
         lazy = Value::Bool(*l);
-        fn_ = fargs.fn_.clone();
+        fn_ = env.function();
         call = env.args.clone().map(Value::Args).unwrap_or(Value::Null);
         if let Some(o) = code.offset_at(*pc) {
             offset = Value::Int(o);

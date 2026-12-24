@@ -4,10 +4,10 @@
 // others a `Gc` pointer to the heap. Strings and symbols are one type: a symbol is an interned
 // String (one per text), compared by identity where the VM uses names (object keys, methods).
 
-use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
 use std::fmt;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 use num_bigint::BigInt;
 
@@ -15,19 +15,23 @@ use crate::args::Args;
 use crate::code::{Closure, Code, Lazy, Module};
 use crate::collections::{List, MList, MMap, MSet, Map, Object, Set};
 use crate::env::Env;
-use crate::heap::{addr, gc, same, Gc};
+use crate::heap::{addr, gc, same, AnyOpaque, Gc, Header};
 use crate::number::Decimal;
+use crate::ops::hash_bytes;
 use crate::undefined::Undef;
-use crate::vm::{Class, Native, Opaque};
+use crate::vm::{Class, Native};
 
 // ---- strings and symbols ----
 
+/// a String: the text itself is behind this, in the same box (Gc::with_bytes)
 pub struct StrData {
-    s: Box<str>,
+    len: usize, // in bytes
     chars: usize,
+    /// the hash of the text, 0 when nothing asked for it yet
+    hash: Cell<u32>,
     interned: bool,
     /// a long string past ascii: where every INDEX_STEP'th character starts (see Str::index)
-    index: OnceCell<Box<[u32]>>,
+    index: OnceCell<Box<Vec<u32>>>,
 }
 
 // Positions are characters, the text is utf8: a position is found by walking the characters before
@@ -43,16 +47,49 @@ pub struct Str(Gc<StrData>);
 pub type Sym = Str;
 
 thread_local! {
-    static SYMBOLS: RefCell<HashMap<Box<str>, Str>> = RefCell::new(HashMap::new());
-    static EMPTY: Str = Str::new_plain("");
+    static SYMBOLS: RefCell<HashSet<SymText, BuildHasherDefault<TextHasher>>> = Default::default();
+    static EMPTY: Str = Str::new("");
+}
+
+/// a symbol in the table of all symbols, found by its text
+struct SymText(Str);
+impl std::borrow::Borrow<str> for SymText {
+    fn borrow(&self) -> &str {
+        self.0.as_str()
+    }
+}
+impl PartialEq for SymText {
+    fn eq(&self, other: &SymText) -> bool {
+        self.0.as_str() == other.0.as_str()
+    }
+}
+impl Eq for SymText {}
+impl Hash for SymText {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.0.as_str().hash(h) // as the str it is found by
+    }
+}
+/// the hasher of one text
+#[derive(Default)]
+struct TextHasher(u64);
+impl Hasher for TextHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        self.0 ^= hash_bytes(bytes);
+    }
+    fn write_u8(&mut self, _: u8) {} // the end of a str
 }
 
 impl Str {
-    fn new_plain(s: &str) -> Str {
-        Str(gc(StrData { chars: s.chars().count(), s: s.into(), interned: false, index: OnceCell::new() }))
+    fn make(s: &str, interned: bool) -> Str {
+        let chars = if s.is_ascii() { s.len() } else { s.chars().count() };
+        let data = StrData { len: s.len(), chars, hash: Cell::new(0), interned, index: OnceCell::new() };
+        Str(Gc::with_bytes(data, s.as_bytes()))
     }
     pub fn new(s: &str) -> Str {
-        Str::new_plain(s)
+        Str::make(s, false)
     }
     /// the String of one character; for ascii always the same one
     pub fn of_char(c: char) -> Str {
@@ -65,8 +102,7 @@ impl Str {
         Str::new(c.encode_utf8(&mut [0; 4]))
     }
     pub fn from_string(s: String) -> Str {
-        let chars = s.chars().count();
-        Str(gc(StrData { s: s.into_boxed_str(), chars, interned: false, index: OnceCell::new() }))
+        Str::new(&s)
     }
     pub fn empty() -> Str {
         EMPTY.with(|e| e.clone())
@@ -76,10 +112,10 @@ impl Str {
         SYMBOLS.with(|syms| {
             let mut syms = syms.borrow_mut();
             if let Some(v) = syms.get(s) {
-                return v.clone();
+                return v.0.clone();
             }
-            let v = Str(gc(StrData { chars: s.chars().count(), s: s.into(), interned: true, index: OnceCell::new() }));
-            syms.insert(s.into(), v.clone());
+            let v = Str::make(s, true);
+            syms.insert(SymText(v.clone()));
             v
         })
     }
@@ -88,11 +124,24 @@ impl Str {
         if self.0.interned {
             return self.clone();
         }
-        Str::sym(&self.0.s)
+        Str::sym(self.as_str())
     }
     #[inline]
     pub fn as_str(&self) -> &str {
-        &self.0.s
+        // make put the bytes of a str there
+        unsafe { std::str::from_utf8_unchecked(Gc::bytes(&self.0)) }
+    }
+    /// the hash of the text (kept, so a key is hashed once)
+    #[inline]
+    pub fn text_hash(&self) -> u32 {
+        match self.0.hash.get() {
+            0 => {
+                let h = (hash_bytes(self.as_str().as_bytes()) as u32).max(1);
+                self.0.hash.set(h);
+                h
+            }
+            h => h,
+        }
     }
     #[inline]
     pub fn is_sym(&self) -> bool {
@@ -105,14 +154,14 @@ impl Str {
     }
     #[inline]
     pub fn byte_len(&self) -> usize {
-        self.0.s.len()
+        self.0.len
     }
     #[inline]
     pub fn is_ascii(&self) -> bool {
-        self.0.chars == self.0.s.len()
+        self.0.chars == self.0.len
     }
     pub fn is_empty(&self) -> bool {
-        self.0.s.is_empty()
+        self.0.len == 0
     }
     #[inline]
     pub fn ptr_eq(&self, other: &Str) -> bool {
@@ -125,42 +174,42 @@ impl Str {
     fn index(&self) -> &[u32] {
         self.0.index.get_or_init(|| {
             let mut index = Vec::with_capacity(self.0.chars / INDEX_STEP + 1);
-            for (c, (i, _)) in self.0.s.char_indices().enumerate() {
+            for (c, (i, _)) in self.as_str().char_indices().enumerate() {
                 if c % INDEX_STEP == 0 {
                     index.push(i as u32);
                 }
             }
             if self.0.chars % INDEX_STEP == 0 {
-                index.push(self.0.s.len() as u32);
+                index.push(self.0.len as u32);
             }
-            index.into_boxed_slice()
+            Box::new(index)
         })
     }
     /// the byte offset of character at (0 based); len() gives the end
     pub fn byte_offset(&self, at: usize) -> usize {
         if self.is_ascii() {
-            return at.min(self.0.s.len());
+            return at.min(self.0.len);
         }
         if at >= self.0.chars {
-            return self.0.s.len();
+            return self.0.len;
         }
-        let (start, skip) = if self.0.s.len() >= INDEX_MIN && at >= INDEX_STEP {
+        let (start, skip) = if self.0.len >= INDEX_MIN && at >= INDEX_STEP {
             (self.index()[at / INDEX_STEP] as usize, at % INDEX_STEP)
         } else {
             (0, at)
         };
-        match self.0.s[start..].char_indices().nth(skip) {
+        match self.as_str()[start..].char_indices().nth(skip) {
             Some((i, _)) => start + i,
-            None => self.0.s.len(),
+            None => self.0.len,
         }
     }
     /// the character (0 based) that byte offset byte is in; a character it cuts counts whole, the
     /// end gives len()
     pub fn char_at_byte(&self, byte: usize) -> usize {
         if self.is_ascii() {
-            return byte.min(self.0.s.len());
+            return byte.min(self.0.len);
         }
-        let (mut c, start) = if self.0.s.len() >= INDEX_MIN {
+        let (mut c, start) = if self.0.len >= INDEX_MIN {
             let index = self.index();
             // the last indexed character at or before byte
             let k = index.partition_point(|&b| b as usize <= byte).max(1) - 1;
@@ -168,7 +217,7 @@ impl Str {
         } else {
             (0, 0)
         };
-        for (i, _) in self.0.s[start..].char_indices() {
+        for (i, _) in self.as_str()[start..].char_indices() {
             if start + i >= byte {
                 break;
             }
@@ -183,39 +232,39 @@ impl Str {
         }
         let a = self.byte_offset(first);
         let b = self.byte_offset(first + count);
-        Str::new(&self.0.s[a..b])
+        Str::new(&self.as_str()[a..b])
     }
     /// the code point of the character at (0 based)
     pub fn code_at(&self, at: usize) -> Option<u32> {
         if self.is_ascii() {
-            return self.0.s.as_bytes().get(at).map(|b| *b as u32);
+            return self.as_str().as_bytes().get(at).map(|b| *b as u32);
         }
         if at >= self.0.chars {
             return None;
         }
-        self.0.s[self.byte_offset(at)..].chars().next().map(|c| c as u32)
+        self.as_str()[self.byte_offset(at)..].chars().next().map(|c| c as u32)
     }
 }
 
 impl PartialEq for Str {
     fn eq(&self, other: &Str) -> bool {
-        self.ptr_eq(other) || (!(self.0.interned && other.0.interned) && self.0.s == other.0.s)
+        self.ptr_eq(other) || (!(self.0.interned && other.0.interned) && self.as_str() == other.as_str())
     }
 }
 impl Eq for Str {}
 impl Hash for Str {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        self.0.s.hash(h)
+        h.write_u32(self.text_hash())
     }
 }
 impl fmt::Debug for Str {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{:?}", &*self.0.s)
+        write!(f, "{:?}", self.as_str())
     }
 }
 impl fmt::Display for Str {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(&self.0.s)
+        f.write_str(self.as_str())
     }
 }
 
@@ -225,12 +274,17 @@ pub fn sym(s: &str) -> Sym {
 
 // ---- values ----
 
-#[derive(Clone)]
+// Two words: which kind, and the number or the pointer. The kinds that are not counted come first,
+// so whether to count is one comparison. The kind fills its word (u64): as a byte, reading a Value
+// whole just after its kind was written makes the processor wait for the write (a fifth of all time).
+#[repr(u64)]
 pub enum Value {
     Null,
     Bool(bool),
     Int(i64),
     Float(f64),
+    /// a global the linker could not find
+    Unknown,
     Undef(Undef),
     Str(Str),
     Big(Gc<BigInt>),
@@ -256,67 +310,66 @@ pub enum Value {
     UClass(Gc<crate::userclass::UserClass>),
     UObject(Gc<crate::userclass::UserObject>),
     /// all other kinds of values: Buffer, StackTrace, ...
-    Opaque(Gc<dyn Opaque>),
-    /// a global the linker could not find
-    Unknown,
+    Opaque(AnyOpaque),
+}
+
+const _: () = assert!(std::mem::size_of::<Value>() == 16 && std::mem::size_of::<Option<Value>>() == 16);
+
+impl Clone for Value {
+    #[inline]
+    fn clone(&self) -> Value {
+        if let Some(h) = self.header() {
+            h.retain();
+        }
+        // the bits of a Value are its kind and a plain value, or a pointer counted just now
+        unsafe { std::ptr::read(self) }
+    }
 }
 
 impl Value {
+    /// the header of its box in the heap; None for a plain value
+    #[inline(always)]
+    pub fn header(&self) -> Option<&Header> {
+        use Value::*;
+        Some(match self {
+            Null | Bool(_) | Int(_) | Float(_) | Unknown => return None,
+            Str(g) => g.0.header(),
+            Undef(g) => g.0.header(),
+            Big(g) => g.header(),
+            Dec(g) => g.header(),
+            List(g) => g.header(),
+            Object(g) => g.header(),
+            Map(g) => g.header(),
+            Set(g) => g.header(),
+            MList(g) => g.header(),
+            MMap(g) => g.header(),
+            MSet(g) => g.header(),
+            Args(g) => g.header(),
+            Result(g) => g.header(),
+            Closure(g) => g.header(),
+            Lazy(g) => g.header(),
+            LazyData(g) => g.header(),
+            Native(g) => g.header(),
+            Class(g) => g.header(),
+            Env(g) => g.header(),
+            Code(g) => g.header(),
+            Module(g) => g.header(),
+            UClass(g) => g.header(),
+            UObject(g) => g.header(),
+            Opaque(g) => g.header(),
+        })
+    }
+
     /// can this value never be part of a cycle (see heap.rs)
     #[inline]
     pub fn acyclic(&self) -> bool {
-        use crate::heap::Gc as G;
-        match self {
-            Value::Undef(u) => !G::may_cycle(&u.0),
-            Value::List(g) => !G::may_cycle(g),
-            Value::Object(g) => !G::may_cycle(g),
-            Value::Map(g) => !G::may_cycle(g),
-            Value::Set(g) => !G::may_cycle(g),
-            Value::MList(g) => !G::may_cycle(g),
-            Value::MMap(g) => !G::may_cycle(g),
-            Value::MSet(g) => !G::may_cycle(g),
-            Value::Args(g) => !G::may_cycle(g),
-            Value::Result(g) => !G::may_cycle(g),
-            Value::Closure(g) => !G::may_cycle(g),
-            Value::Lazy(g) => !G::may_cycle(g),
-            Value::LazyData(g) => !G::may_cycle(g),
-            Value::Env(g) => !G::may_cycle(g),
-            Value::UClass(g) => !G::may_cycle(g),
-            Value::UObject(g) => !G::may_cycle(g),
-            Value::Opaque(g) => !G::may_cycle(g),
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Big(_)
-            | Value::Dec(_) | Value::Native(_) | Value::Class(_) | Value::Code(_) | Value::Module(_)
-            | Value::Unknown => true,
-        }
+        !self.header().is_some_and(|h| h.may_cycle())
     }
 }
 
 impl crate::heap::Trace for Value {
     fn trace(&self, t: &mut crate::heap::Tracer) {
-        match self {
-            Value::Undef(u) => t.gc(&u.0),
-            Value::List(g) => t.gc(g),
-            Value::Object(g) => t.gc(g),
-            Value::Map(g) => t.gc(g),
-            Value::Set(g) => t.gc(g),
-            Value::MList(g) => t.gc(g),
-            Value::MMap(g) => t.gc(g),
-            Value::MSet(g) => t.gc(g),
-            Value::Args(g) => t.gc(g),
-            Value::Result(g) => t.gc(g),
-            Value::Closure(g) => t.gc(g),
-            Value::Lazy(g) => t.gc(g),
-            Value::LazyData(g) => t.gc(g),
-            Value::Env(g) => t.gc(g),
-            Value::UClass(g) => t.gc(g),
-            Value::UObject(g) => t.gc(g),
-            Value::Opaque(g) => t.gc(g),
-            // never part of a cycle: plain values, and what the VM keeps for good (natives, the
-            // built-in classes, code and modules)
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Big(_)
-            | Value::Dec(_) | Value::Native(_) | Value::Class(_) | Value::Code(_) | Value::Module(_)
-            | Value::Unknown => {}
-        }
+        t.value(self)
     }
 }
 
@@ -412,12 +465,12 @@ impl Value {
     }
 
     /// the first of multiple results, or the value itself
-    #[inline]
+    #[inline(always)]
     pub fn first(self) -> Value {
-        match self {
-            Value::Result(r) => r.first().cloned().unwrap_or(Value::Null),
-            v => v,
+        if let Value::Result(_) = self {
+            return self.result(0);
         }
+        self
     }
     /// result at (0 based) of multiple results; a plain value is result 0
     #[inline]
@@ -448,54 +501,16 @@ impl Value {
         }
     }
 
+    #[inline]
     pub fn heap_addr(&self) -> Option<usize> {
-        use Value::*;
-        Some(match self {
-            Str(s) => s.addr(),
-            Big(v) => addr(v),
-            Dec(v) => addr(v),
-            List(v) => addr(v),
-            Object(v) => addr(v),
-            Map(v) => addr(v),
-            Set(v) => addr(v),
-            MList(v) => addr(v),
-            MMap(v) => addr(v),
-            MSet(v) => addr(v),
-            Args(v) => addr(v),
-            Result(v) => addr(v),
-            Closure(v) => addr(v),
-            Lazy(v) => addr(v),
-            LazyData(v) => addr(v),
-            Native(v) => addr(v),
-            Class(v) => addr(v),
-            Env(v) => addr(v),
-            Code(v) => addr(v),
-            Module(v) => addr(v),
-            UClass(v) => addr(v),
-            UObject(v) => addr(v),
-            Opaque(v) => addr(v),
-            _ => return None,
-        })
+        self.header().map(|h| h.addr())
     }
 
     /// a WeakMap or WeakValueMap holds this value weakly (or no longer); false when it cannot be: a
     /// plain value, or one the VM keeps to itself
     pub fn set_weak(&self, on: bool) -> bool {
-        match self {
-            Value::List(g) => Gc::set_weak(g, on),
-            Value::Object(g) => Gc::set_weak(g, on),
-            Value::Map(g) => Gc::set_weak(g, on),
-            Value::Set(g) => Gc::set_weak(g, on),
-            Value::MList(g) => Gc::set_weak(g, on),
-            Value::MMap(g) => Gc::set_weak(g, on),
-            Value::MSet(g) => Gc::set_weak(g, on),
-            Value::Args(g) => Gc::set_weak(g, on),
-            Value::Closure(g) => Gc::set_weak(g, on),
-            Value::Native(g) => Gc::set_weak(g, on),
-            Value::Class(g) => Gc::set_weak(g, on),
-            Value::UClass(g) => Gc::set_weak(g, on),
-            Value::UObject(g) => Gc::set_weak(g, on),
-            Value::Opaque(g) => Gc::set_weak(g, on),
+        match self.header() {
+            Some(h) if self.can_be_weak() => h.set_weak(on),
             _ => return false,
         }
         true
@@ -504,23 +519,10 @@ impl Value {
         use Value::*;
         matches!(self, List(_) | Object(_) | Map(_) | Set(_) | MList(_) | MMap(_) | MSet(_) | Args(_) | Closure(_) | Native(_) | Class(_) | UClass(_) | UObject(_) | Opaque(_))
     }
-    /// see Gc::may_cycle_now
+    /// see Header::may_cycle_now
     pub fn may_cycle_now(&self) {
-        match self {
-            Value::List(g) => Gc::may_cycle_now(g),
-            Value::Object(g) => Gc::may_cycle_now(g),
-            Value::Map(g) => Gc::may_cycle_now(g),
-            Value::Set(g) => Gc::may_cycle_now(g),
-            Value::MList(g) => Gc::may_cycle_now(g),
-            Value::MMap(g) => Gc::may_cycle_now(g),
-            Value::MSet(g) => Gc::may_cycle_now(g),
-            Value::Args(g) => Gc::may_cycle_now(g),
-            Value::Closure(g) => Gc::may_cycle_now(g),
-            Value::Native(g) => Gc::may_cycle_now(g),
-            Value::Class(g) => Gc::may_cycle_now(g),
-            Value::UClass(g) => Gc::may_cycle_now(g),
-            Value::UObject(g) => Gc::may_cycle_now(g),
-            Value::Opaque(g) => Gc::may_cycle_now(g),
+        match self.header() {
+            Some(h) if self.can_be_weak() => h.may_cycle_now(),
             _ => {}
         }
     }
@@ -640,4 +642,8 @@ impl fmt::Debug for Value {
 
 impl crate::heap::Trace for StrData {
     const MAY_CYCLE: bool = false;
+    #[inline]
+    fn bytes(&self) -> usize {
+        self.len
+    }
 }

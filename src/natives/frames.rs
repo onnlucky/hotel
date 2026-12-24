@@ -24,9 +24,6 @@ impl Opaque for FrameValue {
     fn kind_name(&self) -> &'static str {
         "Frame"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
     fn to_text(&self, v: &Value) -> String {
         format!("<Frame@{}>", crate::print::addr_text(v))
     }

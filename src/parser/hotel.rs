@@ -31,11 +31,11 @@ fn r_add_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     parser_commit(p, pos, "add_2_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_add_2_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "add_2_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -43,10 +43,10 @@ fn r_add_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_mul(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "add_2_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -66,14 +66,14 @@ fn r_add(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { /
     let mut r = state_fail(start);
     r = r_mul(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "add", 1);
     r = r_add_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -89,13 +89,13 @@ fn r_andkw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_text(p, pos, "and", ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "andkw", 1);
     r = r_andkw_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_t.clone() } else { Value::Null };
+    let v = if !ignored { v_t } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -104,10 +104,10 @@ fn r_arg_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_opassign(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "arg_1", 1);
-    let v = object_of(&[("v", v_v.clone())]);
+    let v = if !ignored { object_of([("v", v_v)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -123,7 +123,7 @@ fn r_arg_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_name(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_n = r.value.clone();
+    let v_n = r.value;
     pos = r.pos;
     parser_commit(p, pos, "arg_2", 1);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -142,10 +142,10 @@ fn r_arg_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut anchor = parser_set_anchor(p, Some("a value"));
     r = r_mexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "arg_2", start, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "arg_2", 7);
-    let v = object_of(&[("n", v_n.clone()), ("v", v_v.clone())]);
+    let v = if !ignored { object_of([("n", v_n), ("v", v_v)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -155,10 +155,10 @@ fn r_arg_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_expr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "arg_3", 1);
-    let v = object_of(&[("v", v_v.clone())]);
+    let v = if !ignored { object_of([("v", v_v)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -193,7 +193,7 @@ fn r_args_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "args_1_1_1", 3);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -221,22 +221,22 @@ fn r_args_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = r_arg(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "args_1", 1);
     r = r_args_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_es = r.value.clone();
+    let v_es = r.value;
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_p = r.value.clone();
+    let v_p = r.value;
     pos = r.pos;
     r = r_args_1_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_b = r.value.clone();
+    let v_b = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_arg_block(m_prepend(v_es.clone(), v_e.clone()), v_b.clone(), v_p.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_arg_block(m_prepend(v_es, v_e), v_b, v_p) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -279,18 +279,18 @@ fn r_assign_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_intro(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "assign_1", 2);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("local") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -299,7 +299,7 @@ fn r_assign_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "\"", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -307,7 +307,7 @@ fn r_assign_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     parser_commit(p, pos, "assign_2", 2);
     r = r_stext(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "\"", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -315,9 +315,9 @@ fn r_assign_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     parser_commit(p, pos, "assign_2", 4);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("local") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -414,13 +414,13 @@ fn r_binn(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     let mut r = state_fail(start);
     r = r_binn_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_n = r.value.clone();
+    let v_n = r.value;
     pos = r.pos;
     parser_commit(p, pos, "binn", 1);
     r = r_binn_3(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_flatten(v_n.clone()) } else { Value::Null };
+    let v = if !ignored { m_flatten(v_n) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -450,11 +450,11 @@ fn r_bitwise_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     parser_commit(p, pos, "bitwise_2_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_bitwise_2_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "bitwise_2_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -462,10 +462,10 @@ fn r_bitwise_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     pos = r.pos;
     r = r_shift(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "bitwise_2_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -485,14 +485,14 @@ fn r_bitwise(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = r_shift(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "bitwise", 1);
     r = r_bitwise_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -525,7 +525,7 @@ fn r_bline_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "bline_2", 3);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -548,7 +548,7 @@ fn r_block_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, ":", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -559,7 +559,7 @@ fn r_block_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_fargs(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_as = r.value.clone();
+    let v_as = r.value;
     pos = r.pos;
     parser_commit(p, pos, "block_1", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -574,14 +574,14 @@ fn r_block_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_bodynl(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "block_1", 8);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("block") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("as", v_as.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("as", v_as), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -590,7 +590,7 @@ fn r_block_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, ":", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -608,7 +608,7 @@ fn r_block_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_fargs(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_as = r.value.clone();
+    let v_as = r.value;
     pos = r.pos;
     parser_commit(p, pos, "block_2", 6);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -624,7 +624,7 @@ fn r_block_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut anchor = parser_set_anchor(p, Some("a closing ')'"));
     r = r_body(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "block_2", start, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "block_2", 11);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -636,9 +636,9 @@ fn r_block_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     parser_commit(p, pos, "block_2", 13);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("block") });
     if !r.ok { return parser_error(p, "block_2", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("as", v_as.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("as", v_as), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -648,7 +648,7 @@ fn r_block_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, ":", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -659,14 +659,14 @@ fn r_block_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_bodynl(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "block_3", 4);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("block") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -693,10 +693,10 @@ fn r_body_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let indent_saved = p.indent; p.indent = 0;
     r = r_bodyl(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_b = r.value.clone();
+    let v_b = r.value;
     pos = r.pos;
     parser_commit(p, pos, "body_1", 2);
-    let v = if !ignored { v_b.clone() } else { Value::Null };
+    let v = if !ignored { v_b } else { Value::Null };
     p.indent = indent_saved;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -761,7 +761,7 @@ fn r_bodyend_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     r = r_bodyend_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -775,7 +775,7 @@ fn r_bodyend_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     r = r_end(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "bodyend_2", start, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -802,10 +802,10 @@ fn r_bodyl_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_bodyst(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_b = r.value.clone();
+    let v_b = r.value;
     pos = r.pos;
     parser_commit(p, pos, "bodyl_1", 2);
-    let v = if !ignored { v_b.clone() } else { Value::Null };
+    let v = if !ignored { v_b } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -819,7 +819,7 @@ fn r_bodyl_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "bodyl_2_1_1", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -839,14 +839,14 @@ fn r_bodyl_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = r_stms(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_ts = r.value.clone();
+    let v_ts = r.value;
     pos = r.pos;
     parser_commit(p, pos, "bodyl_2", 1);
     r = r_bodyl_2_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_tss = r.value.clone();
+    let v_tss = r.value;
     pos = r.pos;
-    let v = if !ignored { m_flatten(m_prepend(v_tss.clone(), v_ts.clone())) } else { Value::Null };
+    let v = if !ignored { m_flatten(m_prepend(v_tss, v_ts)) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -885,7 +885,7 @@ fn r_bodynl_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> 
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "bodynl_1_1_1", 4);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -908,14 +908,14 @@ fn r_bodynl_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let indent_saved = p.indent; p.indent = new_indent;
     r = r_stms(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_ts = r.value.clone();
+    let v_ts = r.value;
     pos = r.pos;
     parser_commit(p, pos, "bodynl_1", 2);
     r = r_bodynl_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_tss = r.value.clone();
+    let v_tss = r.value;
     pos = r.pos;
-    let v = if !ignored { m_flatten(m_prepend(v_tss.clone(), v_ts.clone())) } else { Value::Null };
+    let v = if !ignored { m_flatten(m_prepend(v_tss, v_ts)) } else { Value::Null };
     p.indent = indent_saved;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -957,7 +957,7 @@ fn r_bodyst_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "bodyst_2_1", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -980,17 +980,17 @@ fn r_bodyst(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let indent_saved = p.indent; p.indent = new_indent;
     r = r_stms(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_ts = r.value.clone();
+    let v_ts = r.value;
     pos = r.pos;
     parser_commit(p, pos, "bodyst", 2);
     r = r_bodyst_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_tss = r.value.clone();
+    let v_tss = r.value;
     pos = r.pos;
     r = r_bodyend(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_flatten(m_prepend(v_tss.clone(), v_ts.clone())) } else { Value::Null };
+    let v = if !ignored { m_flatten(m_prepend(v_tss, v_ts)) } else { Value::Null };
     p.indent = indent_saved;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -1000,15 +1000,15 @@ fn r_call(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     let mut r = state_fail(start);
     r = r_value(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "call", 1);
     r = r_tail(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "call", 2);
-    let v = if !ignored { m_process_tail(v_value.clone(), v_t.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_tail(v_value, v_t) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1021,11 +1021,11 @@ fn r_carg_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     parser_commit(p, pos, "carg_1_1_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_orkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_1_1_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1033,10 +1033,10 @@ fn r_carg_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_cxor(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_1_1_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1060,15 +1060,15 @@ fn r_carg_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = r_cxor(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_1", 1);
     r = r_carg_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_1", 2);
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1081,11 +1081,11 @@ fn r_carg_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     parser_commit(p, pos, "carg_2_1_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_xorkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_2_1_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1093,10 +1093,10 @@ fn r_carg_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_cland(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_2_1_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1120,15 +1120,15 @@ fn r_carg_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = r_cland(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_2", 1);
     r = r_carg_2_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_2", 2);
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1141,11 +1141,11 @@ fn r_carg_3_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     parser_commit(p, pos, "carg_3_1_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_andkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_3_1_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1153,10 +1153,10 @@ fn r_carg_3_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_cnot(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_3_1_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1180,15 +1180,15 @@ fn r_carg_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = r_cnot(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_3", 1);
     r = r_carg_3_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_3", 2);
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1197,11 +1197,11 @@ fn r_carg_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_notkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_4", 2);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1209,10 +1209,10 @@ fn r_carg_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = r_cnot(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rhs = r.value.clone();
+    let v_rhs = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_4", 4);
-    let v = object_of(&[("pos", v_pos.clone()), ("type", v_type.clone()), ("rhs", v_rhs.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("type", v_type), ("rhs", v_rhs)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1225,11 +1225,11 @@ fn r_carg_5_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     parser_commit(p, pos, "carg_5_1_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_cmpop(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_5_1_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1237,10 +1237,10 @@ fn r_carg_5_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_coperand(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_5_1_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1264,15 +1264,15 @@ fn r_carg_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = r_coperand(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_5", 1);
     r = r_carg_5_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_5", 2);
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1304,10 +1304,10 @@ fn r_cargv(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_carg(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cargv", 1);
-    let v = object_of(&[("v", v_v.clone())]);
+    let v = if !ignored { object_of([("v", v_v)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1316,7 +1316,7 @@ fn r_cbody_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "(", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -1327,7 +1327,7 @@ fn r_cbody_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_fargs(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_as = r.value.clone();
+    let v_as = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cbody_1", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1340,13 +1340,13 @@ fn r_cbody_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     parser_commit(p, pos, "cbody_1", 7);
     r = r_cbodyb(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "cbody_1", start, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("class") });
     if !r.ok { return parser_error(p, "cbody_1", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("as", v_as.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("as", v_as), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -1356,17 +1356,17 @@ fn r_cbody_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_cbodyb(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("class") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1399,10 +1399,10 @@ fn r_cbodyb_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = r_bodynl(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_b = r.value.clone();
+    let v_b = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cbodyb_1", 4);
-    let v = if !ignored { v_b.clone() } else { Value::Null };
+    let v = if !ignored { v_b } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1486,7 +1486,7 @@ fn r_cbound_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "cbound_1", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1500,7 +1500,7 @@ fn r_cbound_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "cbound_2", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1530,11 +1530,11 @@ fn r_cland_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     parser_commit(p, pos, "cland_2_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_andkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cland_2_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1542,10 +1542,10 @@ fn r_cland_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     pos = r.pos;
     r = r_cnot(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cland_2_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1565,14 +1565,14 @@ fn r_cland(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_cnot(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cland", 1);
     r = r_cland_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1581,7 +1581,7 @@ fn r_class_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "mutable", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -1603,7 +1603,7 @@ fn r_class_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_fargs(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_as = r.value.clone();
+    let v_as = r.value;
     pos = r.pos;
     parser_commit(p, pos, "class_1", 7);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1619,7 +1619,7 @@ fn r_class_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut anchor = parser_set_anchor(p, Some("a closing '}'"));
     r = r_body(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "class_1", start, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "class_1", 12);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1631,13 +1631,13 @@ fn r_class_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     parser_commit(p, pos, "class_1", 14);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("true") });
     if !r.ok { return parser_error(p, "class_1", start, pos); }
-    let v_mutable = r.value.clone();
+    let v_mutable = r.value;
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("class") });
     if !r.ok { return parser_error(p, "class_1", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("as", v_as.clone()), ("body", v_body.clone()), ("mutable", v_mutable.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("as", v_as), ("body", v_body), ("mutable", v_mutable), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -1647,7 +1647,7 @@ fn r_class_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "{", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -1658,7 +1658,7 @@ fn r_class_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_fargs(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_as = r.value.clone();
+    let v_as = r.value;
     pos = r.pos;
     parser_commit(p, pos, "class_2", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1674,7 +1674,7 @@ fn r_class_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut anchor = parser_set_anchor(p, Some("a closing '}'"));
     r = r_body(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "class_2", start, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "class_2", 9);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1686,9 +1686,9 @@ fn r_class_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     parser_commit(p, pos, "class_2", 11);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("class") });
     if !r.ok { return parser_error(p, "class_2", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("as", v_as.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("as", v_as), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -1726,7 +1726,7 @@ fn r_classdef_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "mutable", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -1751,7 +1751,7 @@ fn r_classdef_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_cname(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_to = r.value.clone();
+    let v_to = r.value;
     pos = r.pos;
     parser_commit(p, pos, "classdef_1", 8);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1759,16 +1759,16 @@ fn r_classdef_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_mcbody(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     r = r_classdef_1_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("assign") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("to", v_to.clone()), ("value", v_value.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("to", v_to), ("value", v_value), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1791,7 +1791,7 @@ fn r_classdef_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "class", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -1805,7 +1805,7 @@ fn r_classdef_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_cname(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_to = r.value.clone();
+    let v_to = r.value;
     pos = r.pos;
     parser_commit(p, pos, "classdef_2", 5);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1813,16 +1813,16 @@ fn r_classdef_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_cbody(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     r = r_classdef_2_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("assign") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("to", v_to.clone()), ("value", v_value.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("to", v_to), ("value", v_value), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1874,18 +1874,18 @@ fn r_cname(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_intro(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cname", 2);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("local") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1894,11 +1894,11 @@ fn r_cnot_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_notkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cnot_1", 2);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1906,10 +1906,10 @@ fn r_cnot_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = r_cnot(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rhs = r.value.clone();
+    let v_rhs = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cnot_1", 4);
-    let v = object_of(&[("pos", v_pos.clone()), ("type", v_type.clone()), ("rhs", v_rhs.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("type", v_type), ("rhs", v_rhs)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1922,11 +1922,11 @@ fn r_cnot_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     parser_commit(p, pos, "cnot_2_1_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_cmpop(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cnot_2_1_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -1934,10 +1934,10 @@ fn r_cnot_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_coperand(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cnot_2_1_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1957,14 +1957,14 @@ fn r_cnot_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = r_coperand(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cnot_2", 1);
     r = r_cnot_2_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2012,7 +2012,7 @@ fn r_comment_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     r = r_comment_2_1_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2054,7 +2054,7 @@ fn r_comment(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     r = r_comment_3(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2096,11 +2096,11 @@ fn r_compare_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     parser_commit(p, pos, "compare_2_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_compare_2_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "compare_2_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -2108,10 +2108,10 @@ fn r_compare_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     pos = r.pos;
     r = r_bitwise(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "compare_2_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2131,14 +2131,14 @@ fn r_compare(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = r_bitwise(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "compare", 1);
     r = r_compare_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2173,7 +2173,7 @@ fn r_contline_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "contline_1", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2217,7 +2217,7 @@ fn r_contline_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "contline_2", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2247,13 +2247,13 @@ fn r_coperand_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     let mut r = state_fail(start);
     r = r_bitwise(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "coperand_1", 1);
     r = r_coperand_1_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_e.clone() } else { Value::Null };
+    let v = if !ignored { v_e } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2276,10 +2276,10 @@ fn r_coperandv(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     let mut r = state_fail(start);
     r = r_coperand(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "coperandv", 1);
-    let v = object_of(&[("v", v_v.clone())]);
+    let v = if !ignored { object_of([("v", v_v)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2292,11 +2292,11 @@ fn r_cxor_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     parser_commit(p, pos, "cxor_2_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_xorkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cxor_2_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -2304,10 +2304,10 @@ fn r_cxor_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = r_cland(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cxor_2_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2327,14 +2327,14 @@ fn r_cxor(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     let mut r = state_fail(start);
     r = r_cland(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "cxor", 1);
     r = r_cxor_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2408,13 +2408,13 @@ fn r_decn(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     let mut r = state_fail(start);
     r = r_decn_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_n = r.value.clone();
+    let v_n = r.value;
     pos = r.pos;
     parser_commit(p, pos, "decn", 1);
     r = r_decn_3(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_flatten(v_n.clone()) } else { Value::Null };
+    let v = if !ignored { m_flatten(v_n) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2437,14 +2437,14 @@ fn r_deflt(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     r = r_mexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "deflt", 5);
     r = prim_text(p, pos, ")", true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "deflt", 6);
-    let v = if !ignored { v_v.clone() } else { Value::Null };
+    let v = if !ignored { v_v } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2453,18 +2453,18 @@ fn r_dkey(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_name(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "dkey", 2);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("ref") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2503,7 +2503,7 @@ fn r_dollar(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "dollar", 3);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2529,7 +2529,7 @@ fn r_elifexpr_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ifkw(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
@@ -2540,7 +2540,7 @@ fn r_elifexpr_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_expr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_c = r.value.clone();
+    let v_c = r.value;
     pos = r.pos;
     parser_commit(p, pos, "elifexpr_1", 7);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -2548,7 +2548,7 @@ fn r_elifexpr_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_block(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_b = r.value.clone();
+    let v_b = r.value;
     pos = r.pos;
     parser_commit(p, pos, "elifexpr_1", 9);
     r = r_elifexpr_1_1(p, pos, if start == pos { rec } else { 0 }, true);
@@ -2556,9 +2556,9 @@ fn r_elifexpr_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_elifexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_els = r.value.clone();
+    let v_els = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_elif(v_c.clone(), v_b.clone(), v_els.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_elif(v_c, v_b, v_els, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2588,13 +2588,13 @@ fn r_elsekw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_text(p, pos, "else", ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "elsekw", 1);
     r = r_elsekw_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_t.clone() } else { Value::Null };
+    let v = if !ignored { v_t } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2620,13 +2620,13 @@ fn r_elsepxr_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     pos = r.pos;
     r = r_block(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_b = r.value.clone();
+    let v_b = r.value;
     pos = r.pos;
     parser_commit(p, pos, "elsepxr_1", 4);
     r = r_elsepxr_1_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_b.clone() } else { Value::Null };
+    let v = if !ignored { v_b } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2640,7 +2640,7 @@ fn r_elsepxr_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "elsepxr_2_1", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2677,11 +2677,11 @@ fn r_embed_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_body(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "embed_1", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -2693,9 +2693,9 @@ fn r_embed_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     parser_commit(p, pos, "embed_1", 6);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("scope") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2718,10 +2718,10 @@ fn r_embed_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_sref(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "embed_2", 3);
-    let v = if !ignored { v_e.clone() } else { Value::Null };
+    let v = if !ignored { v_e } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2802,7 +2802,7 @@ fn r_endexpr(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     r = r_endexpr_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "endexpr", start, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -2849,7 +2849,7 @@ fn r_endstm(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     r = r_endstm_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "endstm", start, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -2904,7 +2904,7 @@ fn r_eoexpr(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     r = r_eoexpr_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2952,7 +2952,7 @@ fn r_eostm(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     r = r_eostm_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3003,7 +3003,7 @@ fn r_eostmb(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     r = r_eostmb_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3028,7 +3028,7 @@ fn r_eov_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     r = r_eov_2_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3053,7 +3053,7 @@ fn r_eov_2_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     r = r_eov_2_2_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3084,7 +3084,7 @@ fn r_eov(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { /
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "eov", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3233,11 +3233,11 @@ fn r_expr_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_logical(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rhs = r.value.clone();
+    let v_rhs = r.value;
     pos = r.pos;
     parser_commit(p, pos, "expr_1", 4);
     r = r_expr_1_1(p, pos, if start == pos { rec } else { 0 }, true);
@@ -3245,9 +3245,9 @@ fn r_expr_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("async") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("rhs", v_rhs.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("rhs", v_rhs), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3263,13 +3263,13 @@ fn r_expr_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = r_logical(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "expr_2", 1);
     r = r_expr_2_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_e.clone() } else { Value::Null };
+    let v = if !ignored { v_e } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3321,26 +3321,26 @@ fn r_farg_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_intro(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "farg_1", 5);
     r = r_farg_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     r = r_farg_1_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_d = r.value.clone();
+    let v_d = r.value;
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("localarg") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("t", v_t.clone()), ("d", v_d.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("t", v_t), ("d", v_d), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3376,26 +3376,26 @@ fn r_farg_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_intro(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "farg_2", 5);
     r = r_farg_2_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     r = r_farg_2_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_d = r.value.clone();
+    let v_d = r.value;
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("varfield") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("t", v_t.clone()), ("d", v_d.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("t", v_t), ("d", v_d), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3408,18 +3408,18 @@ fn r_farg_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     parser_commit(p, pos, "farg_3", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_intro(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "farg_3", 3);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("lazycollect") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3448,26 +3448,26 @@ fn r_farg_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     parser_commit(p, pos, "farg_4", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_intro(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "farg_4", 3);
     r = r_farg_4_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     r = r_farg_4_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_d = r.value.clone();
+    let v_d = r.value;
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("lazy") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("t", v_t.clone()), ("d", v_d.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("t", v_t), ("d", v_d), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3480,18 +3480,18 @@ fn r_farg_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     parser_commit(p, pos, "farg_5", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_intro(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "farg_5", 3);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("collect") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3516,26 +3516,26 @@ fn r_farg_6(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_intro(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "farg_6", 2);
     r = r_farg_6_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     r = r_farg_6_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_d = r.value.clone();
+    let v_d = r.value;
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("eager") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("t", v_t.clone()), ("d", v_d.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("t", v_t), ("d", v_d), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3582,7 +3582,7 @@ fn r_fargs_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "fargs_1_1_1", 4);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3602,14 +3602,14 @@ fn r_fargs_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = r_farg(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_a = r.value.clone();
+    let v_a = r.value;
     pos = r.pos;
     parser_commit(p, pos, "fargs_1", 1);
     r = r_fargs_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_as = r.value.clone();
+    let v_as = r.value;
     pos = r.pos;
-    let v = if !ignored { m_prepend(v_as.clone(), v_a.clone()) } else { Value::Null };
+    let v = if !ignored { m_prepend(v_as, v_a) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3643,11 +3643,11 @@ fn r_field(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ref(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_target = r.value.clone();
+    let v_target = r.value;
     pos = r.pos;
     parser_commit(p, pos, "field", 2);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -3662,14 +3662,14 @@ fn r_field(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     r = r_name(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "field", 6);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("field") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("target", v_target.clone()), ("name", v_name.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("target", v_target), ("name", v_name), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3687,7 +3687,7 @@ fn r_function_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "(", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -3698,7 +3698,7 @@ fn r_function_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_fargs(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_as = r.value.clone();
+    let v_as = r.value;
     pos = r.pos;
     parser_commit(p, pos, "function_1", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -3714,7 +3714,7 @@ fn r_function_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     let mut anchor = parser_set_anchor(p, Some("a closing ')'"));
     r = r_body(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "function_1", start, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "function_1", 9);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -3726,9 +3726,9 @@ fn r_function_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     parser_commit(p, pos, "function_1", 11);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("function") });
     if !r.ok { return parser_error(p, "function_1", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("as", v_as.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("as", v_as), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -3738,11 +3738,11 @@ fn r_function_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_fargs(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_as = r.value.clone();
+    let v_as = r.value;
     pos = r.pos;
     parser_commit(p, pos, "function_2", 2);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -3757,14 +3757,14 @@ fn r_function_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_bodynl(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "function_2", 6);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("function") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("as", v_as.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("as", v_as), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3773,7 +3773,7 @@ fn r_function_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "->", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -3784,14 +3784,14 @@ fn r_function_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = r_bodynl(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "function_3", 4);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("function") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3817,10 +3817,10 @@ fn r_garg(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     let mut r = state_fail(start);
     r = r_expr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "garg", 1);
-    let v = object_of(&[("v", v_v.clone())]);
+    let v = if !ignored { object_of([("v", v_v)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3835,7 +3835,7 @@ fn r_glist_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "glist_2_1", 3);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3858,14 +3858,14 @@ fn r_glist(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let indent_saved = p.indent; p.indent = new_indent;
     r = r_guard(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_g = r.value.clone();
+    let v_g = r.value;
     pos = r.pos;
     parser_commit(p, pos, "glist", 2);
     r = r_glist_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_gs = r.value.clone();
+    let v_gs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_prepend(v_gs.clone(), v_g.clone()) } else { Value::Null };
+    let v = if !ignored { m_prepend(v_gs, v_g) } else { Value::Null };
     p.indent = indent_saved;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -3892,7 +3892,7 @@ fn r_guard_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_expr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_cond = r.value.clone();
+    let v_cond = r.value;
     pos = r.pos;
     parser_commit(p, pos, "guard_1", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -3914,14 +3914,14 @@ fn r_guard_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_bodynl(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "guard_1", 11);
-    let v = object_of(&[("cond", v_cond.clone()), ("pos", v_pos.clone()), ("body", v_body.clone())]);
+    let v = if !ignored { object_of([("cond", v_cond), ("pos", v_pos), ("body", v_body)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3951,14 +3951,14 @@ fn r_guard_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_bodynl(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "guard_2", 8);
-    let v = object_of(&[("pos", v_pos.clone()), ("body", v_body.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("body", v_body)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -3981,18 +3981,18 @@ fn r_guards(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_glist(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_guards = r.value.clone();
+    let v_guards = r.value;
     pos = r.pos;
     parser_commit(p, pos, "guards", 2);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("guards") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("guards", v_guards.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("guards", v_guards), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4012,7 +4012,7 @@ fn r_hashbang_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> 
     r = prim_any(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4037,7 +4037,7 @@ fn r_hashbang(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     r = r_hashbang_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4111,13 +4111,13 @@ fn r_hexn(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     let mut r = state_fail(start);
     r = r_hexn_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_n = r.value.clone();
+    let v_n = r.value;
     pos = r.pos;
     parser_commit(p, pos, "hexn", 1);
     r = r_hexn_3(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_flatten(v_n.clone()) } else { Value::Null };
+    let v = if !ignored { m_flatten(v_n) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4143,13 +4143,13 @@ fn r_ifexpr_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = r_mcall(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ifexpr_1", 2);
     r = r_ifexpr_1_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_e.clone() } else { Value::Null };
+    let v = if !ignored { v_e } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4165,7 +4165,7 @@ fn r_ifexpr_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ifkw(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
@@ -4176,7 +4176,7 @@ fn r_ifexpr_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = r_expr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_c = r.value.clone();
+    let v_c = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ifexpr_2", 4);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -4184,7 +4184,7 @@ fn r_ifexpr_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = r_block(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_b = r.value.clone();
+    let v_b = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ifexpr_2", 6);
     r = r_ifexpr_2_1(p, pos, if start == pos { rec } else { 0 }, true);
@@ -4192,9 +4192,9 @@ fn r_ifexpr_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = r_elifexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_els = r.value.clone();
+    let v_els = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_if(v_c.clone(), v_b.clone(), v_els.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_if(v_c, v_b, v_els, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4210,12 +4210,12 @@ fn r_ifexpr_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = r_mexpr2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ifexpr_3", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
@@ -4229,13 +4229,13 @@ fn r_ifexpr_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = r_expr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_c = r.value.clone();
+    let v_c = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ifexpr_3", 6);
     r = r_ifexpr_3_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_process_postif(v_c.clone(), v_e.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_postif(v_c, v_e, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4251,12 +4251,12 @@ fn r_ifexpr_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = r_mexpr2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ifexpr_4", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
@@ -4270,13 +4270,13 @@ fn r_ifexpr_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = r_expr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_c = r.value.clone();
+    let v_c = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ifexpr_4", 6);
     r = r_ifexpr_4_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_process_unless(v_c.clone(), v_e.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_unless(v_c, v_e, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4312,13 +4312,13 @@ fn r_ifkw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     let mut r = state_fail(start);
     r = prim_text(p, pos, "if", ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ifkw", 1);
     r = r_ifkw_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_t.clone() } else { Value::Null };
+    let v = if !ignored { v_t } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4329,7 +4329,14 @@ fn r_intro_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     parser_pass(p, start, state_ok(start, Value::Null), 0)
 }
 
-fn r_intro(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
+fn r_intro(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // kept
+    let token = 120 + ignored as u32;
+    if let Some(s) = kept(p, start, token) { return s; }
+    let r = r_intro_new(p, start, rec, ignored);
+    keep(p, start, token, r)
+}
+
+fn r_intro_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
     let mut pos = start;
     let mut r = state_fail(start);
     r = r_intro_2(p, pos, if start == pos { rec } else { 0 }, true);
@@ -4339,7 +4346,7 @@ fn r_intro(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "intro", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4355,13 +4362,13 @@ fn r_isakw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_text(p, pos, "isa", ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "isakw", 1);
     r = r_isakw_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_t.clone() } else { Value::Null };
+    let v = if !ignored { v_t } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4375,7 +4382,7 @@ fn r_item_1_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> 
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4411,7 +4418,7 @@ fn r_item_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut anchor = parser_set_anchor(p, Some("a closing '}'"));
     r = r_item_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "item_1", start, pos); }
-    let v_names = r.value.clone();
+    let v_names = r.value;
     pos = r.pos;
     parser_commit(p, pos, "item_1", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -4421,7 +4428,7 @@ fn r_item_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     if !r.ok { return parser_error(p, "item_1", start, pos); }
     pos = r.pos;
     parser_commit(p, pos, "item_1", 6);
-    let v = object_of(&[("names", v_names.clone())]);
+    let v = if !ignored { object_of([("names", v_names)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -4431,7 +4438,7 @@ fn r_item_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = r_key(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_n = r.value.clone();
+    let v_n = r.value;
     pos = r.pos;
     parser_commit(p, pos, "item_2", 1);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -4448,10 +4455,10 @@ fn r_item_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     anchor = parser_set_anchor(p, Some("a value"));
     r = r_mexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "item_2", start, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "item_2", 7);
-    let v = object_of(&[("n", v_n.clone()), ("v", v_v.clone())]);
+    let v = if !ignored { object_of([("n", v_n), ("v", v_v)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -4484,7 +4491,7 @@ fn r_items_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "items_2_1", 3);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4504,14 +4511,14 @@ fn r_items(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_item(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_i = r.value.clone();
+    let v_i = r.value;
     pos = r.pos;
     parser_commit(p, pos, "items", 1);
     r = r_items_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_is = r.value.clone();
+    let v_is = r.value;
     pos = r.pos;
-    let v = if !ignored { m_prepend(v_is.clone(), v_i.clone()) } else { Value::Null };
+    let v = if !ignored { m_prepend(v_is, v_i) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4532,13 +4539,13 @@ fn r_key_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     parser_commit(p, pos, "key_1", 1);
     r = r_stext(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "\"", true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "key_1", 3);
-    let v = if !ignored { v_name.clone() } else { Value::Null };
+    let v = if !ignored { v_name } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4551,13 +4558,13 @@ fn r_key_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     parser_commit(p, pos, "key_2", 1);
     r = r_sqkey(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "'", true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "key_2", 3);
-    let v = if !ignored { v_name.clone() } else { Value::Null };
+    let v = if !ignored { v_name } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4587,11 +4594,11 @@ fn r_land_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     parser_commit(p, pos, "land_2_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_andkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "land_2_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -4599,10 +4606,10 @@ fn r_land_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = r_not(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "land_2_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4622,14 +4629,14 @@ fn r_land(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     let mut r = state_fail(start);
     r = r_not(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "land", 1);
     r = r_land_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4655,7 +4662,7 @@ fn r_list_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "[", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -4667,7 +4674,7 @@ fn r_list_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let indent_saved = p.indent; p.indent = 0;
     r = r_litems(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_data = r.value.clone();
+    let v_data = r.value;
     pos = r.pos;
     parser_commit(p, pos, "list_1", 5);
     let mut anchor = parser_set_anchor(p, Some("a closing ']'"));
@@ -4680,9 +4687,9 @@ fn r_list_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     parser_commit(p, pos, "list_1", 8);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("list") });
     if !r.ok { p.indent = indent_saved; return parser_error(p, "list_1", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("data", v_data.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("data", v_data), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     p.indent = indent_saved;
     parser_pass(p, start, state_ok(pos, v), 0)
@@ -4693,7 +4700,7 @@ fn r_list_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "[", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -4709,9 +4716,9 @@ fn r_list_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     parser_commit(p, pos, "list_2", 5);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("list") });
     if !r.ok { return parser_error(p, "list_2", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -4765,7 +4772,7 @@ fn r_litems_3_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "litems_3_1", 3);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4785,7 +4792,7 @@ fn r_litems(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = r_litem(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_i = r.value.clone();
+    let v_i = r.value;
     pos = r.pos;
     parser_commit(p, pos, "litems", 1);
     r = r_litems_2(p, pos, if start == pos { rec } else { 0 }, true);
@@ -4793,9 +4800,9 @@ fn r_litems(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = r_litems_3(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_is = r.value.clone();
+    let v_is = r.value;
     pos = r.pos;
-    let v = if !ignored { m_prepend(v_is.clone(), v_i.clone()) } else { Value::Null };
+    let v = if !ignored { m_prepend(v_is, v_i) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4831,13 +4838,13 @@ fn r_literal(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = r_literal_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "literal", 1);
     r = r_literal_3(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_t.clone() } else { Value::Null };
+    let v = if !ignored { v_t } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4888,18 +4895,18 @@ fn r_localvar_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_name(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "localvar_1", 10);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("localvar") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4929,18 +4936,18 @@ fn r_localvar_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_intro(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "localvar_2", 6);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("localdecl") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -4967,11 +4974,11 @@ fn r_logical_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     parser_commit(p, pos, "logical_2_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_orkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "logical_2_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -4979,10 +4986,10 @@ fn r_logical_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     pos = r.pos;
     r = r_lxor(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "logical_2_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5002,14 +5009,14 @@ fn r_logical(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = r_lxor(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "logical", 1);
     r = r_logical_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5022,11 +5029,11 @@ fn r_lxor_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     parser_commit(p, pos, "lxor_2_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_xorkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "lxor_2_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -5034,10 +5041,10 @@ fn r_lxor_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = r_land(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "lxor_2_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5057,14 +5064,14 @@ fn r_lxor(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     let mut r = state_fail(start);
     r = r_land(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "lxor", 1);
     r = r_lxor_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5073,7 +5080,7 @@ fn r_map_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "[", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -5085,7 +5092,7 @@ fn r_map_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let indent_saved = p.indent; p.indent = 0;
     r = r_mapitems(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_data = r.value.clone();
+    let v_data = r.value;
     pos = r.pos;
     parser_commit(p, pos, "map_1", 5);
     let mut anchor = parser_set_anchor(p, Some("a closing ']'"));
@@ -5098,9 +5105,9 @@ fn r_map_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     parser_commit(p, pos, "map_1", 8);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("map") });
     if !r.ok { p.indent = indent_saved; return parser_error(p, "map_1", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("data", v_data.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("data", v_data), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     p.indent = indent_saved;
     parser_pass(p, start, state_ok(pos, v), 0)
@@ -5111,7 +5118,7 @@ fn r_map_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "[", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -5134,9 +5141,9 @@ fn r_map_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     parser_commit(p, pos, "map_2", 7);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("map") });
     if !r.ok { return parser_error(p, "map_2", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -5167,7 +5174,7 @@ fn r_mapitems_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     let mut r = state_fail(start);
     r = r_mkey(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_n = r.value.clone();
+    let v_n = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mapitems_2", 1);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -5186,10 +5193,10 @@ fn r_mapitems_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     let mut anchor = parser_set_anchor(p, Some("a value"));
     r = r_mexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "mapitems_2", start, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mapitems_2", 7);
-    let v = object_of(&[("n", v_n.clone()), ("v", v_v.clone())]);
+    let v = if !ignored { object_of([("n", v_n), ("v", v_v)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -5208,7 +5215,7 @@ fn r_mapitems_3_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> 
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "mapitems_3_1", 3);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5228,14 +5235,14 @@ fn r_mapitems(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = r_mapitems_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_i = r.value.clone();
+    let v_i = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mapitems", 1);
     r = r_mapitems_3(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_is = r.value.clone();
+    let v_is = r.value;
     pos = r.pos;
-    let v = if !ignored { m_prepend(v_is.clone(), v_i.clone()) } else { Value::Null };
+    let v = if !ignored { m_prepend(v_is, v_i) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5257,7 +5264,7 @@ fn r_margs_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     if !r.ok { return parser_error(p, "margs_1_1_1", start, pos); }
     pos = r.pos;
     parser_commit(p, pos, "margs_1_1_1", 5);
-    let v = r.value.clone();
+    let v = r.value;
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -5285,17 +5292,17 @@ fn r_margs_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = r_arg(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "margs_1", 1);
     r = r_margs_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_es = r.value.clone();
+    let v_es = r.value;
     pos = r.pos;
     r = r_margs_1_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_prepend(v_es.clone(), v_e.clone()) } else { Value::Null };
+    let v = if !ignored { m_prepend(v_es, v_e) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5317,7 +5324,7 @@ fn r_margs_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     if !r.ok { return parser_error(p, "margs_2_1_1", start, pos); }
     pos = r.pos;
     parser_commit(p, pos, "margs_2_1_1", 5);
-    let v = r.value.clone();
+    let v = r.value;
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -5345,17 +5352,17 @@ fn r_margs_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = r_cargv(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "margs_2", 1);
     r = r_margs_2_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_es = r.value.clone();
+    let v_es = r.value;
     pos = r.pos;
     r = r_margs_2_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_prepend(v_es.clone(), v_e.clone()) } else { Value::Null };
+    let v = if !ignored { m_prepend(v_es, v_e) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5371,13 +5378,13 @@ fn r_margs_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = r_mcallarg(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "margs_3", 1);
     r = r_margs_3_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_tlListFrom1(v_e.clone()) } else { Value::Null };
+    let v = if !ignored { m_tlListFrom1(v_e) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5418,26 +5425,26 @@ fn r_mbcall_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_mbcall_1_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     r = r_ref(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mbcall_1", 3);
     r = r_mtail(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mbcall_1", 4);
     r = r_mbcall_1_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_block = r.value.clone();
+    let v_block = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_add_block(m_process_tail(v_value.clone(), v_t.clone()), v_block.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_add_block(m_process_tail(v_value, v_t), v_block, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5446,19 +5453,19 @@ fn r_mbcall_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ref(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mbcall_2", 2);
     r = r_block(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_block = r.value.clone();
+    let v_block = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mbcall_2", 3);
-    let v = if !ignored { m_process_add_block(v_value.clone(), v_block.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_add_block(v_value, v_block, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5475,18 +5482,18 @@ fn r_mbcall_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_call(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mbcall_3", 2);
     r = r_mbcall_3_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_block = r.value.clone();
+    let v_block = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_add_block(v_value.clone(), v_block.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_add_block(v_value, v_block, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5519,22 +5526,22 @@ fn r_mcall_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_mcall_1_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     r = r_ref(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mcall_1", 3);
     r = r_mtail(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mcall_1", 4);
-    let v = if !ignored { m_process_add_block(m_process_tail(v_value.clone(), v_t.clone()), Value::undef(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_add_block(m_process_tail(v_value, v_t), Value::undef(), v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5557,10 +5564,10 @@ fn r_mcallarg(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = r_mcall(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mcallarg", 1);
-    let v = object_of(&[("v", v_v.clone())]);
+    let v = if !ignored { object_of([("v", v_v)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5569,7 +5576,7 @@ fn r_mcbody_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "(", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -5580,7 +5587,7 @@ fn r_mcbody_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = r_fargs(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_as = r.value.clone();
+    let v_as = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mcbody_1", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -5593,17 +5600,17 @@ fn r_mcbody_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     parser_commit(p, pos, "mcbody_1", 7);
     r = r_cbodyb(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "mcbody_1", start, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("true") });
     if !r.ok { return parser_error(p, "mcbody_1", start, pos); }
-    let v_mutable = r.value.clone();
+    let v_mutable = r.value;
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("class") });
     if !r.ok { return parser_error(p, "mcbody_1", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("as", v_as.clone()), ("body", v_body.clone()), ("mutable", v_mutable.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("as", v_as), ("body", v_body), ("mutable", v_mutable), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -5613,21 +5620,21 @@ fn r_mcbody_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_cbodyb(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("true") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_mutable = r.value.clone();
+    let v_mutable = r.value;
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("class") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("body", v_body.clone()), ("mutable", v_mutable.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("body", v_body), ("mutable", v_mutable), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5677,7 +5684,7 @@ fn r_mclass(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "mclass", 8);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5691,7 +5698,7 @@ fn r_met_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "met_1_1_1", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5707,13 +5714,13 @@ fn r_met_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_text(p, pos, "?", ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_m = r.value.clone();
+    let v_m = r.value;
     pos = r.pos;
     parser_commit(p, pos, "met_1", 1);
     r = r_met_1_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_m.clone() } else { Value::Null };
+    let v = if !ignored { v_m } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5727,7 +5734,7 @@ fn r_met_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "met_2_1_1", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5743,17 +5750,24 @@ fn r_met_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_text(p, pos, "!", ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_m = r.value.clone();
+    let v_m = r.value;
     pos = r.pos;
     parser_commit(p, pos, "met_2", 1);
     r = r_met_2_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_m.clone() } else { Value::Null };
+    let v = if !ignored { v_m } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
-fn r_met(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
+fn r_met(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // kept
+    let token = 122 + ignored as u32;
+    if let Some(s) = kept(p, start, token) { return s; }
+    let r = r_met_new(p, start, rec, ignored);
+    keep(p, start, token, r)
+}
+
+fn r_met_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
     let mut pos = start;
     let mut r: State;
     'directs: {
@@ -5782,13 +5796,13 @@ fn r_method_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     parser_commit(p, pos, "method_1", 1);
     r = r_stext(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "\"", true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "method_1", 3);
-    let v = if !ignored { v_name.clone() } else { Value::Null };
+    let v = if !ignored { v_name } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5821,11 +5835,11 @@ fn r_mexpr_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_retref(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mexpr_1", 2);
     r = prim_text(p, pos, " ", true);
@@ -5837,13 +5851,13 @@ fn r_mexpr_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_retarg(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_a = r.value.clone();
+    let v_a = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mexpr_1", 5);
     r = r_mexpr_1_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_process_tail(v_value.clone(), m_process_call(m_tlListFrom1(v_a.clone()), Value::Null, v_pos.clone())) } else { Value::Null };
+    let v = if !ignored { m_process_tail(v_value, m_process_call(m_tlListFrom1(v_a), Value::Null, v_pos)) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5859,13 +5873,13 @@ fn r_mexpr_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = r_mfunction(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mexpr_2", 1);
     r = r_mexpr_2_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_e.clone() } else { Value::Null };
+    let v = if !ignored { v_e } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5906,17 +5920,17 @@ fn r_mexpr2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_selfref(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mexpr2_1", 2);
     r = r_mexpr2_1_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_process_tail(v_value.clone(), m_process_call(m_tlListEmpty(), Value::Null, v_pos.clone())) } else { Value::Null };
+    let v = if !ignored { m_process_tail(v_value, m_process_call(m_tlListEmpty(), Value::Null, v_pos)) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -5940,11 +5954,11 @@ fn r_mexpr2_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut anchor = parser_set_anchor(p, Some("a closing ')'"));
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_error(p, "mexpr2_2", start, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_body(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "mexpr2_2", start, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mexpr2_2", 7);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -5956,9 +5970,9 @@ fn r_mexpr2_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     parser_commit(p, pos, "mexpr2_2", 9);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("async") });
     if !r.ok { return parser_error(p, "mexpr2_2", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -5982,11 +5996,11 @@ fn r_mexpr2_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_stms(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mexpr2_3", 4);
     r = r_mexpr2_3_1(p, pos, if start == pos { rec } else { 0 }, true);
@@ -5994,9 +6008,9 @@ fn r_mexpr2_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("async") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6033,7 +6047,7 @@ fn r_mexpr2_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_p = r.value.clone();
+    let v_p = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "assert", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -6057,21 +6071,21 @@ fn r_mexpr2_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_b = r.value.clone();
+    let v_b = r.value;
     pos = r.pos;
     r = r_margs(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_args = r.value.clone();
+    let v_args = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mexpr2_4", 9);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     r = r_mexpr2_4_4(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_process_assert(v_args.clone(), Value::Null, v_p.clone(), v_b.clone(), v_e.clone(), &*p) } else { Value::Null };
+    let v = if !ignored { m_process_assert(v_args, Value::Null, v_p, v_b, v_e, &*p) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6087,7 +6101,7 @@ fn r_mexpr2_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_p = r.value.clone();
+    let v_p = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "assert", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -6105,17 +6119,17 @@ fn r_mexpr2_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_b = r.value.clone();
+    let v_b = r.value;
     pos = r.pos;
     let indent_saved = p.indent; p.indent = 0;
     r = r_args(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_args = r.value.clone();
+    let v_args = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mexpr2_5", 8);
     r = prim_pos(p, pos, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
@@ -6126,13 +6140,13 @@ fn r_mexpr2_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     parser_commit(p, pos, "mexpr2_5", 11);
     r = r_tail(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mexpr2_5", 12);
     r = r_mexpr2_5_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_process_assert(v_args.clone(), v_t.clone(), v_p.clone(), v_b.clone(), v_e.clone(), &*p) } else { Value::Null };
+    let v = if !ignored { m_process_assert(v_args, v_t, v_p, v_b, v_e, &*p) } else { Value::Null };
     p.indent = indent_saved;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -6156,7 +6170,7 @@ fn r_mexpr2_6(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = r_mbcall(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mexpr2_6", 1);
     r = r_mexpr2_6_1(p, pos, if start == pos { rec } else { 0 }, true);
@@ -6165,7 +6179,7 @@ fn r_mexpr2_6(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     r = r_mexpr2_6_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_e.clone() } else { Value::Null };
+    let v = if !ignored { v_e } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6203,11 +6217,11 @@ fn r_mfunction(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_fargs(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_as = r.value.clone();
+    let v_as = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mfunction", 2);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -6222,14 +6236,14 @@ fn r_mfunction(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     pos = r.pos;
     r = r_bodynl(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mfunction", 6);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("function") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("as", v_as.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("as", v_as), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6243,7 +6257,7 @@ fn r_mitem_1_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) ->
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6279,7 +6293,7 @@ fn r_mitem_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut anchor = parser_set_anchor(p, Some("a closing '}'"));
     r = r_mitem_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "mitem_1", start, pos); }
-    let v_names = r.value.clone();
+    let v_names = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mitem_1", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -6289,7 +6303,7 @@ fn r_mitem_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     if !r.ok { return parser_error(p, "mitem_1", start, pos); }
     pos = r.pos;
     parser_commit(p, pos, "mitem_1", 6);
-    let v = object_of(&[("names", v_names.clone())]);
+    let v = if !ignored { object_of([("names", v_names)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -6299,7 +6313,7 @@ fn r_mitem_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = r_mkey(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_n = r.value.clone();
+    let v_n = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mitem_2", 1);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -6316,10 +6330,10 @@ fn r_mitem_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     anchor = parser_set_anchor(p, Some("a value"));
     r = r_mexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "mitem_2", start, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mitem_2", 7);
-    let v = object_of(&[("n", v_n.clone()), ("v", v_v.clone())]);
+    let v = if !ignored { object_of([("n", v_n), ("v", v_v)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -6373,7 +6387,7 @@ fn r_mlclose(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "mlclose", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6402,7 +6416,7 @@ fn r_mlcomment_2_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "mlcomment_2_1_1_1", 3);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6422,7 +6436,7 @@ fn r_mlcomment_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) ->
     r = prim_any(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6462,7 +6476,7 @@ fn r_mlcomment_3_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) ->
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "mlcomment_3_1", 3);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6493,7 +6507,7 @@ fn r_mlcomment(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     r = r_mlcomment_3(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6548,13 +6562,13 @@ fn r_mlline(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = r_mlline_3(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_ps = r.value.clone();
+    let v_ps = r.value;
     pos = r.pos;
     r = r_nl(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "mlline", 4);
-    let v = if !ignored { v_ps.clone() } else { Value::Null };
+    let v = if !ignored { v_ps } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6580,7 +6594,7 @@ fn r_mlopen(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     if !r.ok { return parser_error(p, "mlopen", start, pos); }
     pos = r.pos;
     parser_commit(p, pos, "mlopen", 3);
-    let v = r.value.clone();
+    let v = r.value;
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -6611,7 +6625,7 @@ fn r_mltext_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     r = r_escape(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6635,9 +6649,9 @@ fn r_mltext(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = r_mltext_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_ts = r.value.clone();
+    let v_ts = r.value;
     pos = r.pos;
-    let v = if !ignored { m_String(v_ts.clone()) } else { Value::Null };
+    let v = if !ignored { m_String(v_ts) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6660,7 +6674,7 @@ fn r_mstms_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     if !r.ok { return parser_error(p, "mstms_2", start, pos); }
     pos = r.pos;
     parser_commit(p, pos, "mstms_2", 2);
-    let v = r.value.clone();
+    let v = r.value;
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -6719,16 +6733,16 @@ fn r_mtail_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_met(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_o = r.value.clone();
+    let v_o = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mtail_1", 2);
     r = r_method(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_m = r.value.clone();
+    let v_m = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mtail_1", 3);
     r = prim_text(p, pos, " ", true);
@@ -6752,13 +6766,13 @@ fn r_mtail_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_margs(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_args = r.value.clone();
+    let v_args = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mtail_1", 10);
     r = r_mtail_1_5(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_process_method(v_o.clone(), v_m.clone(), v_args.clone(), Value::Null, v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_method(v_o, v_m, v_args, Value::Null, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6767,24 +6781,24 @@ fn r_mtail_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_met(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_o = r.value.clone();
+    let v_o = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mtail_2", 2);
     r = r_method(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_m = r.value.clone();
+    let v_m = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mtail_2", 3);
     r = r_mtail(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mtail_2", 4);
-    let v = if !ignored { m_process_method(v_o.clone(), v_m.clone(), m_tlListEmpty(), v_t.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_method(v_o, v_m, m_tlListEmpty(), v_t, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6828,7 +6842,7 @@ fn r_mtail_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, " ", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -6851,13 +6865,13 @@ fn r_mtail_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_margs(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_args = r.value.clone();
+    let v_args = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mtail_3", 8);
     r = r_mtail_3_5(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_process_call(v_args.clone(), Value::Null, v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_call(v_args, Value::Null, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6910,11 +6924,11 @@ fn r_mul_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     parser_commit(p, pos, "mul_2_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_mul_2_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mul_2_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -6922,10 +6936,10 @@ fn r_mul_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_pow(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mul_2_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6945,14 +6959,14 @@ fn r_mul(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { /
     let mut r = state_fail(start);
     r = r_pow(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "mul", 1);
     r = r_mul_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6965,7 +6979,7 @@ fn r_mustend(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     r = r_end(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -6980,19 +6994,26 @@ fn r_name_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     }
 }
 
-fn r_name(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
+fn r_name(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // kept
+    let token = 110 + ignored as u32;
+    if let Some(s) = kept(p, start, token) { return s; }
+    let r = r_name_new(p, start, rec, ignored);
+    keep(p, start, token, r)
+}
+
+fn r_name_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
     let mut pos = start;
     let mut r = state_fail(start);
     r = r_first(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_f = r.value.clone();
+    let v_f = r.value;
     pos = r.pos;
     parser_commit(p, pos, "name", 1);
     r = r_name_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_fs = r.value.clone();
+    let v_fs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_String(m_prepend(v_fs.clone(),v_f.clone())) } else { Value::Null };
+    let v = if !ignored { m_String(m_prepend(v_fs,v_f)) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7008,22 +7029,22 @@ fn r_ncall(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ncall_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     r = r_ref(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ncall", 3);
     r = r_ntail(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ncall", 4);
-    let v = if !ignored { m_process_add_block(m_process_tail(v_value.clone(), v_t.clone()), Value::undef(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_add_block(m_process_tail(v_value, v_t), Value::undef(), v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7063,18 +7084,18 @@ fn r_newvar(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_name(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "newvar", 7);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("newvar") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7103,11 +7124,11 @@ fn r_not_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_notkw(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
     parser_commit(p, pos, "not_1", 2);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -7115,10 +7136,10 @@ fn r_not_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     r = r_not(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rhs = r.value.clone();
+    let v_rhs = r.value;
     pos = r.pos;
     parser_commit(p, pos, "not_1", 4);
-    let v = object_of(&[("pos", v_pos.clone()), ("type", v_type.clone()), ("rhs", v_rhs.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("type", v_type), ("rhs", v_rhs)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7148,13 +7169,13 @@ fn r_notkw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_text(p, pos, "not", ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "notkw", 1);
     r = r_notkw_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_t.clone() } else { Value::Null };
+    let v = if !ignored { v_t } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7191,16 +7212,16 @@ fn r_ntail_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_met(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_o = r.value.clone();
+    let v_o = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ntail_1", 2);
     r = r_method(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_m = r.value.clone();
+    let v_m = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ntail_1", 3);
     r = prim_text(p, pos, " ", true);
@@ -7224,10 +7245,10 @@ fn r_ntail_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_coperandv(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_a = r.value.clone();
+    let v_a = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ntail_1", 10);
-    let v = if !ignored { m_process_method(v_o.clone(), v_m.clone(), m_tlListFrom1(v_a.clone()), Value::Null, v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_method(v_o, v_m, m_tlListFrom1(v_a), Value::Null, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7236,24 +7257,24 @@ fn r_ntail_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_met(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_o = r.value.clone();
+    let v_o = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ntail_2", 2);
     r = r_method(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_m = r.value.clone();
+    let v_m = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ntail_2", 3);
     r = r_ntail(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ntail_2", 4);
-    let v = if !ignored { m_process_method(v_o.clone(), v_m.clone(), m_tlListEmpty(), v_t.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_method(v_o, v_m, m_tlListEmpty(), v_t, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7290,7 +7311,7 @@ fn r_ntail_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, " ", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -7313,10 +7334,10 @@ fn r_ntail_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_coperandv(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_a = r.value.clone();
+    let v_a = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ntail_3", 8);
-    let v = if !ignored { m_process_call(m_tlListFrom1(v_a.clone()), Value::Null, v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_call(m_tlListFrom1(v_a), Value::Null, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7354,13 +7375,13 @@ fn r_num_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     parser_commit(p, pos, "num_1", 1);
     r = r_hexn(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_w = r.value.clone();
+    let v_w = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_1", 2);
     r = r_num_1_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_Number(Value::undef(), v_w.clone(), Value::Int(16)) } else { Value::Null };
+    let v = if !ignored { m_Number(Value::undef(), v_w, Value::Int(16)) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7381,13 +7402,13 @@ fn r_num_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     parser_commit(p, pos, "num_2", 1);
     r = r_binn(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_w = r.value.clone();
+    let v_w = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_2", 2);
     r = r_num_2_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_Number(Value::undef(), v_w.clone(), Value::Int(2)) } else { Value::Null };
+    let v = if !ignored { m_Number(Value::undef(), v_w, Value::Int(2)) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7403,12 +7424,12 @@ fn r_num_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_sign(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_s = r.value.clone();
+    let v_s = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_3", 1);
     r = r_decn(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_w = r.value.clone();
+    let v_w = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_3", 2);
     r = prim_text(p, pos, ".", true);
@@ -7417,7 +7438,7 @@ fn r_num_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     parser_commit(p, pos, "num_3", 3);
     r = r_decn(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_f = r.value.clone();
+    let v_f = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_3", 4);
     r = prim_text(p, pos, "f", true);
@@ -7427,7 +7448,7 @@ fn r_num_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     r = r_num_3_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_FloatLit(v_s.clone(), v_w.clone(), v_f.clone()) } else { Value::Null };
+    let v = if !ignored { m_FloatLit(v_s, v_w, v_f) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7443,7 +7464,7 @@ fn r_num_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_sign(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_s = r.value.clone();
+    let v_s = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_4", 1);
     r = prim_text(p, pos, ".", true);
@@ -7452,7 +7473,7 @@ fn r_num_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     parser_commit(p, pos, "num_4", 2);
     r = r_decn(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_f = r.value.clone();
+    let v_f = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_4", 3);
     r = prim_text(p, pos, "f", true);
@@ -7462,7 +7483,7 @@ fn r_num_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     r = r_num_4_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_FloatLit(v_s.clone(), Value::undef(), v_f.clone()) } else { Value::Null };
+    let v = if !ignored { m_FloatLit(v_s, Value::undef(), v_f) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7478,12 +7499,12 @@ fn r_num_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_sign(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_s = r.value.clone();
+    let v_s = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_5", 1);
     r = r_decn(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_w = r.value.clone();
+    let v_w = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_5", 2);
     r = prim_text(p, pos, "f", true);
@@ -7493,7 +7514,7 @@ fn r_num_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     r = r_num_5_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { m_FloatLit(v_s.clone(), v_w.clone(), Value::undef()) } else { Value::Null };
+    let v = if !ignored { m_FloatLit(v_s, v_w, Value::undef()) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7502,12 +7523,12 @@ fn r_num_6(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_sign(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_s = r.value.clone();
+    let v_s = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_6", 1);
     r = r_decn(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_w = r.value.clone();
+    let v_w = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_6", 2);
     r = prim_text(p, pos, ".", true);
@@ -7516,10 +7537,10 @@ fn r_num_6(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     parser_commit(p, pos, "num_6", 3);
     r = r_decn(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_f = r.value.clone();
+    let v_f = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_6", 4);
-    let v = if !ignored { m_DecimalLit(v_s.clone(), v_w.clone(), v_f.clone()) } else { Value::Null };
+    let v = if !ignored { m_DecimalLit(v_s, v_w, v_f) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7528,7 +7549,7 @@ fn r_num_7(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_sign(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_s = r.value.clone();
+    let v_s = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_7", 1);
     r = prim_text(p, pos, ".", true);
@@ -7537,10 +7558,10 @@ fn r_num_7(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     parser_commit(p, pos, "num_7", 2);
     r = r_decn(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_f = r.value.clone();
+    let v_f = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_7", 3);
-    let v = if !ignored { m_DecimalLit(v_s.clone(), Value::undef(), v_f.clone()) } else { Value::Null };
+    let v = if !ignored { m_DecimalLit(v_s, Value::undef(), v_f) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7549,19 +7570,26 @@ fn r_num_8(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_sign(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_s = r.value.clone();
+    let v_s = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_8", 1);
     r = r_decn(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_w = r.value.clone();
+    let v_w = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_8", 2);
-    let v = if !ignored { m_Number(v_s.clone(), v_w.clone(), Value::Int(10)) } else { Value::Null };
+    let v = if !ignored { m_Number(v_s, v_w, Value::Int(10)) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
-fn r_num(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
+fn r_num(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // kept
+    let token = 108 + ignored as u32;
+    if let Some(s) = kept(p, start, token) { return s; }
+    let r = r_num_new(p, start, rec, ignored);
+    keep(p, start, token, r)
+}
+
+fn r_num_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
     let mut pos = start;
     let mut r: State;
     'directs: {
@@ -7598,7 +7626,7 @@ fn r_object_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "{", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -7610,7 +7638,7 @@ fn r_object_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let indent_saved = p.indent; p.indent = 0;
     r = r_items(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_data = r.value.clone();
+    let v_data = r.value;
     pos = r.pos;
     parser_commit(p, pos, "object_1", 5);
     let mut anchor = parser_set_anchor(p, Some("a closing '}'"));
@@ -7623,9 +7651,9 @@ fn r_object_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     parser_commit(p, pos, "object_1", 8);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("object") });
     if !r.ok { p.indent = indent_saved; return parser_error(p, "object_1", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("data", v_data.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("data", v_data), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     p.indent = indent_saved;
     parser_pass(p, start, state_ok(pos, v), 0)
@@ -7636,7 +7664,7 @@ fn r_object_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "{", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -7652,9 +7680,9 @@ fn r_object_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     parser_commit(p, pos, "object_2", 5);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("object") });
     if !r.ok { return parser_error(p, "object_2", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -7738,11 +7766,11 @@ fn r_opassign(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_intro(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_to = r.value.clone();
+    let v_to = r.value;
     pos = r.pos;
     parser_commit(p, pos, "opassign", 2);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -7750,7 +7778,7 @@ fn r_opassign(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = r_op(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "opassign", 4);
     r = prim_text(p, pos, "=", true);
@@ -7766,19 +7794,26 @@ fn r_opassign(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut anchor = parser_set_anchor(p, Some("a value"));
     r = r_expr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "opassign", start, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "opassign", 9);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("assignop") });
     if !r.ok { return parser_error(p, "opassign", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("to", v_to.clone()), ("op", v_op.clone()), ("value", v_value.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("to", v_to), ("op", v_op), ("value", v_value), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
-fn r_opname(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
+fn r_opname(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // kept
+    let token = 116 + ignored as u32;
+    if let Some(s) = kept(p, start, token) { return s; }
+    let r = r_opname_new(p, start, rec, ignored);
+    keep(p, start, token, r)
+}
+
+fn r_opname_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
     let mut pos = start;
     let mut r: State;
     'directs: {
@@ -7814,7 +7849,7 @@ fn r_opnl(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "opnl", 3);
-    let v = r.value.clone();
+    let v = r.value;
     p.indent = indent_saved;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -7831,13 +7866,13 @@ fn r_orkw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     let mut r = state_fail(start);
     r = prim_text(p, pos, "or", ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "orkw", 1);
     r = r_orkw_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_t.clone() } else { Value::Null };
+    let v = if !ignored { v_t } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7858,7 +7893,7 @@ fn r_paren_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "paren_1", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7867,7 +7902,7 @@ fn r_paren_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_p = r.value.clone();
+    let v_p = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "assert", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -7886,17 +7921,17 @@ fn r_paren_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut anchor = parser_set_anchor(p, Some("a closing ')'"));
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_error(p, "paren_2", start, pos); }
-    let v_b = r.value.clone();
+    let v_b = r.value;
     pos = r.pos;
     let indent_saved = p.indent; p.indent = 0;
     r = r_args(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_error(p, "paren_2", start, pos); }
-    let v_args = r.value.clone();
+    let v_args = r.value;
     pos = r.pos;
     parser_commit(p, pos, "paren_2", 9);
     r = prim_pos(p, pos, ignored);
     if !r.ok { p.indent = indent_saved; return parser_error(p, "paren_2", start, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { p.indent = indent_saved; return parser_error(p, "paren_2", start, pos); }
@@ -7907,10 +7942,10 @@ fn r_paren_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     parser_commit(p, pos, "paren_2", 12);
     r = r_tail(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_error(p, "paren_2", start, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "paren_2", 13);
-    let v = if !ignored { m_process_assert(v_args.clone(), v_t.clone(), v_p.clone(), v_b.clone(), v_e.clone(), &*p) } else { Value::Null };
+    let v = if !ignored { m_process_assert(v_args, v_t, v_p, v_b, v_e, &*p) } else { Value::Null };
     p.anchor = anchor;
     p.indent = indent_saved;
     parser_pass(p, start, state_ok(pos, v), 0)
@@ -7943,7 +7978,7 @@ fn r_pglist_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "pglist_2_1", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -7964,14 +7999,14 @@ fn r_pglist(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let indent_saved = p.indent; p.indent = 0;
     r = r_guard(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_g = r.value.clone();
+    let v_g = r.value;
     pos = r.pos;
     parser_commit(p, pos, "pglist", 2);
     r = r_pglist_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_gs = r.value.clone();
+    let v_gs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_prepend(v_gs.clone(), v_g.clone()) } else { Value::Null };
+    let v = if !ignored { m_prepend(v_gs, v_g) } else { Value::Null };
     p.indent = indent_saved;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -8007,7 +8042,7 @@ fn r_postif(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     r = r_postif_3(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8020,11 +8055,11 @@ fn r_pow_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     parser_commit(p, pos, "pow_2_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "**", ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "pow_2_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -8032,10 +8067,10 @@ fn r_pow_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_paren(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "pow_2_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8055,14 +8090,14 @@ fn r_pow(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { /
     let mut r = state_fail(start);
     r = r_paren(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "pow", 1);
     r = r_pow_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8080,12 +8115,19 @@ fn r_ref_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     parser_pass(p, start, state_ok(start, Value::Null), 0)
 }
 
-fn r_ref(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
+fn r_ref(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // kept
+    let token = 118 + ignored as u32;
+    if let Some(s) = kept(p, start, token) { return s; }
+    let r = r_ref_new(p, start, rec, ignored);
+    keep(p, start, token, r)
+}
+
+fn r_ref_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
     let mut pos = start;
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ref_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
@@ -8095,14 +8137,14 @@ fn r_ref(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { /
     pos = r.pos;
     r = r_name(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "ref", 4);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("ref") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8123,11 +8165,18 @@ fn r_reserved_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     r = r_reserved_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
-fn r_reserved(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
+fn r_reserved(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // kept
+    let token = 114 + ignored as u32;
+    if let Some(s) = kept(p, start, token) { return s; }
+    let r = r_reserved_new(p, start, rec, ignored);
+    keep(p, start, token, r)
+}
+
+fn r_reserved_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
     let mut pos = start;
     let mut r: State;
     'directs: {
@@ -8146,10 +8195,10 @@ fn r_retarg_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = r_guards(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "retarg_1", 1);
-    let v = object_of(&[("v", v_v.clone())]);
+    let v = if !ignored { object_of([("v", v_v)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8158,10 +8207,10 @@ fn r_retarg_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = r_retif(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "retarg_2", 1);
-    let v = object_of(&[("v", v_v.clone())]);
+    let v = if !ignored { object_of([("v", v_v)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8177,13 +8226,13 @@ fn r_retarg_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = r_vparen(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "retarg_3", 1);
     r = r_retarg_3_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = object_of(&[("v", v_v.clone())]);
+    let v = if !ignored { object_of([("v", v_v)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8216,7 +8265,7 @@ fn r_retif(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ifkw(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
@@ -8227,7 +8276,7 @@ fn r_retif(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     r = r_expr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_c = r.value.clone();
+    let v_c = r.value;
     pos = r.pos;
     parser_commit(p, pos, "retif", 4);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -8235,7 +8284,7 @@ fn r_retif(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     r = r_block(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_b = r.value.clone();
+    let v_b = r.value;
     pos = r.pos;
     parser_commit(p, pos, "retif", 6);
     r = r_retif_2(p, pos, if start == pos { rec } else { 0 }, true);
@@ -8243,9 +8292,9 @@ fn r_retif(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     r = r_elifexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_els = r.value.clone();
+    let v_els = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_if(v_c.clone(), v_b.clone(), v_els.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_if(v_c, v_b, v_els, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8261,11 +8310,11 @@ fn r_retref(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "return", ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "retref", 2);
     r = r_retref_2(p, pos, if start == pos { rec } else { 0 }, true);
@@ -8273,9 +8322,9 @@ fn r_retref(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("ref") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8300,7 +8349,7 @@ fn r_rlclose(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "rlclose", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8335,7 +8384,7 @@ fn r_rlline_3_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     r = r_sescape(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8361,13 +8410,13 @@ fn r_rlline(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = r_rlline_3(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_ts = r.value.clone();
+    let v_ts = r.value;
     pos = r.pos;
     r = r_nl(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "rlline", 4);
-    let v = if !ignored { m_tlListFrom1(m_String(v_ts.clone())) } else { Value::Null };
+    let v = if !ignored { m_tlListFrom1(m_String(v_ts)) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8384,9 +8433,9 @@ fn r_sarg(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     let mut r = state_fail(start);
     r = r_sarg_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
-    let v = object_of(&[("v", v_v.clone())]);
+    let v = if !ignored { object_of([("v", v_v)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8436,7 +8485,7 @@ fn r_selfref(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_selfref_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
@@ -8446,7 +8495,7 @@ fn r_selfref(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = r_selfref_4(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "selfref", 4);
     r = r_selfref_5(p, pos, if start == pos { rec } else { 0 }, true);
@@ -8454,9 +8503,9 @@ fn r_selfref(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("ref") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8563,7 +8612,7 @@ fn r_set_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "[|", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -8575,7 +8624,7 @@ fn r_set_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let indent_saved = p.indent; p.indent = 0;
     r = r_litems(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_fail(p, pos); }
-    let v_data = r.value.clone();
+    let v_data = r.value;
     pos = r.pos;
     parser_commit(p, pos, "set_1", 5);
     let mut anchor = parser_set_anchor(p, Some("a closing '|]'"));
@@ -8588,9 +8637,9 @@ fn r_set_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     parser_commit(p, pos, "set_1", 8);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("set") });
     if !r.ok { p.indent = indent_saved; return parser_error(p, "set_1", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("data", v_data.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("data", v_data), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     p.indent = indent_saved;
     parser_pass(p, start, state_ok(pos, v), 0)
@@ -8601,7 +8650,7 @@ fn r_set_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "[|", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -8617,9 +8666,9 @@ fn r_set_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     parser_commit(p, pos, "set_2", 5);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("set") });
     if !r.ok { return parser_error(p, "set_2", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -8643,10 +8692,10 @@ fn r_setarg(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = r_mexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "setarg", 1);
-    let v = object_of(&[("v", v_v.clone())]);
+    let v = if !ignored { object_of([("v", v_v)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8676,11 +8725,11 @@ fn r_shift_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     parser_commit(p, pos, "shift_2_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_shift_2_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "shift_2_1", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -8688,10 +8737,10 @@ fn r_shift_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     pos = r.pos;
     r = r_add(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_r = r.value.clone();
+    let v_r = r.value;
     pos = r.pos;
     parser_commit(p, pos, "shift_2_1", 5);
-    let v = object_of(&[("pos", v_pos.clone()), ("op", v_op.clone()), ("r", v_r.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("op", v_op), ("r", v_r)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8711,14 +8760,14 @@ fn r_shift(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_add(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_l = r.value.clone();
+    let v_l = r.value;
     pos = r.pos;
     parser_commit(p, pos, "shift", 1);
     r = r_shift_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rs = r.value.clone();
+    let v_rs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_expr(v_l.clone(), v_rs.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8755,7 +8804,14 @@ fn r_sign_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
-fn r_sign(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
+fn r_sign(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // kept
+    let token = 106 + ignored as u32;
+    if let Some(s) = kept(p, start, token) { return s; }
+    let r = r_sign_new(p, start, rec, ignored);
+    keep(p, start, token, r)
+}
+
+fn r_sign_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
     let mut pos = start;
     let mut r: State;
     'directs: {
@@ -8777,10 +8833,10 @@ fn r_sized_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     let mut r = state_fail(start);
     r = r_num(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "sized_1_1_1", 1);
-    let v = object_of(&[("v", v_v.clone())]);
+    let v = if !ignored { object_of([("v", v_v)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8789,10 +8845,10 @@ fn r_sized_1_1_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     let mut r = state_fail(start);
     r = r_text(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_v = r.value.clone();
+    let v_v = r.value;
     pos = r.pos;
     parser_commit(p, pos, "sized_1_1_2", 1);
-    let v = object_of(&[("v", v_v.clone())]);
+    let v = if !ignored { object_of([("v", v_v)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8815,19 +8871,19 @@ fn r_sized_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = r_sized_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "sized_1", 1);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ref(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "sized_1", 3);
-    let v = if !ignored { m_process_tail(v_name.clone(), m_process_call(m_tlListFrom1(v_value.clone()), Value::Null, v_pos.clone())) } else { Value::Null };
+    let v = if !ignored { m_process_tail(v_name, m_process_call(m_tlListFrom1(v_value), Value::Null, v_pos)) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8871,7 +8927,7 @@ fn r_slcomment_3_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) ->
     r = prim_any(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8916,7 +8972,7 @@ fn r_slcomment(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     r = r_slcomment_4(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8937,7 +8993,7 @@ fn r_sletter(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "sletter", 2);
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -8957,14 +9013,14 @@ fn r_sname(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_first(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_f = r.value.clone();
+    let v_f = r.value;
     pos = r.pos;
     parser_commit(p, pos, "sname", 1);
     r = r_sname_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_fs = r.value.clone();
+    let v_fs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_String(m_prepend(v_fs.clone(),v_f.clone())) } else { Value::Null };
+    let v = if !ignored { m_String(m_prepend(v_fs,v_f)) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -9008,7 +9064,7 @@ fn r_sqkey_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     r = r_sescape(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -9032,9 +9088,9 @@ fn r_sqkey(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_sqkey_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_ts = r.value.clone();
+    let v_ts = r.value;
     pos = r.pos;
-    let v = if !ignored { m_String(v_ts.clone()) } else { Value::Null };
+    let v = if !ignored { m_String(v_ts) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -9075,7 +9131,7 @@ fn r_sqtext_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> 
     r = r_sescape(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -9104,13 +9160,13 @@ fn r_sqtext_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut anchor = parser_set_anchor(p, Some("a closing \"'\" on this line"));
     r = r_sqtext_2_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "sqtext_2", start, pos); }
-    let v_ts = r.value.clone();
+    let v_ts = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "'", true);
     if !r.ok { return parser_error(p, "sqtext_2", start, pos); }
     pos = r.pos;
     parser_commit(p, pos, "sqtext_2", 4);
-    let v = if !ignored { m_String(v_ts.clone()) } else { Value::Null };
+    let v = if !ignored { m_String(v_ts) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -9148,7 +9204,7 @@ fn r_sref(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_sref_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
@@ -9158,14 +9214,14 @@ fn r_sref(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     pos = r.pos;
     r = r_sname(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_name = r.value.clone();
+    let v_name = r.value;
     pos = r.pos;
     parser_commit(p, pos, "sref", 4);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("ref") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("name", v_name.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("name", v_name), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -9191,11 +9247,11 @@ fn r_start(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_body(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "start", 5);
     r = r_mustend(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9203,9 +9259,9 @@ fn r_start(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("function") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -9245,7 +9301,7 @@ fn r_stext_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
     r = r_escape(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -9269,9 +9325,9 @@ fn r_stext(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_stext_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_ts = r.value.clone();
+    let v_ts = r.value;
     pos = r.pos;
-    let v = if !ignored { m_String(v_ts.clone()) } else { Value::Null };
+    let v = if !ignored { m_String(v_ts) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -9294,11 +9350,11 @@ fn r_stm_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_intro(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_to = r.value.clone();
+    let v_to = r.value;
     pos = r.pos;
     parser_commit(p, pos, "stm_1", 2);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9306,7 +9362,7 @@ fn r_stm_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     r = r_op(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "stm_1", 4);
     r = prim_text(p, pos, "=", true);
@@ -9322,7 +9378,7 @@ fn r_stm_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut anchor = parser_set_anchor(p, Some("a value"));
     r = r_mexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "stm_1", start, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "stm_1", 9);
     r = r_stm_1_2(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9330,9 +9386,9 @@ fn r_stm_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("assignop") });
     if !r.ok { return parser_error(p, "stm_1", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("to", v_to.clone()), ("op", v_op.clone()), ("value", v_value.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("to", v_to), ("op", v_op), ("value", v_value), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -9356,7 +9412,7 @@ fn r_stm_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_assign(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_to = r.value.clone();
+    let v_to = r.value;
     pos = r.pos;
     parser_commit(p, pos, "stm_2", 1);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9375,7 +9431,7 @@ fn r_stm_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut anchor = parser_set_anchor(p, Some("a value"));
     r = r_mexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "stm_2", start, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "stm_2", 7);
     r = r_stm_2_2(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9383,9 +9439,9 @@ fn r_stm_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("assign") });
     if !r.ok { return parser_error(p, "stm_2", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("to", v_to.clone()), ("value", v_value.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("to", v_to), ("value", v_value), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -9403,7 +9459,7 @@ fn r_stm_3_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = r.value.clone();
+    let v = r.value;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -9445,7 +9501,7 @@ fn r_stm_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_stm_3_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_multi = r.value.clone();
+    let v_multi = r.value;
     pos = r.pos;
     parser_commit(p, pos, "stm_3", 1);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9464,7 +9520,7 @@ fn r_stm_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut anchor = parser_set_anchor(p, Some("a value"));
     r = r_mexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "stm_3", start, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "stm_3", 7);
     r = r_stm_3_3(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9472,9 +9528,9 @@ fn r_stm_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("multiassign") });
     if !r.ok { return parser_error(p, "stm_3", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("multi", v_multi.clone()), ("value", v_value.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("multi", v_multi), ("value", v_value), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -9491,7 +9547,7 @@ fn r_stm_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_localvar(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_to = r.value.clone();
+    let v_to = r.value;
     pos = r.pos;
     parser_commit(p, pos, "stm_4", 1);
     r = r_stm_4_1(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9499,9 +9555,9 @@ fn r_stm_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("assign") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("to", v_to.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("to", v_to), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -9517,7 +9573,7 @@ fn r_stm_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_newvar(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_to = r.value.clone();
+    let v_to = r.value;
     pos = r.pos;
     parser_commit(p, pos, "stm_5", 1);
     r = r_stm_5_1(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9525,9 +9581,9 @@ fn r_stm_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("assign") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("to", v_to.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("to", v_to), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -9543,13 +9599,13 @@ fn r_stm_6(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = r_mexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "stm_6", 1);
     r = r_stm_6_1(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_e.clone() } else { Value::Null };
+    let v = if !ignored { v_e } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -9611,7 +9667,7 @@ fn r_stms_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
     if !r.ok { return parser_error(p, "stms_2_1_1", start, pos); }
     pos = r.pos;
     parser_commit(p, pos, "stms_2_1_1", 5);
-    let v = r.value.clone();
+    let v = r.value;
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -9632,14 +9688,14 @@ fn r_stms_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = r_stm(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "stms_2", 1);
     r = r_stms_2_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_ts = r.value.clone();
+    let v_ts = r.value;
     pos = r.pos;
-    let v = if !ignored { m_prepend(v_ts.clone(), v_t.clone()) } else { Value::Null };
+    let v = if !ignored { m_prepend(v_ts, v_t) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -9662,7 +9718,7 @@ fn r_tail_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
@@ -9678,7 +9734,7 @@ fn r_tail_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let indent_saved = p.indent; p.indent = 0;
     r = r_args(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_error(p, "tail_1", start, pos); }
-    let v_args = r.value.clone();
+    let v_args = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_1", 7);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9690,10 +9746,10 @@ fn r_tail_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     parser_commit(p, pos, "tail_1", 9);
     r = r_tail(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_error(p, "tail_1", start, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_1", 10);
-    let v = if !ignored { m_process_call(v_args.clone(), v_t.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_call(v_args, v_t, v_pos) } else { Value::Null };
     p.anchor = anchor;
     p.indent = indent_saved;
     parser_pass(p, start, state_ok(pos, v), 0)
@@ -9704,14 +9760,14 @@ fn r_tail_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     r = r_met(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_o = r.value.clone();
+    let v_o = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_2", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9719,7 +9775,7 @@ fn r_tail_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = r_method(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_m = r.value.clone();
+    let v_m = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_2", 5);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9736,7 +9792,7 @@ fn r_tail_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let indent_saved = p.indent; p.indent = 0;
     r = r_args(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_error(p, "tail_2", start, pos); }
-    let v_args = r.value.clone();
+    let v_args = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_2", 11);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9748,10 +9804,10 @@ fn r_tail_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     parser_commit(p, pos, "tail_2", 13);
     r = r_tail(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { p.indent = indent_saved; return parser_error(p, "tail_2", start, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_2", 14);
-    let v = if !ignored { m_process_method(v_o.clone(), v_m.clone(), v_args.clone(), v_t.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_method(v_o, v_m, v_args, v_t, v_pos) } else { Value::Null };
     p.anchor = anchor;
     p.indent = indent_saved;
     parser_pass(p, start, state_ok(pos, v), 0)
@@ -9769,7 +9825,7 @@ fn r_tail_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
@@ -9783,7 +9839,7 @@ fn r_tail_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = r_method(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_m = r.value.clone();
+    let v_m = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_3", 5);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9802,10 +9858,10 @@ fn r_tail_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut anchor = parser_set_anchor(p, Some("a value"));
     r = r_setarg(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "tail_3", start, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_3", 11);
-    let v = if !ignored { m_process_set_field(v_m.clone(), v_value.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_set_field(v_m, v_value, v_pos) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -9822,7 +9878,7 @@ fn r_tail_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
@@ -9836,7 +9892,7 @@ fn r_tail_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = r_method(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_m = r.value.clone();
+    let v_m = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_4", 5);
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9844,7 +9900,7 @@ fn r_tail_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = r_op(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_4", 7);
     r = prim_text(p, pos, "=", true);
@@ -9860,10 +9916,10 @@ fn r_tail_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut anchor = parser_set_anchor(p, Some("a value"));
     r = r_setarg(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "tail_4", start, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_4", 12);
-    let v = if !ignored { m_process_setop_field(v_m.clone(), v_value.clone(), v_pos.clone(), v_op.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_setop_field(v_m, v_value, v_pos, v_op) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -9873,14 +9929,14 @@ fn r_tail_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_ws(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     r = r_met(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_o = r.value.clone();
+    let v_o = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_5", 3);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9889,15 +9945,15 @@ fn r_tail_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut anchor = parser_set_anchor(p, Some("a method call"));
     r = r_method(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "tail_5", start, pos); }
-    let v_m = r.value.clone();
+    let v_m = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_5", 6);
     r = r_tail(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "tail_5", start, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_5", 7);
-    let v = if !ignored { m_process_method(v_o.clone(), v_m.clone(), m_tlListEmpty(), v_t.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_method(v_o, v_m, m_tlListEmpty(), v_t, v_pos) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -9914,7 +9970,7 @@ fn r_tail_6(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "[", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -9925,7 +9981,7 @@ fn r_tail_6(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = r_garg(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_key = r.value.clone();
+    let v_key = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_6", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9951,10 +10007,10 @@ fn r_tail_6(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut anchor = parser_set_anchor(p, Some("a value"));
     r = r_setarg(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "tail_6", start, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_6", 12);
-    let v = if !ignored { m_process_set(v_key.clone(), v_value.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_set(v_key, v_value, v_pos) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -9971,7 +10027,7 @@ fn r_tail_7(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "[", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -9982,7 +10038,7 @@ fn r_tail_7(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = r_garg(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_key = r.value.clone();
+    let v_key = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_7", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -9997,7 +10053,7 @@ fn r_tail_7(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = r_op(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_op = r.value.clone();
+    let v_op = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_7", 8);
     r = prim_text(p, pos, "=", true);
@@ -10013,10 +10069,10 @@ fn r_tail_7(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut anchor = parser_set_anchor(p, Some("a value"));
     r = r_setarg(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "tail_7", start, pos); }
-    let v_value = r.value.clone();
+    let v_value = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_7", 13);
-    let v = if !ignored { m_process_setop(v_key.clone(), v_value.clone(), v_pos.clone(), v_op.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_setop(v_key, v_value, v_pos, v_op) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -10026,7 +10082,7 @@ fn r_tail_8(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "[", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -10037,7 +10093,7 @@ fn r_tail_8(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = r_garg(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_key = r.value.clone();
+    let v_key = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_8", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -10049,10 +10105,10 @@ fn r_tail_8(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     parser_commit(p, pos, "tail_8", 6);
     r = r_tail(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_8", 7);
-    let v = if !ignored { m_process_get(v_key.clone(), v_t.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_get(v_key, v_t, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -10077,7 +10133,7 @@ fn r_tail_9(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "[", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -10089,7 +10145,7 @@ fn r_tail_9(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut anchor = parser_set_anchor(p, Some("a closing ']'"));
     r = r_tail_9_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "tail_9", start, pos); }
-    let v_from = r.value.clone();
+    let v_from = r.value;
     pos = r.pos;
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_error(p, "tail_9", start, pos); }
@@ -10103,7 +10159,7 @@ fn r_tail_9(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     r = r_tail_9_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "tail_9", start, pos); }
-    let v_to = r.value.clone();
+    let v_to = r.value;
     pos = r.pos;
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_error(p, "tail_9", start, pos); }
@@ -10114,10 +10170,10 @@ fn r_tail_9(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     parser_commit(p, pos, "tail_9", 11);
     r = r_tail(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "tail_9", start, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "tail_9", 12);
-    let v = if !ignored { m_process_slice(v_from.clone(), v_to.clone(), v_t.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_slice(v_from, v_to, v_t, v_pos) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -10187,7 +10243,7 @@ fn r_text_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "\"\"\"", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -10200,13 +10256,13 @@ fn r_text_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut anchor = parser_set_anchor(p, Some("a closing '\"\"\"' on a line of its own"));
     r = r_text_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "text_1", start, pos); }
-    let v_ls = r.value.clone();
+    let v_ls = r.value;
     pos = r.pos;
     r = r_mlclose(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_error(p, "text_1", start, pos); }
     pos = r.pos;
     parser_commit(p, pos, "text_1", 6);
-    let v = if !ignored { m_process_mltext(v_ls.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_mltext(v_ls, v_pos) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -10227,7 +10283,7 @@ fn r_text_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "'''", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -10240,13 +10296,13 @@ fn r_text_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut anchor = parser_set_anchor(p, Some("a closing \"'''\" on a line of its own"));
     r = r_text_2_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "text_2", start, pos); }
-    let v_ls = r.value.clone();
+    let v_ls = r.value;
     pos = r.pos;
     r = r_rlclose(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_error(p, "text_2", start, pos); }
     pos = r.pos;
     parser_commit(p, pos, "text_2", 6);
-    let v = if !ignored { m_process_mltext(v_ls.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_mltext(v_ls, v_pos) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
@@ -10256,14 +10312,14 @@ fn r_text_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = r_text2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_data = r.value.clone();
+    let v_data = r.value;
     pos = r.pos;
     parser_commit(p, pos, "text_3", 1);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("string") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("data", v_data.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("data", v_data), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -10272,14 +10328,14 @@ fn r_text_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = r_sqtext(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_data = r.value.clone();
+    let v_data = r.value;
     pos = r.pos;
     parser_commit(p, pos, "text_4", 1);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("string") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("data", v_data.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("data", v_data), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -10313,7 +10369,7 @@ fn r_text_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "\"", true);
     if !r.ok { return parser_fail(p, pos); }
@@ -10322,7 +10378,7 @@ fn r_text_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let mut anchor = parser_set_anchor(p, Some("a closing '\"' on this line (\"\"\" starts a text of several lines)"));
     r = r_text_5_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "text_5", start, pos); }
-    let v_data = r.value.clone();
+    let v_data = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "\"", true);
     if !r.ok { return parser_error(p, "text_5", start, pos); }
@@ -10330,14 +10386,21 @@ fn r_text_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     parser_commit(p, pos, "text_5", 5);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("stringlist") });
     if !r.ok { return parser_error(p, "text_5", start, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("data", v_data.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("data", v_data), ("type", v_type)]) } else { Value::Null };
     p.anchor = anchor;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
-fn r_text(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
+fn r_text(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // kept
+    let token = 112 + ignored as u32;
+    if let Some(s) = kept(p, start, token) { return s; }
+    let r = r_text_new(p, start, rec, ignored);
+    keep(p, start, token, r)
+}
+
+fn r_text_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
     let mut pos = start;
     let mut r: State;
     'directs: {
@@ -10380,13 +10443,13 @@ fn r_text2_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     parser_commit(p, pos, "text2_2", 1);
     r = r_stext(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "\"", true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "text2_2", 3);
-    let v = if !ignored { v_t.clone() } else { Value::Null };
+    let v = if !ignored { v_t } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -10423,14 +10486,14 @@ fn r_type(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     pos = r.pos;
     r = r_name(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_n = r.value.clone();
+    let v_n = r.value;
     pos = r.pos;
     parser_commit(p, pos, "type", 5);
     r = prim_text(p, pos, ")", true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "type", 6);
-    let v = if !ignored { v_n.clone() } else { Value::Null };
+    let v = if !ignored { v_n } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -10454,13 +10517,13 @@ fn r_unlesskw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     let mut r = state_fail(start);
     r = prim_text(p, pos, "unless", ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "unlesskw", 1);
     r = r_unlesskw_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_t.clone() } else { Value::Null };
+    let v = if !ignored { v_t } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -10486,19 +10549,19 @@ fn r_value_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "~", ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
     parser_commit(p, pos, "value_1", 2);
     r = r_value_1_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rhs = r.value.clone();
+    let v_rhs = r.value;
     pos = r.pos;
     parser_commit(p, pos, "value_1", 3);
-    let v = object_of(&[("pos", v_pos.clone()), ("type", v_type.clone()), ("rhs", v_rhs.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("type", v_type), ("rhs", v_rhs)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -10521,19 +10584,19 @@ fn r_value_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     let mut r = state_fail(start);
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = prim_text(p, pos, "-", ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
     parser_commit(p, pos, "value_2", 2);
     r = r_value_2_1(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_rhs = r.value.clone();
+    let v_rhs = r.value;
     pos = r.pos;
     parser_commit(p, pos, "value_2", 3);
-    let v = object_of(&[("pos", v_pos.clone()), ("type", v_type.clone()), ("rhs", v_rhs.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("type", v_type), ("rhs", v_rhs)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -10595,11 +10658,11 @@ fn r_vparen_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_mexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_e = r.value.clone();
+    let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "vparen_1", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -10609,7 +10672,7 @@ fn r_vparen_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "vparen_1", 6);
-    let v = if !ignored { m_process_paren(v_e.clone(), v_pos.clone()) } else { Value::Null };
+    let v = if !ignored { m_process_paren(v_e, v_pos) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -10625,11 +10688,11 @@ fn r_vparen_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_pglist(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_guards = r.value.clone();
+    let v_guards = r.value;
     pos = r.pos;
     parser_commit(p, pos, "vparen_2", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -10641,9 +10704,9 @@ fn r_vparen_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     parser_commit(p, pos, "vparen_2", 6);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("guards") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("guards", v_guards.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("guards", v_guards), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -10659,11 +10722,11 @@ fn r_vparen_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     r = prim_pos(p, pos, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_pos = r.value.clone();
+    let v_pos = r.value;
     pos = r.pos;
     r = r_body(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_body = r.value.clone();
+    let v_body = r.value;
     pos = r.pos;
     parser_commit(p, pos, "vparen_3", 4);
     r = r_wsnl(p, pos, if start == pos { rec } else { 0 }, true);
@@ -10675,9 +10738,9 @@ fn r_vparen_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     parser_commit(p, pos, "vparen_3", 6);
     r = state_ok(pos, if ignored { Value::Null } else { Value::str("scope") });
     if !r.ok { return parser_fail(p, pos); }
-    let v_type = r.value.clone();
+    let v_type = r.value;
     pos = r.pos;
-    let v = object_of(&[("pos", v_pos.clone()), ("body", v_body.clone()), ("type", v_type.clone())]);
+    let v = if !ignored { object_of([("pos", v_pos), ("body", v_body), ("type", v_type)]) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -10723,7 +10786,14 @@ fn r_ws_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     }
 }
 
-fn r_ws(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
+fn r_ws(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // kept
+    let token = 102 + ignored as u32;
+    if let Some(s) = kept(p, start, token) { return s; }
+    let r = r_ws_new(p, start, rec, ignored);
+    keep(p, start, token, r)
+}
+
+fn r_ws_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
     let mut pos = start;
     let r = r_ws_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if r.ok { return parser_pass(p, start, r, 0); }
@@ -10762,7 +10832,14 @@ fn r_wsnl_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     }
 }
 
-fn r_wsnl(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
+fn r_wsnl(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // kept
+    let token = 104 + ignored as u32;
+    if let Some(s) = kept(p, start, token) { return s; }
+    let r = r_wsnl_new(p, start, rec, ignored);
+    keep(p, start, token, r)
+}
+
+fn r_wsnl_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // and
     let mut pos = start;
     let r = r_wsnl_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if r.ok { return parser_pass(p, start, r, 0); }
@@ -10782,12 +10859,12 @@ fn r_xorkw(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let mut r = state_fail(start);
     r = prim_text(p, pos, "xor", ignored);
     if !r.ok { return parser_fail(p, pos); }
-    let v_t = r.value.clone();
+    let v_t = r.value;
     pos = r.pos;
     parser_commit(p, pos, "xorkw", 1);
     r = r_xorkw_2(p, pos, if start == pos { rec } else { 0 }, true);
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
-    let v = if !ignored { v_t.clone() } else { Value::Null };
+    let v = if !ignored { v_t } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }

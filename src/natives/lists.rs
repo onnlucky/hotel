@@ -33,6 +33,15 @@ fn target_items(args: &Args) -> Vec<Value> {
     args.target.as_ref().and_then(items_of).unwrap_or_default()
 }
 
+/// what f makes of the elements of the target: they are not copied, so f can make no calls
+pub fn with_items<R>(args: &Args, f: impl FnOnce(&[Value]) -> R) -> R {
+    match &args.target {
+        Some(Value::List(l)) => f(&l.items),
+        Some(Value::MList(l)) => f(&l.items.borrow()),
+        _ => f(&target_items(args)),
+    }
+}
+
 fn target_mlist(vm: &mut Vm, args: &Args) -> Result<Gc<MList>, Flow> {
     match &args.target {
         Some(Value::MList(l)) => Ok(l.clone()),
@@ -95,7 +104,7 @@ pub fn mutable(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. List.has(element): true if one of the elements equals `element`
 pub fn has(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let needle = args.arg(0);
-    Value::Bool(target_items(args).iter().any(|v| value_eq(&needle, v))).into()
+    Value::Bool(with_items(args, |items| items.iter().any(|v| value_eq(&needle, v)))).into()
 }
 //. List.hash: a number made from the elements, the same for equal lists; throws if an element cannot be hashed
 pub fn hash(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -184,11 +193,11 @@ pub fn char_of(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 //. List.first: the first element, or undefined if the list is empty
 pub fn first(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    target_items(args).first().cloned().unwrap_or_else(Value::undef).into()
+    with_items(args, |items| items.first().cloned()).unwrap_or_else(Value::undef).into()
 }
 //. List.last: the last element, or undefined if the list is empty
 pub fn last(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    target_items(args).last().cloned().unwrap_or_else(Value::undef).into()
+    with_items(args, |items| items.last().cloned()).unwrap_or_else(Value::undef).into()
 }
 //. MutableList.clear: remove all elements; returns the list
 pub fn clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -333,11 +342,13 @@ pub fn splice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::MList(l).into()
 }
 pub fn mlist_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let items = target_items(args);
     let first = num_of(args.get(0)).unwrap_or(0);
     let last = num_of(args.get(1)).unwrap_or(-1);
-    let (offset, len) = sub_offset(first, last, items.len());
-    Value::list(items[offset..offset + len].to_vec()).into()
+    let part = with_items(args, |items| {
+        let (offset, len) = sub_offset(first, last, items.len());
+        items[offset..offset + len].to_vec()
+    });
+    Value::list(part).into()
 }
 pub fn mlist_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let items = target_items(args);

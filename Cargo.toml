@@ -21,6 +21,8 @@ flate2 = "1"
 
 [profile.release]
 debug = 1
+# without the code that unwinds, the interpreter is a sixth faster; main.rs has a panic exit as before
+panic = "abort"
 
 # the event loop of the native host (posix and windows): mio for readiness of sockets (and pipes/ttys
 # on posix); libc for posix syscalls (process exit, tty, unix sockets); windows-sys for windows console/winsock

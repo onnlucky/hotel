@@ -4,11 +4,12 @@
 // "tl01", then a count and that many values; a module ends with its list of global names (links)
 // and its main code. Values refer back to earlier ones by index.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use num_bigint::{BigInt, Sign};
 
 use crate::collections::{empty_list, List, Object};
+pub use crate::decode::*;
 use crate::env::Env;
 use crate::heap::{gc, Gc};
 use crate::number;
@@ -107,16 +108,6 @@ pub fn op_name(op: u8) -> &'static str {
     }
 }
 
-#[inline]
-pub fn is_call_op(op: u8) -> bool {
-    op & 0xE0 == 0xE0
-}
-
-#[inline]
-pub fn is_store_op(op: u8) -> bool {
-    matches!(op, OP_STORE | OP_RSTORE | OP_VSTORE | OP_VRSTORE | OP_EVSTORE | OP_EVRSTORE)
-}
-
 /// read a size operand at pc (pcreadsize)
 #[inline]
 pub fn read_size(ops: &[u8], pc: &mut usize) -> usize {
@@ -173,6 +164,7 @@ pub struct ArgSpec {
     pub name: Option<Sym>,
     pub default: Option<Value>, // None: a missing argument is undefined "missing argument 'x'"
     pub lazy: bool,
+    pub this: bool,  // named `this`: the target of the call
     pub undef: bool, // a missing argument is undefined: `x(=undefined)` or a default evaluated by the function
 }
 
@@ -197,7 +189,8 @@ pub struct Code {
     pub locals: usize,
     pub calldepth: Cell<usize>,
     pub ops: Box<[u8]>,
-    pub stmts: RefCell<Vec<usize>>, // where the OP_STMTs are
+    instrs: OnceCell<Box<[Instr]>>, // the ops decoded, when the code first runs
+    pub stmts: Vec<usize>,          // where the OP_STMTs are (as an index in instrs)
     pub trace: RefCell<Option<std::rc::Rc<crate::trace::TraceInfo>>>, // what the live editor traces of it
 }
 
@@ -212,23 +205,25 @@ impl Code {
     pub fn name(&self) -> Option<&Str> {
         self.debug.name.as_ref()
     }
+    #[inline]
+    pub fn instrs(&self) -> &[Instr] {
+        self.instrs.get_or_init(|| decode(self))
+    }
     pub fn nstmts(&self) -> usize {
-        self.stmts.borrow().len()
+        self.stmts.len()
     }
     /// the statement (from 1) the code is in at pc; 0 before the first
     pub fn stmt_at(&self, pc: usize) -> usize {
-        self.stmts.borrow().partition_point(|s| *s <= pc)
+        self.stmts.partition_point(|s| *s <= pc)
     }
-    /// how many CALLs or GLOBALs are before pc, counting bytes
-    pub fn pos_ops_for_pc(&self, pc: usize) -> usize {
-        let mut pos = 0;
-        for p in 0..pc.min(self.ops.len()) {
-            let op = self.ops[p];
-            if op == OP_GLOBAL || op == OP_INVOKE || op & 0xE0 == 0xE0 {
-                pos += 1;
-            }
-        }
-        pos
+    /// how many calls, invokes and globals are before pc: the compiler notes a position for each
+    fn pos_ops_for_pc(&self, pc: usize) -> usize {
+        let count = |i: &Instr| match i.op {
+            Op::IfCall => 2, // with its Global
+            op => (op == Op::Global || op.is_call() || op.is_invoke()) as usize,
+        };
+        let instrs = self.instrs();
+        instrs[..pc.min(instrs.len())].iter().map(count).sum()
     }
     /// the byte offset in the source of the call at pc, or None
     pub fn offset_at(&self, pc: usize) -> Option<i64> {
@@ -271,7 +266,7 @@ pub struct Closure {
     pub env: Option<Gc<Env>>,
 }
 
-/// a lazy argument: code of the caller from pc, run in its env when asked
+/// a lazy argument: code of the caller from pc (an index in its instrs), run in its env when asked
 pub struct Lazy {
     pub env: Gc<Env>,
     pub pc: usize,
@@ -433,14 +428,16 @@ impl<'a> Reader<'a> {
                 Value::List(l) => {
                     let lazy = l.items.get(2).map_or(false, |v| v.truthy());
                     has_lazy |= lazy;
+                    let name = l.items.first().and_then(|n| n.as_sym());
                     args.push(ArgSpec {
-                        name: l.items.first().and_then(|n| n.as_sym()),
+                        this: name.as_ref().is_some_and(|n| n.as_str() == "this"),
+                        name,
                         default: l.items.get(1).cloned(),
                         lazy,
                         undef: l.items.get(3).map_or(false, |v| v.truthy()),
                     });
                 }
-                _ => args.push(ArgSpec { name: None, default: None, lazy: false, undef: false }),
+                _ => args.push(ArgSpec { name: None, default: None, lazy: false, this: false, undef: false }),
             }
         }
         let (calldepth, stmts) = scan(&ops)?;
@@ -456,7 +453,8 @@ impl<'a> Reader<'a> {
             locals,
             calldepth: Cell::new(calldepth),
             ops,
-            stmts: RefCell::new(stmts),
+            instrs: Default::default(),
+            stmts,
             trace: RefCell::new(None),
         });
         codes.borrow_mut().push(code.clone());
@@ -523,35 +521,46 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// an operand that says how many scopes up
+fn read_depth(ops: &[u8], pc: &mut usize) -> LoadResult<()> {
+    u16::try_from(read_size(ops, pc)).map(|_| ()).map_err(|_| "scopes nested too deep".into())
+}
+
 /// the call depth and statements of code, and whether it is well formed
 fn scan(ops: &[u8]) -> LoadResult<(usize, Vec<usize>)> {
     let (mut depth, mut maxdepth) = (0usize, 0usize);
     let mut stmts = vec![];
     let mut pc = 0;
+    let mut at = 0; // how many ops before this one
     loop {
         if pc >= ops.len() {
             return Err("code runs past its end".into());
         }
         let op = ops[pc];
         pc += 1;
+        at += 1;
         match op {
             OP_END => break,
-            OP_STMT => stmts.push(pc - 1),
+            OP_STMT => stmts.push(at - 1),
             OP_TRUE | OP_FALSE | OP_NULL | OP_UNDEF | OP_ARGS | OP_THIS => {}
-            OP_INT | OP_SYSTEM | OP_GLOBAL | OP_LOCAL | OP_VGET | OP_ARG | OP_STORE | OP_VSTORE | OP_ENVARGS
-            | OP_ENVTHIS | OP_VENV => {
+            OP_INT | OP_SYSTEM | OP_GLOBAL | OP_LOCAL | OP_VGET | OP_ARG | OP_STORE | OP_VSTORE | OP_VENV => {
                 read_size(ops, &mut pc);
             }
+            OP_ENVARGS | OP_ENVTHIS => read_depth(ops, &mut pc)?,
             OP_MODULE | OP_BIND => {
                 read_ref(ops, &mut pc);
             }
-            OP_ENV | OP_EVGET | OP_ENVARG | OP_EVSTORE | OP_RSTORE | OP_VRSTORE | OP_EVENV => {
+            OP_RSTORE | OP_VRSTORE => {
                 read_size(ops, &mut pc);
+                read_size(ops, &mut pc);
+            }
+            OP_ENV | OP_EVGET | OP_ENVARG | OP_EVSTORE | OP_EVENV => {
+                read_depth(ops, &mut pc)?;
                 read_size(ops, &mut pc);
             }
             OP_EVRSTORE => {
                 read_size(ops, &mut pc);
-                read_size(ops, &mut pc);
+                read_depth(ops, &mut pc)?;
                 read_size(ops, &mut pc);
             }
             OP_INVOKE => {
@@ -656,7 +665,8 @@ fn empty_code(codes: &Codes) -> Gc<Code> {
         locals: 0,
         calldepth: Cell::new(0),
         ops: Box::new([OP_END]),
-        stmts: RefCell::new(vec![]),
+        instrs: Default::default(),
+        stmts: vec![],
         trace: RefCell::new(None),
     });
     codes.borrow_mut().push(code.clone());

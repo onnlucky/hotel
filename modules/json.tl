@@ -14,6 +14,10 @@ keyText = k -> { isString(k) }: k
 # set: the mutable values x is in, one that is in itself becomes null
 into_buf = buf, x, d, set ->
     if d > 1000: Error("json is circular or too deep").throw
+    # small parts at once; it goes 500 deep
+    text = { d < 500 }: _json_text(x, 1000)
+           {         }: null
+    if text: buf.write(text); return
     { isBool(x)   }: buf.write(x.toString)
     { not x       }: buf.write("null")
     { isNumber(x) }: buf.write(x.toString)
@@ -53,7 +57,9 @@ into_buf = buf, x, d, set ->
 #. toBuffer(value): the value as json, in a new `Buffer`
 toBuffer = o ->
     buf = Buffer.new
-    into_buf(buf, o, 0, IdentitySet.new)
+    text = _json_text(o) # null if it holds something mutable, or an object of a class
+    if text: buf.write(text)
+    else: into_buf(buf, o, 0, IdentitySet.new)
     return buf
 #. toBytes(value): the value as json, as utf8 `Bytes`
 toBytes = o -> toBuffer(o).read

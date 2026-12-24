@@ -153,9 +153,6 @@ impl Opaque for Scheduler {
     fn kind_name(&self) -> &'static str {
         "Scheduler"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
     fn to_text(&self, v: &Value) -> String {
         format!("<Scheduler@{}>", crate::print::addr_text(v))
     }
@@ -668,9 +665,6 @@ impl Opaque for Task {
     fn kind_name(&self) -> &'static str {
         "Task"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
     fn to_text(&self, v: &Value) -> String {
         format!("<Task@{} - {}>", crate::print::addr_text(v), self.state.get().name())
     }
@@ -1174,11 +1168,12 @@ impl Vm {
 
     /// a tick for a call the interpreter does itself (an operator, a change in place): only when it
     /// neither yields, throws nor reads the clock; false, and nothing counted, when it would
-    #[inline]
+    #[inline(always)]
     pub fn tick_quick(&mut self) -> bool {
-        if self.tick_plain() {
-            return true;
-        }
+        self.tick_plain() || self.tick_quick_limited()
+    }
+    #[inline(never)]
+    fn tick_quick_limited(&mut self) -> bool {
         if self.ticks <= 1
             || self.limit == 1
             || self.time_limit < 0.0
@@ -1191,6 +1186,35 @@ impl Vm {
             self.limit -= 1;
         }
         true
+    }
+
+    /// tick_quick for n calls at once, that run nothing else: all or none
+    #[inline]
+    pub fn tick_quick_n(&mut self, n: i64) -> bool {
+        if self.ticks > n && self.limit | self.time_limit.to_bits() == 0 {
+            self.ticks -= n;
+            return true;
+        }
+        if self.ticks <= n
+            || (self.limit != 0 && self.limit <= n as u64)
+            || self.time_limit < 0.0
+            || (self.time_limit > 0.0 && (self.ticks - 1) & 255 < n)
+        {
+            return false;
+        }
+        self.ticks -= n;
+        if self.limit > 1 {
+            self.limit -= n as u64;
+        }
+        true
+    }
+
+    /// a native did the work of about n calls: the next call counts for all of them, and looks at the clock
+    pub fn spend(&mut self, n: i64) {
+        self.ticks = ((self.ticks - n) & !255).max(0) + 1;
+        if self.limit > 1 {
+            self.limit = self.limit.saturating_sub(n as u64).max(1);
+        }
     }
 
     /// take back a tick_quick, for a call that is made after all

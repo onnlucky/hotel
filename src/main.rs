@@ -63,7 +63,18 @@ fn usage() -> ! {
     exit(2)
 }
 
+/// a panic (a bug in the VM, a closed stdout) prints its message and exits with 101, as it would when
+/// unwinding; tl is built without that (Cargo.toml), and would abort: a crash report, no exit code
+fn exit_on_panic() {
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        print(info);
+        exit(101)
+    }));
+}
+
 fn main() {
+    exit_on_panic();
     let argv: Vec<String> = std::env::args().collect();
     hotel::heap::set_log(std::env::var_os("HOTEL_GC_LOG").is_some());
     match argv.get(1).map(String::as_str) {

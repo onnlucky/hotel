@@ -654,7 +654,7 @@ impl Regex {
         let mut caps = vec![None; if groups { self.nsub + 1 } else { 1 }];
         caps[0] = Some((b, e));
         if groups && self.nsub > 0 {
-            let mut d = Dissect { re: self, s: sub, hi: e, notbol: from > 0, memo: HashMap::new(), caps: &mut caps };
+            let mut d = Dissect { re: self, s: sub, hi: e, notbol: from > 0, memo: HashMap::default(), caps: &mut caps };
             d.dissect(self.root, b, e);
         }
         Some(caps.into_iter().map(|c| c.map(|(b, e)| (b + from, e + from))).collect())
@@ -671,7 +671,7 @@ struct Dissect<'a> {
     s: &'a [u8],
     hi: usize,
     notbol: bool,
-    memo: HashMap<(usize, usize), Ends>,
+    memo: HashMap<(usize, usize), Ends, crate::collections::NumHash>,
     caps: &'a mut Vec<Option<(usize, usize)>>,
 }
 
