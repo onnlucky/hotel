@@ -35,6 +35,7 @@ use std::ptr::{self, NonNull};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::pool::Pool;
+use crate::natives::weakmap::Dead;
 use crate::vm::Opaque;
 
 // ---- what the heap types tell the collector ----
@@ -145,6 +146,7 @@ impl Header {
     /// one more reference (what makes it must drop it, or forget this)
     #[inline]
     pub fn retain(&self) {
+        debug_assert!(self.count() > 0, "a reference to a dead value");
         let rc = self.rc.get().wrapping_add(1);
         if rc & COUNT == 0 {
             std::process::abort();
@@ -262,7 +264,13 @@ const NESTED: u32 = 100;
 
 struct Freeing {
     nested: Cell<u32>,
-    waiting: UnsafeCell<ManuallyDrop<Vec<NonNull<Header>>>>, // see ROOTS
+    /// Dead values, each with the entries it had in WeakMaps. Nothing leads to one: its count is 0, so no
+    /// value holds it, and before it is put here it is taken out of all WeakMaps, the only ones to hold
+    /// without counting. Other values are still being freed, and code that runs then (dropping a WeakMap)
+    /// could count it again, and so free it twice. What the entries held is dropped with the value, not
+    /// before it waits: that would need the stack again.
+    /// It can still be a possible root; no collection runs before the list is empty again
+    waiting: UnsafeCell<ManuallyDrop<Vec<(NonNull<Header>, Option<Box<Dead>>)>>>, // see ROOTS
 }
 thread_local! {
     static FREEING: Freeing = const { Freeing { nested: Cell::new(0), waiting: UnsafeCell::new(ManuallyDrop::new(Vec::new())) } };
@@ -275,7 +283,7 @@ thread_local! {
 unsafe fn free(h: NonNull<Header>) {
     let nested = FREEING.with(|f| f.nested.get());
     if nested >= NESTED {
-        return FREEING.with(|f| (*f.waiting.get()).push(h));
+        return wait(h);
     }
     FREEING.with(|f| f.nested.set(nested + 1));
     (h.as_ref().vt.get().free)(h);
@@ -285,8 +293,19 @@ unsafe fn free(h: NonNull<Header>) {
     FREEING.with(|f| f.nested.set(nested));
 }
 
+#[cold]
+#[inline(never)]
+unsafe fn wait(h: NonNull<Header>) {
+    let hd = h.as_ref();
+    let weak = hd.bits.get() & WEAK != 0;
+    let dead = weak.then(|| Box::new(crate::natives::weakmap::died(hd.addr())));
+    hd.set_weak(false);
+    FREEING.with(|f| (*f.waiting.get()).push((h, dead)));
+}
+
 unsafe fn free_waiting() {
-    while let Some(h) = FREEING.with(|f| (*f.waiting.get()).pop()) {
+    while let Some((h, dead)) = FREEING.with(|f| (*f.waiting.get()).pop()) {
+        drop(dead);
         (h.as_ref().vt.get().free)(h);
     }
 }
@@ -615,7 +634,7 @@ fn leaving(h: NonNull<Header>) {
         remove_root(h);
     }
     if hd.bits.get() & WEAK != 0 {
-        crate::natives::weakmap::died(hd.addr());
+        drop(crate::natives::weakmap::died(hd.addr()));
     }
 }
 
