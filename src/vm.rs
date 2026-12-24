@@ -2077,13 +2077,13 @@ impl Vm {
         int_arith(op, l, self.int_operand(f, ins, right_operand(ins, at + 2))?)
     }
 
-    /// the result of the Oper at, when all it computes with are Ints
+    /// the result of the Oper at, when all it computes with are Ints (and it is not under a goto)
     #[inline(always)]
     fn quick_oper(&mut self, f: &CodeFrame, ins: &[Instr], at: usize) -> Option<Value> {
         let op = self.op_of(f, &ins[at + 1]);
         let l = self.int_operand(f, ins, at + 2)?;
         let r = int_op(op, l, self.int_operand(f, ins, right_operand(ins, at + 2))?)?;
-        (!self.under_goto(f, &ins[ins[at].b as usize]) && self.tick_quick_n(ins[at].d as i64)).then_some(r)
+        self.tick_quick_n(ins[at].d as i64).then_some(r)
     }
 
     /// the same for `x op= operand` (see quick_opassign)
@@ -2219,7 +2219,10 @@ impl Vm {
                             }
 
                             // ---- calls: start one, its parts are the values that follow ----
-                            Op::Oper if let Some(r) = self.quick_oper(&f, ins, pc - 1) => {
+                            Op::Oper
+                                if !self.under_goto(&f, &ins[i.b as usize])
+                                    && let Some(r) = self.quick_oper(&f, ins, pc - 1) =>
+                            {
                                 pc = i.b as usize;
                                 r
                             }
@@ -2626,20 +2629,26 @@ impl Vm {
     }
 
     /// add the arguments at pc that follow the function of call: those it takes lazily, or those that
-    /// are only a value to read; the pc after them
+    /// are only a value to read or an operator on Ints; the pc after them
     #[inline(always)]
-    fn plain_args(&self, f: &mut CodeFrame, call: &mut CallEntry, ins: &[Instr], mut pc: usize) -> usize {
+    fn plain_args(&mut self, f: &mut CodeFrame, call: &mut CallEntry, ins: &[Instr], mut pc: usize) -> usize {
         if call.flags & ENTRY_LAZY != 0 {
             return add_lazy(self, call, &f.env, ins, pc);
         }
-        while ins[pc].op.is_simple() && ins[pc].n & PLAIN_ARG != 0 {
+        while ins[pc].n & PLAIN_ARG != 0 {
             f.pc = pc;
-            let v = self.simple_value(f, &ins[pc], ins[pc].op as u8);
-            if v.is_undef() {
-                break; // it may be an error
+            if ins[pc].op == Op::Oper {
+                let Some(v) = self.quick_oper(f, ins, pc) else { break };
+                call.add(v);
+                pc = ins[pc].b as usize;
+            } else {
+                let v = self.simple_value(f, &ins[pc], ins[pc].op as u8);
+                if v.is_undef() {
+                    break; // it may be an error
+                }
+                call.add(v);
+                pc += 1;
             }
-            call.add(v);
-            pc += 1;
         }
         pc
     }

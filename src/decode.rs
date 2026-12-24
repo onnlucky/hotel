@@ -301,7 +301,8 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
     mark_operators(&mut ins, module, &close);
     for at in 0..ins.len() - 1 {
         let next = ins[at + 1].op;
-        if ins[at].op.is_simple() && !next.uses_value() {
+        let past = if ins[at].op == Op::Oper { ins[ins[at].b as usize].op } else { next };
+        if (ins[at].op.is_simple() || ins[at].op == Op::Oper) && !past.uses_value() {
             ins[at].n |= PLAIN_ARG;
         } else if ins[at].op.is_store() && next == Op::Stmt {
             // a last statement leaves its value for the end of the code
@@ -360,8 +361,9 @@ fn mark_methods(ins: &mut [Instr], module: &Module) {
 pub const LAST_USE: u8 = 1;
 /// Instr::n of an Arg: it is not `this`
 pub const NOT_THIS: u8 = 1;
-/// Instr::n of a simple op: where a call has its function, this is an argument of it as it is
-pub const PLAIN_ARG: u8 = 2;
+/// Instr::n of a simple op, or an Oper (whose other bits are CALL_ flags): where a call has its
+/// function, this is an argument of it as it is
+pub const PLAIN_ARG: u8 = 32;
 
 /// Instr::n of a Member
 pub const MEMBER_INDEX: u8 = 1;
