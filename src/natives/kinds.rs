@@ -1025,7 +1025,7 @@ pub fn stacktrace_frame(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         run = env.run.borrow().clone().unwrap_or(Value::Null);
         lazy = Value::Bool(*l);
         fn_ = fargs.fn_.clone();
-        call = env.args.borrow().clone().map(Value::Args).unwrap_or(Value::Null);
+        call = env.args.clone().map(Value::Args).unwrap_or(Value::Null);
         if let Some(o) = code.offset_at(*pc) {
             offset = Value::Int(o);
         }

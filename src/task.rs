@@ -1098,10 +1098,29 @@ impl Vm {
         n
     }
 
+    /// a tick that only counts, as most: the task has no quota or time limit, and does not yield now;
+    /// false, and nothing counted, when tick must look at it
+    #[inline(always)]
+    pub fn tick_plain(&mut self) -> bool {
+        if self.ticks <= 1 || self.limit | self.time_limit.to_bits() != 0 {
+            return false;
+        }
+        self.ticks -= 1;
+        true
+    }
+
     /// a call: count it against the quota and time limit of the task; every START_TICKS calls the
     /// task lets the others run
-    #[inline]
+    #[inline(always)]
     pub fn tick(&mut self) -> Tick {
+        if self.tick_plain() {
+            return Tick::Go;
+        }
+        self.tick_full()
+    }
+
+    #[inline(never)]
+    fn tick_full(&mut self) -> Tick {
         self.ticks -= 1;
         if self.ticks <= 0 {
             self.ticks = START_TICKS;
@@ -1157,6 +1176,9 @@ impl Vm {
     /// neither yields, throws nor reads the clock; false, and nothing counted, when it would
     #[inline]
     pub fn tick_quick(&mut self) -> bool {
+        if self.tick_plain() {
+            return true;
+        }
         if self.ticks <= 1
             || self.limit == 1
             || self.time_limit < 0.0

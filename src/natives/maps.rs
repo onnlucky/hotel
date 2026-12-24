@@ -223,7 +223,7 @@ pub fn map_mutable_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         if let Err(f) = add_all(vm, &mut table, &positional, "expected an Object, Map, MutableMap or [key, value] List") {
             return f;
         }
-        let block = crate::args::s_block();
+        let block = vm.syms.block.clone();
         for (k, v) in args.named_pairs() {
             if k.as_str() == "default" || k.ptr_eq(&block) {
                 continue;

@@ -187,7 +187,7 @@ pub struct DebugInfo {
 
 pub struct Code {
     /// set once the module is made; a module holds its code, and its code it (both kept for good)
-    pub module: RefCell<Option<Gc<Module>>>,
+    pub module: std::cell::OnceCell<Gc<Module>>,
     pub debug: DebugInfo,
     pub argspec: Gc<List>,
     pub args: Vec<ArgSpec>,
@@ -203,7 +203,11 @@ pub struct Code {
 
 impl Code {
     pub fn module(&self) -> Gc<Module> {
-        self.module.borrow().clone().expect("code without module")
+        self.module_ref().clone()
+    }
+    #[inline]
+    pub fn module_ref(&self) -> &Gc<Module> {
+        self.module.get().expect("code without module")
     }
     pub fn name(&self) -> Option<&Str> {
         self.debug.name.as_ref()
@@ -239,7 +243,7 @@ impl Code {
     }
     /// file, function and line at pc
     pub fn info_at(&self, pc: usize) -> (Str, Str, Value) {
-        let module = self.module.borrow().clone();
+        let module = self.module.get().cloned();
         let file = module.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| Str::new("<unknown>"));
         let function = self.debug.name.clone().unwrap_or_else(|| Str::new("<anon>"));
         let mut line = self.debug.line.clone();
@@ -442,7 +446,7 @@ impl<'a> Reader<'a> {
         let (calldepth, stmts) = scan(&ops)?;
         let locals = localnames.items.len();
         let code = gc(Code {
-            module: RefCell::new(None),
+            module: Default::default(),
             debug,
             argspec,
             args,
@@ -625,7 +629,7 @@ pub fn load_module(buf: &[u8], name: Str) -> LoadResult<Gc<Module>> {
         gc(Module { name, data, links, linked, body })
     };
     for c in codes.into_inner() {
-        *c.module.borrow_mut() = Some(module.clone());
+        let _ = c.module.set(module.clone());
     }
     match err {
         Some(e) => Err(e),
@@ -635,7 +639,7 @@ pub fn load_module(buf: &[u8], name: Str) -> LoadResult<Gc<Module>> {
 
 fn empty_code(codes: &Codes) -> Gc<Code> {
     let code = gc(Code {
-        module: RefCell::new(None),
+        module: Default::default(),
         debug: DebugInfo {
             name: None,
             line: Value::Int(0),
@@ -737,7 +741,7 @@ pub fn disasm(code: &Code) -> String {
 
 impl Gc<Code> {
     pub fn is_module_body(&self) -> bool {
-        self.module.borrow().as_ref().map_or(false, |m| Gc::ptr_eq(&m.body, self))
+        self.module.get().map_or(false, |m| Gc::ptr_eq(&m.body, self))
     }
 }
 

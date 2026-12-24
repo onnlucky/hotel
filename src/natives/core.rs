@@ -150,18 +150,20 @@ pub fn allow_undefined(vm: &mut Vm, name: &str, mask: u32) {
 // ---- helpers ----
 
 /// call a block: lazy arguments and functions are called, any other value is itself
+#[inline]
 pub fn call_block(vm: &mut Vm, v: Value) -> Flow {
     match &v {
-        Value::Lazy(_) | Value::LazyData(_) | Value::Closure(_) | Value::Native(_) => Flow::Call(vm.make_args(Args::new(v, vec![]))),
-        _ if vm.is_callable(&v) => Flow::Call(vm.make_args(Args::new(v, vec![]))),
+        Value::Lazy(_) | Value::LazyData(_) | Value::Closure(_) | Value::Native(_) => Flow::Call(vm.args_for(v, [])),
+        _ if vm.is_callable(&v) => Flow::Call(vm.args_for(v, [])),
         _ => Flow::Value(v),
     }
 }
 
 /// the value of a lazy argument
-pub fn force(v: Value) -> Flow {
+#[inline]
+pub fn force(vm: &mut Vm, v: Value) -> Flow {
     match &v {
-        Value::Lazy(_) => Flow::Call(gc(Args::new(v, vec![]))),
+        Value::Lazy(_) => Flow::Call(vm.args_for(v, [])),
         Value::LazyData(d) => Flow::Value((**d).clone()),
         _ => Flow::Value(v),
     }
@@ -216,29 +218,29 @@ fn xor(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. > size = if(n > 100, "big", "small")
 //. > print "big" if n > 100
 fn if_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    if arg(args, 0).truthy() {
-        let then = args.block().cloned().or_else(|| args.get(1).cloned()).unwrap_or(Value::Null);
+    if args.get(0).is_some_and(|v| v.truthy()) {
+        let then = args.get_named(&vm.syms.block).or_else(|| args.get(1)).cloned().unwrap_or(Value::Null);
         return call_block(vm, then);
     }
-    let els = args.get_named(&vm.syms.else_.clone()).cloned().or_else(|| args.get(2).cloned()).unwrap_or(Value::Null);
+    let els = args.get_named(&vm.syms.else_).or_else(|| args.get(2)).cloned().unwrap_or(Value::Null);
     call_block(vm, els)
 }
 //. and: `left and right`: `left` if that is false, else `right`, which is only evaluated then
-fn and(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+fn and(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let left = arg(args, 0);
     if !left.truthy() {
         return left.into();
     }
-    force(arg(args, 1))
+    force(vm, arg(args, 1))
 }
 //. or: `left or right`: `left` if that is true, else `right`, which is only evaluated then
 //. > name = args.get("name", null) or "nobody"
-fn or(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+fn or(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let left = arg(args, 0);
     if left.truthy() {
         return left.into();
     }
-    force(arg(args, 1))
+    force(vm, arg(args, 1))
 }
 //. multi(*values): the values as multiple results, like `return a, b` gives, but as an expression
 //. > a, b = multi(1, 2)
@@ -273,14 +275,11 @@ pub(crate) fn is_jump(vm: &Vm, e: &Value, which: &Str) -> bool {
 struct LoopFrame {
     block: Value,
 }
-impl NativeFrame for LoopFrame {
-    fn name(&self) -> &str {
-        "loop"
-    }
-    fn resume(&mut self, vm: &mut Vm, _value: Value) -> Step {
+impl LoopFrame {
+    fn next(&mut self, vm: &mut Vm) -> Step {
         // a loop body can make no calls: the loop counts against the quota itself
         match vm.tick_loop() {
-            crate::task::LimitCheck::Go => Step::Call(gc(Args::new(self.block.clone(), vec![]))),
+            crate::task::LimitCheck::Go => Step::Call(vm.args_for(self.block.clone(), [])),
             crate::task::LimitCheck::Pause(kind) => {
                 if vm.nested == 0 {
                     vm.park_frame_on_limit(kind);
@@ -291,19 +290,17 @@ impl NativeFrame for LoopFrame {
             crate::task::LimitCheck::Throw(e) => Step::Throw(e),
         }
     }
+}
+impl NativeFrame for LoopFrame {
+    fn name(&self) -> &str {
+        "loop"
+    }
+    fn resume(&mut self, vm: &mut Vm, _value: Value) -> Step {
+        self.next(vm)
+    }
     fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
         if is_jump(vm, &error, &vm.syms.continue_) {
-            return match vm.tick_loop() {
-                crate::task::LimitCheck::Go => Step::Call(gc(Args::new(self.block.clone(), vec![]))),
-                crate::task::LimitCheck::Pause(kind) => {
-                    if vm.nested == 0 {
-                        vm.park_frame_on_limit(kind);
-                        return Step::Wait;
-                    }
-                    Step::Throw(vm.error(if kind == "time" { "Out of time" } else { "Out of quota" }))
-                }
-                crate::task::LimitCheck::Throw(e) => Step::Throw(e),
-            };
+            return self.next(vm);
         }
         if is_jump(vm, &error, &vm.syms.break_) {
             return Step::Done(Value::Null);
@@ -324,34 +321,30 @@ struct WhileFrame {
     incond: bool,
 }
 impl WhileFrame {
-    fn call(&self, v: &Value) -> Step {
-        match v {
-            Value::Lazy(_) | Value::LazyData(_) | Value::Closure(_) | Value::Native(_) | Value::Object(_) => {
-                Step::Call(gc(Args::new(v.clone(), vec![])))
-            }
-            v => Step::Call(gc(Args::new(Value::LazyData(gc(v.clone())), vec![]))),
-        }
+    fn call(&self, vm: &mut Vm) -> Step {
+        let v = if self.incond { &self.cond } else { &self.block };
+        let f = match v {
+            Value::Lazy(_) | Value::LazyData(_) | Value::Closure(_) | Value::Native(_) | Value::Object(_) => v.clone(),
+            v => Value::LazyData(gc(v.clone())),
+        };
+        Step::Call(vm.args_for(f, []))
     }
 }
 impl NativeFrame for WhileFrame {
     fn name(&self) -> &str {
         "while"
     }
-    fn resume(&mut self, _vm: &mut Vm, value: Value) -> Step {
-        if self.incond {
-            if !value.truthy() {
-                return Step::Done(Value::Null);
-            }
-            self.incond = false;
-            return self.call(&self.block.clone());
+    fn resume(&mut self, vm: &mut Vm, value: Value) -> Step {
+        if self.incond && !value.truthy() {
+            return Step::Done(Value::Null);
         }
-        self.incond = true;
-        self.call(&self.cond.clone())
+        self.incond = !self.incond;
+        self.call(vm)
     }
     fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
         if is_jump(vm, &error, &vm.syms.continue_) {
             self.incond = true;
-            return self.call(&self.cond.clone());
+            return self.call(vm);
         }
         if is_jump(vm, &error, &vm.syms.break_) {
             return Step::Done(Value::Null);
@@ -812,13 +805,13 @@ pub fn env_local_object(vm: &Vm, env: &Gc<Env>) -> Gc<Object> {
         Some(p) => p.1 = v,
         None => pairs.push((k, v)),
     };
-    for (i, name) in env.names.items.iter().enumerate() {
+    for (i, name) in env.names().iter().enumerate() {
         let Some(name) = name.as_sym() else { continue };
         if let Some(v) = env.get(i) {
             put(name, v);
         }
     }
-    if let Some(args) = env.args() {
+    if let Some(args) = &env.args {
         if let Value::Closure(c) = &args.fn_ {
             for (i, spec) in c.code.args.iter().enumerate() {
                 let Some(name) = &spec.name else { continue };
@@ -1718,9 +1711,9 @@ impl NativeFrame for CheckIsaFrame {
 }
 
 /// _check_and(check, &check): the first that does not hold
-fn check_and(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+fn check_and(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match arg(args, 0) {
-        Value::Null => force(arg(args, 1)),
+        Value::Null => force(vm, arg(args, 1)),
         failed => failed.into(),
     }
 }

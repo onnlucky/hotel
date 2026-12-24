@@ -19,17 +19,6 @@ pub struct Args {
     pub setter: bool,
 }
 
-thread_local! {
-    pub static S_BLOCK: Sym = Str::sym("block");
-    pub static S_LHS: Sym = Str::sym("lhs");
-    pub static S_RHS: Sym = Str::sym("rhs");
-    pub static S_THIS: Sym = Str::sym("this");
-}
-
-pub fn s_block() -> Sym {
-    S_BLOCK.with(|s| s.clone())
-}
-
 impl Args {
     pub fn new(fn_: Value, data: Vec<Value>) -> Args {
         Args { fn_, target: None, method: None, names: None, data, nnamed: 0, setter: false }
@@ -111,10 +100,10 @@ impl Args {
         self.get_named(&Str::sym(name))
     }
     pub fn block(&self) -> Option<&Value> {
-        if self.names.is_none() {
-            return None;
-        }
-        S_BLOCK.with(|b| self.get_named(b))
+        let names = self.names.as_ref()?;
+        // names are symbols: comparing the text costs less than a thread local
+        let at = names.items.iter().position(|n| matches!(n, Value::Str(s) if s.is_sym() && s.as_str() == "block"))?;
+        self.data.get(at)
     }
     pub fn this(&self) -> Option<&Value> {
         self.target.as_ref()
@@ -127,6 +116,9 @@ impl Args {
         }
     }
     pub fn positional(&self) -> Vec<Value> {
+        if self.names.is_none() {
+            return self.data.clone();
+        }
         (0..self.size()).map(|i| self.arg(i)).collect()
     }
     pub fn named_pairs(&self) -> Vec<(Sym, Value)> {

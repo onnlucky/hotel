@@ -9,9 +9,10 @@ use crate::value::Value;
 
 pub struct Env {
     pub parent: Option<Gc<Env>>,
-    pub args: RefCell<Option<Gc<Args>>>,
+    /// the call it is of. Not a cell: args are older than their env, so a cycle never needs this
+    /// link cut to be freed (see heap.rs)
+    pub args: Option<Gc<Args>>,
     pub link: RefCell<Option<Gc<Env>>>, // for the repl: envs linked so mutable variables carry over
-    pub names: Gc<List>,
     pub data: RefCell<Vec<Option<Value>>>,
     pub run: RefCell<Option<Value>>, // the run the live editor traces this call in
     pub epoch: Cell<i64>,
@@ -21,26 +22,34 @@ pub struct Env {
 }
 
 impl Env {
-    pub fn new(names: Gc<List>, parent: Option<Gc<Env>>, args: Option<Gc<Args>>) -> Gc<Env> {
-        let n = names.items.len();
+    /// the env of a call to code with size locals
+    pub fn new(size: usize, parent: Option<Gc<Env>>, args: Option<Gc<Args>>) -> Gc<Env> {
         gc(Env {
             parent,
-            args: RefCell::new(args),
+            args,
             link: RefCell::new(None),
-            names,
-            data: RefCell::new(vec![None; n]),
+            data: RefCell::new(vec![None; size]),
             run: RefCell::new(None),
             epoch: Cell::new(crate::journal::epoch_now()),
             lock: Default::default(),
         })
     }
 
-    pub fn size(&self) -> usize {
-        self.names.items.len()
+    /// an env of nothing
+    pub fn blank() -> Gc<Env> {
+        Env::new(0, None, None)
     }
 
-    pub fn args(&self) -> Option<Gc<Args>> {
-        self.args.borrow().clone()
+    pub fn size(&self) -> usize {
+        self.data.borrow().len()
+    }
+
+    /// the names of the locals: those of the code it is a call of
+    pub fn names(&self) -> &[Value] {
+        match self.args.as_ref().map(|a| &a.fn_) {
+            Some(Value::Closure(c)) => &c.code.localnames.items,
+            _ => &[],
+        }
     }
 
     #[inline]
@@ -148,10 +157,7 @@ impl Gc<Env> {
 impl crate::heap::Trace for Env {
     fn trace(&self, t: &mut crate::heap::Tracer) {
         t.opt(&self.parent);
-        t.gc(&self.names);
-        if let Ok(a) = self.args.try_borrow() {
-            t.opt(&a)
-        }
+        t.opt(&self.args);
         if let Ok(l) = self.link.try_borrow() {
             t.opt(&l)
         }
@@ -165,11 +171,6 @@ impl crate::heap::Trace for Env {
     fn clear_cells(&self) {
         if let Ok(mut data) = self.data.try_borrow_mut() {
             data.iter_mut().for_each(|v| *v = None);
-        }
-        for cell in [&self.args] {
-            if let Ok(mut c) = cell.try_borrow_mut() {
-                *c = None;
-            }
         }
         if let Ok(mut c) = self.link.try_borrow_mut() {
             *c = None;

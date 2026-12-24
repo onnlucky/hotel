@@ -403,7 +403,7 @@ impl Vm {
             return true;
         }
         let run = f.env.run.borrow().as_ref().and_then(as_run);
-        let Some(run) = run else { return self.trace_start(&trace, &f.env, &f.args, &f.code, info) };
+        let Some(run) = run else { return self.trace_start(&trace, &f.env, f.args(), &f.code, info) };
         let at = int(&slot(&run, RUN_STMT));
         statement_value(&run, info, at, v);
         set_slot(&run, RUN_STMT, Value::Int(at + 1));
@@ -418,7 +418,7 @@ impl Vm {
         }
         let run = f.env.run.borrow().as_ref().and_then(as_run);
         let Some(run) = run else {
-            return info.size > 0 || self.trace_start(&trace, &f.env, &f.args, &f.code, info);
+            return info.size > 0 || self.trace_start(&trace, &f.env, f.args(), &f.code, info);
         };
         statement_value(&run, info, int(&slot(&run, RUN_STMT)), v);
         true
