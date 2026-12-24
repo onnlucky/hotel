@@ -254,7 +254,7 @@ impl PartialEq for Str {
 impl Eq for Str {}
 impl Hash for Str {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        self.as_str().hash(h)
+        h.write_u32(self.text_hash())
     }
 }
 impl fmt::Debug for Str {

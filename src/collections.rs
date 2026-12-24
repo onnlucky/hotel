@@ -48,7 +48,7 @@ pub struct Object {
 /// the keys of an Object, shared by those made from it with other values
 pub struct Keys {
     names: Box<[Sym]>,
-    index: OnceCell<HashMap<usize, usize, PtrHash>>, // key address -> position, for big objects
+    index: OnceCell<HashMap<usize, usize, NumHash>>, // key address -> position, for big objects
 }
 
 impl Keys {
@@ -67,29 +67,31 @@ impl Trace for Keys {
     const MAY_CYCLE: bool = false;
 }
 
-/// a hasher for addresses: they are unique already, only spread them
+/// a hasher for keys of one or a few numbers (addresses, positions): they only need to be spread
 #[derive(Default, Clone, Copy)]
-pub struct PtrHash;
-pub struct PtrHasher(u64);
-impl std::hash::BuildHasher for PtrHash {
-    type Hasher = PtrHasher;
-    fn build_hasher(&self) -> PtrHasher {
-        PtrHasher(0)
+pub struct NumHash;
+pub struct NumHasher(u64);
+impl std::hash::BuildHasher for NumHash {
+    type Hasher = NumHasher;
+    fn build_hasher(&self) -> NumHasher {
+        NumHasher(0)
     }
 }
-impl Hasher for PtrHasher {
+impl Hasher for NumHasher {
     fn finish(&self) -> u64 {
-        self.0
+        // the low bits of an address are always 0, those of a product hardly mixed: a HashMap looks there
+        self.0 ^ self.0 >> 32
     }
     fn write(&mut self, bytes: &[u8]) {
         for b in bytes {
-            self.0 = (self.0 << 8 | *b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            self.write_usize(*b as usize);
         }
     }
+    fn write_u32(&mut self, n: u32) {
+        self.write_usize(n as usize);
+    }
     fn write_usize(&mut self, n: usize) {
-        // the low bits of an address are always 0, those of a product hardly mixed: a HashMap looks there
-        let h = (n as u64 >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        self.0 = h ^ h >> 32;
+        self.0 = (self.0.rotate_left(23) ^ n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     }
 }
 
