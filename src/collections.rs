@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use crate::heap::{gc, Gc};
-use crate::ops::{value_eq, value_hash};
+use crate::ops::{value_eq, key_hash};
 use crate::value::{Sym, Value};
 
 // ---- List: immutable ----
@@ -164,7 +164,7 @@ impl PartialEq for Key {
 impl Eq for Key {}
 impl Hash for Key {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        h.write_u64(value_hash(&self.0))
+        h.write_u64(key_hash(&self.0))
     }
 }
 
@@ -188,7 +188,7 @@ const FREE: u32 = u32::MAX;
 const SMALL: usize = 8; // up to this many entries have no index
 
 fn slot_hash(k: &Value) -> u32 {
-    (value_hash(k).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32
+    (key_hash(k).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32
 }
 
 impl Table {
@@ -214,7 +214,7 @@ impl Table {
     /// the place of k in a small table
     fn scan(&self, k: &Value) -> Option<usize> {
         if !matches!(k, Value::Str(_) | Value::Int(_) | Value::Null | Value::Bool(_)) {
-            value_hash(k); // notes a key that cannot be one (see ops.rs)
+            key_hash(k); // notes a key that cannot be one (see ops.rs)
         }
         self.entries.iter().position(|e| value_eq(&e.0, k))
     }

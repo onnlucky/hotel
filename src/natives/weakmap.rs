@@ -28,7 +28,7 @@ use std::rc::{Rc, Weak};
 use crate::args::Args;
 use crate::collections::{Key, Table};
 use crate::heap::{gc, Gc};
-use crate::ops::{value_eq, value_hash};
+use crate::ops::{value_eq, key_hash};
 use crate::value::Value;
 use crate::vm::{downcast_opaque, opaque, Flow, Opaque, Vm};
 
@@ -80,7 +80,7 @@ impl Which<'_> {
     fn hash(&self) -> u64 {
         match self {
             Which::Key(table) => *table as *const KeyTable as u64,
-            Which::Value(table, key) => (*table as *const ValueTable as u64).rotate_left(32) ^ value_hash(key),
+            Which::Value(table, key) => (*table as *const ValueTable as u64).rotate_left(32) ^ key_hash(key),
         }
     }
 }
@@ -88,7 +88,7 @@ impl Holder {
     fn hash(&self) -> u64 {
         match self {
             Holder::Key(t) => t.as_ptr() as u64,
-            Holder::Value(t, k) => (t.as_ptr() as u64).rotate_left(32) ^ value_hash(k),
+            Holder::Value(t, k) => (t.as_ptr() as u64).rotate_left(32) ^ key_hash(k),
         }
     }
 }
