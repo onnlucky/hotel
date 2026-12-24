@@ -149,6 +149,48 @@ pub fn reverse(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(target(args).as_str().chars().rev().collect::<String>()).into()
 }
 
+/// the most bytes a String is made of at once by times and join
+const MAX_BYTES: usize = 1 << 30;
+
+//. String.times(n): a string that repeats this one `n` times
+//. > "ab".times(3) == "ababab"
+pub fn times(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let s = target(args);
+    let n = match args.get(0) {
+        Some(Value::Int(n)) => (*n).max(0) as usize,
+        _ => return vm.fail("times: expected a whole number"),
+    };
+    if s.as_str().len().checked_mul(n).map_or(true, |size| size > MAX_BYTES) {
+        return vm.fail("times: the string would be larger than 1 GB");
+    }
+    Value::string(s.as_str().repeat(n)).into()
+}
+
+/// _join_text(elements, separator): the elements as text with the separator between them, or null when
+/// one of them needs hotel's toString
+pub fn join_text(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let items = match args.get(0) {
+        Some(Value::Args(a)) => a.positional(),
+        Some(v) => super::sets::elements_of(v).unwrap_or_default(),
+        None => vec![],
+    };
+    let Some(Value::Str(sep)) = args.get(1) else { return vm.fail("join: expected a String") };
+    if !items.iter().all(super::boot::is_plain) {
+        return Value::Null.into();
+    }
+    let mut res = String::new();
+    for (i, v) in items.iter().enumerate() {
+        if i > 0 {
+            res.push_str(sep.as_str());
+        }
+        res.push_str(print::text_of(v).as_str());
+        if res.len() > MAX_BYTES {
+            return vm.fail("join: the string would be larger than 1 GB");
+        }
+    }
+    Value::string(res).into()
+}
+
 /// upper and lower map one character to one ("ß".upper == "ß")
 fn map_chars(s: &str, upper: bool) -> String {
     s.chars()

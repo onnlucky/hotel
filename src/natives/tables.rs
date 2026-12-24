@@ -841,7 +841,7 @@ pub const STRING: &[(&str, Option<NativeFn>)] = &[
     ("escape", Some(strings::escape)),
     ("trim", Some(kinds::string_trim)),
     ("reverse", Some(strings::reverse)),
-    ("times", None),
+    ("times", Some(strings::times)),
     ("each", None),
     ("map", None),
     ("random", None),

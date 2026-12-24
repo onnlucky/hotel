@@ -313,14 +313,13 @@ _flatten = ->
 #. > ["hello", "world"].join(" ") == "hello world"
 _join = sep ->
     if this.size == 0: return ""
-    sep = sep or ""
-
-    var $res = toString(this[1])
-    var $i = 2
-    while $i <= this.size:
-        $res = $res.cat(sep).cat(toString(this[$i]))
-        $i += 1
-    return $res
+    sep = "$(sep or "")"
+    res = _join_text(this, sep)
+    if res != null: return res
+    # some elements have a toString in hotel
+    texts = List.mutable
+    1.to(this.size): i -> texts.add(toString(this[i]))
+    _join_text(texts, sep)
 
 #. MutableList.addAll(*others): add all elements of lists or sets at the end; returns the list
 #. > List.mutable(1).addAll([2, 3], [4]).toList == [1, 2, 3, 4]
@@ -519,13 +518,6 @@ _install_constructor(String, (String = (->
 )))
 
 # TODO should have special boot places for string, list and such
-#. String.times(n): a string that repeats this one `n` times
-#. > "ab".times(3) == "ababab"
-_install_method(String, "times", (times = (n ->
-    arr = List.mutable
-    n.times: arr.add(this)
-    arr.join("")
-)))
 #. String.isEmpty: true for the string `""`; note that `""` itself counts as true in an `if`
 _install_method(String, "isEmpty", (isEmpty = -> this.size == 0))
 #. String.each(fn): call function or block `fn(character, index)` for each character

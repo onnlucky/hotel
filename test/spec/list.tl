@@ -290,6 +290,11 @@ test "toString":
     assert [1, "a", 'c', [2, 3], null, true].toString == "[1, \"a\", \"c\", [2, 3], null, true]"
     assert toString([1, 2]) == "[1, 2]"
     assert [[1, 2], [3]].join(" ") == "[1, 2] [3]"
+    assert [1, null, "a", [2], 1.5f, 0.10].join(null) == "1nulla[2]1.50.10"
+    assert [1, 2].join(3) == "132" and ["a", "b"].join([0]) == "a[0]b"
+    assert [].join("-") == "" and ["a"].join("-") == "a" and List.mutable(1, 2).join("-") == "1-2"
+    joined = -> args.join("+")
+    assert joined(1, [2]) == "1+[2]" and Set([1], 2).join("-") == "[1]-2"
     assert [[|1|].mutable, [a=1].mutable, {x=1}].toString == "[[|1|], [a=1], {x=1}]"
     P = { x -> toString = -> "P($(this.x))" }
     Q = { a, b -> }

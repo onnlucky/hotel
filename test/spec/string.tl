@@ -407,3 +407,23 @@ test "replace a Regex":
     assert "aaa".replace(Regex("^a"), "-") == "-aa"
     assert "h\u{e9}\u{e9}1".replace(Regex("\u{e9}"), "e") == "hee1"
     assert "abc".replace(Regex("x"), "-") == "abc"
+
+test "times":
+    assert "ab".times(3) == "ababab" and "ab".times(1) == "ab"
+    assert "ab".times(0) == "" and "ab".times(-1) == ""
+    assert "é€".times(2) == "é€é€" and "é€".times(2).size == 4
+    [2.5, "2", null].each: n -> assert try("ab".times(n), "threw") == "threw", "$n"
+    # too much for the memory there is: an error, not the end of the program
+    assert try("ab".times(10 ** 15), "threw") == "threw"
+
+test "times and join take time by the size of the text, not by its square":
+    start = time()
+    big = "x".times(1_000_000)
+    assert big.size == 1_000_000
+    xs = 1.to(300_000).map(i -> "x")
+    assert xs.join.size == 300_000 and xs.join(", ").size == 899_998
+    # the same through a toString in hotel
+    lists = 1.to(50_000).map(i -> [i])
+    assert lists.join(" ").startsWith("[1] [2] [3]")
+    # about 0.2 s, it was minutes
+    assert time() - start < 10

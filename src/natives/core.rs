@@ -65,6 +65,7 @@ pub fn install(vm: &mut Vm) {
         ("isDefined", is_defined),
         ("_String_text", string_text),
         ("_String_cat", string_cat),
+        ("_join_text", super::strings::join_text),
         ("_with_lock", with_lock),
         ("_locked_by_other", locked_by_other),
         ("_peek_locks", peek_locks),
