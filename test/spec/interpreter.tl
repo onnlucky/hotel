@@ -1,0 +1,72 @@
+# what the interpreter does itself, without making a call, does the same as the call
+
+# the least quota that body runs in: how many calls it makes
+callsOf = body ->
+    1.to(1000): n ->
+        t = Task.new(n)
+        t.run(body)
+        done = try((t.value; true), false)
+        return n if done
+    throw "it does not end"
+
+class P(x, y):
+    sum = -> x + y * 2
+
+test "operators as targets, arguments and elements":
+    f = a, b -> [(a - b).abs, (a * b - 1).abs * 255, (a + b).abs].max
+    assert f(3, 5) == 14 * 255
+    assert f(1.5, 0.5) == 63.75
+    g = xs, i -> [xs[i + 1], xs[(i - 1) * 2 % 3], "ab"[i % 2 + 1].size + i]
+    assert g([1, 2, 3], 2) == [3, 2, 3]
+    assert P(1, 2 * 3).sum == 13
+    assert 2 == (P(1, 2).x + 1).abs
+
+test "operators on ints of var, argument, and those of the functions around it":
+    f = a ->
+        var n = 10
+        g = b -> [a + b * n, n % b - a, a < b, a == n, n - 1 >= b]
+        g(4)
+    assert f(3) == [43, -1, true, false, true]
+    assert f(3.5) == [43.5, -1.5, true, false, true]
+
+test "an int that gets too big, and a modulo by zero":
+    f = a, b -> a * b + 1
+    assert f(4_000_000_000, 4_000_000_000) == 16_000_000_000_000_000_001
+    g = a, b -> 1 + a % b
+    assert try(g(1, 0), "zero") == "zero"
+    var n = 9_223_372_036_854_775_807
+    n += 1
+    assert n == 9_223_372_036_854_775_808
+
+test "they count as calls all the same":
+    f = a, b ->
+        var s = a
+        s += a * b - 1
+        s * 2 < a + b
+    assert callsOf(-> f(2, 3)) == callsOf(-> f(2.5, 3.5))
+    assert callsOf(-> P(1, 2).x) == callsOf(-> P(1.5, 2).x)
+    assert callsOf(-> [1, 2].size == 2) == callsOf(-> ([1, 2].size) == 2.0)
+
+test "== on what is not a number":
+    eq = a, b -> [a == b, a != b]
+    same = [true, false]
+    other = [false, true]
+    assert eq("ab", "a" + "b") == same
+    assert eq("ab", "b") == other
+    assert eq(null, false) == other
+    assert eq(null, null) == same
+    assert eq([1], "a") == other
+    assert eq([1, "a"], [1, "a"]) == same
+    assert eq(1, 1.0) == same
+    m = [=]
+    assert [m["a"] == undefined, m["a"] != undefined, m["a"] == null, 1 != m["a"]] == [true, false, false, true]
+
+test "a missing member skips the calls on it":
+    o = {a={b=1}}
+    assert o?c?d == null
+    assert o?c.d.e == null
+    assert o?c.d(1 + 2, [3].size).e(4) == null
+    assert o?a.b == 1
+    assert [o?c.d, 1] == [null, 1]
+    assert [{ o?c }: 1] == [null]
+    assert 5 == (o?c or 5)

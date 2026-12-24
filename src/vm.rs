@@ -29,6 +29,9 @@ pub struct Native {
     pub f: NativeFn,
     pub lazy: Cell<u32>,  // bit n: positional argument n is passed lazily
     pub undef: Cell<u32>, // bit n: positional argument n may be undefined
+    /// it ends at once, does not look at the stack, and throws or makes a call only before it changed
+    /// anything (see Vm::call_leaf)
+    pub leaf: Cell<bool>,
     pub op: Cell<u8>,     // an operator the interpreter does itself (see fast_op), or an OP_IS_
     /// for a method of an immutable value: the same operation done on the target itself, when it
     /// is the only reference to it; None when it cannot, and then `f` makes a new value
@@ -59,12 +62,25 @@ pub const FAST_OPS: &[&str] = &["add", "sub", "mul", "mod", "eq", "neq", "lt", "
 pub const OP_IS_OPASSIGN: u8 = 254;
 pub const OP_IS_GOTO: u8 = 255;
 
-/// the result of operator op for two Ints, exactly as its native gives it; None when the native
-/// has to do it (an overflow to a bignum, a modulo by zero)
+/// the result of operator op, exactly as its native gives it, for two Ints and for what is quickly
+/// compared; None when the native has to do it (an overflow to a bignum, a modulo by zero)
 #[inline(always)]
 fn fast_op(op: u8, l: &Value, r: &Value) -> Option<Value> {
     match (l, r) {
         (Value::Int(a), Value::Int(b)) => int_op(op, *a, *b),
+        _ if op == FAST_EQ => scalar_eq(l, r).map(Value::Bool),
+        _ if op == FAST_NEQ => scalar_eq(l, r).map(|b| Value::Bool(!b)),
+        _ => None,
+    }
+}
+
+/// are l and r equal (as value_eq), when one is a string or a plain value
+#[inline]
+fn scalar_eq(l: &Value, r: &Value) -> Option<bool> {
+    let scalar = |v: &Value| matches!(v, Value::Null | Value::Bool(_) | Value::Int(_) | Value::Str(_));
+    match (l, r) {
+        (Value::Str(a), Value::Str(b)) => Some(a == b),
+        _ if scalar(l) || scalar(r) => Some(crate::ops::value_eq(l, r)),
         _ => None,
     }
 }
@@ -586,7 +602,8 @@ impl Vm {
     }
 
     pub fn native_fn(name: &str, f: NativeFn) -> Gc<Native> {
-        gc(Native { name: Str::sym(name), f, lazy: Cell::new(0), undef: Cell::new(0), op: Cell::new(0), inplace: Cell::new(None) })
+        gc(Native { name: Str::sym(name), f, lazy: Cell::new(0), undef: Cell::new(0),
+            leaf: Cell::new(false), op: Cell::new(0), inplace: Cell::new(None) })
     }
     pub fn native(&mut self, name: &str, f: NativeFn) -> Gc<Native> {
         let n = Vm::native_fn(name, f);
@@ -1721,6 +1738,81 @@ impl Vm {
         Step::Throw(self.undefined_error(format!("cannot pass undefined to '{}'", name), v))
     }
 
+    /// start the call of i: nothing of it is there yet
+    #[inline(always)]
+    fn start_call(&mut self, f: &CodeFrame, i: &Instr) -> CallEntry {
+        let mut args = self.take_args(i.a as usize);
+        if i.n & (CALL_NAMES | CALL_SETTER) != 0 {
+            let args = Gc::get_mut_acyclic(&mut args).expect("new Args is shared");
+            args.setter = i.n & CALL_SETTER != 0;
+            if i.n & CALL_NAMES != 0 {
+                if let Some(Value::List(names)) = f.module.data.get(i.b as usize) {
+                    args.nnamed = i.d as usize;
+                    if i.d == u16::MAX {
+                        args.nnamed = names.items.iter().filter(|v| v.is_str()).count();
+                    }
+                    args.names = Some(names.clone());
+                }
+            }
+        }
+        let at = (i.n & CALL_METHOD == 0) as u32;
+        CallEntry { args, at, size: i.a, flags: i.n }
+    }
+
+    /// may a call on target be done here, without Vm::invoke: no other task holds its lock
+    #[inline(always)]
+    fn may_call_now(&self, target: &Value) -> bool {
+        match crate::task::lock_of(target) {
+            None => true,
+            Some(l) => (l.is_free() || l.owned_by(&self.task)) && self.scheduler.is_none(),
+        }
+    }
+
+    /// is m, that the name of a call on target gave, just a value: the result of that call
+    #[inline(always)]
+    fn is_field(&self, target: &Value, m: &Value) -> bool {
+        let plain = match m {
+            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Str(_) => true,
+            Value::Float(_) | Value::Big(_) | Value::Dec(_) | Value::List(_) | Value::Object(_) | Value::Map(_)
+            | Value::Set(_) | Value::MList(_) | Value::MMap(_) | Value::MSet(_) | Value::UObject(_) => true,
+            _ => false,
+        };
+        plain && !self.is_callable(m) && self.may_call_now(target)
+    }
+
+    /// call native n, a leaf, from the code frame that runs (it is not on the stack meanwhile). Its
+    /// value, or when it did not give one what to do instead: the call as always, which gives the
+    /// same again (an error then finds the frames of an undefined, and has its stack)
+    fn call_leaf(&mut self, mut call: Gc<Args>) -> Result<Value, Step> {
+        let Value::Native(n) = &call.fn_ else { return Err(Step::Call(call)) };
+        let (native, inplace) = (n.f, n.inplace.get());
+        if !call.target.as_ref().map_or(true, |t| self.may_call_now(t)) || !self.tick_quick() {
+            return Err(Step::Call(call));
+        }
+        if let Some(inplace) = inplace {
+            if let Some(v) = inplace(self, Gc::get_mut_acyclic(&mut call).expect("new Args is shared")) {
+                self.recycle(call);
+                return Ok(v);
+            }
+        }
+        let flow = native(self, &call);
+        if let Some(u) = crate::ops::take_unhashable() {
+            if let Flow::Throw(e) = self.unhashable_error(&u, &flow) {
+                return Err(Step::Throw(e));
+            }
+        }
+        match flow {
+            Flow::Value(v) => {
+                self.recycle(call);
+                Ok(v)
+            }
+            _ => {
+                self.untick();
+                Err(Step::Call(call))
+            }
+        }
+    }
+
     /// `x op= v` on a var (_opassign: env, slot, operator, v) with an operator on two Ints: read,
     /// operator and write here, without a call (nothing runs between); None leaves it to the native
     #[inline]
@@ -1787,13 +1879,13 @@ impl Vm {
         let op = self.op_of(f, &ins[at + 1]);
         let l = self.int_operand(f, ins, at + 2)?;
         let r = int_op(op, l, self.int_operand(f, ins, right_operand(ins, at + 2))?)?;
-        (!self.under_goto(f) && self.tick_quick_n(ins[at].d as i64)).then_some(r)
+        (!self.under_goto(f, &ins[ins[at].b as usize]) && self.tick_quick_n(ins[at].d as i64)).then_some(r)
     }
 
     /// the same for `x op= operand` (see quick_opassign)
     #[inline(always)]
     fn quick_opassign_int(&mut self, f: &CodeFrame, ins: &[Instr], at: usize) -> Option<Result<Value, Value>> {
-        if self.op_of(f, &ins[at + 1]) != OP_IS_OPASSIGN || self.under_goto(f) {
+        if self.op_of(f, &ins[at + 1]) != OP_IS_OPASSIGN || self.under_goto(f, &ins[ins[at].b as usize]) {
             return None;
         }
         let env = match ins[at + 2].op {
@@ -1920,22 +2012,7 @@ impl Vm {
                             pc = i.b as usize;
                             continue;
                         }
-                        let mut args = self.take_args(a);
-                        if i.n & (CALL_NAMES | CALL_SETTER) != 0 {
-                            let args = Gc::get_mut_acyclic(&mut args).expect("new Args is shared");
-                            args.setter = i.n & CALL_SETTER != 0;
-                            if i.n & CALL_NAMES != 0 {
-                                if let Some(Value::List(names)) = f.module.data.get(i.b as usize) {
-                                    args.nnamed = d;
-                                    if d == u16::MAX as usize {
-                                        args.nnamed = names.items.iter().filter(|v| v.is_str()).count();
-                                    }
-                                    args.names = Some(names.clone());
-                                }
-                            }
-                        }
-                        let at = (i.n & CALL_METHOD == 0) as u32;
-                        let mut call = CallEntry { args, at, size: i.a, flags: i.n };
+                        let mut call = self.start_call(f, i);
                         if matches!(i.op, Op::Call | Op::CCall) {
                             f.calls.push(call);
                             continue;
@@ -1956,55 +2033,90 @@ impl Vm {
                         f.calls.push(call);
                         continue;
                     }
+                    Op::MethodCall => continue,
+                    Op::Member => {
+                        let c = &ins[i.b as usize];
+                        let Some(Value::Str(name)) = f.module.data.get(a) else { unreachable!("a Member without a name") };
+                        let target = std::mem::replace(&mut v, Value::Null).first();
+                        match self.resolve(&target, name) {
+                            Some(m) => {
+                                let next = i.c as usize;
+                                if c.a == 0 && !self.under_goto(f, &ins[next]) && self.is_field(&target, &m) && self.tick_quick() {
+                                    v = m;
+                                    pc = next;
+                                } else {
+                                    let mut call = self.start_call(f, c);
+                                    let args = call.args_mut();
+                                    args.target = Some(target);
+                                    args.method = Some(name.clone());
+                                    call.set_fn(m);
+                                    if call.flags & ENTRY_LAZY != 0 {
+                                        pc = add_lazy(self, &mut call, &f.env, ins, pc);
+                                    }
+                                    f.calls.push(call);
+                                    continue;
+                                }
+                            }
+                            None if c.n & CALL_SAFE != 0 => pc = skip_missing(f, ins, i.c as usize),
+                            None => {
+                                f.pc = pc;
+                                return self.no_member(&target, name);
+                            }
+                        }
+                    }
                     Op::Invoke | Op::InvokeC => {
                         let CallEntry { args: mut call, flags, .. } = f.calls.pop().expect("invoke without call");
                         if i.op == Op::InvokeC {
                             pc = i.b as usize;
                         }
                         f.pc = pc;
-                        let under_goto = self.under_goto(f);
+                        let under_goto = self.under_goto(f, &ins[pc]);
                         // operators and natives done here, without a call (not under a goto, which
                         // makes the call after unwinding)
                         if let (Value::Native(n), false) = (&call.fn_, under_goto) {
-                            let op = n.op.get();
-                            if op != 0 && call.names.is_none() {
-                                if op == OP_IS_OPASSIGN {
-                                    match self.quick_opassign(&call) {
-                                        Some(Ok(r)) => {
-                                            // the frame still holds the env: no possible cycle root
-                                            let args = Gc::get_mut_acyclic(&mut call).expect("shared");
-                                            if let Value::Env(e) = std::mem::replace(&mut args.data[0], Value::Null) {
-                                                Gc::drop_untrapped(e);
-                                            }
-                                            self.recycle(call);
-                                            v = r;
-                                            ready = true;
-                                            continue;
+                            let (op, leaf, inplace) = (n.op.get(), n.leaf.get(), n.inplace.get());
+                            if op == OP_IS_OPASSIGN {
+                                match self.quick_opassign(&call) {
+                                    Some(Ok(r)) => {
+                                        // the frame still holds the env: no possible cycle root
+                                        let data = &mut Gc::get_mut_acyclic(&mut call).expect("Args is shared").data;
+                                        if let Value::Env(e) = std::mem::replace(&mut data[0], Value::Null) {
+                                            Gc::drop_untrapped(e);
                                         }
-                                        Some(Err(e)) => return Step::Throw(e),
-                                        None => {}
+                                        self.recycle(call);
+                                        v = r;
+                                        ready = true;
+                                        continue;
                                     }
-                                } else if call.data.len() == 2 {
-                                    if let Some(r) = fast_op(op, &call.data[0], &call.data[1]) {
-                                        if self.tick_quick() {
-                                            self.recycle(call);
-                                            v = r;
-                                            ready = true;
-                                            continue;
-                                        }
-                                    }
+                                    Some(Err(e)) => return Step::Throw(e),
+                                    None => {}
                                 }
-                            } else if flags & CALL_METHOD != 0 {
-                                if let Some(inplace) = n.inplace.get() {
-                                    match self.quick_inplace(f, &ins[pc], inplace, call) {
-                                        Ok(r) => {
-                                            v = r;
-                                            ready = true;
-                                            continue;
-                                        }
-                                        Err(call) => return Step::Call(call),
-                                    }
+                            } else if op != 0 && call.names.is_none() && call.data.len() == 2 {
+                                if let Some(r) = fast_op(op, &call.data[0], &call.data[1]).filter(|_| self.tick_quick()) {
+                                    self.recycle(call);
+                                    v = r;
+                                    ready = true;
+                                    continue;
                                 }
+                            }
+                            if let (Some(inplace), true) = (inplace, flags & CALL_METHOD != 0) {
+                                match self.quick_inplace(f, &ins[pc], inplace, call) {
+                                    Ok(r) => {
+                                        v = r;
+                                        ready = true;
+                                        continue;
+                                    }
+                                    Err(c) => call = c,
+                                }
+                            }
+                            if leaf {
+                                v = match self.call_leaf(call) {
+                                    Ok(Value::Undef(u)) => Value::Undef(u.step(f.id, &code, pc, false)),
+                                    Ok(v) => v,
+                                    Err(step) => return step,
+                                };
+                                ready = true;
+                                continue;
                             }
                         }
                         // `goto f(x)`: unwind to the scope, then make the call there
@@ -2183,24 +2295,11 @@ impl Vm {
                             return self.no_member(&target, &name);
                         }
                         Some((None, _)) => {
-                            // object?method that does not exist: skip the calls it is the target of
-                            let mut skip = 1;
                             f.calls.pop();
-                            while f.calls.last().is_some_and(|c| c.at == 0) {
-                                f.calls.pop();
-                                skip += 1;
-                            }
-                            pc = skip_invokes(ins, pc, skip);
-                            v = Value::Null;
-                            match f.calls.last_mut() {
-                                Some(c) if c.at == 1 => c.set_fn(Value::Null),
-                                Some(c) => c.add(Value::Null),
-                                None if f.lazy => {
-                                    f.pc = pc;
-                                    return Step::Done(v);
-                                }
-                                None => {}
-                            }
+                            pc = skip_invokes(ins, pc, 1);
+                            pc = skip_missing(f, ins, pc);
+                            ready = true;
+                            continue;
                         }
                     }
                 }
@@ -2221,10 +2320,10 @@ impl Vm {
         }
     }
 
-    /// the call being built around the current one is a goto
+    /// what the op before next gives is an argument of a goto (not the target of a method)
     #[inline]
-    fn under_goto(&self, f: &CodeFrame) -> bool {
-        f.calls.last().is_some_and(|c| c.flags & ENTRY_GOTO != 0)
+    fn under_goto(&self, f: &CodeFrame, next: &Instr) -> bool {
+        next.op != Op::Member && f.calls.last().is_some_and(|c| c.flags & ENTRY_GOTO != 0)
     }
 
     /// the call of an operator method of a value, for the legacy BCALL
@@ -2554,12 +2653,28 @@ fn this_of(mut env: Option<&Env>) -> Value {
     Value::Null
 }
 
+/// `o?name` that does not exist has no value: skip the calls it is the target of
+#[cold]
+#[inline(never)]
+fn skip_missing(f: &mut CodeFrame, ins: &[Instr], mut pc: usize) -> usize {
+    loop {
+        if ins[pc].op == Op::Member {
+            pc = ins[pc].c as usize;
+        } else if f.calls.last().is_some_and(|c| c.at == 0) {
+            f.calls.pop();
+            pc = skip_invokes(ins, pc, 1);
+        } else {
+            return pc;
+        }
+    }
+}
+
 /// past the invoke that ends the `depth` innermost calls open at pc
 fn skip_invokes(ins: &[Instr], mut pc: usize, mut depth: usize) -> usize {
     while depth > 0 {
         match ins[pc].op {
             Op::Invoke | Op::InvokeC => depth -= 1,
-            Op::Call | Op::CallG | Op::Oper | Op::OpAssign | Op::CCall => depth += 1,
+            Op::Call | Op::CallG | Op::Oper | Op::OpAssign | Op::MethodCall | Op::CCall => depth += 1,
             _ => {}
         }
         pc += 1;

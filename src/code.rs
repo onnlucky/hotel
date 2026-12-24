@@ -165,6 +165,8 @@ pub enum Op {
     EVRStore, // d: depth, a: slot, b: which result
     /// a guard: its call when the value is true, else on from b
     CCall, // a: size
+    /// the name of the method (or field) to call on the value, the target of the MethodCall at b
+    Member, // a: index of the name in the data
     // these give a value; a lazy argument that starts with it ends at c
     Null,
     True,
@@ -186,6 +188,8 @@ pub enum Op {
     VEnv,    // a: slot
     EVEnv,   // d: depth, a: slot
     EVGet,   // d: depth, a: slot
+    /// a call of a method that is started by its Member, after its target
+    MethodCall,
     // calls: n CALL_ flags, a: size, b: index of the names in the data, d: how many are names
     Call,
     /// a call of a function (not a method): the next op is the Global of it
@@ -225,7 +229,7 @@ impl Op {
     /// a store or guard uses the value before it, only then it is an argument or a result
     #[inline]
     pub fn uses_value(self) -> bool {
-        self <= Op::CCall
+        self <= Op::Member
     }
 }
 
@@ -392,7 +396,48 @@ fn decode(code: &Code) -> Box<[Instr]> {
     for (call, invoke) in close {
         ins[call].c = ends[invoke + 1];
     }
+    // (last: a Member is found by the uses of values without it)
+    mark_methods(&mut ins, module);
     ins.into()
+}
+
+/// a call of a method by name is started where the name is, when its target is known: until then it
+/// needs nothing
+fn mark_methods(ins: &mut [Instr], module: &Module) {
+    let mut open: Vec<(usize, usize)> = vec![]; // the calls not yet invoked, how many parts they have
+    let mut names: Vec<Option<usize>> = vec![None; ins.len()]; // per call its Member
+    for at in 0..ins.len() - 1 {
+        match ins[at].op {
+            Op::Call | Op::CallG | Op::Oper | Op::OpAssign | Op::CCall => {
+                open.push((at, 0));
+                continue;
+            }
+            Op::InvokeC => {
+                // the value of the guards is there after their Cerr
+                open.pop();
+                continue;
+            }
+            Op::Stmt => continue,
+            Op::Invoke => {
+                if let Some(name) = open.pop().and_then(|(call, _)| names[call].map(|n| (n, call))) {
+                    ins[name.1].op = Op::MethodCall;
+                    ins[name.0] = Instr { op: Op::Member, b: name.1 as u32, c: at as u32 + 1, ..ins[name.0] };
+                }
+            }
+            _ => {}
+        }
+        // a value is there: a part of the innermost call, when nothing else uses it first
+        let next = ins[at + 1];
+        let Some((call, parts)) = open.last_mut() else { continue };
+        if next.op.uses_value() {
+            continue;
+        }
+        *parts += 1;
+        let named = matches!(module.data.get(next.a as usize), Some(Value::Str(s)) if s.is_sym());
+        if *parts == 1 && ins[*call].n & CALL_METHOD != 0 && next.op == Op::Module && named {
+            names[*call] = Some(at + 1);
+        }
+    }
 }
 
 /// how many calls an Oper may be: working it out nests on the host stack
@@ -509,7 +554,7 @@ impl Code {
     /// how many calls, invokes and globals are before pc: the compiler notes a position for each
     fn pos_ops_for_pc(&self, pc: usize) -> usize {
         let positioned = |i: &&Instr| {
-            matches!(i.op, Op::Global | Op::Call | Op::CallG | Op::Oper | Op::OpAssign | Op::CCall | Op::Invoke | Op::InvokeC)
+            matches!(i.op, Op::Global | Op::Call | Op::CallG | Op::Oper | Op::OpAssign | Op::MethodCall | Op::CCall | Op::Invoke | Op::InvokeC)
         };
         let instrs = self.instrs();
         instrs[..pc.min(instrs.len())].iter().filter(positioned).count()

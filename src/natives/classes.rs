@@ -10,7 +10,11 @@ use crate::value::{Sym, Value};
 use crate::vm::{Flow, Vm};
 
 thread_local! {
-    static SET: Value = Value::Native(Vm::native_fn("_set", uobj_set));
+    static SET: Value = {
+        let n = Vm::native_fn("_set", uobj_set);
+        n.leaf.set(true);
+        Value::Native(n)
+    };
     static UNSET: Value = Value::Native(Vm::native_fn("_unset", uobj_unset));
 }
 

@@ -66,6 +66,51 @@ pub fn install(vm: &mut Vm) {
         vm.global("Debugger", Value::Object(Vm::methods(&[("new", Some(todo))])));
     }
     core::allow_undefineds(vm);
+    mark_leafs(vm);
+}
+
+/// the natives that scripts call most, of those that end at once: see Native::leaf
+fn mark_leafs(vm: &mut Vm) {
+    for name in [
+        "bool", "not", "xor", "__list", "__map", "__set", "__object", "eq", "neq", "compare", "lt", "lte", "gt", "gte",
+        "add", "sub", "mul", "div", "idiv", "fdiv", "mod", "pow", "neg", "bnot", "band", "bor", "bxor", "lsh", "rsh",
+        "rrsh", "sqrt", "isUndefined", "isDefined", "isNull", "isBool", "isInt", "isFloat", "isBignum", "isDecimal",
+        "isNumber", "isString", "isList", "isObject", "isFunction", "isSet", "isMap", "isBytes", "isMutableBytes",
+        "isMutableList", "isMutableMap", "isMutableSet", "isBuffer", "isRegex", "_settable", "_setindexop", "_same",
+        "_type_name", "_setfield", "_seal", "_isa", "isUserClass", "_is_user_object", "isMutableObject",
+    ] {
+        if let Some(Value::Native(n)) = vm.get_global(name) {
+            n.leaf.set(true);
+        }
+    }
+    let methods: &[(&'static str, &[&str])] = &[
+        ("List", &["size", "get", "call", "first", "last", "set", "add", "prepend", "cat", "slice", "remove", "reverse",
+                   "contains", "has", "toList", "toSet", "mutable"]),
+        ("MutableList", &["size", "get", "call", "set", "add", "pop", "first", "last", "contains", "has", "slice", "toList", "toSet"]),
+        ("Map", &["size", "get", "call", "has", "set", "del", "keys", "values", "mutable"]),
+        ("MutableMap", &["size", "get", "call", "set", "has", "keys", "values", "toMap"]),
+        ("Set", &["size", "has", "add", "del", "toList", "mutable"]),
+        ("MutableSet", &["size", "has", "add", "del", "toList", "toSet"]),
+        ("String", &["size", "byteSize", "get", "call", "code", "startsWith", "endsWith", "find", "slice", "cat", "lower",
+                     "upper", "trim"]),
+        ("Args", &["size", "get", "call", "block", "has", "slice"]),
+        ("Int", &["abs", "toChar", "toString", "floor", "round", "ceil", "trunc"]),
+        ("Decimal", &["abs", "floor", "round", "ceil", "trunc"]),
+        ("Float", &["abs", "floor", "round", "ceil", "trunc"]),
+    ];
+    for (kind, names) in methods {
+        let kind = vm.kind(kind);
+        let table = match kind.cls.borrow().as_ref() {
+            Some(c) => Some(c.methods.borrow().clone()),
+            None => kind.klass.borrow().clone(),
+        };
+        let table = table.expect("a kind without methods");
+        for name in *names {
+            if let Some(Value::Native(n)) = table.get_str(name) {
+                n.leaf.set(true);
+            }
+        }
+    }
 }
 
 /// the members of opaque values that are not methods of their kind
