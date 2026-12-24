@@ -313,10 +313,10 @@ impl Table {
         if !self.slots.is_empty() {
             self.free_slot(key_hash(k), i as u32);
             if i + 1 < self.entries.len() {
+                // those after i move down one. Without a branch: which they are is as good as random
+                let next = i as u32 + 1;
                 for s in self.slots.iter_mut() {
-                    if s.at != FREE && s.at > i as u32 {
-                        s.at -= 1;
-                    }
+                    s.at -= (s.at.wrapping_sub(next) < FREE - next) as u32;
                 }
             }
         }
