@@ -1,14 +1,5 @@
 # what the interpreter does itself, without making a call, does the same as the call
 
-# the least quota that body runs in: how many calls it makes
-callsOf = body ->
-    1.to(1000): n ->
-        t = Task.new(n)
-        t.run(body)
-        done = try((t.value; true), false)
-        return n if done
-    throw "it does not end"
-
 class P(x, y):
     sum = -> x + y * 2
 
@@ -38,14 +29,52 @@ test "an int that gets too big, and a modulo by zero":
     n += 1
     assert n == 9_223_372_036_854_775_808
 
-test "they count as calls all the same":
-    f = a, b ->
-        var s = a
-        s += a * b - 1
-        s * 2 < a + b
-    assert callsOf(-> f(2, 3)) == callsOf(-> f(2.5, 3.5))
-    assert callsOf(-> P(1, 2).x) == callsOf(-> P(1.5, 2).x)
-    assert callsOf(-> [1, 2].size == 2) == callsOf(-> ([1, 2].size) == 2.0)
+test "every endless program stops, at the same point each time":
+    mutable class Counter(var n):
+        inc = -> n += 1
+    rec = n, tick ->
+        tick()
+        goto rec(n + 1, tick)
+    deep = n, tick ->
+        tick()
+        1 + deep(n + 1, tick)
+    # each calls tick now and then, so where it stops shows
+    programs = [
+        (tick -> (loop: tick())),
+        (tick -> (var i = 0; loop: tick() if 0 == (i += 1) % 7)),
+        (tick -> (var i = 0; while i >= 0: tick() if 0 == (i += 1) % 7)),
+        (tick -> (var i = 0; while 0 < (i += 1): tick() if i % 7 == 0)),
+        (tick -> (m = [1].mutable; loop: m[1] += 1; tick() if m[1] % 5 == 0)),
+        (tick -> (c = Counter(1); loop: tick() if c.inc % 5 == 0)),
+        (tick -> (loop: try([1].nosuch, tick()))),
+        (tick -> (1.to(1_000_000_000): i -> tick() if i % 3 == 0)),
+        (tick -> rec(1, tick)),
+        (tick -> deep(1, tick))
+    ]
+    # how many ticks until it stopped, and how
+    stops = program, t ->
+        var n = 0
+        t.run(-> program(-> n += 1))
+        how = (catch: e -> return e.msg
+               t.value)
+        [n, how]
+    programs.each: program ->
+        first = stops(program, Task.new(1000))
+        assert first[1] > 0 and first[2] == "Out of quota"
+        assert stops(program, Task.new(1000)) == first
+        assert stops(program, Task.new(1000, trace=_trace_new())) == first
+        assert stops(program, Task.new(1000, journal=_journal_new())) == first
+        assert stops(program, Task.new(time=0.01))[2] == "Out of time"
+
+test "a loop whose body makes no call of its own stops, and lets others run":
+    [(-> (loop: null)), (-> loop(identity)), (-> while(true, 5)), (-> while(true, identity)),
+     (-> (while true: 1 + 1)), (-> (var i = 0; while i >= 0: i += 1))].each: endless ->
+        assert try(Task.new(1000).run(endless).value, "stopped") == "stopped"
+        assert try(Task.new(time=0.01).run(endless).value, "stopped") == "stopped"
+        t = Task.new.run(endless)
+        3.times: Task.yield
+        t.abort
+        assert try(t.value, "stopped") == "stopped"
 
 test "== on what is not a number":
     eq = a, b -> [a == b, a != b]

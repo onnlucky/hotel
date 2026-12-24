@@ -2494,7 +2494,7 @@ impl Vm {
                         // a function of hotel is the frame to run now, when invoke would only push it
                         Value::Closure(c) => {
                             let plain = self.swap.is_none() && (self.max_depth == 0 || f.depth < self.max_depth);
-                            if plain && call.target.as_ref().map_or(true, |t| crate::task::lock_of(t).is_none()) && self.tick_plain() {
+                            if plain && call.target.as_ref().map_or(true, |t| crate::task::lock_of(t).is_none()) && self.tick_quick() {
                                 let mut callee = self.take_frame(&c.code);
                                 self.enter(&mut callee, call, f.depth + 1);
                                 self.stack.push(Frame::Code(std::mem::replace(&mut f, callee)));

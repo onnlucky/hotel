@@ -1174,11 +1174,12 @@ impl Vm {
 
     /// a tick for a call the interpreter does itself (an operator, a change in place): only when it
     /// neither yields, throws nor reads the clock; false, and nothing counted, when it would
-    #[inline]
+    #[inline(always)]
     pub fn tick_quick(&mut self) -> bool {
-        if self.tick_plain() {
-            return true;
-        }
+        self.tick_plain() || self.tick_quick_limited()
+    }
+    #[inline(never)]
+    fn tick_quick_limited(&mut self) -> bool {
         if self.ticks <= 1
             || self.limit == 1
             || self.time_limit < 0.0
