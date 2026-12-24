@@ -33,6 +33,8 @@ pub enum Op {
     /// is not (0: there is none); a: past the invoke, n: IF_ flags, d: the OP_IS_ of its function. Of an
     /// `and` or `or` too: that has only one to do, or it gives the condition
     IfThen,
+    /// the invoke of the SetFieldCall at b: set the field to the value; a: the name in the data
+    SetFieldValue,
     /// the invoke of the ReturnCall at b: return the value, from d scopes up; a: of its Global
     ReturnValue,
     /// the invoke of the OpAssignCall at b: the value is that of `x op= value`
@@ -68,6 +70,9 @@ pub enum Op {
     /// a CallG of `return` with one value or none, that is done by its ReturnValue; b: where the value
     /// starts, or the ReturnValue
     ReturnCall,
+    /// a CallG of _setfield on `this`, as a constructor has for each field, that is done by its
+    /// SetFieldValue
+    SetFieldCall,
     /// a CallG of _opassign, that is done by its OpAssignValue
     OpAssignCall,
     /// a call of `if`, `and` or `or`, that is done by its IfThen when its condition is there. (Its Global is left
@@ -83,6 +88,8 @@ pub enum Op {
     Oper,
     /// the same for `x op= operand` on a var, a CallG of _opassign. a: 4
     OpAssign,
+    /// the whole call of _seal, the end of a constructor, else the CallG it is. b: past it
+    Seal,
     /// the whole call of `break` or `continue`, else the CallG it is. n: JUMP_CONTINUE, b: past it
     Jump,
     Invoke,
@@ -125,7 +132,7 @@ impl Op {
     }
     /// is it the end of a call
     pub fn is_invoke(self) -> bool {
-        matches!(self, Op::Invoke | Op::InvokeC | Op::OpAssignValue | Op::ReturnValue)
+        matches!(self, Op::Invoke | Op::InvokeC | Op::OpAssignValue | Op::ReturnValue | Op::SetFieldValue)
     }
     /// only reads one value, and never throws (see Vm::simple_value)
     pub fn is_simple(self) -> bool {
@@ -649,6 +656,15 @@ fn mark_operators(ins: &mut [Instr], module: &Module, close: &[(usize, usize)]) 
             if plain && !ins[invoke + 1].op.uses_value() {
                 let n = if native(&ins[at + 1]) == vm::OP_IS_CONTINUE { JUMP_CONTINUE } else { 0 };
                 ins[at] = Instr { op: Op::Jump, n, b: invoke as u32 + 1, ..i };
+            }
+        } else if native(&ins[at + 1]) == vm::OP_IS_SETFIELD {
+            if i.a == 3 && ins[at + 2].op == Op::This && ins[at + 3].op == Op::Module && !ins[at + 4].op.uses_value() {
+                ins[invoke] = Instr { op: Op::SetFieldValue, a: ins[at + 3].a, b: at as u32, ..ins[invoke] };
+                ins[at].op = Op::SetFieldCall;
+            }
+        } else if native(&ins[at + 1]) == vm::OP_IS_SEAL {
+            if i.a == 2 && ins[at + 2].op == Op::This && ins[at + 3].op == Op::Arg && invoke == at + 4 {
+                ins[at] = Instr { op: Op::Seal, b: invoke as u32 + 1, ..i };
             }
         } else if native(&ins[at + 1]) == vm::OP_IS_RETURN && (i.a == 1 || i.a == 2) && ins[at + 2].op == Op::Int {
             // (the scope is always an int; what follows a value is not part of it)

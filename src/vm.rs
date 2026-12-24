@@ -60,6 +60,8 @@ pub const FAST_GTE: u8 = 10;
 pub const FAST_OPS: &[&str] = &["add", "sub", "mul", "mod", "eq", "neq", "lt", "lte", "gt", "gte"];
 
 /// not operators, but natives the interpreter knows
+pub const OP_IS_SETFIELD: u8 = 242;
+pub const OP_IS_SEAL: u8 = 243;
 pub const OP_IS_AND: u8 = 244;
 pub const OP_IS_OR: u8 = 245;
 pub const OP_IS_LIST: u8 = 246;
@@ -1352,6 +1354,34 @@ impl Vm {
         Ok(Value::Null)
     }
 
+    /// may a call on target enter its function here: Some(whether it takes the lock of target), or
+    /// None when invoke has to look at it
+    #[inline(always)]
+    fn enters(&self, target: Option<&Value>) -> Option<bool> {
+        let Some(lock) = target.and_then(crate::task::lock_of) else { return Some(false) };
+        if self.scheduler.is_some() {
+            return None;
+        }
+        if lock.is_free() {
+            return Some(true);
+        }
+        lock.owned_by(&self.task).then_some(false)
+    }
+
+    /// run call, of a function of hotel, on top of f: f is its frame then
+    #[inline(always)]
+    fn enter_call(&mut self, f: &mut Box<CodeFrame>, call: Gc<Args>, locks: bool) {
+        let Value::Closure(c) = &call.fn_ else { unreachable!("not a function of hotel") };
+        let mut callee = self.take_frame(&c.code);
+        if locks {
+            let target = call.target.clone().expect("a lock without a value");
+            crate::task::lock_of(&target).unwrap().take(&self.task);
+            callee.unlock = Some(target);
+        }
+        self.enter(&mut callee, call, f.depth + 1);
+        self.stack.push(Frame::Code(std::mem::replace(f, callee)));
+    }
+
     /// make f, that take_frame gave for its code, the frame of call
     #[inline(always)]
     fn enter(&mut self, f: &mut CodeFrame, call: Gc<Args>, depth: usize) {
@@ -2159,12 +2189,13 @@ impl Vm {
     #[inline(always)]
     fn is_field(&self, target: &Value, m: &Value) -> bool {
         let plain = match m {
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Str(_) => true,
-            Value::Float(_) | Value::Big(_) | Value::Dec(_) | Value::List(_) | Value::Object(_) | Value::Map(_)
-            | Value::Set(_) | Value::MList(_) | Value::MMap(_) | Value::MSet(_) | Value::UObject(_) => true,
+            // (their methods are the VM's own, without a `call`)
+            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Big(_) | Value::Dec(_) => true,
+            Value::Str(_) | Value::List(_) | Value::Object(_) | Value::Map(_) | Value::Set(_) | Value::MList(_)
+            | Value::MMap(_) | Value::MSet(_) | Value::UObject(_) => !self.is_callable(m),
             _ => false,
         };
-        plain && !self.is_callable(m) && self.may_call_now(target)
+        plain && self.may_call_now(target)
     }
 
     /// the element of `list[i]` (method m of target, i its simple argument), when there is one and
@@ -2486,7 +2517,19 @@ impl Vm {
                             Op::Jump if self.quick_jump(&mut f, i.n == JUMP_CONTINUE, base) => {
                                 break 'run Value::Null;
                             }
-                            Op::CallG | Op::Oper | Op::OpAssign | Op::Jump => {
+                            Op::Seal
+                                if self.op_of(&f, &ins[pc]) == OP_IS_SEAL
+                                    && f.args().target.is_some()
+                                    && !self.under_goto(&f, &ins[i.b as usize])
+                                    && self.tick_quick() =>
+                            {
+                                pc = i.b as usize;
+                                let this = f.args().target.clone().unwrap_or(Value::Null);
+                                let cls = self.simple_value(&f, &ins[pc - 2], Op::Arg as u8);
+                                crate::natives::classes::end_constructor(&this, Some(&cls));
+                                this
+                            }
+                            Op::CallG | Op::Oper | Op::OpAssign | Op::Jump | Op::Seal => {
                                 if i.op == Op::OpAssign {
                                     match self.quick_opassign_int(&f, ins, pc - 1) {
                                         Some(Ok(r)) => {
@@ -2671,6 +2714,40 @@ impl Vm {
                                 if start.a == 2 {
                                     call.add(val);
                                 }
+                                break 'invoke call;
+                            }
+                            Op::SetFieldCall => {
+                                v = Value::Null;
+                                pc += 3;
+                                continue 'run;
+                            }
+                            Op::SetFieldValue => {
+                                let val = take(&mut v).first();
+                                let start = i.b as usize;
+                                if let (Some(Value::UObject(o)), Some(Value::Str(name))) =
+                                    (&f.args().target, code.module_ref().data.get(a))
+                                {
+                                    if self.op_of(&f, &ins[start + 1]) == OP_IS_SETFIELD
+                                        && !self.under_goto(&f, &ins[pc])
+                                        && self.tick_quick()
+                                    {
+                                        let journal = self.journal.is_some();
+                                        if crate::natives::classes::set_new_field(o, name, &val, journal) {
+                                            // (the next one does not look at it)
+                                            break 'value if ins[pc].op == Op::SetFieldCall { Value::Null } else { val };
+                                        }
+                                        self.untick();
+                                    }
+                                }
+                                let mut call = self.start_call(&f, &ins[start]);
+                                call.set_fn(code.module_ref().linked.borrow()[ins[start + 1].a as usize].clone());
+                                let this = f.args().target.clone().unwrap_or_else(|| this_of(f.env.parent.as_deref()));
+                                call.add(this);
+                                call.add(code.module_ref().data.get(a).cloned().unwrap_or(Value::Null));
+                                if val.is_undef() && !self.call_takes_undefined(&call) {
+                                    stop!(self.undefined_argument(&call, &val));
+                                }
+                                call.add(val);
                                 break 'invoke call;
                             }
                             Op::OpAssignCall => {
@@ -2882,14 +2959,28 @@ impl Vm {
                         // (a goto makes the call after unwinding)
                         _ if under_goto => {}
                         // a function of hotel is the frame to run now, when invoke would only push it
-                        Value::Closure(c) => {
-                            if self.may_enter(&f) && call.target.as_ref().map_or(true, |t| crate::task::lock_of(t).is_none()) && self.tick_quick() {
-                                let mut callee = self.take_frame(&c.code);
-                                self.enter(&mut callee, call, f.depth + 1);
-                                self.stack.push(Frame::Code(std::mem::replace(&mut f, callee)));
+                        Value::Closure(_) => {
+                            let enters = self.enters(call.target.as_ref()).filter(|_| self.may_enter(&f) && self.tick_quick());
+                            if let Some(locks) = enters {
+                                self.enter_call(&mut f, call, locks);
                                 input = Value::Null;
                                 continue 'frame;
                             }
+                        }
+                        // the same for the constructor of a class (that nothing else holds the new object
+                        // of), after the call of the class
+                        Value::UClass(c)
+                            if call.target.is_none()
+                                && self.scheduler.is_none()
+                                && matches!(c.constructor, Value::Closure(_))
+                                && self.may_enter(&f)
+                                && self.tick_quick_n(2) =>
+                        {
+                            let c = c.clone();
+                            let call = crate::natives::classes::construct(&c, call);
+                            self.enter_call(&mut f, call, c.mutable);
+                            input = Value::Null;
+                            continue 'frame;
                         }
                         // operators and natives done here, without a call
                         Value::Native(n) => {

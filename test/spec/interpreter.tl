@@ -365,3 +365,79 @@ test "and and or give a side as it is, and evaluate the right one only when it i
     assert 5 == ([1][2] or 5)
     assert isUndefined([1][2] and 5)
     assert isUndefined(null or [1][2])
+
+test "a constructor sets each field once, in order, with a value":
+    class Both(x):
+        x2 = x * 2
+        y = [x, x2]
+    b = Both(3)
+    assert b.x == 3 and b.x2 == 6 and b.y == [3, 6]
+    class Twice(local x):
+        extend Both(x)
+        x = 5
+    e = try(Twice(1), null)
+    assert e == null
+    class Nothing(x):
+        y = x.get(9)
+    message = (catch: e -> return "$e"
+               Nothing([1]))
+    assert message.find("Nothing.y cannot be undefined")
+    assert (try(Nothing([1]), "failed")) == "failed"
+
+test "the value of a field runs code, before the field is there":
+    class Early(x):
+        a = this.x + 1
+        b = (catch: e -> return "$e"
+             this.c)
+        c = [1, 2].map(n -> n + a)
+        d = { x > 1 }: "many"
+            {       }: "one"
+    e = Early(1)
+    assert e.a == 2 and e.c == [3, 4] and e.d == "one"
+    assert e.b.find("Early.c is not set yet")
+    assert Early(2).d == "many"
+
+test "an object is freed as its constructor fails, and the class still works":
+    class Fails(x, y):
+        z = { x > y }: throw "no"
+            {       }: x
+    assert (try(Fails(2, 1), "failed")) == "failed"
+    assert Fails(1, 2).z == 1
+    assert "$(Fails(y=5, x=4))" == "Fails(x=4, y=5, z=4)"
+
+test "a constructor under a quota and a depth stops as other calls do":
+    class Node(n):
+        next = { n > 0 }: Node(n - 1)
+               {       }: null
+    t = Task.new(200)
+    t.run: 100.times: Node(3)
+    assert (try(t.value, "stopped")) == "stopped"
+    t2 = Task.new(depth=50)
+    t2.run: Node(100)
+    assert (try(t2.value, "deep")) == "deep"
+    assert Node(100).next.next.n == 98
+
+test "a method of a mutable object holds its lock till it returns or throws":
+    mutable class Holder(var n(=0)):
+        fail = -> throw "no"
+        nested = -> (inc; inc; n)
+        inc = -> n += 1
+        slow = ->
+            before = n
+            Task.yield
+            n = before + 1
+    h = Holder()
+    assert (try(h.fail, "failed")) == "failed"
+    assert h.nested == 2
+    Task.waitAll(List.fill(5): !h.slow)
+    assert h.n == 7
+    assert not _locked_by_other(h)
+
+test "a constructor of a mutable class may start tasks that wait for the object":
+    mutable class Waits(var n(=0)):
+        t = !(inc)
+        inc = -> n += 1
+        this.n = 5
+    w = Waits()
+    w.t.value
+    assert w.n == 6
