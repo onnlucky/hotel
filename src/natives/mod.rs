@@ -6,6 +6,8 @@ pub mod core;
 pub mod files;
 pub mod functions;
 pub mod io;
+pub mod iterate;
+pub mod json;
 pub mod kinds;
 pub mod lists;
 pub mod maps;
@@ -57,8 +59,18 @@ pub fn install(vm: &mut Vm) {
     process::install(vm);
     process::install_system(vm);
     crate::trace::install(vm);
+    vm.natives(&[
+        ("_sum_plain", iterate::sum_plain),
+        ("_flatten_plain", iterate::flatten_plain),
+        ("_fill", iterate::fill),
+        ("_plain_text", strings::plain_text),
+        ("_entry_cmp", iterate::entry_cmp_native),
+    ]);
+    iterate::allow_undefineds(vm);
     vm.native("parse", crate::parser::parse);
     vm.native("_json_parse", crate::parser::json_parse);
+    vm.native("_json_number", json::json_number);
+    vm.native("_json_text", json::json_text);
     vm.native("_xml_parse", crate::parser::xml_parse);
     vm.native("_bytes_text", buffers::bytes_text);
     vm.native("_names_of", maps::names_of);

@@ -52,7 +52,7 @@ pub struct Keys {
 }
 
 impl Keys {
-    fn new(names: Vec<Sym>) -> Gc<Keys> {
+    pub fn new(names: Vec<Sym>) -> Gc<Keys> {
         gc(Keys { names: names.into(), index: OnceCell::new() })
     }
 }

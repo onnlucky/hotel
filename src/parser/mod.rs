@@ -32,6 +32,9 @@ pub fn parse_json(text: &str) -> Result<Value, String> {
 /// _json_parse(text)
 pub fn json_parse(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Str(text)) = args.get(0) else { return vm.fail("expected a String") };
+    if let Some(v) = crate::natives::json::read(text.as_str()) {
+        return v.into();
+    }
     match parse_json(text.as_str()) {
         Ok(v) => v.into(),
         Err(e) => vm.fail(e),

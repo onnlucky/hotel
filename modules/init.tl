@@ -33,10 +33,6 @@ try = &test, &otherwise ->
     if args.block: return args.block.call
     test()
 
-asBool = v(=undefined) -> bool(v, true, false)
-asBoolInv = v(=undefined) -> bool(v, false, true)
-isSmaller = l, r -> return compare(l, r) == -1
-
 #. min(*values): the smallest of two or more values; for a list use `List.min`
 #. > min(3, 1, 2) == 1
 min = l, r ->
@@ -54,149 +50,26 @@ max = l, r ->
 #. List.random: one of the elements, picked at random; undefined if there are none
 _get_random = -> this.get(1 + random(this.size))
 
-#. List.each(fn): call function or block `fn(element, index)` for each element, in order
-#. > ["a", "b"].each: x, i -> print i, x
-_each = fn ->
-    block = _blockOr(args.block, fn)
-    if not (block or fn): throw "each expects a block or fn"
-
-    size = this.size
-    var at = 0
-    while at < size:
-        at += 1
-        { block }: block(this[at], at)
-        {       }: fn(this[at])
-
-#. List.map(fn): a new list with every element replaced by the result of function or block `fn(element, index)`
-#. [fn] `index` counts from 1, and can be left out
-#. > [1, 2, 3].map(x -> x * 2) == [2, 4, 6]
-#. > ["a", "b"].map(x, i -> "$i: $x") == ["1: a", "2: b"]
-_map = fn ->
-    block = _blockOr(args.block, fn)
-    if not (block or fn): throw "map expects a block or fn"
-
-    size = this.size
-    var at = 0
-
-    res = List.mutable
-    while at < size:
-        at += 1
-        e = { block }: block(this[at], at)
-            {       }: fn(this[at])
-        res.add(e)
-    return res.toList
-
-#. List.find(element, from=1): the index of an element, and the element itself as a second result, or null
-#. [element] what to look for, or a function or block `fn(element, index)` that gives true for it
-#. [from] the index to start looking at
-#. > [5, 6, 7].find(6) == 2
-#. > index, x = [1, 2, 4, 8].find(x -> x > 2); index == 3 and x == 4
-_find = element (#, [Number from=0] #) ->
-    size = this.size
-    if size == 0: return
-    var $at = args["from"] or 1
-    if $at < 0: $at = size + 1 + $at
-    if $at < 1: $at = 1
-    if args.size == 0 or isFunction(element):
-        # passed in a block or a function: the predicate
-        block = _blockOr(args.block, element)
-        if not block: throw "find expects an element or a block"
-        while $at <= this.size:
-            e = this[$at]
-            if block(e, $at): return $at, e
-            $at += 1
-        return
-    # passed in an element
-    while $at <= this.size:
-        if this[$at] == element: return $at, element
-        $at += 1
-    return
-
-#. Set.find(element): the index of an element, in the order they were added, and the element itself, or null
-#. [element] what to look for, or a function or block `fn(element, index)` that gives true for it
-#. > index, x = [|5, 6, 7|].find(x -> x > 5); index == 2 and x == 6
-_set_find = element ->
-    if args.size == 0 or isFunction(element):
-        block = _blockOr(args.block, element)
-        if not block: throw "find expects an element or a block"
-        at, e = this.toList.find(block)
-        if at: return at, e
-        return null
-    at = this.indexOf(element)
-    if at: return at, element
-    null
-
-# the elements of coll for which block(e, at), or else fn(e), is true, as a MutableList
-# the block, or a function given as the argument: called like a block, `block(e, at)`; a native
-# function given (print, Number) is not, it is called with the element only
-_blockOr = block, fn(=undefined) ->
-    if block: return block
-    if isFunction(fn): return fn
-    null
-
-_kept = coll, block, fn ->
-    arr = List.mutable
-    len = coll.size
-    var at = 0
-    while at < len:
-        at += 1
-        e = coll[at]
-        c = { block }: block(e, at)
-            {       }: fn(e)
-        if c: arr.add(e)
-    arr
-
-#. List.filter(fn): a new list of only the elements for which function or block `fn(element, index)` gives true
-#. without `fn` it leaves out the elements that are null or false
-#. > [1, 2, 3, 4].filter(x -> x % 2 == 0) == [2, 4]
-_filter = predicate ->
-    arr = _kept(this, _blockOr(args.block, predicate), predicate or asBool)
-    { isSet(this) or isMutableSet(this) }: arr.toSet
-    {                                   }: arr.toList
-
-#. Set.filter(fn): a new set of only the elements for which function or block `fn(element, index)` gives true
-
 #. MutableList.filterInPlace(fn): keep only the elements for which `fn` gives true, see `List.filter`; returns the list
 #. > xs = List.mutable(1, 2, 3); xs.filterInPlace(x -> x > 1); xs.toList == [2, 3]
 _mutablelist_filter = predicate ->
-    arr = _kept(this, _blockOr(args.block, predicate), predicate or asBool)
-    if arr.size == this.size: return this
+    kept = this.filter(args.block or predicate or null)
+    if kept.size == this.size: return this
     this.clear
-    this.addAll(arr)
+    this.addAll(kept)
 
 #. MutableSet.filterInPlace(fn): keep only the elements for which `fn` gives true, see `Set.filter`; returns the set
 _mutableset_filter = predicate ->
-    arr = _kept(this, _blockOr(args.block, predicate), predicate or asBool)
-    if arr.size == this.size: return this
-    this.intersectInPlace(arr)
-
-#. List.reduce(fn, initial): combine all elements into one value, by calling `fn(result, element)` for each
-#. [fn] a function or block; what it returns is the `result` for the next call, and at the end the result of `reduce`
-#. [initial] the first `result`, given by name or before a block; default the first element
-#. an empty list gives `initial`, or undefined without it
-#. > [1, 2, 3].reduce(a, b -> a + b) == 6
-#. > ([1, 2, 3].reduce(10): result, x -> result + x) == 16
-_reduce = fn ->
-    block = args.block or fn
-    if not block: throw "reduce expects a block or fn"
-    if args.block and args.size > 0 and args.has("initial"):
-        throw "reduce expects the initial value once: as initial= or before the block"
-
-    var $i = 1
-    var $res = null
-    { args.has("initial")           }: $res = args["initial"]
-    { args.block and args.size > 0  }: $res = fn
-    {                               }: $res = this[1]; $i = 2
-
-    while $i <= this.size:
-        $res = block($res, this.get($i))
-        $i += 1
-    return $res
+    kept = this.filter(args.block or predicate or null)
+    if kept.size == this.size: return this
+    this.intersectInPlace(kept)
 
 #. List.sum: all elements added together, strings joined; 0 for an empty list
 #. > [1, 2, 3].sum == 6
 _sum = ->
     if this.size == 0: return 0
+    sum = _sum_plain(this)
+    if sum != null: return sum
     first = this[1]
     # what to add the first to, so that it stays what it is: a String or Bytes joins with a 0
     var $sum = { isString(first)                      }: ""
@@ -205,27 +78,11 @@ _sum = ->
     this.each: e -> $sum += e
     return $sum
 
-# the default a function was given (min, max, ... of an empty collection), else undefined: there
+# the default a function was given (mean and median of an empty collection), else undefined: there
 # is no value possible
 _defaultOf = as ->
     if as.size > 0: return as[1]
     undefined
-
-#. List.min(default=undefined): the smallest element, or `default` if the list is empty
-_min = default ->
-    if this.size == 0: return _defaultOf(args)
-    if this.size == 1: return this[1]
-    var $min = this[1]
-    this.each: e -> if compare(e, $min) == -1: $min = e
-    return $min
-
-#. List.max(default=undefined): the largest element, or `default` if the list is empty
-_max = default ->
-    if this.size == 0: return _defaultOf(args)
-    if this.size == 1: return this[1]
-    var $max = this[1]
-    this.each: e -> if compare(e, $max) == 1: $max = e
-    return $max
 
 #. List.mean(default=undefined): the average: the sum divided by how many there are, or `default` if the list is empty
 _mean = default ->
@@ -240,36 +97,6 @@ _median = default ->
     mid = this.size // 2 + 1
     if this.size % 2 == 1: return sorted[mid]
     (sorted[mid - 1] + sorted[mid]) / 2
-
-innerqsort = list, smallerfn, b, e ->
-    if e - b < 1: return
-    pivot = list[b]
-    var $at = b + 1
-    var $end = e
-    while $at <= $end:
-        check = list[$at]
-        { smallerfn(check, pivot) }: list[$at - 1] = check; $at += 1
-        {                         }: list[$at] = list[$end]; list[$end] = check; $end -= 1
-    list[$end] = pivot
-    innerqsort(list, smallerfn, b, $end - 1)
-    innerqsort(list, smallerfn, $end + 1, e)
-
-qsort = list, smallerfn ->
-    if isMutableList(list):
-        innerqsort(list, smallerfn, 1, list.size)
-        return list
-    list = list.mutable
-    innerqsort(list, smallerfn, 1, list.size)
-    return list.toList
-
-#. List.sort(fn): a new list with the elements in order, from small to large
-#. [fn] a function or block `fn(a, b)` that gives true if `a` must come before `b`
-#. > [3, 1, 2].sort == [1, 2, 3]
-#. > ["ccc", "a", "bb"].sort(a, b -> a.size > b.size) == ["ccc", "bb", "a"]
-_sort = fn -> qsort(this, args.block or fn or isSmaller)
-_mutablelist_sort = fn -> qsort(this.toList, args.block or fn or isSmaller)
-#. MutableList.sortInPlace(fn): put the elements in order, see `List.sort`; returns the list
-_mutablelist_sortInPlace = fn -> qsort(this, args.block or fn or isSmaller)
 
 randomize = arr ->
     size = arr.size
@@ -289,10 +116,7 @@ _randomize = -> randomize(this.mutable).toList
 #. > Number("42") == 42 and Number("x") == null
 Number = s ->
     if isNumber(s): return s
-    # TODO regex for [0-9_-+]
-    v = try(_json_parse(s.toString))
-    if isNumber(v): return v
-    return null
+    return _json_number(s.toString)
 
 # TODO only flatten one level, unless asked?
 _flatten2 = ls, arr ->
@@ -305,21 +129,18 @@ _flatten2 = ls, arr ->
 #. List.flatten: a new list where every list inside it, however deep, is replaced by its elements
 #. > [[1, 2], 3, [4, [5]]].flatten == [1, 2, 3, 4, 5]
 _flatten = ->
+    res = _flatten_plain(this)
+    if res != null: return res
     arr = List.mutable
     _flatten2(this, arr)
     return arr.toList
 
-#. List.join(separator=""): all elements as text in one string, with `separator` between them
-#. > ["hello", "world"].join(" ") == "hello world"
-_join = sep ->
+# join when the native does not know the text of an element or of the separator
+_join_any = sep ->
     if this.size == 0: return ""
-    sep = "$(sep or "")"
-    res = _join_text(this, sep)
-    if res != null: return res
-    # some elements have a toString in hotel
     texts = List.mutable
     1.to(this.size): i -> texts.add(toString(this[i]))
-    _join_text(texts, sep)
+    _join_text(texts, "$(sep or "")")
 
 #. MutableList.addAll(*others): add all elements of lists or sets at the end; returns the list
 #. > List.mutable(1).addAll([2, 3], [4]).toList == [1, 2, 3, 4]
@@ -331,18 +152,8 @@ _addAll = ->
         else: ls.each(e -> all.add(e))
     this.cat(all)
 
-#. String.split(on=" ", trim=false, keepempty=true, limit): a list of the parts between each `on`
-#. [on] a string or `Regex`; "" gives all characters
-#. [trim] true to remove the spaces around each part, or a string of the characters to remove
-#. [keepempty] false to leave out empty parts
-#. [limit] make at most this many parts; the last one has the rest of the string
-#. > "a, b,, c".split(",", trim=true, keepempty=false) == ["a", "b", "c"]
-#. > "a=b=c".split("=", limit=2) == ["a", "b=c"]
-# TODO add from, add backward
-# TODO optimize both find and process, the conditions are static
-_split = on ->
-    # TODO on should support a regex and default to breaking whitespace
-    # not `on or " "`: "" is falsy, but splitting on "" means splitting into characters
+# split on a Regex, and what else the native does not do
+_split_any = on ->
     on = { isUndefined(on) or on == null }: " " # TODO Regex("\\s+")
          {                              }: on
     empty = bool(args.has("keepempty"),  args["keepempty"], true)
@@ -387,26 +198,10 @@ _split = on ->
             goto loop(end + len)
     loop(1)
     return res.toList
+_install_global("_split_any", _split_any)
 
-#. Number.times(fn): call function or block `fn(index)` this many times, with `index` from 1
-#. > 3.times: i -> print i
-_times = fn ->
-    if this <= 0: return
-    block = args.block or fn
-    if not block: throw "times expects a block or fn"
-
-    var $at = 0
-    loop:
-        if $at >= this: return
-        $at += 1
-        block($at)
-
-#. Number.to(last, fn): a list of the whole numbers from this one up to and including `last`
-#. [fn] a function or block `fn(number)` to call for each number instead of making a list
-#. counting is always upwards: `3.to(1)` gives the same as `1.to(3)`
-#. > 1.to(4) == [1, 2, 3, 4]
-#. > 1.to(3): i -> print i
-_to = to, fn ->
+# Number.to for a decimal, or a list that is very long
+_to_any = to, fn ->
     if not isNumber(to): throw "to expects a number"
     block = args.block or fn
 
@@ -425,8 +220,7 @@ _to = to, fn ->
         $at += 1
         block($at)
 
-_install(Int._methods, "times", _times)
-_install(Int._methods, "to", _to)
+_install_global("_to_any", _to_any)
 
 _str = o ->
     if isString(o): return o
@@ -441,7 +235,7 @@ _str = o ->
 toString = o(=undefined) ->
     s = o?toString
     if s: return s
-    if _is_user_object(o) or isObject(o): return _value_text(o, [])
+    if _is_user_object(o) or isObject(o): return _plain_text(o) or _value_text(o, [])
     repr(o)
 
 # a map key as written in a literal: a name as it is, other keys as values
@@ -481,7 +275,7 @@ _value_text = (v, seen ->
 #. > [1, "a"].toString == "[1, \"a\"]"
 #. Set.toString: the set as it is written in code, like `[|1, 2|]`
 #. Map.toString: the map as it is written in code, like `[a=1, 2="b"]`
-_collection_toString = -> _value_text(this, [])
+_collection_toString = -> _plain_text(this) or _value_text(this, [])
 _install_method(List, "toString", _collection_toString)
 _install_method(MutableList, "toString", _collection_toString)
 _install_method(Set, "toString", _collection_toString)
@@ -495,6 +289,8 @@ _text_of = v(=undefined) ->
     { isString(v)                                                 }: v
     { isNumber(v) or isBool(v) or _same(v, null) or isUndefined(v) }: _String_cat(v)
     {                                                             }: toString(v)
+# (only here: a function that is passed on sees the names defined before it)
+_install_global("_join_any", _join_any)
 # "$a $b" when a part is not plain (see _String_text)
 _set_text_fallback(-> args.slice.map(_text_of).join(""))
 # print when a value or option is not plain: the values as one string, the options as text, a
@@ -518,18 +314,10 @@ _install_constructor(String, (String = (->
 )))
 
 # TODO should have special boot places for string, list and such
-#. String.isEmpty: true for the string `""`; note that `""` itself counts as true in an `if`
-_install_method(String, "isEmpty", (isEmpty = -> this.size == 0))
-#. String.each(fn): call function or block `fn(character, index)` for each character
-#. String.map(fn): a list of the results of function or block `fn(character, index)` for each character
-#. String.reverse: a string with the characters in the opposite order
 #. String.random: one of the characters, picked at random
-_install_method(String, "each", _each)
-_install_method(String, "map", _map)
 _install_method(String, "random", _get_random)
 
 
-_install_method(String, "split", _split)
 # replace every match of a Regex; an empty match, like that of `x*` where there is no x, inserts `to`
 _replace_regex = text, regex, to ->
     size = text.size
@@ -546,30 +334,19 @@ _replace_regex = text, regex, to ->
     if $copied < size: parts.add(text[$copied + 1:])
     parts.join
 
-#. String.replace(from, to): a new string with every `from` replaced by the string `to`
-#. [from] a string or `Regex`
-#. > "a-b-c".replace("-", "+") == "a+b+c"
-#. > "a1b22".replace(Regex("[0-9]+"), "#") == "a#b#"
-_install_method(String, "replace", (replace = (from, to ->
+# replace of a Regex, or with something that is not a String
+_replace_any = from, to ->
     if isRegex(from): return _replace_regex(this, from, to)
     if from.size == 0: return this
     if not this.find(from): return this
     return this.split(from).join(to)
-)))
+_install_global("_replace_any", _replace_any)
 
-_install_method(Args, "each", _each)
-_install_method(Args, "map", _map)
-_install_method(Args, "find", _find)
-_install_method(Args, "reduce", _reduce)
-_install_method(Args, "filter", _filter)
 _install_method(Args, "flatten", _flatten)
-_install_method(Args, "join", _join)
 
-#. Set.sort(fn): a list of the elements in order, from small to large, see `List.sort`
-_set_sort = fn -> qsort(this.toList, args.block or fn or isSmaller)
 #. MutableSet.sortInPlace(fn): put the elements in order, see `List.sort`; returns the set
 _mutableset_sort = fn ->
-    sorted = qsort(this.toList, args.block or fn or isSmaller)
+    sorted = this.sort(args.block or fn or null)
     if sorted == this.toList: return this
     this.clear.addAll(sorted)
 #. Set.first: the element that was added first, or undefined if the set is empty
@@ -589,63 +366,6 @@ _set_addAll = ->
     res.toSet
 
 
-#. List.isEmpty: true if there are no elements; note that an empty list itself counts as true in an `if`
-_isEmpty = -> this.size == 0
-
-#. List.indexOf(element): the index of the first element that equals `element`, or null if there is none
-#. > [5, 6, 7].indexOf(6) == 2
-_indexOf = element ->
-    size = this.size
-    var $at = 0
-    while $at < size:
-        $at += 1
-        if this[$at] == element: return $at
-    null
-
-# if e (at position at) passes the predicate of any, all or count: a block called as
-# block(e, at), a native fn as fn(e), or e itself when neither is given
-_passes = block, fn, e, at ->
-    { block }: block(e, at)
-    { fn    }: fn(e)
-    {       }: e
-
-#. List.any(fn): true if function or block `fn(element, index)` gives true for at least one element
-#. without `fn`, true if at least one element is not null or false
-#. > [1, 2, 3].any(x -> x > 2)
-_any = fn(=null) ->
-    block = _blockOr(args.block, fn)
-    size = this.size
-    var $at = 0
-    while $at < size:
-        $at += 1
-        if _passes(block, fn, this[$at], $at): return true
-    false
-
-#. List.all(fn): true if function or block `fn(element, index)` gives true for every element, or there are none
-#. without `fn`, true if no element is null or false
-#. > [1, 2, 3].all(x -> x > 0)
-_all = fn(=null) ->
-    block = _blockOr(args.block, fn)
-    size = this.size
-    var $at = 0
-    while $at < size:
-        $at += 1
-        if not _passes(block, fn, this[$at], $at): return false
-    true
-
-#. List.count(fn): for how many elements function or block `fn(element, index)` gives true
-#. without `fn`, how many elements are not null or false
-#. > [1, 2, 3, 4].count(x -> x % 2 == 0) == 2
-_count = fn(=null) ->
-    block = _blockOr(args.block, fn)
-    size = this.size
-    var $n = 0
-    var $at = 0
-    while $at < size:
-        $at += 1
-        if _passes(block, fn, this[$at], $at): $n += 1
-    $n
-
 # other as something with has: a Set or MutableSet as is, else other.toSet
 _asSet = other ->
     if isSet(other) or isMutableSet(other): return other
@@ -663,197 +383,22 @@ _disjoint = other ->
     set = _asSet(other)
     not this.any(e -> set.has(e))
 
-# if the entry k, v (at position at) of a map passes the predicate of any, all, count and find:
-# block(k, v, at), or v itself when there is no block
-_map_passes = block, k, v, at ->
-    { block }: block(k, v, at)
-    {       }: v
-
-#. Map.any(fn): true if function or block `fn(key, value, index)` gives true for at least one key
-#. without `fn`, true if at least one value is not null or false
-#. > [a=1, b=2].any(k, v -> v > 1)
-_map_any = fn(=null) ->
-    block = args.block or fn
-    keys = this.keys
-    var $at = 0
-    while $at < keys.size:
-        $at += 1
-        k = keys[$at]
-        if _map_passes(block, k, this[k], $at): return true
-    false
-
-#. Map.all(fn): true if function or block `fn(key, value, index)` gives true for every key, or there are none
-#. without `fn`, true if no value is null or false
-#. > [a=1, b=2].all(k, v -> v > 0)
-_map_all = fn(=null) ->
-    block = args.block or fn
-    keys = this.keys
-    var $at = 0
-    while $at < keys.size:
-        $at += 1
-        k = keys[$at]
-        if not _map_passes(block, k, this[k], $at): return false
-    true
-
-#. Map.count(fn): for how many keys function or block `fn(key, value, index)` gives true
-#. without `fn`, how many values are not null or false
-#. > [a=1, b=2, c=3].count(k, v -> v > 1) == 2
-_map_count = fn(=null) ->
-    block = args.block or fn
-    keys = this.keys
-    var $n = 0
-    var $at = 0
-    while $at < keys.size:
-        $at += 1
-        k = keys[$at]
-        if _map_passes(block, k, this[k], $at): $n += 1
-    $n
-
-#. Map.find(value): the first key with this value, and the value as a second result, or null
-#. [value] what to look for, or a function or block `fn(key, value, index)` that gives true for it
-#. > [a=1, b=2].find(2) == "b"
-#. > key, value = [a=1, b=2].find(k, v -> v > 1); key == "b" and value == 2
-_map_find = value ->
-    block = _blockOr(args.block, value)
-    if not block and args.size == 0: throw "find expects a value or a block"
-    keys = this.keys
-    var $at = 0
-    while $at < keys.size:
-        $at += 1
-        k = keys[$at]
-        v = this[k]
-        found = { block }: block(k, v, $at)
-                {       }: v == value
-        if found: return k, v
-    return
-
-#. Map.reduce(fn, initial): combine all entries into one value, by calling `fn(result, key, value)` for each
-#. [fn] a function or block; what it returns is the `result` for the next call, and at the end the result of `reduce`
-#. [initial] the first `result`, given by name or before a block; default the first value
-#. > ([a=1, b=2].reduce(0): result, k, v -> result + v) == 3
-_map_reduce = fn ->
-    block = args.block or fn
-    if not block: throw "reduce expects a block or fn"
-    if args.block and args.size > 0 and args.has("initial"):
-        throw "reduce expects the initial value once: as initial= or before the block"
-
-    keys = this.keys
-    var $i = 1
-    var $res = null
-    { args.has("initial")          }: $res = args["initial"]
-    { args.block and args.size > 0 }: $res = fn
-    { keys.size > 0                }: $res = this[keys[1]]; $i = 2
-    {                              }: $res = undefined
-
-    while $i <= keys.size:
-        k = keys[$i]
-        $res = block($res, k, this[k])
-        $i += 1
-    $res
-
-#. Map.first: the key that was added first and its value, as two results; undefined if the map is empty
-#. > key, value = [a=1, b=2].first; key == "a" and value == 1
-_map_first = ->
-    k = this.keys.first
-    if isUndefined(k): return k
-    return k, this[k]
-
-#. Map.last: the key that was added last and its value, as two results; undefined if the map is empty
-_map_last = ->
-    k = this.keys.last
-    if isUndefined(k): return k
-    return k, this[k]
-
-#. Map.min(default=undefined): the key with the smallest value, and that value, as two results
-#. [default] what to give when the map is empty
-#. > key, value = [a=3, b=1, c=2].min; key == "b" and value == 1
-_map_min = default ->
-    keys = this.keys
-    if keys.size == 0: return _defaultOf(args)
-    var $k = keys[1]
-    var $v = this[$k]
-    var $at = 1
-    while $at < keys.size:
-        $at += 1
-        k = keys[$at]
-        v = this[k]
-        if compare(v, $v) == -1: $k = k; $v = v
-    return $k, $v
-
-#. Map.max(default=undefined): the key with the largest value, and that value, as two results
-#. [default] what to give when the map is empty
-#. > key, value = [a=1, b=3, c=2].max; key == "b" and value == 3
-_map_max = default ->
-    keys = this.keys
-    if keys.size == 0: return _defaultOf(args)
-    var $k = keys[1]
-    var $v = this[$k]
-    var $at = 1
-    while $at < keys.size:
-        $at += 1
-        k = keys[$at]
-        v = this[k]
-        if compare(v, $v) == 1: $k = k; $v = v
-    return $k, $v
-
-# entry a before entry b: by value, equal values by key
-_entrySmaller = a, b ->
-    c = compare(a[2], b[2])
-    c == -1 or (c == 0 and compare(a[1], b[1]) == -1)
-
-#. Map.sort(fn): a new map in the order of the values, from small to large
-#. [fn] a function or block `fn(a, b)` that gives true if `a` must come before `b`; both are [key, value] lists
-#. > [a=3, b=1, c=2].sort == [b=1, c=2, a=3]
-#. > [b=1, a=2].sort(x, y -> x[1] < y[1]) == [a=2, b=1]
-_map_sort = fn -> _map_from_pairs(qsort(this.toList, args.block or fn or _entrySmaller))
-
-#. Map.toList: a list of [key, value] lists
-#. > [a=1, b=2].toList == [["a", 1], ["b", 2]]
-_map_toList = -> this.map(k, v -> [k, v])
-
 _install_method(Set, "random", _get_random)
-_install_method(Set, "each", _each)
-_install_method(Set, "map", _map)
-_install_method(Set, "reduce", _reduce)
-_install_method(Set, "filter", _filter)
-_install_method(Set, "sort", _set_sort)
-_install_method(Set, "find", _set_find)
-_install_method(Set, "min", _min)
-_install_method(Set, "max", _max)
 _install_method(Set, "sum", _sum)
 _install_method(Set, "mean", _mean)
 _install_method(Set, "median", _median)
-_install_method(Set, "join", _join)
 _install_method(Set, "first", _first)
 _install_method(Set, "last", _last)
 _install_method(Set, "addAll", _set_addAll)
-_install_method(Set, "any", _any)
-_install_method(Set, "all", _all)
-_install_method(Set, "count", _count)
-_install_method(Set, "isEmpty", _isEmpty)
 _install_method(Set, "subsetOf", _subsetOf)
 _install_method(Set, "disjoint", _disjoint)
 _install_method(List, "addAll", _list_addAll)
 _install_method(List, "random", _get_random)
-_install_method(List, "each", _each)
-_install_method(List, "map", _map)
-_install_method(List, "find", _find)
-_install_method(List, "filter", _filter)
-_install_method(List, "reduce", _reduce)
-_install_method(List, "min", _min)
-_install_method(List, "max", _max)
 _install_method(List, "sum", _sum)
 _install_method(List, "mean", _mean)
 _install_method(List, "median", _median)
-_install_method(List, "sort", _sort)
 _install_method(List, "randomize", _randomize)
 _install_method(List, "flatten", _flatten)
-_install_method(List, "join", _join)
-_install_method(List, "any", _any)
-_install_method(List, "all", _all)
-_install_method(List, "count", _count)
-_install_method(List, "isEmpty", _isEmpty)
-_install_method(List, "indexOf", _indexOf)
 
 #. List.fill(n, value): a new list of `n` elements, all the same value
 #. [value] or a function or block `fn(index)` that makes each element, with `index` from 1
@@ -877,12 +422,7 @@ _list_fill = n, value(=undefined) ->
                 throw "List.fill cannot fill with one $(_type_name(value)), all elements would share it; use a block: List.fill(n): $make"
             $block = (-> value)
     if not $block: throw "List.fill expects a value or a block"
-    list = List.mutable
-    var $at = 0
-    while $at < n:
-        $at += 1
-        list.add($block($at))
-    list.toList
+    _fill(n, $block)
 _install_static(List, "fill", _list_fill)
 
 #. Task.waitAll(*tasks): wait for all tasks to end; returns a list of their results, in the order given
@@ -904,41 +444,11 @@ _install_method(Map, "each", (each = (fn ->
     if not block: throw "each expects a block or fn"
     this.keys.each: k, n -> block(k, this[k], n)
 )))
-#. Map.map(fn): a list of the results of function or block `fn(key, value, index)` for each key
-#. > [a=1, b=2].map(k, v -> "$k$v") == ["a1", "b2"]
-_install_method(Map, "map", (map = (fn ->
-    block = args.block or fn
-    if not block: throw "map expects a block or fn"
-    this.keys.map: k, n -> block(k, this[k], n)
-)))
-#. Object.each(object, fn): call function or block `fn(name, value, index)` for each field
-_object_each = (m, fn ->
-    block = args.block or fn
-    if not block: throw "each expects a block or fn"
-    keys = Object.keys(m)
-    keys.each: k, n -> block(k, Object.get(m, k), n)
-)
-#. Object.map(object, fn): a list of the results of function or block `fn(name, value, index)` for each field
-_object_map = (m, fn ->
-    block = args.block or fn
-    if not block: throw "map expects a block or fn"
-    keys = Object.keys(m)
-    keys.map: k, n -> block(k, Object.get(m, k), n)
-)
 #. Object.filter(object, fn): a new object of only the fields for which function or block `fn(name, value)` gives true
 _object_filter = (m, fn ->
     block = args.block or fn
     if not block: throw "filter expects a block or fn"
     Map.mutable(m).filterInPlace(block).toObject
-)
-#. Map.filter(fn): a new map of only the keys for which function or block `fn(key, value, index)` gives true
-#. > [a=1, b=2].filter(k, v -> v > 1) == [b=2]
-_map_filter = (fn ->
-    block = args.block or fn
-    if not block: throw "filter expects a block or fn"
-    pairs = List.mutable
-    this.each(k, v, n -> if block(k, v, n): pairs.add([k, v]))
-    _map_from_pairs(pairs)
 )
 #. Map.setAll(*maps): a new map with the entries of others added, replacing those with the same key
 #. [maps] maps, objects or [key, value] lists
@@ -951,33 +461,9 @@ _map_setAll = (->
         $i += 1
     $res
 )
-_install_method(Map, "filter", _map_filter)
 _install_method(Map, "setAll", _map_setAll)
-_install_method(Map, "any", _map_any)
-_install_method(Map, "all", _map_all)
-_install_method(Map, "count", _map_count)
-#. Map.isEmpty: true if there are no keys; note that an empty map itself counts as true in an `if`
-_install_method(Map, "isEmpty", _isEmpty)
-_install_method(Map, "find", _map_find)
-_install_method(Map, "reduce", _map_reduce)
-_install_method(Map, "min", _map_min)
-_install_method(Map, "max", _map_max)
-_install_method(Map, "sort", _map_sort)
-_install_method(Map, "toList", _map_toList)
-_install_method(Map, "first", _map_first)
-_install_method(Map, "last", _map_last)
 
-_install(Object, "each", _object_each)
-_install(Object, "map", _object_map)
 _install(Object, "filter", _object_filter)
-
-_hashmap_map = (fn ->
-    block = args.block or fn
-    if not block: throw "map expects a block or fn"
-    res = List.mutable
-    this.each(k, v, n -> res.add(block(k, v, n)))
-    res.toList
-)
 
 #. MutableMap.filterInPlace(fn): keep only the keys for which `fn` gives true, see `Map.filter`; returns the map
 #. > m = Map.mutable(a=1, b=2); m.filterInPlace(k, v -> v > 1); m.toMap == [b=2]
@@ -990,86 +476,35 @@ _hashmap_filter = (fn ->
     this
 )
 
-_install_method(MutableMap, "map", _hashmap_map)
-_install_method(MutableMap, "filter", _map_filter)
 _install_method(MutableMap, "filterInPlace", _hashmap_filter)
-_install_method(MutableMap, "any", _map_any)
-_install_method(MutableMap, "all", _map_all)
-_install_method(MutableMap, "count", _map_count)
-_install_method(MutableMap, "isEmpty", _isEmpty)
-_install_method(MutableMap, "find", _map_find)
-_install_method(MutableMap, "reduce", _map_reduce)
-_install_method(MutableMap, "min", _map_min)
-_install_method(MutableMap, "max", _map_max)
-_install_method(MutableMap, "sort", _map_sort)
-_install_method(MutableMap, "toList", _map_toList)
 
 # TODO perhaps these methods must lock the array?
 _install_method(MutableList, "addAll", _addAll)
 _install_method(MutableList, "random", _get_random)
-_install_method(MutableList, "each", _each)
-_install_method(MutableList, "map", _map)
-_install_method(MutableList, "find", _find)
-_install_method(MutableList, "filter", _filter)
 _install_method(MutableList, "filterInPlace", _mutablelist_filter)
-_install_method(MutableList, "reduce", _reduce)
-_install_method(MutableList, "min", _min)
-_install_method(MutableList, "max", _max)
 _install_method(MutableList, "sum", _sum)
 _install_method(MutableList, "mean", _mean)
 _install_method(MutableList, "median", _median)
-_install_method(MutableList, "sort", _mutablelist_sort)
-_install_method(MutableList, "sortInPlace", _mutablelist_sortInPlace)
 _install_method(MutableList, "randomize", _randomize)
 #. MutableList.randomizeInPlace: put the elements in random order (shuffle them); returns the list
 _install_method(MutableList, "randomizeInPlace", (-> randomize(this)))
 _install_method(MutableList, "flatten", _flatten)
-_install_method(MutableList, "join", _join)
-_install_method(MutableList, "any", _any)
-_install_method(MutableList, "all", _all)
-_install_method(MutableList, "count", _count)
-_install_method(MutableList, "isEmpty", _isEmpty)
-_install_method(MutableList, "indexOf", _indexOf)
 
 # Bytes and MutableBytes: the bytes as numbers from 0 to 255
 [Bytes, MutableBytes].each: cls ->
-    _install_method(cls, "each", _each)
-    _install_method(cls, "map", _map)
-    _install_method(cls, "reduce", _reduce)
     _install_method(cls, "random", _get_random)
-    _install_method(cls, "any", _any)
-    _install_method(cls, "all", _all)
-    _install_method(cls, "count", _count)
-    _install_method(cls, "isEmpty", _isEmpty)
-    _install_method(cls, "indexOf", _indexOf)
 
 _install_method(MutableSet, "random", _get_random)
-_install_method(MutableSet, "find", _set_find)
-_install_method(MutableSet, "each", _each)
-_install_method(MutableSet, "map", _map)
-_install_method(MutableSet, "reduce", _reduce)
-_install_method(MutableSet, "filter", _filter)
 _install_method(MutableSet, "filterInPlace", _mutableset_filter)
-_install_method(MutableSet, "sort", _set_sort)
 _install_method(MutableSet, "sortInPlace", _mutableset_sort)
-_install_method(MutableSet, "min", _min)
-_install_method(MutableSet, "max", _max)
 _install_method(MutableSet, "sum", _sum)
 _install_method(MutableSet, "mean", _mean)
 _install_method(MutableSet, "median", _median)
-_install_method(MutableSet, "join", _join)
 _install_method(MutableSet, "first", _first)
 _install_method(MutableSet, "last", _last)
-_install_method(MutableSet, "any", _any)
-_install_method(MutableSet, "all", _all)
-_install_method(MutableSet, "count", _count)
-_install_method(MutableSet, "isEmpty", _isEmpty)
 _install_method(MutableSet, "subsetOf", _subsetOf)
 _install_method(MutableSet, "disjoint", _disjoint)
 
-_install_method(IdentitySet, "each", _each)
-_install_method(IdentitySet, "map", _map)
-_install_method(IdentitySet, "reduce", _reduce)
 
 #. Error(message, **fields): an error to throw; it remembers where it was made: `Error("no such file").throw`
 #. [fields] more values to keep in it, `Error("bad line", line=3)` has a `line`
