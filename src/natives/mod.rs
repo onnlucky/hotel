@@ -78,6 +78,59 @@ pub fn install(vm: &mut Vm) {
         vm.global("Debugger", Value::Object(Vm::methods(&[("new", Some(todo))])));
     }
     core::allow_undefineds(vm);
+    mark_leafs(vm);
+}
+
+/// the natives that scripts call most, of those that end at once: see Native::leaf
+fn mark_leafs(vm: &mut Vm) {
+    for name in [
+        "bool", "not", "xor", "__list", "__map", "__set", "__object", "eq", "neq", "compare", "lt", "lte", "gt", "gte",
+        "add", "sub", "mul", "div", "idiv", "fdiv", "mod", "pow", "neg", "bnot", "band", "bor", "bxor", "lsh", "rsh",
+        "rrsh", "sqrt", "isUndefined", "isDefined", "isNull", "isBool", "isInt", "isFloat", "isBignum", "isDecimal",
+        "isNumber", "isString", "isList", "isObject", "isFunction", "isSet", "isMap", "isBytes", "isMutableBytes",
+        "isMutableList", "isMutableMap", "isMutableSet", "isBuffer", "isRegex", "_settable", "_setindexop", "_same",
+        "_type_name", "_setfield", "_seal", "_isa", "isUserClass", "_is_user_object", "isMutableObject",
+        "_entry_cmp", "_plain_text", "_sum_plain", "_flatten_plain", "_json_text", "_json_number",
+    ] {
+        if let Some(Value::Native(n)) = vm.get_global(name) {
+            n.leaf.set(true);
+        }
+    }
+    let methods: &[(&'static str, &[&str])] = &[
+        ("List", &["size", "get", "call", "first", "last", "set", "add", "prepend", "cat", "slice", "remove", "reverse",
+                   "contains", "has", "toList", "toSet", "mutable", "isEmpty", "indexOf", "min", "max", "join"]),
+        ("MutableList", &["size", "get", "call", "set", "add", "pop", "first", "last", "contains", "has", "slice", "toList", "toSet",
+                          "isEmpty", "indexOf", "min", "max", "join"]),
+        ("Map", &["size", "get", "call", "has", "set", "del", "keys", "values", "mutable", "isEmpty", "first", "last", "min",
+                  "max", "toList"]),
+        ("MutableMap", &["size", "get", "call", "set", "has", "keys", "values", "toMap", "isEmpty", "min", "max", "toList"]),
+        ("Set", &["size", "has", "add", "del", "toList", "mutable", "isEmpty", "indexOf", "min", "max"]),
+        ("MutableSet", &["size", "has", "add", "del", "toList", "toSet", "isEmpty", "indexOf", "min", "max"]),
+        ("String", &["size", "byteSize", "get", "call", "code", "startsWith", "endsWith", "find", "slice", "cat", "lower",
+                     "upper", "trim", "isEmpty", "split", "replace"]),
+        ("Args", &["size", "get", "call", "block", "has", "slice", "isEmpty"]),
+        ("Int", &["abs", "toChar", "toString", "floor", "round", "ceil", "trunc"]),
+        ("Decimal", &["abs", "floor", "round", "ceil", "trunc"]),
+        ("Float", &["abs", "floor", "round", "ceil", "trunc"]),
+    ];
+    for &(table_kind, names) in methods {
+        let kind = vm.kind(table_kind);
+        let table = match kind.cls.borrow().as_ref() {
+            Some(c) => Some(c.methods.borrow().clone()),
+            None => kind.klass.borrow().clone(),
+        };
+        let table = table.expect("a kind without methods");
+        for name in names {
+            if let Some(Value::Native(n)) = table.get_str(name) {
+                n.leaf.set(true);
+                match (table_kind, *name) {
+                    ("List", "get") => n.op.set(crate::vm::OP_IS_LIST_GET),
+                    ("MutableList", "get") => n.op.set(crate::vm::OP_IS_MLIST_GET),
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 /// the members of opaque values that are not methods of their kind

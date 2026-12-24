@@ -1187,6 +1187,27 @@ impl Vm {
         true
     }
 
+    /// tick_quick for n calls at once, that run nothing else: all or none
+    #[inline]
+    pub fn tick_quick_n(&mut self, n: i64) -> bool {
+        if self.ticks > n && self.limit | self.time_limit.to_bits() == 0 {
+            self.ticks -= n;
+            return true;
+        }
+        if self.ticks <= n
+            || (self.limit != 0 && self.limit <= n as u64)
+            || self.time_limit < 0.0
+            || (self.time_limit > 0.0 && (self.ticks - 1) & 255 < n)
+        {
+            return false;
+        }
+        self.ticks -= n;
+        if self.limit > 1 {
+            self.limit -= n as u64;
+        }
+        true
+    }
+
     /// take back a tick_quick, for a call that is made after all
     #[inline]
     pub fn untick(&mut self) {

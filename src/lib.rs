@@ -4,6 +4,7 @@ pub mod args;
 pub mod code;
 pub mod collections;
 pub mod color;
+pub mod decode;
 pub mod env;
 pub mod heap;
 pub mod host;

@@ -26,6 +26,8 @@ pub struct UserClass {
     /// per slot: an inner class, not part of equality, hashing or printing
     pub hidden: Vec<bool>,
     pub methods: Gc<Object>,
+    /// per slot: a method, own or of a base, has the name of the field, and goes first
+    pub covered: Vec<bool>,
     pub classfields: Gc<Object>,
 }
 
@@ -55,6 +57,10 @@ impl UserClass {
     /// a value class is a non-mutable class with fields
     pub fn is_value_class(&self) -> bool {
         !self.mutable && self.hidden.iter().filter(|h| !**h).count() > 0
+    }
+    /// which of the fields in order a method covers
+    pub fn covered(order: &[Sym], methods: &Object, extends: &[Gc<UserClass>]) -> Vec<bool> {
+        order.iter().map(|n| methods.get(n).is_some() || list_method(extends, n).is_some()).collect()
     }
     /// the method called name of this class or the classes it extends
     pub fn method(&self, name: &Sym) -> Option<Value> {

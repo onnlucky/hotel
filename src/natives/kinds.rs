@@ -694,15 +694,15 @@ pub fn mlist_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(l) = target_mlist(args) else { return vm.fail("set expects a MutableList") };
     let at = tl_int_or(args.get(0), 0);
     let v = args.arg(1);
-    if let Some(f) = vm.change(&l) {
-        return f;
-    }
-    let mut items = l.items.borrow_mut();
-    let len = items.len() as i64;
+    let len = l.items.borrow().len() as i64;
     let at = if at < 0 { len + at + 1 } else { at };
     if at <= 0 {
         return vm.fail("index out of range");
     }
+    if let Some(f) = vm.change(&l) {
+        return f;
+    }
+    let mut items = l.items.borrow_mut();
     let at = at as usize - 1;
     if at >= items.len() {
         items.resize(at + 1, Value::Null);

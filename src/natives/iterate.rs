@@ -99,10 +99,11 @@ fn callee(args: &Args, fn_: Option<Value>) -> Option<(Value, bool)> {
 }
 
 /// a call of f as the interpreter makes it: an undefined argument is an error unless f takes it, one
-/// that f has as lazy is passed as a thunk. data comes from Vm::take_vec: it and the Args are used again
-/// when the call is done, unless f kept its args
-fn call(vm: &mut Vm, f: &Value, mut data: Vec<Value>) -> Step {
-    for (at, v) in data.iter_mut().enumerate() {
+/// that f has as lazy is passed as a thunk. call is new, from Vm::args_for
+fn call(vm: &mut Vm, mut call: Gc<Args>) -> Step {
+    let a = Gc::get_mut_acyclic(&mut call).expect("new Args is shared");
+    let f = &a.fn_;
+    for (at, v) in a.data.iter_mut().enumerate() {
         if v.is_undef() {
             let takes = match f {
                 Value::Native(n) => n.undef.get() == !0 || n.undef.get() & (1 << at) != 0,
@@ -127,14 +128,7 @@ fn call(vm: &mut Vm, f: &Value, mut data: Vec<Value>) -> Step {
             *v = Value::LazyData(gc(v.clone()));
         }
     }
-    let call = vm.make_args(Args::new(f.clone(), data));
     Step::Call(call)
-}
-
-fn call_two(vm: &mut Vm, f: &Value, a: Value, b: Value) -> Step {
-    let mut data = vm.take_vec(2);
-    data.extend([a, b]);
-    call(vm, f, data)
 }
 
 /// the error for undefined v, given to the function called name
@@ -222,7 +216,8 @@ impl Each {
         }
         let at = self.at;
         self.at += 1;
-        let mut data = vm.take_vec(4);
+        let mut args = vm.args_for(self.f.clone(), []);
+        let data = &mut Gc::get_mut_acyclic(&mut args).expect("new Args is shared").data;
         if let To::Last(v) = &self.to {
             data.push(v.clone());
         }
@@ -258,7 +253,7 @@ impl Each {
         if self.indexed {
             data.push(Value::Int(at as i64 + 1));
         }
-        call(vm, &self.f, data)
+        call(vm, args)
     }
     /// all had their turn, or a `break`
     fn done(&mut self) -> Step {
@@ -1030,12 +1025,16 @@ impl Sort {
     fn step(&mut self, vm: &mut Vm) -> Step {
         let mut left = 200;
         match self.next() {
-            Some((a, b)) if self.compare.is_none() => call_two(vm, &self.f, a, b),
+            Some((a, b)) if self.compare.is_none() => {
+                let two = vm.args_for(self.f.clone(), [a, b]);
+                call(vm, two)
+            },
             Some(mut two) => loop {
                 left -= 1;
                 if left == 0 {
                     // a call now and then, for the task's limits and the other tasks
-                    return call_two(vm, &self.f, two.0, two.1);
+                    let two = vm.args_for(self.f.clone(), [two.0, two.1]);
+                    return call(vm, two);
                 }
                 let order = self.compare.unwrap()(&two.0, &two.1);
                 self.answer(order == -1);

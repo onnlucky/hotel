@@ -79,10 +79,8 @@ pub fn install(vm: &mut Vm) {
         ("_check_value", check_value),
         ("_check_isa", check_isa),
     ]);
-    let goto = vm.native("goto", goto);
-    vm.goto_native = Some(goto);
-    let opassign = vm.native("_opassign", opassign);
-    vm.opassign_native = Some(opassign);
+    vm.native("goto", goto).op.set(crate::vm::OP_IS_GOTO);
+    vm.native("_opassign", opassign).op.set(crate::vm::OP_IS_OPASSIGN);
     let envstore = vm.native("_envstore", envstore);
     vm.envstore_native = Some(envstore);
 
@@ -100,18 +98,8 @@ pub fn install(vm: &mut Vm) {
 
     // the operators the interpreter does itself for two Ints
     use crate::vm::*;
-    for (name, op) in [
-        ("add", FAST_ADD),
-        ("sub", FAST_SUB),
-        ("mul", FAST_MUL),
-        ("mod", FAST_MOD),
-        ("eq", FAST_EQ),
-        ("neq", FAST_NEQ),
-        ("lt", FAST_LT),
-        ("lte", FAST_LTE),
-        ("gt", FAST_GT),
-        ("gte", FAST_GTE),
-    ] {
+    for (i, name) in FAST_OPS.iter().enumerate() {
+        let op = i as u8 + FAST_ADD;
         if let Some(Value::Native(n)) = vm.get_global(name) {
             n.op.set(op);
         }
