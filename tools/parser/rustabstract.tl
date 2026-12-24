@@ -167,8 +167,15 @@ DIGITS = "0123456789"
 # meta.rs, a name the value it was bound to (v_name), `_p` the parser, tlNull null and C's null (no
 # value) undefined
 translate = act ->
+    # how often each name is in it: the last use of a value can have it, others get a copy
+    uses = Map.mutable(default=0)
     out = List.mutable
     n = act.size
+    var $word = ""
+    act.each: c ->
+        { IDCHAR.find(c) }: $word = $word + c
+        {                }: uses[$word] += 1; $word = ""
+    uses[$word] += 1
     var i = 1
     while i <= n:
         c = act[i]
@@ -187,7 +194,8 @@ translate = act ->
             { id == "tlNull" }: out.add("Value::Null")
             { id == "tlTrue" }: out.add("Value::Bool(true)")
             { id == "tlFalse" }: out.add("Value::Bool(false)")
-            { }: out.add("v_" + id + ".clone()")
+            { uses[id] > 1 }: uses[id] -= 1; out.add("v_" + id + ".clone()")
+            { }: out.add("v_" + id)
             continue
         if c == "'":
             var j = i + 1
@@ -247,6 +255,31 @@ emit = term, ignored(=null) ->
         "state_ok(pos, if $sign { Value::Null } else { Value::str($token) })"
     { }: throw "unknown emit term:"+ repr(term)
 
+# if what a rule gives depends on the indentation around it; seen: the rules looked at
+isindented = rule, seen ->
+    in = r -> isindented(r, seen)
+    { rule.type == "call" }:
+        if seen.has(rule.target): return false
+        seen.add(rule.target)
+        in(names[rule.target])
+    { ["indent", "addindent", "setindent"].indexOf(rule.type) }: true
+    { rule.type == "or" }: rule.terms.any(in)
+    { rule.type == "and" }:
+        # after a resetindent it does not
+        reset = rule.terms.find(t -> t.type == "resetindent")
+        rule.terms[:(reset or rule.terms.size + 1) - 1].any(in)
+    { rule.type == "starsep" or rule.type == "plussep" }: in(rule.term) or in(rule.sep)
+    { ["not", "ahead", "name", "opt", "star", "plus"].indexOf(rule.type) }: in(rule.term)
+    { }: false
+
+# the rules of hotel's own grammar that are tried again and again at one place, by one rule after the
+# other: what they gave there is kept, also that they failed. The other grammars hardly ever go back
+KEEP = { names.has("mexpr") }: ["ws", "wsnl", "sign", "num", "name", "text", "reserved", "opname", "ref", "intro", "met"]
+       {                    }: []
+KEEP.each: name ->
+    assert not directleft[name]
+    assert not isindented(names[name], Set.mutable(name)), "what $name gives depends on the indentation"
+
 var $nextcache = 1
 rectokens = Map.mutable
 rectoken = name ->
@@ -255,7 +288,18 @@ rectoken = name ->
 
 emit_rule = rule ->
     rn = rstr(rule.name)
-    lines.add "fn r_$(rule.name)(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // $(rule.type)"
+    keep = KEEP.indexOf(rule.name)
+    if keep:
+        lines.add "fn r_$(rule.name)(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // kept"
+        lines.add "    let token = $(100 + keep * 2) + ignored as u32;"
+        lines.add "    if let Some(s) = kept(p, start, token) { return s; }"
+        lines.add "    let r = r_$(rule.name)_new(p, start, rec, ignored);"
+        lines.add "    keep(p, start, token, r)"
+        lines.add "}"
+        lines.add ""
+    fn = { keep }: rule.name + "_new"
+         {      }: rule.name
+    lines.add "fn r_$(fn)(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // $(rule.type)"
     cache = { rule.name == "expr"   }: $nextcache += 1
             { rule.name == "mexpr"  }: $nextcache += 1
             { rule.name == "value"  }: $nextcache += 1
@@ -349,8 +393,8 @@ emit_rule = rule ->
         lines.add "    }"
         if directs.size > 0:
             lines.add "    loop {"
-            lines.add "        let r2 = r.clone();"
-            lines.add "        pos = r.pos;"
+            lines.add "        let r2 = r;"
+            lines.add "        pos = r2.pos;"
             rule.terms.each: term ->
                 if not directterm(term): continue
                 lines.add "        r = " + emit(term) + ";"
@@ -401,17 +445,17 @@ emit_rule = rule ->
             if term.type == "name":
                 assert not ignored
                 bound.add term.value
-                lines.add "    let v_$(term.value) = r.value.clone();"
+                lines.add "    let v_$(term.value) = r.value;"
             lines.add "    pos = r.pos;"
             if consumes(term):
                 lines.add "    parser_commit(p, pos, $rn, $n);"
         { try(rule.act)  }:
             lines.add "    let v = if !ignored { " + translate(rule.act) + " } else { Value::Null };"
         { bound.size > 0 }:
-            inner = bound.toList.map(n -> "(\"$n\", v_$(n).clone())").join(", ")
-            lines.add "    let v = object_of(&[$inner]);"
+            inner = bound.toList.map(n -> "(\"$n\", v_$n)").join(", ")
+            lines.add "    let v = if !ignored { object_of([$inner]) } else { Value::Null };"
         {                }:
-            lines.add "    let v = r.value.clone();"
+            lines.add "    let v = r.value;"
         if $anchor: lines.add "    p.anchor = anchor;"
         if $indent: lines.add "    p.indent = indent_saved;"
         lines.add "    $(pass)state_ok(pos, v), $cache)"

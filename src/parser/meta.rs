@@ -6,13 +6,14 @@
 
 #![allow(non_snake_case)]
 
-use std::collections::HashMap;
+use std::cell::RefCell;
 
 use num_bigint::BigInt;
 
 use crate::collections::Object;
+use crate::heap::{gc, Gc};
 use crate::number;
-use crate::value::{Str, Value};
+use crate::value::{Str, Sym, Value};
 
 #[derive(Clone)]
 pub struct State {
@@ -37,7 +38,7 @@ pub struct Parser {
     pub indent: i64,
     pub last_rule: Option<&'static str>,
     pub last_step: usize,
-    cache: HashMap<(usize, u32), State>,
+    memo: Memo,
     pub value: Value,
     pub error_line: usize,
     pub error_char: usize,
@@ -47,6 +48,32 @@ pub struct Parser {
     pub error_line_end: usize,
     pub error_rule: Option<&'static str>,
     pub error_msg: Option<String>,
+}
+
+/// what the rules with a token gave at a position
+struct Memo {
+    /// for each position the number (from 1) of its newest result, 0 when there is none
+    newest: Vec<u32>,
+    /// token, result, and the number of the result before it at that position
+    results: Vec<(u32, State, u32)>,
+}
+
+impl Memo {
+    fn add(&mut self, pos: usize, token: u32, state: State) {
+        self.results.push((token, state, self.newest[pos]));
+        self.newest[pos] = self.results.len() as u32;
+    }
+    fn get(&self, pos: usize, token: u32) -> Option<&State> {
+        let mut at = *self.newest.get(pos)?;
+        while at > 0 {
+            let (of, state, before) = &self.results[at as usize - 1];
+            if *of == token {
+                return Some(state);
+            }
+            at = *before;
+        }
+        None
+    }
 }
 
 impl Parser {
@@ -62,7 +89,7 @@ impl Parser {
             indent: -1,
             last_rule: None,
             last_step: 0,
-            cache: HashMap::new(),
+            memo: Memo { newest: vec![0; text.len() + 1], results: vec![] },
             value: Value::Null,
             error_line: 0,
             error_char: 0,
@@ -241,15 +268,27 @@ pub fn parser_pass(p: &mut Parser, start: usize, state: State, token: u32) -> St
     if token == 0 {
         return state;
     }
-    p.cache.insert((start, token), state.clone());
+    p.memo.add(start, token, state.clone());
     state
 }
 
 pub fn cached(p: &Parser, pos: usize, token: u32) -> State {
-    match p.cache.get(&(pos, token)) {
+    match p.memo.get(pos, token) {
         Some(s) => s.clone(),
         None => state_fail(pos),
     }
+}
+
+/// what a rule gave at pos before, failed or not (token tells which rule, and if its value was ignored)
+pub fn kept(p: &Parser, pos: usize, token: u32) -> Option<State> {
+    p.memo.get(pos, token).cloned()
+}
+/// keep what a rule gave at pos, but not when it failed with an error, as that ends the parse
+pub fn keep(p: &mut Parser, pos: usize, token: u32, state: State) -> State {
+    if state.ok || p.error_msg.is_none() {
+        p.memo.add(pos, token, state.clone());
+    }
+    state
 }
 
 /// a list of the values of a star or plus, or null when it was ignored
@@ -260,9 +299,56 @@ pub fn list_of(arr: Option<Vec<Value>>) -> Value {
     }
 }
 
+/// the symbol of a name in the source here or in a grammar: found by its address, there are few
+fn sym_of(name: &'static str) -> Sym {
+    const SIZE: usize = 256;
+    thread_local! {
+        static SYMS: RefCell<Vec<Option<(&'static str, Sym)>>> = RefCell::new(vec![None; SIZE]);
+    }
+    let addr = name.as_ptr() as usize;
+    SYMS.with(|syms| {
+        let slot = &mut syms.borrow_mut()[(addr ^ addr >> 8) % SIZE];
+        match slot {
+            Some((n, sym)) if std::ptr::eq(*n, name) => sym.clone(),
+            _ => {
+                let sym = Str::sym(name);
+                *slot = Some((name, sym.clone()));
+                sym
+            }
+        }
+    })
+}
+
+/// the keys of the objects that have the same names: sorted, and for each the value it gets
+struct Shape {
+    names: Vec<&'static str>,
+    keys: Gc<[Sym]>,
+    order: Vec<usize>,
+}
+
 /// an object of the named values of a rule
-pub fn object_of(pairs: &[(&str, Value)]) -> Value {
-    Value::Object(Object::from_pairs(pairs.iter().map(|(k, v)| (Str::sym(k), v.clone())).collect()))
+pub fn object_of<const N: usize>(mut pairs: [(&'static str, Value); N]) -> Value {
+    const SIZE: usize = 256;
+    thread_local! {
+        static SHAPES: RefCell<Vec<Option<Shape>>> = RefCell::new((0..SIZE).map(|_| None).collect());
+    }
+    let mut hash = 0usize;
+    for (name, _) in &pairs {
+        hash = hash.wrapping_mul(31).wrapping_add(name.as_ptr() as usize);
+    }
+    SHAPES.with(|shapes| {
+        let slot = &mut shapes.borrow_mut()[(hash ^ hash >> 8) % SIZE];
+        let same = |s: &Shape| s.names.len() == N && s.names.iter().zip(&pairs).all(|(n, p)| std::ptr::eq(*n, p.0));
+        if !slot.as_ref().is_some_and(same) {
+            let mut order: Vec<usize> = (0..N).collect();
+            order.sort_by_key(|i| pairs[*i].0);
+            let keys: Vec<Sym> = order.iter().map(|i| Str::sym(pairs[*i].0)).collect();
+            *slot = Some(Shape { names: pairs.iter().map(|p| p.0).collect(), keys: Gc::from(keys), order });
+        }
+        let shape = slot.as_ref().unwrap();
+        let vals = shape.order.iter().map(|i| std::mem::replace(&mut pairs[*i].1, Value::Null)).collect();
+        Value::Object(gc(Object::from_sorted(shape.keys.clone(), vals)))
+    })
 }
 
 // ---- primitive rules ----
@@ -483,34 +569,55 @@ pub fn prim_text(p: &mut Parser, pos: usize, text: &str, ignored: bool) -> State
     if ignored {
         return state_ok(end, Value::Null);
     }
-    state_ok(end, Value::str(text))
+    state_ok(end, Value::Str(if t.len() == 1 && t[0] < 128 { Str::of_char(t[0] as char) } else { Str::new(text) }))
 }
 
 // ---- the functions of the actions ----
 
-fn sym(s: &str) -> Value {
-    Value::Str(Str::sym(s))
+fn sym(s: &'static str) -> Value {
+    Value::Str(sym_of(s))
 }
-fn obj(pairs: &[(&str, Value)]) -> Value {
+fn obj<const N: usize>(pairs: [(&'static str, Value); N]) -> Value {
     object_of(pairs)
 }
-fn items(v: &Value) -> Vec<Value> {
+/// the elements of a list, taken out of it when nothing else has it
+fn items(v: Value) -> Vec<Value> {
     match v {
-        Value::List(l) => l.items.clone(),
+        Value::List(mut l) => match Gc::get_mut_acyclic(&mut l) {
+            Some(l) => std::mem::take(&mut l.items),
+            None => l.items.clone(),
+        },
         _ => vec![],
     }
 }
-fn get(o: &Value, key: &str) -> Option<Value> {
+fn get(o: &Value, key: &'static str) -> Option<Value> {
     match o {
-        Value::Object(o) => o.get(&Str::sym(key)),
+        Value::Object(o) => o.get(&sym_of(key)),
         _ => None,
     }
 }
-fn set(o: &Value, key: &str, v: Value) -> Value {
-    match o {
-        Value::Object(o) => Value::Object(o.set(&Str::sym(key), v)),
-        o => o.clone(),
+/// a field of an object that is not used after: taken out when nothing else has the object
+fn take(o: &mut Value, key: &'static str) -> Option<Value> {
+    let Value::Object(o) = o else { return None };
+    let at = o.index(&sym_of(key))?;
+    match Gc::get_mut_acyclic(o) {
+        Some(o) => Some(std::mem::replace(&mut o.vals.get_mut()[at], Value::Null)),
+        None => Some(o.value_at(at)),
     }
+}
+/// o with key set to v, in place when nothing else has the object
+fn set(o: Value, key: &'static str, v: Value) -> Value {
+    let Value::Object(mut o) = o else { return o };
+    let key = sym_of(key);
+    if let Some(at) = o.index(&key) {
+        if let Some(o) = Gc::get_mut_acyclic(&mut o) {
+            o.vals.get_mut()[at] = v;
+        } else {
+            return Value::Object(o.set(&key, v));
+        }
+        return Value::Object(o);
+    }
+    Value::Object(o.set(&key, v))
 }
 fn int_of(v: &Value) -> i64 {
     match v {
@@ -534,20 +641,20 @@ pub fn m_tlListFrom1(v: Value) -> Value {
 
 /// add an element to the front of a list
 pub fn m_prepend(list: Value, element: Value) -> Value {
-    let mut l = items(&list);
+    let mut l = items(list);
     l.insert(0, element);
     Value::list(l)
 }
 
 /// a list of lists as one list
 pub fn m_flatten(list: Value) -> Value {
-    Value::list(items(&list).iter().flat_map(items).collect())
+    Value::list(items(list).into_iter().flat_map(items).collect())
 }
 
 /// a String of a list of bytes and Strings (a `\u{...}` escape)
 pub fn m_String(list: Value) -> Value {
     let mut buf: Vec<u8> = vec![];
-    for v in items(&list) {
+    for v in items(list) {
         match &v {
             Value::Str(s) => buf.extend_from_slice(s.as_str().as_bytes()),
             v => buf.push(int_of(v) as u8),
@@ -559,9 +666,9 @@ pub fn m_String(list: Value) -> Value {
 /// an Object of a list of {k, v} objects
 pub fn m_Object(kvlist: Value) -> Value {
     let mut pairs: Vec<(Str, Value)> = vec![];
-    for kv in items(&kvlist) {
-        let Some(k) = get(&kv, "k") else { continue };
-        let v = get(&kv, "v").unwrap_or(Value::Null);
+    for mut kv in items(kvlist) {
+        let Some(k) = take(&mut kv, "k") else { continue };
+        let v = take(&mut kv, "v").unwrap_or(Value::Null);
         let Value::Str(k) = k else { continue };
         pairs.retain(|(pk, _)| pk.as_str() != k.as_str());
         pairs.push((k.intern(), v));
@@ -570,7 +677,10 @@ pub fn m_Object(kvlist: Value) -> Value {
 }
 
 fn digits(v: &Value) -> String {
-    items(v).iter().map(|d| int_of(d) as u8 as char).collect()
+    match v {
+        Value::List(l) => l.items.iter().map(|d| int_of(d) as u8 as char).collect(),
+        _ => String::new(),
+    }
 }
 fn is_negative(s: &Value) -> bool {
     matches!(s, Value::Int(i) if *i < 0)
@@ -615,32 +725,32 @@ pub fn m_Number(s: Value, whole: Value, radix: Value) -> Value {
     number::int_from_big(n)
 }
 
-pub fn m_process_tail(value: Value, tail: Value) -> Value {
+pub fn m_process_tail(value: Value, mut tail: Value) -> Value {
     if tail.is_null() {
         return value;
     }
-    let target = get(&tail, "target").unwrap_or(Value::Null);
-    set(&tail, "target", m_process_tail(value, target))
+    let target = take(&mut tail, "target").unwrap_or(Value::Null);
+    set(tail, "target", m_process_tail(value, target))
 }
 
 pub fn m_process_assert(args: Value, tail: Value, pos: Value, begin: Value, end: Value, p: &Parser) -> Value {
     let (b, e) = (int_of(&begin) as usize, int_of(&end) as usize);
     let data = Value::string(String::from_utf8_lossy(p.text(b, e)).into_owned());
-    let text = obj(&[("n", sym("string")), ("v", obj(&[("type", sym("string")), ("data", data)]))]);
-    let mut args = items(&args);
+    let text = obj([("n", sym("string")), ("v", obj([("type", sym("string")), ("data", data)]))]);
+    let mut args = items(args);
     args.push(text);
-    let target = obj(&[("type", sym("ref")), ("name", sym("assert")), ("pos", pos)]);
-    let value = obj(&[("target", target), ("args", Value::list(args)), ("type", sym("call")), ("pos", begin), ("endpos", end)]);
+    let target = obj([("type", sym("ref")), ("name", sym("assert")), ("pos", pos)]);
+    let value = obj([("target", target), ("args", Value::list(args)), ("type", sym("call")), ("pos", begin), ("endpos", end)]);
     m_process_tail(value, tail)
 }
 
 pub fn m_process_if(cond: Value, block: Value, els: Value, pos: Value) -> Value {
-    let target = obj(&[("type", sym("ref")), ("name", sym("if")), ("pos", pos.clone())]);
-    let mut args = vec![obj(&[("v", cond)])];
+    let target = obj([("type", sym("ref")), ("name", sym("if")), ("pos", pos.clone())]);
+    let mut args = vec![obj([("v", cond)])];
     if !els.is_null() {
-        args.push(obj(&[("n", sym("else")), ("v", els)]));
+        args.push(obj([("n", sym("else")), ("v", els)]));
     }
-    obj(&[("target", target), ("args", Value::list(args)), ("type", sym("call")), ("block", block), ("pos", pos)])
+    obj([("target", target), ("args", Value::list(args)), ("type", sym("call")), ("block", block), ("pos", pos)])
 }
 
 /// does the expression return (or goto) from where it is, not from a function or scope inside it
@@ -668,32 +778,32 @@ pub fn m_process_paren(e: Value, pos: Value) -> Value {
     if !has_return(&e) {
         return e;
     }
-    obj(&[("pos", pos), ("body", Value::list(vec![e])), ("type", Value::str("scope"))])
+    obj([("pos", pos), ("body", Value::list(vec![e])), ("type", Value::str("scope"))])
 }
 
 /// `else if c: b` is a block holding the if
 pub fn m_process_elif(cond: Value, block: Value, els: Value, pos: Value) -> Value {
     let elif = m_process_if(cond, block, els, pos.clone());
-    obj(&[("pos", pos), ("body", Value::list(vec![elif])), ("type", Value::str("block"))])
+    obj([("pos", pos), ("body", Value::list(vec![elif])), ("type", Value::str("block"))])
 }
 
 pub fn m_process_postif(cond: Value, expr: Value, pos: Value) -> Value {
-    let target = obj(&[("type", sym("ref")), ("name", sym("if")), ("pos", pos.clone())]);
-    let args = Value::list(vec![obj(&[("v", cond)]), obj(&[("v", expr)])]);
-    obj(&[("target", target), ("args", args), ("type", sym("call")), ("pos", pos)])
+    let target = obj([("type", sym("ref")), ("name", sym("if")), ("pos", pos.clone())]);
+    let args = Value::list(vec![obj([("v", cond)]), obj([("v", expr)])]);
+    obj([("target", target), ("args", args), ("type", sym("call")), ("pos", pos)])
 }
 
 pub fn m_process_unless(cond: Value, expr: Value, pos: Value) -> Value {
-    let target = obj(&[("type", sym("ref")), ("name", sym("if")), ("pos", pos.clone())]);
-    let not_target = obj(&[("type", sym("ref")), ("name", sym("not")), ("pos", pos.clone())]);
-    let cond = obj(&[
+    let target = obj([("type", sym("ref")), ("name", sym("if")), ("pos", pos.clone())]);
+    let not_target = obj([("type", sym("ref")), ("name", sym("not")), ("pos", pos.clone())]);
+    let cond = obj([
         ("target", not_target),
-        ("args", Value::list(vec![obj(&[("v", cond)])])),
+        ("args", Value::list(vec![obj([("v", cond)])])),
         ("type", sym("call")),
         ("pos", pos.clone()),
     ]);
-    let args = Value::list(vec![obj(&[("v", cond)]), obj(&[("v", expr)])]);
-    obj(&[("target", target), ("args", args), ("type", sym("call")), ("pos", pos)])
+    let args = Value::list(vec![obj([("v", cond)]), obj([("v", expr)])]);
+    obj([("target", target), ("args", args), ("type", sym("call")), ("pos", pos)])
 }
 
 /// the lines of a `"""` or `'''` text as one node: a "string" without any `$`, else a
@@ -701,7 +811,7 @@ pub fn m_process_unless(cond: Value, expr: Value, pos: Value) -> Value {
 pub fn m_process_mltext(lines: Value, pos: Value) -> Value {
     let mut out: Vec<Value> = vec![];
     let mut cur: Option<String> = None;
-    for (i, line) in items(&lines).iter().enumerate() {
+    for (i, line) in items(lines).into_iter().enumerate() {
         if i > 0 {
             cur.get_or_insert_with(String::new).push('\n');
         }
@@ -721,13 +831,13 @@ pub fn m_process_mltext(lines: Value, pos: Value) -> Value {
         out.push(Value::string(cur.unwrap_or_default()));
     }
     if out.len() == 1 && matches!(out[0], Value::Str(_)) {
-        return obj(&[("data", out.pop().unwrap()), ("type", Value::str("string"))]);
+        return obj([("data", out.pop().unwrap()), ("type", Value::str("string"))]);
     }
-    obj(&[("pos", pos), ("data", Value::list(out)), ("type", Value::str("stringlist"))])
+    obj([("pos", pos), ("data", Value::list(out)), ("type", Value::str("stringlist"))])
 }
 
 pub fn m_process_call(args: Value, tail: Value, pos: Value) -> Value {
-    let value = obj(&[("target", Value::Null), ("args", args), ("type", sym("call")), ("pos", pos)]);
+    let value = obj([("target", Value::Null), ("args", args), ("type", sym("call")), ("pos", pos)]);
     m_process_tail(value, tail)
 }
 
@@ -738,13 +848,13 @@ pub fn m_process_method(ty: Value, method: Value, args: Value, tail: Value, pos:
         Value::Str(s) if s.as_str() == "!" => "asyncmethod",
         _ => "method",
     };
-    let value = obj(&[("target", Value::Null), ("args", args), ("method", method), ("type", sym(t)), ("pos", pos)]);
+    let value = obj([("target", Value::Null), ("args", args), ("method", method), ("type", sym(t)), ("pos", pos)]);
     m_process_tail(value, tail)
 }
 
 pub fn m_process_set_field(field: Value, value: Value, pos: Value) -> Value {
-    let f = obj(&[("v", obj(&[("type", sym("string")), ("data", field)]))]);
-    obj(&[
+    let f = obj([("v", obj([("type", sym("string")), ("data", field)]))]);
+    obj([
         ("target", Value::Null),
         ("args", Value::list(vec![f, value])),
         ("method", sym("_set")),
@@ -754,11 +864,11 @@ pub fn m_process_set_field(field: Value, value: Value, pos: Value) -> Value {
 }
 
 pub fn m_process_setop_field(field: Value, value: Value, pos: Value, op: Value) -> Value {
-    obj(&[("target", Value::Null), ("type", sym("setfieldop")), ("field", field), ("rhs", value), ("pos", pos), ("op", op)])
+    obj([("target", Value::Null), ("type", sym("setfieldop")), ("field", field), ("rhs", value), ("pos", pos), ("op", op)])
 }
 
 pub fn m_process_get(key: Value, tail: Value, pos: Value) -> Value {
-    let value = obj(&[
+    let value = obj([
         ("target", Value::Null),
         ("args", Value::list(vec![key])),
         ("method", sym("get")),
@@ -770,7 +880,7 @@ pub fn m_process_get(key: Value, tail: Value, pos: Value) -> Value {
 
 /// `x[k] = v` (index=true: not `x.set(k, v)`, see the compiler)
 pub fn m_process_set(key: Value, value: Value, pos: Value) -> Value {
-    obj(&[
+    obj([
         ("target", Value::Null),
         ("args", Value::list(vec![key, value])),
         ("method", sym("set")),
@@ -781,11 +891,11 @@ pub fn m_process_set(key: Value, value: Value, pos: Value) -> Value {
 }
 
 pub fn m_process_setop(key: Value, value: Value, pos: Value, op: Value) -> Value {
-    obj(&[("target", Value::Null), ("type", sym("setindexop")), ("key", key), ("rhs", value), ("pos", pos), ("op", op)])
+    obj([("target", Value::Null), ("type", sym("setindexop")), ("key", key), ("rhs", value), ("pos", pos), ("op", op)])
 }
 
 pub fn m_process_slice(from: Value, to: Value, tail: Value, pos: Value) -> Value {
-    let value = obj(&[
+    let value = obj([
         ("target", Value::Null),
         ("args", Value::list(vec![from, to])),
         ("method", sym("slice")),
@@ -797,20 +907,20 @@ pub fn m_process_slice(from: Value, to: Value, tail: Value, pos: Value) -> Value
 
 pub fn m_process_expr(lhs: Value, rhs: Value) -> Value {
     let mut lhs = lhs;
-    for r in items(&rhs) {
-        lhs = obj(&[
+    for mut r in items(rhs) {
+        lhs = obj([
             ("type", sym("op")),
             ("lhs", lhs),
-            ("rhs", get(&r, "r").unwrap_or(Value::Null)),
-            ("op", get(&r, "op").unwrap_or(Value::Null)),
-            ("pos", get(&r, "pos").unwrap_or(Value::Null)),
+            ("rhs", take(&mut r, "r").unwrap_or(Value::Null)),
+            ("op", take(&mut r, "op").unwrap_or(Value::Null)),
+            ("pos", take(&mut r, "pos").unwrap_or(Value::Null)),
         ]);
     }
     lhs
 }
 
 pub fn m_process_mcall(r: Value, arg: Value, pos: Value) -> Value {
-    obj(&[("target", r), ("args", Value::list(vec![arg])), ("type", sym("call")), ("pos", pos)])
+    obj([("target", r), ("args", Value::list(vec![arg])), ("type", sym("call")), ("pos", pos)])
 }
 
 pub fn m_process_add_block(call: Value, block: Value, pos: Value) -> Value {
@@ -820,16 +930,16 @@ pub fn m_process_add_block(call: Value, block: Value, pos: Value) -> Value {
     let call = if matches!(&call, Value::Object(_)) && get(&call, "target").is_some() {
         call
     } else {
-        obj(&[("target", call), ("args", Value::list(vec![])), ("type", sym("call")), ("pos", pos)])
+        obj([("target", call), ("args", Value::list(vec![])), ("type", sym("call")), ("pos", pos)])
     };
-    set(&call, "block", block)
+    set(call, "block", block)
 }
 
 /// the block goes to the call right before the `:`: in `a + xs.map` to the right-hand side
-fn add_block_last(e: Value, block: Value, pos: Value) -> Value {
+fn add_block_last(mut e: Value, block: Value, pos: Value) -> Value {
     if matches!(&e, Value::Object(_)) && get(&e, "target").is_none() {
-        if let Some(rhs) = get(&e, "rhs") {
-            return set(&e, "rhs", add_block_last(rhs, block, pos));
+        if let Some(rhs) = take(&mut e, "rhs") {
+            return set(e, "rhs", add_block_last(rhs, block, pos));
         }
     }
     m_process_add_block(e, block, pos)
@@ -840,9 +950,9 @@ pub fn m_process_arg_block(args: Value, block: Value, pos: Value) -> Value {
     if block.is_null() {
         return args;
     }
-    let mut list = items(&args);
-    let Some(arg) = list.pop() else { return args };
-    let v = add_block_last(get(&arg, "v").unwrap_or(Value::Null), block, pos);
-    list.push(set(&arg, "v", v));
+    let mut list = items(args);
+    let Some(mut arg) = list.pop() else { return Value::list(list) };
+    let v = add_block_last(take(&mut arg, "v").unwrap_or(Value::Null), block, pos);
+    list.push(set(arg, "v", v));
     Value::list(list)
 }
