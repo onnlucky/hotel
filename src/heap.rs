@@ -23,13 +23,18 @@
 // through a cell written after its value was made) and lets go, so the counts free them as usual. A
 // `trace` that leaves out a value makes it look held from outside: a leak, never a wrong free.
 
-use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
+use std::alloc::{handle_alloc_error, Layout};
+#[cfg(not(target_arch = "wasm32"))]
+use std::alloc::GlobalAlloc;
 use std::any::TypeId;
 use std::cell::{Cell, UnsafeCell};
 use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::ptr::{self, NonNull};
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::pool::Pool;
 use crate::vm::Opaque;
 
 // ---- what the heap types tell the collector ----
@@ -233,7 +238,7 @@ unsafe fn free_of<T: Trace>(h: NonNull<Header>) {
     let b = h.cast::<GcBox<T>>().as_ptr();
     let layout = layout_of::<T>((*b).value.bytes());
     ptr::drop_in_place(ptr::addr_of_mut!((*b).value));
-    dealloc(b.cast(), layout);
+    box_free(b.cast(), layout);
 }
 unsafe fn opaque_of<T: Opaque>(h: NonNull<Header>) -> *const dyn Opaque {
     ptr::addr_of!((*h.cast::<GcBox<T>>().as_ptr()).value)
@@ -246,9 +251,43 @@ unsafe fn not_opaque(_: NonNull<Header>) -> *const dyn Opaque {
 #[inline]
 unsafe fn dropped(h: NonNull<Header>, rc: u32) {
     if rc & COUNT == 0 {
-        (h.as_ref().vt.get().free)(h)
+        free(h)
     } else {
         possible_root(h)
+    }
+}
+
+/// so many frees are in each other before the rest waits for the outermost one
+const NESTED: u32 = 100;
+
+struct Freeing {
+    nested: Cell<u32>,
+    waiting: UnsafeCell<ManuallyDrop<Vec<NonNull<Header>>>>, // see ROOTS
+}
+thread_local! {
+    static FREEING: Freeing = const { Freeing { nested: Cell::new(0), waiting: UnsafeCell::new(ManuallyDrop::new(Vec::new())) } };
+}
+
+/// free a value, and what only it held, and so on: a long chain (a list in a list in a list ...) would
+/// need as much of the host's stack, so from some depth on values wait until the outermost is freed.
+/// All are freed when that returns
+#[inline]
+unsafe fn free(h: NonNull<Header>) {
+    let nested = FREEING.with(|f| f.nested.get());
+    if nested >= NESTED {
+        return FREEING.with(|f| (*f.waiting.get()).push(h));
+    }
+    FREEING.with(|f| f.nested.set(nested + 1));
+    (h.as_ref().vt.get().free)(h);
+    if nested == 0 {
+        free_waiting();
+    }
+    FREEING.with(|f| f.nested.set(nested));
+}
+
+unsafe fn free_waiting() {
+    while let Some(h) = FREEING.with(|f| (*f.waiting.get()).pop()) {
+        (h.as_ref().vt.get().free)(h);
     }
 }
 
@@ -278,6 +317,25 @@ fn layout_of<T>(bytes: usize) -> Layout {
     let size = b.size().checked_add(bytes).filter(|n| *n <= isize::MAX as usize - 16);
     // not larger than isize::MAX, and aligned as a GcBox
     unsafe { Layout::from_size_align_unchecked(size.expect("value too large"), b.align()) }
+}
+
+// the memory of the boxes: from a pool. In wasm all memory is
+#[cfg(target_arch = "wasm32")]
+use std::alloc::{alloc as box_alloc, dealloc as box_free};
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    // a Gc never leaves its thread. Nothing to drop, so it works until the thread ends
+    static POOL: Pool = const { Pool::new() };
+}
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+unsafe fn box_alloc(layout: Layout) -> *mut u8 {
+    POOL.with(|p| p.alloc(layout))
+}
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+unsafe fn box_free(b: *mut u8, layout: Layout) {
+    POOL.with(|p| p.dealloc(b, layout))
 }
 
 fn header_for<T: Trace>() -> Header {
@@ -338,7 +396,7 @@ impl<T: Trace> Gc<T> {
     #[inline]
     unsafe fn alloc(v: T, n: usize) -> Gc<T> {
         let layout = layout_of::<T>(n);
-        let Some(ptr) = NonNull::new(alloc(layout).cast::<GcBox<T>>()) else { handle_alloc_error(layout) };
+        let Some(ptr) = NonNull::new(box_alloc(layout).cast::<GcBox<T>>()) else { handle_alloc_error(layout) };
         ptr.write(GcBox { h: header_for::<T>(), value: v });
         Gc { ptr, _p: PhantomData }
     }
@@ -503,13 +561,14 @@ impl<T: std::fmt::Debug> std::fmt::Debug for Gc<T> {
 const MIN_THRESHOLD: usize = 10_000;
 
 struct Roots {
-    roots: Vec<NonNull<Header>>,
+    // never dropped, so values can be until the thread is gone (and no test for that each time)
+    roots: ManuallyDrop<Vec<NonNull<Header>>>,
     threshold: usize,
 }
 
 thread_local! {
     // only ever borrowed for a moment, by code that runs nothing else meanwhile
-    static ROOTS: UnsafeCell<Roots> = const { UnsafeCell::new(Roots { roots: Vec::new(), threshold: MIN_THRESHOLD }) };
+    static ROOTS: UnsafeCell<Roots> = const { UnsafeCell::new(Roots { roots: ManuallyDrop::new(Vec::new()), threshold: MIN_THRESHOLD }) };
     static STATS: Cell<Stats> = const { Cell::new(Stats { collections: 0, touched: 0, freed: 0 }) };
 }
 
@@ -539,7 +598,7 @@ fn possible_root(h: NonNull<Header>) {
     if hd.bits.get() & COLOR == GARBAGE {
         return;
     }
-    let _ = ROOTS.try_with(|r| {
+    ROOTS.with(|r| {
         let r = unsafe { &mut *r.get() };
         r.roots.push(h);
         hd.set_root(r.roots.len() as u32);
@@ -563,7 +622,7 @@ fn leaving(h: NonNull<Header>) {
 /// a possible root that is freed leaves the roots
 #[inline]
 fn remove_root(h: NonNull<Header>) {
-    let _ = ROOTS.try_with(|r| {
+    ROOTS.with(|r| {
         let r = unsafe { &mut *r.get() };
         let at = unsafe { h.as_ref() }.root() as usize - 1;
         r.roots.swap_remove(at);
@@ -609,7 +668,7 @@ fn children(h: NonNull<Header>, out: &mut Vec<NonNull<Header>>) {
 
 /// find the cycles among the possible roots that nothing outside holds, and free them
 pub fn collect() {
-    let roots = ROOTS.with(|r| std::mem::take(&mut unsafe { &mut *r.get() }.roots));
+    let roots = ROOTS.with(|r| std::mem::take(&mut *unsafe { &mut *r.get() }.roots));
     let nroots = roots.len();
     let t0 = if LOG.with(|l| l.get()) { Some(std::time::Instant::now()) } else { None };
     for &r in &roots {
@@ -772,3 +831,22 @@ pub fn gc_opaque<T: Opaque + Trace>(v: T) -> AnyOpaque {
 }
 
 
+
+#[cfg(test)]
+mod tests {
+    use crate::collections::List;
+    use crate::heap::{gc, Gc};
+    use crate::value::Value;
+
+    #[test]
+    fn a_long_chain_is_freed_at_once() {
+        let end = gc(List::new(vec![]));
+        let mut chain = Value::List(end.clone());
+        for _ in 0..1_000_000 {
+            chain = Value::list(vec![chain]);
+        }
+        assert_eq!(Gc::strong_count(&end), 2);
+        drop(chain);
+        assert_eq!(Gc::strong_count(&end), 1);
+    }
+}
