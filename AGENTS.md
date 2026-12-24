@@ -31,7 +31,8 @@ make BUILD=debug         # cargo's dev profile (target/debug) instead of --relea
   installed `$(prefix)/lib/tl` (`TL_PREFIX` when built, `make` passes `PREFIX`). So `./tl script.tl`
   uses the repo's modules and `/usr/local/bin/tl` the installed ones. `system.exe` is the resolved
   binary path.
-- `tl` with no arguments starts the interactive REPL (`modules/commandline.tl`, needs a terminal).
+- `tl` with no arguments starts the interactive REPL (`modules/commandline.tl`); without a terminal it
+  runs its input the same way, a statement at a time: `echo "1 + 1" | tl` prints 2.
 - `tl --editor [file.tl] [port]` starts the live browser editor (`modules/live/`, its compiled
   `server.tlb` when that is not older) and prints its url; without a file it edits a scratch file
   (`~/.tlscratch.tl`).

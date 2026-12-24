@@ -2,6 +2,7 @@
 # - line editing, history (~/.tlhistory)
 # - tab completion of names, module members and methods, showing their docs
 # - commands: /help /modules /doc /vars /quit
+# without a terminal (`echo "1 + 1" | tl`) it runs its input the same way, see piped
 
 # get current cursor position
 cursorPosition = term ->
@@ -13,8 +14,8 @@ cursorPosition = term ->
 # TODO listen for signal WINCH
 
 term = io.stdin
-if not term.isTTY: return
-term.setRaw
+interactive = term.isTTY
+term.setRaw if interactive
 
 prompt = "> "
 var $left = ""
@@ -63,16 +64,20 @@ evalQuiet = code ->
     frame = code.eval(frame=env, externalenv)
     frame.run
 
+# evaluate code, keep its definitions, and print its value if it has one
+evalPrint = code ->
+    frame = code.eval(frame=env, externalenv)
+    assert(isFrame(frame))
+    res = frame.run
+    env = frame
+    if not frame.allStored and isDefined(res) and res != null: print(toString(res))
+
 runcode = code ->
     term.restore
     print ""
     (
         catch: e -> print "error: $(toString(e))"
-        frame = code.eval(frame=env, externalenv)
-        assert(isFrame(frame))
-        res = frame.run
-        env = frame
-        if not frame.allStored and isDefined(res) and res != null: print(toString(res))
+        evalPrint(code)
     )
     term.write(" ") # seems needed to flush print's and such
     term.setRaw
@@ -308,16 +313,20 @@ docCommand = arg ->
     if matches.size == 0: return text
     "'$arg' is documented for:\n" + matches.map(k -> "  " + pad(k + completion.docSig(k), 30) + "  " + firstLine(k)).join("\n")
 
-runCommand = line ->
+# do a command, returns the text to show, if any
+commandText = line ->
     parts = line[2:].split(" ", limit=2)
     name = parts[1]
     arg = (parts[2] or "").trim
-    out = { name == "help" or name == "h" or name == "?" }: helpText
-          { name == "modules" or name == "m"              }: modulesText()
-          { name == "doc" or name == "d"                  }: docCommand(arg)
-          { name == "vars" or name == "v"                 }: varsText()
-          { name == "quit" or name == "exit" or name == "q" }: $running = false; null
-          {                                                }: "unknown command: /$name (try /help)"
+    { name == "help" or name == "h" or name == "?" }: helpText
+    { name == "modules" or name == "m"              }: modulesText()
+    { name == "doc" or name == "d"                  }: docCommand(arg)
+    { name == "vars" or name == "v"                 }: varsText()
+    { name == "quit" or name == "exit" or name == "q" }: $running = false; null
+    {                                                }: "unknown command: /$name (try /help)"
+
+runCommand = line ->
+    out = commandText(line)
     term.restore
     print ""
     if out: print out
@@ -405,11 +414,41 @@ editor = {
         if $running: this.setLine("")
 }
 
-writeLine prompt, $left, $right
+writeLine(prompt, $left, $right) if interactive
+
+# ---- input that is not typed ----
+
+# run all of stdin as if it was typed, a statement at a time (one can have more lines, as a block
+# does), without prompt, line editor and history. An error is printed and the rest still runs, but
+# then tl exits with 1
+piped = ->
+    text = term.readString
+    lines = text.split("\n", trim=false, keepempty=true)
+    first = lines.find(l -> parsehint.isCode(l))
+    if not first: return
+    # indented as a whole: one piece, its first statement sets the column
+    pieces = { parsehint.startsStatement(lines[first]) }: parsehint.statementsOf(text)
+             {                                         }: [{from=first, text=lines[first:].join("\n")}]
+    pieces.each: piece ->
+        if not $running: break
+        catch: e ->
+            _set_exitcode(1)
+            wrong = try(parsehint.explain(piece.text), null)
+            msg = { wrong                               }: wrong.label
+                  { isObject(e) and isDefined(e?msg) }: e.msg
+                  {                                     }: e
+            line = { wrong }: wrong.line
+                   {       }: 1
+            print "error: $msg\n  line $(piece.from + line - 1): $(piece.text.split("\n", trim=false, keepempty=true)[line].trim)"
+            continue
+        { piece.text.startsWith("/") }: out = commandText(piece.text.trim); print out if out
+        {                            }: evalPrint(piece.text)
+    null
 
 # TODO make more generic, and have it work over telnet oid?
 commandline = env ->
     externalenv = env or {}
+    if not interactive: return piped()
     inbuf = Buffer.new
     while $running:
         term.readInto(inbuf)

@@ -27,7 +27,6 @@ Decide how to take a block: `args.block(3)` ignores the 3 and returns the block 
 
 Canvas text in the native tl: ligatures, right to left and color emoji (src/raster/font.rs).
 `io.Path(".").toString` fails: a Path has no toString.
-Piped stdin (`echo x | tl`) runs as lines of REPL input, now it errors.
 
 ## v2
 
