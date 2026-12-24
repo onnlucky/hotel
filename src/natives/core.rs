@@ -384,7 +384,10 @@ fn catch(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. return(*values): end the function this is in, with the values as its results; also from inside a block
 //. > return 1, 2
 fn return_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let deep = number::to_i64(&arg(args, 0)).max(0) as usize;
+    let deep = match args.get(0) {
+        Some(Value::Int(n)) => (*n).max(0) as usize,
+        n => number::to_i64(n.unwrap_or(&Value::Null)).max(0) as usize,
+    };
     let res = match args.size() {
         0 | 1 => Value::Null,
         2 => arg(args, 1),
@@ -566,10 +569,14 @@ fn opassign(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         env.lock.take(&vm.task);
     }
     let old = env.get_var(at).unwrap_or(Value::Null);
-    let call = gc(Args::new(op.clone(), vec![old, value.clone()]));
+    let call = vm.args_for(op.clone(), [old, value.clone()]);
     let base = vm.stack.len();
     let flow = match &op {
-        Value::Native(n) => (n.f)(vm, &call),
+        Value::Native(n) => {
+            let flow = (n.f)(vm, &call);
+            vm.recycle(call);
+            flow
+        }
         _ => Flow::Call(call),
     };
     let unlock = |vm: &mut Vm, env: &Gc<crate::env::Env>| {
@@ -630,30 +637,38 @@ fn setindexop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         }
     }
     let (key, op, value) = (arg(args, 1), arg(args, 2), arg(args, 3));
-    let method = |vm: &mut Vm, name: &crate::value::Sym, vals: Vec<Value>| -> Option<Flow> {
-        let Some(Value::Native(n)) = vm.resolve(&target, name) else { return None };
-        let mut a = Args::new(Value::Native(n.clone()), vals);
-        a.target = Some(target.clone());
-        a.method = Some(name.clone());
-        Some((n.f)(vm, &gc(a)))
+    // call a native, as invoke does: its Args is used again
+    let native = |vm: &mut Vm, n: &Gc<crate::vm::Native>, mut call: Gc<Args>, method: Option<&crate::value::Sym>| {
+        if let (Some(name), Some(a)) = (method, Gc::get_mut_acyclic(&mut call)) {
+            a.target = Some(target.clone());
+            a.method = Some(name.clone());
+        }
+        let flow = (n.f)(vm, &call);
+        vm.recycle(call);
+        flow
     };
     let get = vm.syms.get_m.clone();
-    let old = match method(vm, &get, vec![key.clone()]) {
-        Some(Flow::Value(v)) => v.first(),
-        Some(Flow::Throw(e)) => return Flow::Throw(e),
+    let Some(Value::Native(n)) = vm.resolve(&target, &get) else { return fallback(vm) };
+    let call = vm.args_for(Value::Native(n.clone()), [key.clone()]);
+    let old = match native(vm, &n, call, Some(&get)) {
+        Flow::Value(v) => v.first(),
+        Flow::Throw(e) => return Flow::Throw(e),
         _ => return fallback(vm),
     };
     let old = if old.is_undef() { Value::Null } else { old };
     let Value::Native(opn) = &op else { return fallback(vm) };
-    let new = match (opn.f)(vm, &gc(Args::new(op.clone(), vec![old, value]))) {
+    let call = vm.args_for(op.clone(), [old, value]);
+    let new = match native(vm, opn, call, None) {
         Flow::Value(v) => v.first(),
         Flow::Throw(e) => return Flow::Throw(e),
         _ => return fallback(vm),
     };
     let set = vm.syms.set_m.clone();
-    match method(vm, &set, vec![key, new.clone()]) {
-        Some(Flow::Value(_)) => Flow::Value(new),
-        Some(Flow::Throw(e)) => Flow::Throw(e),
+    let Some(Value::Native(n)) = vm.resolve(&target, &set) else { return vm.fail("_setindexop: set did not end at once") };
+    let call = vm.args_for(Value::Native(n.clone()), [key, new.clone()]);
+    match native(vm, &n, call, Some(&set)) {
+        Flow::Value(_) => Flow::Value(new),
+        Flow::Throw(e) => Flow::Throw(e),
         _ => vm.fail("_setindexop: set did not end at once"),
     }
 }
@@ -727,7 +742,7 @@ impl NativeFrame for EnvFrame {
         };
         let old = self.env.get_var(self.at).unwrap_or(Value::Null);
         self.step = EnvStep::Called;
-        Step::Call(gc(Args::new(op, vec![old, self.value.clone()])))
+        Step::Call(vm.args_for(op, [old, self.value.clone()]))
     }
     fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
         self.release(vm);

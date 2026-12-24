@@ -323,7 +323,7 @@ impl NativeFrame for DefaultFrame {
     }
     fn resume(&mut self, vm: &mut Vm, value: Value) -> Step {
         if let Some(f) = self.factory.take() {
-            return Step::Call(gc(Args::new(f, vec![self.key.clone()])));
+            return Step::Call(vm.args_for(f, [self.key.clone()]));
         }
         let v = stored(value.first());
         if let Some(Flow::Throw(e)) = vm.change(&self.map) {
@@ -350,22 +350,22 @@ struct EachFrame {
     at: usize,
 }
 impl EachFrame {
-    fn next(&mut self) -> Step {
+    fn next(&mut self, vm: &mut Vm) -> Step {
         let Some((k, v)) = self.entries.get(self.at).cloned() else { return Step::Done(Value::Null) };
         self.at += 1;
-        Step::Call(gc(Args::new(self.block.clone(), vec![k, v, Value::Int(self.at as i64)])))
+        Step::Call(vm.args_for(self.block.clone(), [k, v, Value::Int(self.at as i64)]))
     }
 }
 impl NativeFrame for EachFrame {
     fn name(&self) -> &str {
         "MutableMap.each"
     }
-    fn resume(&mut self, _vm: &mut Vm, _value: Value) -> Step {
-        self.next()
+    fn resume(&mut self, vm: &mut Vm, _value: Value) -> Step {
+        self.next(vm)
     }
     fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
         if is_jump(vm, &error, &vm.syms.continue_) {
-            return self.next();
+            return self.next(vm);
         }
         if is_jump(vm, &error, &vm.syms.break_) {
             return Step::Done(Value::Null);

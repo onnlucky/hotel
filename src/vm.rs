@@ -1092,7 +1092,7 @@ impl Vm {
     /// holds on to them (a native that kept its args, a Result, ...). The Args kept is as
     /// Args::new(null, []) gives it
     #[inline]
-    fn recycle(&mut self, mut call: Gc<Args>) {
+    pub fn recycle(&mut self, mut call: Gc<Args>) {
         if self.args_pool.len() >= POOL_MAX {
             return;
         }
@@ -1352,6 +1352,11 @@ impl Vm {
                     self.recycle(call);
                     return d;
                 }
+                Value::UClass(c) if call.target.is_none() => {
+                    let c = c.clone();
+                    call = crate::natives::classes::construct(&c, call);
+                    continue;
+                }
                 // a change of an immutable value nothing else refers to: done in place
                 Value::Native(n) => {
                     if let Some(inplace) = n.inplace.get() {
@@ -1431,7 +1436,7 @@ impl Vm {
                         }
                     }
                     match &fn_ {
-                        Value::UClass(c) => Flow::Call(crate::natives::classes::construct(c, &call)),
+                        Value::UClass(c) => Flow::Call(crate::natives::classes::construct(c, call.clone())),
                         Value::UObject(o) => match crate::natives::classes::resolve(o, &self.syms.call) {
                             Some(f) => Flow::Call(gc(Args::from(&call, f, Some(self.syms.call.clone()), Some(fn_.clone())))),
                             None => self.not_callable(&call, &fn_),

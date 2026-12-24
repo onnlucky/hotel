@@ -6,7 +6,7 @@
 
 use crate::collections::List;
 use crate::heap::{gc, Gc};
-use crate::value::{Str, Sym, Value};
+use crate::value::{Sym, Value};
 
 #[derive(Clone)]
 pub struct Args {
@@ -96,14 +96,14 @@ impl Args {
         }
         None
     }
+    // names are symbols: comparing the text costs less than looking up the symbol of name
     pub fn named(&self, name: &str) -> Option<&Value> {
-        self.get_named(&Str::sym(name))
+        let names = self.names.as_ref()?;
+        let at = names.items.iter().position(|n| matches!(n, Value::Str(s) if s.is_sym() && s.as_str() == name))?;
+        self.data.get(at)
     }
     pub fn block(&self) -> Option<&Value> {
-        let names = self.names.as_ref()?;
-        // names are symbols: comparing the text costs less than a thread local
-        let at = names.items.iter().position(|n| matches!(n, Value::Str(s) if s.is_sym() && s.as_str() == "block"))?;
-        self.data.get(at)
+        self.named("block")
     }
     pub fn this(&self) -> Option<&Value> {
         self.target.as_ref()
