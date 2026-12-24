@@ -63,6 +63,7 @@ pub fn install(vm: &mut Vm) {
         ("_sum_plain", iterate::sum_plain),
         ("_flatten_plain", iterate::flatten_plain),
         ("_fill", iterate::fill),
+        ("_plain_text", strings::plain_text),
         ("_entry_cmp", iterate::entry_cmp_native),
     ]);
     iterate::allow_undefineds(vm);

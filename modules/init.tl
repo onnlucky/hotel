@@ -235,7 +235,7 @@ _str = o ->
 toString = o(=undefined) ->
     s = o?toString
     if s: return s
-    if _is_user_object(o) or isObject(o): return _value_text(o, [])
+    if _is_user_object(o) or isObject(o): return _plain_text(o) or _value_text(o, [])
     repr(o)
 
 # a map key as written in a literal: a name as it is, other keys as values
@@ -275,7 +275,7 @@ _value_text = (v, seen ->
 #. > [1, "a"].toString == "[1, \"a\"]"
 #. Set.toString: the set as it is written in code, like `[|1, 2|]`
 #. Map.toString: the map as it is written in code, like `[a=1, 2="b"]`
-_collection_toString = -> _value_text(this, [])
+_collection_toString = -> _plain_text(this) or _value_text(this, [])
 _install_method(List, "toString", _collection_toString)
 _install_method(MutableList, "toString", _collection_toString)
 _install_method(Set, "toString", _collection_toString)

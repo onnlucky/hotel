@@ -355,3 +355,88 @@ pub fn to_bytes(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     };
     super::buffers::bytes_value(b).into()
 }
+
+/// what is between `begin` and `end`, with ", " between the parts
+fn write_parts<T>(out: &mut String, begin: &str, parts: impl Iterator<Item = T>, end: &str, mut write: impl FnMut(&mut String, T) -> bool) -> bool {
+    out.push_str(begin);
+    for (i, part) in parts.enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        if !write(out, part) {
+            return false;
+        }
+    }
+    out.push_str(end);
+    true
+}
+
+/// a value as hotel code, as _value_text in modules/init.tl has it; open: the collections around it.
+/// False when something in it is not plain: circular, locked by another task, or with a toString of its own
+fn write_code(vm: &Vm, out: &mut String, v: &Value, open: &mut Vec<Value>) -> bool {
+    let key = |vm: &Vm, out: &mut String, k: &Value, open: &mut Vec<Value>| match k {
+        // a name as it is; `@` can be in a name, but not in one that is written so
+        Value::Str(s) if print::is_name(s.as_str()) && !s.as_str().starts_with('$') && !s.as_str().contains('@') => {
+            out.push_str(s.as_str());
+            true
+        }
+        k => write_code(vm, out, k, open),
+    };
+    match v {
+        Value::Null | Value::Str(_) | Value::Float(_) => out.push_str(&print::repr(v)),
+        Value::Bool(_) | Value::Int(_) | Value::Big(_) | Value::Dec(_) => out.push_str(&print::tl_str(v)),
+        Value::List(_) | Value::MList(_) | Value::Set(_) | Value::MSet(_) | Value::Map(_) | Value::MMap(_) | Value::Object(_) => {
+            let locked = crate::task::lock_of(v).is_some_and(|l| !l.is_free() && !l.owned_by(&vm.task));
+            if locked || open.len() > 200 || open.iter().any(|o| o.same(v)) {
+                return false;
+            }
+            open.push(v.clone());
+            let entry = |out: &mut String, (k, v): &(Value, Value), open: &mut Vec<Value>| {
+                key(vm, out, k, open) && {
+                    out.push('=');
+                    write_code(vm, out, v, open)
+                }
+            };
+            let done = match v {
+                Value::List(l) => write_parts(out, "[", l.items.iter(), "]", |out, v| write_code(vm, out, v, open)),
+                Value::MList(l) => write_parts(out, "[", l.items.borrow().iter(), "]", |out, v| write_code(vm, out, v, open)),
+                Value::Set(s) => write_parts(out, "[|", s.table.entries.iter(), "|]", |out, e| write_code(vm, out, &e.0, open)),
+                Value::MSet(s) => {
+                    write_parts(out, "[|", s.table.borrow().entries.iter(), "|]", |out, e| write_code(vm, out, &e.0, open))
+                }
+                Value::Map(m) if m.table.len() > 0 => {
+                    write_parts(out, "[", m.table.entries.iter(), "]", |out, e| entry(out, e, open))
+                }
+                Value::MMap(m) if m.table.borrow().len() > 0 => {
+                    write_parts(out, "[", m.table.borrow().entries.iter(), "]", |out, e| entry(out, e, open))
+                }
+                Value::Map(_) | Value::MMap(_) => {
+                    out.push_str("[=]");
+                    true
+                }
+                Value::Object(o) => {
+                    // one with a class, a getter or a toString is asked for its text
+                    let asked = o.keys.iter().any(|k| matches!(k.as_str(), "class" | "toString" | "_get"));
+                    !asked
+                        && write_parts(out, "{", o.pairs().into_iter(), "}", |out, (k, v)| {
+                            entry(out, &(Value::Str(k), v), open)
+                        })
+                }
+                _ => false,
+            };
+            open.pop();
+            return done;
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// _plain_text(collection): its text as hotel code, or null when hotel has to work it out
+pub fn plain_text(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let mut out = String::new();
+    match write_code(vm, &mut out, &args.arg(0), &mut vec![]) {
+        true => Value::string(out).into(),
+        false => Value::Null.into(),
+    }
+}
