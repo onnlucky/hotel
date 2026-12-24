@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use crate::heap::{gc, Gc};
-use crate::ops::{key_hash, value_eq, value_hash};
+use crate::ops::{value_eq, value_hash};
 use crate::value::{Sym, Value};
 
 // ---- List: immutable ----
@@ -166,128 +166,52 @@ impl Hash for Key {
     }
 }
 
-/// up to this many entries a table has no index: comparing the keys in turn is faster than hashing
-const TABLE_SCAN: usize = 8;
-
-/// an ordered hash table: the order keys were added; the base of Map, Set and their mutables.
-/// The index only has positions in entries, so an entry is the one place that holds its key
+/// an ordered hash table: the order keys were added; the base of Map, Set and their mutables
 #[derive(Clone, Default)]
 pub struct Table {
     pub entries: Vec<(Value, Value)>,
-    /// the hash of each entry's key, once there is an index
-    hashes: Vec<u32>,
-    /// where to find an entry: its position + 1 in the first free slot from its hash on, 0 is free.
-    /// Its size is a power of two, at most three quarters used; empty up to TABLE_SCAN entries
-    slots: Vec<u32>,
+    index: HashMap<Key, usize>,
 }
 
 impl Table {
     pub fn new() -> Table {
-        Table::default()
+        Table { entries: vec![], index: HashMap::new() }
     }
     pub fn len(&self) -> usize {
         self.entries.len()
     }
     pub fn get(&self, k: &Value) -> Option<&Value> {
-        self.position(k).map(|i| &self.entries[i].1)
+        self.index.get(&Key(k.clone())).map(|i| &self.entries[*i].1)
     }
     pub fn position(&self, k: &Value) -> Option<usize> {
-        if self.slots.is_empty() {
-            return self.scan(k);
-        }
-        self.slot_of(k, key_hash(k)).ok()
+        self.index.get(&Key(k.clone())).copied()
     }
     pub fn has(&self, k: &Value) -> bool {
-        self.position(k).is_some()
-    }
-    fn scan(&self, k: &Value) -> Option<usize> {
-        crate::ops::check_hashable(k);
-        match k {
-            // most keys: no need to look at the type of both each time
-            Value::Str(s) => self.entries.iter().position(|e| matches!(&e.0, Value::Str(t) if s == t)),
-            k => self.entries.iter().position(|e| value_eq(&e.0, k)),
-        }
-    }
-    /// the position of key k with this hash, or else the free slot for it
-    fn slot_of(&self, k: &Value, hash: u32) -> Result<usize, usize> {
-        let mask = self.slots.len() - 1;
-        let mut at = hash as usize & mask;
-        loop {
-            match self.slots[at] {
-                0 => return Err(at),
-                n => {
-                    let i = n as usize - 1;
-                    if self.hashes[i] == hash && value_eq(&self.entries[i].0, k) {
-                        return Ok(i);
-                    }
-                }
-            }
-            at = (at + 1) & mask;
-        }
-    }
-    /// the free slot for an entry that is not in the index
-    fn free_slot(&self, hash: u32) -> usize {
-        let mask = self.slots.len() - 1;
-        let mut at = hash as usize & mask;
-        while self.slots[at] != 0 {
-            at = (at + 1) & mask;
-        }
-        at
-    }
-    /// make the index again, for size slots
-    fn reindex(&mut self, size: usize) {
-        if self.hashes.len() != self.entries.len() {
-            self.hashes = self.entries.iter().map(|e| key_hash(&e.0)).collect();
-        }
-        self.slots.clear();
-        self.slots.resize(size, 0);
-        for i in 0..self.entries.len() {
-            let at = self.free_slot(self.hashes[i]);
-            self.slots[at] = i as u32 + 1;
-        }
+        self.index.contains_key(&Key(k.clone()))
     }
     /// set k to v; returns the old value
     pub fn set(&mut self, k: Value, v: Value) -> Option<Value> {
-        if self.slots.is_empty() {
-            if let Some(i) = self.scan(&k) {
-                return Some(std::mem::replace(&mut self.entries[i].1, v));
-            }
-            self.entries.push((k, v));
-            if self.entries.len() > TABLE_SCAN {
-                self.reindex(TABLE_SCAN * 4);
-            }
-            return None;
+        let key = Key(k.clone());
+        if let Some(i) = self.index.get(&key) {
+            return Some(std::mem::replace(&mut self.entries[*i].1, v));
         }
-        let hash = key_hash(&k);
-        match self.slot_of(&k, hash) {
-            Ok(i) => return Some(std::mem::replace(&mut self.entries[i].1, v)),
-            Err(at) => {
-                self.entries.push((k, v));
-                self.hashes.push(hash);
-                self.slots[at] = self.entries.len() as u32;
-            }
-        }
-        if self.entries.len() * 4 > self.slots.len() * 3 {
-            self.reindex(self.slots.len() * 2);
-        }
+        self.index.insert(key, self.entries.len());
+        self.entries.push((k, v));
         None
     }
     pub fn del(&mut self, k: &Value) -> Option<Value> {
-        let i = self.position(k)?;
+        let i = self.index.remove(&Key(k.clone()))?;
         let (_, v) = self.entries.remove(i);
-        if !self.slots.is_empty() {
-            self.hashes.remove(i);
-            if self.entries.len() <= TABLE_SCAN / 2 {
-                self.hashes.clear();
-                self.slots.clear();
-            } else {
-                self.reindex(self.slots.len());
+        for e in self.index.values_mut() {
+            if *e > i {
+                *e -= 1;
             }
         }
         Some(v)
     }
     pub fn clear(&mut self) {
-        *self = Table::new();
+        self.entries.clear();
+        self.index.clear();
     }
 }
 

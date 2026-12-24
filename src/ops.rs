@@ -78,110 +78,30 @@ pub fn value_eq(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// how the hash of a value starts: of whole numbers and text
-trait HashOf {
-    fn int(i: i64) -> u64;
-    fn text(s: &str) -> u64;
+fn hash_int(i: i64) -> u64 {
+    let mut h = DefaultHasher::new();
+    i.hash(&mut h);
+    h.finish()
 }
 
-/// the hash scripts see (`"a".hash`)
-struct Shown;
-impl HashOf for Shown {
-    fn int(i: i64) -> u64 {
-        let mut h = DefaultHasher::new();
-        i.hash(&mut h);
-        h.finish()
-    }
-    fn text(s: &str) -> u64 {
-        let mut h = DefaultHasher::new();
-        s.hash(&mut h);
-        h.finish()
-    }
-}
-
-/// the hash of keys in a table: quick, and not to be seen
-struct Quick;
-const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
-impl HashOf for Quick {
-    #[inline]
-    fn int(i: i64) -> u64 {
-        // folded, or a list like [x, y] would hash to a sum in which many of them are the same
-        let h = (i as u64).wrapping_mul(SPREAD);
-        h ^ h >> 32
-    }
-    #[inline]
-    fn text(s: &str) -> u64 {
-        let mut chunks = s.as_bytes().chunks_exact(8);
-        let mut h = s.len() as u64;
-        let mut add = |n: u64| {
-            h = (h ^ n).wrapping_mul(SPREAD);
-            h ^= h >> 32;
-        };
-        for c in &mut chunks {
-            add(u64::from_le_bytes(c.try_into().unwrap()));
-        }
-        add(chunks.remainder().iter().fold(0, |n, b| n << 8 | *b as u64));
-        h
-    }
-}
-
-/// a hash that is the same for values that are ==
 pub fn value_hash(v: &Value) -> u64 {
-    hash_of::<Shown>(v)
-}
-
-/// the hash of a value as the key of a table (collections.rs)
-#[inline]
-pub fn key_hash(v: &Value) -> u32 {
-    let h = hash_of::<Quick>(v).wrapping_mul(SPREAD);
-    (h >> 32) as u32
-}
-
-/// what hashing v does for a value that cannot be hashed, for a table that does not need the hash
-#[inline]
-pub fn check_hashable(v: &Value) {
-    if matches!(v, Value::List(_) | Value::Result(_) | Value::Object(_) | Value::Map(_) | Value::Set(_) | Value::UObject(_)) {
-        check_parts(v);
-    }
-}
-fn check_parts(v: &Value) {
-    use Value::*;
-    match v {
-        List(l) => l.items.iter().for_each(check_hashable),
-        Result(l) => l.iter().for_each(check_hashable),
-        Object(o) => o.vals.borrow().iter().for_each(check_hashable),
-        // the elements and keys were hashed when they were added
-        Map(m) => m.table.entries.iter().for_each(|(_, e)| check_hashable(e)),
-        UObject(o) if !o.cls.mutable => {
-            let fields = o.fields.borrow();
-            let visible = || fields.iter().zip(&o.cls.hidden).filter(|(_, hidden)| !**hidden).map(|(f, _)| f);
-            if visible().any(|f| f.is_none()) {
-                return note_unhashable(v);
-            }
-            visible().flatten().for_each(check_hashable);
-        }
-        _ => {}
-    }
-}
-
-fn hash_of<H: HashOf>(v: &Value) -> u64 {
     use Value::*;
     match v {
         Null => 1,
         Bool(b) => 2 + *b as u64,
         Undef(_) => 5,
         Unknown => 6,
-        Int(i) => H::int(*i),
+        Int(i) => hash_int(*i),
         Float(f) => {
             let d = *f;
             if d.is_finite() && d == d.trunc() && d.abs() < 9.0e18 {
-                return H::int(d as i64);
+                return hash_int(d as i64);
             }
             let d = if d == 0.0 { 0.0 } else { d };
             d.to_bits().wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(3)
         }
         Big(b) => match b.to_i64() {
-            Some(i) => H::int(i),
+            Some(i) => hash_int(i),
             None => {
                 let mut h = DefaultHasher::new();
                 b.hash(&mut h);
@@ -192,25 +112,29 @@ fn hash_of<H: HashOf>(v: &Value) -> u64 {
             let v = Dec(d.clone());
             let t = number::trunc(&v);
             if number::compare(&t, &v) == Some(Ordering::Equal) {
-                return hash_of::<H>(&t);
+                return value_hash(&t);
             }
             let f = number::to_f64(&v);
             f.to_bits().wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(3)
         }
-        Str(s) => H::text(s.as_str()),
-        List(l) => l.items.iter().fold(7u64, |acc, e| acc.wrapping_mul(31).wrapping_add(hash_of::<H>(e))),
-        Result(l) => l.iter().fold(11u64, |acc, e| acc.wrapping_mul(31).wrapping_add(hash_of::<H>(e))),
+        Str(s) => {
+            let mut h = DefaultHasher::new();
+            s.as_str().hash(&mut h);
+            h.finish()
+        }
+        List(l) => l.items.iter().fold(7u64, |acc, e| acc.wrapping_mul(31).wrapping_add(value_hash(e))),
+        Result(l) => l.iter().fold(11u64, |acc, e| acc.wrapping_mul(31).wrapping_add(value_hash(e))),
         Object(o) => {
             let vals = o.vals.borrow();
             o.keys.iter().zip(vals.iter()).fold(13u64, |acc, (k, e)| {
-                acc.wrapping_mul(31).wrapping_add(H::text(k.as_str())).wrapping_mul(31).wrapping_add(hash_of::<H>(e))
+                acc.wrapping_mul(31).wrapping_add(value_hash(&Value::Str(k.clone()))).wrapping_mul(31).wrapping_add(value_hash(e))
             })
         }
         // order independent
         Map(m) => m.table.entries.iter().fold(17u64, |acc, (k, e)| {
-            acc.wrapping_add(hash_of::<H>(k).wrapping_mul(31).wrapping_add(hash_of::<H>(e)))
+            acc.wrapping_add(value_hash(k).wrapping_mul(31).wrapping_add(value_hash(e)))
         }),
-        Set(s) => s.table.entries.iter().fold(19u64, |acc, (k, _)| acc.wrapping_add(hash_of::<H>(k))),
+        Set(s) => s.table.entries.iter().fold(19u64, |acc, (k, _)| acc.wrapping_add(value_hash(k))),
         Opaque(o) => o.hash().unwrap_or_else(|| v.heap_addr().unwrap_or(0) as u64),
         UObject(o) if !o.cls.mutable => {
             let fields = o.visible();
@@ -220,9 +144,9 @@ fn hash_of<H: HashOf>(v: &Value) -> u64 {
             }
             fields.iter().fold(23u64, |acc, (k, e)| {
                 acc.wrapping_mul(31)
-                    .wrapping_add(H::text(k.as_str()))
+                    .wrapping_add(value_hash(&Value::Str(k.clone())))
                     .wrapping_mul(31)
-                    .wrapping_add(e.as_ref().map_or(0, hash_of::<H>))
+                    .wrapping_add(e.as_ref().map_or(0, value_hash))
             })
         }
         _ => (v.heap_addr().unwrap_or(0) as u64).wrapping_mul(0x9E3779B97F4A7C15),
