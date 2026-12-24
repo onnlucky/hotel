@@ -28,6 +28,15 @@ test "a script that waits for ever":
     assert status == 1, out
     assert out.find("deadlock"), out
 
+test "options":
+    asking = option -> (out, status = io.shell('"$0" "$1" 2>&1', TL, option, allowerror=true); [out, status])
+    ["--help", "-h"].each: option ->
+        res = asking(option)
+        assert res[2] == 0 and res[1].startsWith("usage: tl ") and res[1].find("--editor"), res
+    assert asking("--version")[1].startsWith("hotel ")
+    res = asking("--nope")
+    assert res[2] == 1 and res[1].find("unknown option --nope, see tl --help"), res
+
 test "a boot that fails":
     out, status = io.shell('TL_MODULE_PATH="$0" "$1" "$2" 2>&1', "$DIR/nothing", TL, "$DIR/script.tl", allowerror=true)
     assert status == 1, out

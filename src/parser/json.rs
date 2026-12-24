@@ -553,7 +553,7 @@ fn r_list(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "list", 1);
-    let mut anchor = parser_set_anchor(p, Some("list"));
+    let mut anchor = parser_set_anchor(p, Some("a closing ']'"));
     r = r_list_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "list", start, pos); }
     let v_ls = r.value.clone();
@@ -839,7 +839,7 @@ fn r_object(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "object", 1);
-    let mut anchor = parser_set_anchor(p, Some("object"));
+    let mut anchor = parser_set_anchor(p, Some("a closing '}'"));
     r = r_object_2(p, pos, if start == pos { rec } else { 0 }, ignored);
     if !r.ok { return parser_error(p, "object", start, pos); }
     let v_kv = r.value.clone();

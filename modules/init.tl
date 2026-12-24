@@ -1435,7 +1435,7 @@ _loadErrorText = file, text, e ->
     found = hints.explain(text)
     place = found or at[2]
     label = { found }: found.label
-            {       }: at[1]
+            {       }: hints.inWords(at[1])
     line = (lines[place.line] or "").replace("\t", " ")
     prefix = "  $file:$(place.line): "
     "error: $(label)\n$(prefix)$(line)\n" + " ".times(prefix.size + place.col - 1) + "^"
@@ -1473,7 +1473,9 @@ runmain = all ->
         return compiler.load(code, name=editor, _env, (name -> resolve(name, dirname(editor)))).run(as[2:])
 
     file = as[1]
-    if not io.Path(file).exists: throw "cannot find $file"
+    if not io.Path(file).exists:
+        if file.startsWith("-"): throw "unknown option $file, see tl --help"
+        throw "cannot find $file"
     path = dirname(io.readlink(file, file))
     text = _stringFromFile(file)
     $loading = [file, text]

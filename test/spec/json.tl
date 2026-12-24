@@ -72,3 +72,11 @@ test "a mutable list twice, and in itself":
     assert json.toString([xs, xs]) == "[[1],[1]]"
     xs.add(xs)
     assert json.toString(xs) == "[1,null]"
+
+test "a parse error says what is wrong":
+    said = text -> (catch: e -> return e.msg
+        json.parse(text))
+    assert said("[1, 2").startsWith("parse error: a closing ']' at: 1:"), said("[1, 2")
+    assert said("{\"a\": 1").startsWith("parse error: a closing '}' at: 1:"), said("{\"a\": 1")
+    assert said("nul") == "parse error: unexpected `nul` at: 1:1", said("nul")
+    assert said("1 2") == "parse error: unexpected `2` at: 1:3", said("1 2")

@@ -77,6 +77,21 @@ test "a parse error is explained per statement, with the fix that makes it parse
     assert parsehint.explain("x = 1 +\n").label == "expected a value"
     assert parsehint.explain("x = 1\n") == null
 
+test "a parse error says what is wrong in words, not in names of the grammar":
+    said = code -> (found = parsehint.explain(code); [found.line, found.col, found.label])
+    assert said("(1 +\n") == [1, 5, "expected a value"]
+    assert said("f = x ->\n    y = (1 +\n\nprint 2\n") == [2, 9, "expected a value"]
+    assert said("1 +* 2") == [1, 4, "unexpected `*`"]
+    ["not", "!", "&"].each: code -> assert said(code)[3] == "expected a value", code
+    assert said("var") == [1, 4, "expected more after `var`"]
+    assert said("é = 1") == [1, 1, "unexpected `é`"]
+    assert errorOf(")".eval) == "parse error: unexpected `)` at: 1:1"
+    # every place a script can end at
+    script = "class P(x, y):\n    len = -> (x ** 2 + y) // -1.5\nvar m = [a=1, \"b\"={c=2}]\nif not m.a == 1 and true: print \"n $$(m.a + 1)\", m[\"b\"].c\n"
+    1.to(script.size): n ->
+        msg = parsehint.parseError(script[:n])
+        assert not msg or not Regex("[a-z]+[0-9]*_[0-9]|null").find(msg), "$n: $msg"
+
 test "an unknown name in a string is reported on its own line":
     f = ->
         catch: e -> return e.stack.frame(1).line

@@ -233,6 +233,7 @@ Server = {
 File = {
     call = name -> { name = name, class = this.class }
     class = {
+        toString = -> "io.File($(repr(this.name)))"
         #. read(buffer): all of the file as `Bytes`, or null if it is empty
         #. [buffer] add the bytes to this buffer instead
         read = buf ->
@@ -296,6 +297,7 @@ dirNames = name -> effect(["Dir.names", name], ->
 Dir = {
     call = name -> { name = name, class = this.class }
     class = {
+        toString = -> "io.Dir($(repr(this.name)))"
         #. each(fn): call function or block `fn(name)` for each file and directory in it
         #. > io.Dir(".").each: name -> print name
         each = (fn ->
@@ -311,6 +313,7 @@ Dir = {
 Path = {
     call = name -> { name = name, class = this.class, _stat = _Var_new() }
     class = {
+        toString = -> "io.Path($(repr(this.name)))"
         stat = (->
             if not _var_get(this._stat): _var_set(this._stat, effect(["Path.stat", this.name], -> _Path_stat(this.name)))
             _var_get(this._stat)

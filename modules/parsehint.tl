@@ -57,6 +57,13 @@ parseErrorAt = msg ->
     if not m: return null
     [m[1], {line=Number(m[2]), col=Number(m[3])}]
 
+# what the parser said (the message parseErrorAt gives) in words: "expected a value"
+inWords = msg ->
+    said = msg["parse error: ".size + 1:]
+    { said.startsWith("a ") or said.startsWith("an ") }: "expected $said"
+    { said == "end of expression"                    }: "expected the end of the expression"
+    {                                                }: said
+
 # A parse error is often a missing `->`, `:`, `,` or closing bracket close to where the parser got
 # stuck (a missing `->` after `f = a, b` stops it at the first comma). Each is tried there, and the
 # first that makes the statement parse is the hint: {line, col, insert, label}, insert (with the
@@ -160,16 +167,12 @@ explain = text ->
         if not msg: continue
         at = parseErrorAt(msg)
         if not at: return null
-        said = at[1]["parse error: ".size + 1:]
-        what = { said.startsWith("a ") or said.startsWith("an ") }: "expected $said"
-               { said == "end of expression"                    }: "expected the end of the expression"
-               {                                                }: said
         hint = try(repairHint(s.text, at[2], msg), null)
         place = { hint }: {line=hint.line, col=hint.col}
                 {      }: try(unfinishedAt(s.text, at[2]), null) or at[2]
         label = { hint }: hint.label
-                {      }: what
+                {      }: inWords(at[1])
         return {line=s.from - 1 + place.line, col=place.col, label=label}
     null
 
-{{ startsStatement, isCode, statementsOf, parseErrorAt, repairHint, unfinishedAt, parseError, explain }}
+{{ startsStatement, isCode, statementsOf, parseErrorAt, repairHint, unfinishedAt, parseError, inWords, explain }}

@@ -117,21 +117,69 @@ impl Parser {
         self.error_line_end = end;
     }
 
+    /// an error at pos for which the grammar has no words (no anchor, `@"a value"`)
+    fn stuck_at(&mut self, pos: usize) {
+        let (msg, pos) = self.stuck(pos);
+        self.error_msg = Some(msg);
+        self.error_pos_begin = pos;
+        self.error_pos_end = pos;
+        self.process_error();
+    }
+
+    /// what to say of the text at pos, where the parser got no further, and the place of that: at the
+    /// end of the text, right after the last thing in it
+    fn stuck(&self, pos: usize) -> (String, usize) {
+        let text = std::str::from_utf8(&self.input[..self.len]).unwrap_or("");
+        let pos = (0..=pos.min(text.len())).rev().find(|p| text.is_char_boundary(*p)).unwrap_or(0);
+        let word_char = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        // halfway a word: all of it
+        let pos = match text[pos..].starts_with(word_char) {
+            true => text[..pos].trim_end_matches(word_char).len(),
+            false => pos,
+        };
+        let before = text[..pos].trim_end();
+        let after = text[pos..].trim_start();
+        // the word or character before and after it
+        let word = &before[before.trim_end_matches(word_char).len()..];
+        let wants_value = matches!(word, "not" | "and" | "or" | "xor" | "isa")
+            || before.ends_with(|c: char| "+-*/%=<>!&|^~,([{:".contains(c));
+        if after.is_empty() {
+            let msg = if wants_value {
+                "a value".into()
+            } else if word.is_empty() {
+                "unexpected end".into()
+            } else {
+                format!("expected more after `{}`", word)
+            };
+            return (msg, before.len());
+        }
+        let at = text.len() - after.len();
+        // a value is there, so it is the operator before it that does not fit: `1 +* 2`
+        if wants_value && word.is_empty() && after.starts_with(word_char) {
+            let op = before.chars().next_back().map_or(0, char::len_utf8);
+            let begin = before.len() - op;
+            return (format!("unexpected `{}`", &before[begin..]), begin);
+        }
+        if wants_value && !after.starts_with([')', ']', '}']) {
+            return ("a value".into(), at);
+        }
+        let first = after.chars().next().map_or(0, char::len_utf8);
+        let next = after.len() - after.trim_start_matches(word_char).len();
+        (format!("unexpected `{}`", &after[..next.max(first)]), at)
+    }
+
     /// run the start rule: true when it parsed all of the text, its value in self.value
     pub fn parse(&mut self, rule: fn(&mut Parser) -> State) -> bool {
         let s = rule(self);
         if !s.ok {
             if self.error_msg.is_none() {
-                self.error_msg = Some(self.last_rule.unwrap_or("(null)").to_string());
                 self.error_rule = self.last_rule;
-                self.error_pos_begin = self.upto;
-                self.error_pos_end = self.upto;
-                self.process_error();
+                self.stuck_at(self.upto);
             }
             return false;
         }
-        if self.at(s.pos) != 0 {
-            self.error_msg = Some("incomplete parse".into());
+        if s.pos < self.len {
+            self.stuck_at(s.pos);
             return false;
         }
         self.value = s.value;
@@ -166,7 +214,7 @@ pub fn parser_error(p: &mut Parser, name: &'static str, begin: usize, end: usize
     }
     let end = end.max(begin);
     p.error_rule = Some(name);
-    p.error_msg = Some(p.anchor.unwrap_or("(null)").to_string());
+    p.error_msg = Some(p.anchor.map_or_else(|| p.stuck(end).0, str::to_string));
     p.error_pos_begin = begin;
     p.error_pos_end = end;
     p.process_error();

@@ -3,6 +3,7 @@
 //   tl [args...]                     boot the built in init, which runs a script, the REPL, ...;
 //                                    run from its target dir it uses the modules of its checkout
 //   tl --version                     print the version
+//   tl --help                        print how to use it
 //   tl --init file.tlb [args...]     run file.tlb instead of the built in init (and the compiler.tlb
 //                                    next to it, if there is one: how `make pregen` bootstraps)
 //   tl --disasm file.tlb             print the bytecode of a module
@@ -39,8 +40,26 @@ fn code_of(v: &Value) -> String {
     }
 }
 
+const HELP: &str = "\
+usage: tl [options] [file.tl] [args...]
+
+  tl                            start the interactive repl, or run what is piped into it
+  tl file.tl [args...]          run a script; it finds its arguments in args
+  tl --debug file.tl [args...]  the same, with hotel's own functions in the stack of an error
+  tl --editor [file.tl] [port]  start the live editor and print its url
+  tl --version                  print the version
+  tl --help                     print this
+
+for working on hotel itself:
+  tl --parse file.tl            print the parse tree of a script
+  tl --disasm file.tlb          print the bytecode of a compiled module
+  tl --links file.tlb           print the globals a compiled module uses
+  tl --missing file.tlb         print those the interpreter does not have
+  tl --init file.tlb [args...]  start with another init
+";
+
 fn usage() -> ! {
-    eprintln!("usage: tl [args...] | --init file.tlb [args...] | --disasm file.tlb | --links file.tlb");
+    eprint!("{}", HELP);
     exit(2)
 }
 
@@ -48,6 +67,7 @@ fn main() {
     let argv: Vec<String> = std::env::args().collect();
     hotel::heap::set_log(std::env::var_os("HOTEL_GC_LOG").is_some());
     match argv.get(1).map(String::as_str) {
+        Some("--help" | "-h") => print!("{}", HELP),
         Some("--version") => println!("hotel language interpreter, version {}", env!("TL_VERSION")),
         Some(mode @ ("--parse" | "--disasm" | "--links" | "--missing")) => match argv.get(2) {
             Some(file) => tool(mode, file),
