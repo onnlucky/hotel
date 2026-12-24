@@ -79,10 +79,8 @@ pub fn install(vm: &mut Vm) {
         ("_check_value", check_value),
         ("_check_isa", check_isa),
     ]);
-    let goto = vm.native("goto", goto);
-    vm.goto_native = Some(goto);
-    let opassign = vm.native("_opassign", opassign);
-    vm.opassign_native = Some(opassign);
+    vm.native("goto", goto).op.set(crate::vm::OP_IS_GOTO);
+    vm.native("_opassign", opassign).op.set(crate::vm::OP_IS_OPASSIGN);
     let envstore = vm.native("_envstore", envstore);
     vm.envstore_native = Some(envstore);
 

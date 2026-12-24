@@ -4,7 +4,7 @@
 // "tl01", then a count and that many values; a module ends with its list of global names (links)
 // and its main code. Values refer back to earlier ones by index.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use num_bigint::{BigInt, Sign};
 
@@ -107,16 +107,6 @@ pub fn op_name(op: u8) -> &'static str {
     }
 }
 
-#[inline]
-pub fn is_call_op(op: u8) -> bool {
-    op & 0xE0 == 0xE0
-}
-
-#[inline]
-pub fn is_store_op(op: u8) -> bool {
-    matches!(op, OP_STORE | OP_RSTORE | OP_VSTORE | OP_VRSTORE | OP_EVSTORE | OP_EVRSTORE)
-}
-
 /// read a size operand at pc (pcreadsize)
 #[inline]
 pub fn read_size(ops: &[u8], pc: &mut usize) -> usize {
@@ -159,6 +149,245 @@ pub fn decode_lit(b: u8) -> Value {
     }
 }
 
+// ---- decoded code ----
+
+/// what the interpreter runs: the ops of the bytes, numbered without gaps (a match on them is one
+/// jump), some in a variant with more worked out beforehand
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[repr(u8)]
+pub enum Op {
+    // these use the value before them, and leave it as it is
+    Store,    // a: slot
+    RStore,   // a: slot, b: which result
+    VStore,   // a: slot
+    VRStore,  // a: slot, b: which result
+    EVStore,  // d: depth, a: slot
+    EVRStore, // d: depth, a: slot, b: which result
+    /// a guard: its call when the value is true, else on from b
+    CCall, // a: size
+    // these give a value; a lazy argument that starts with it ends at c
+    Null,
+    True,
+    False,
+    Undef,
+    Int, // a: the number, as i32
+    System,
+    Module, // a: index in the data
+    Global, // a: index in the links
+    EnvArg, // d: depth, a: parameter
+    Env,    // d: depth, a: slot
+    Arg,    // a: parameter
+    Local,  // a: slot
+    Args,
+    EnvArgs, // d: depth
+    This,
+    EnvThis, // d: depth
+    Bind,    // a: index in the data
+    VEnv,    // a: slot
+    EVEnv,   // d: depth, a: slot
+    EVGet,   // d: depth, a: slot
+    // calls: n CALL_ flags, a: size, b: index of the names in the data, d: how many are names
+    Call,
+    /// a call of a function (not a method): the next op is the Global of it
+    CallG,
+    Invoke,
+    /// of a guard: on from b when it returns
+    InvokeC,
+    Cerr,
+    Stmt,
+    End,
+}
+
+/// flags of a call (Instr::n, CallEntry::flags)
+pub const CALL_METHOD: u8 = 1; // it has a target
+pub const CALL_SETTER: u8 = 2;
+pub const CALL_SAFE: u8 = 4; // `o?name`
+pub const CALL_NAMES: u8 = 8;
+pub const CALL_BCALL: u8 = 16;
+
+#[derive(Clone, Copy)]
+pub struct Instr {
+    pub op: Op,
+    pub n: u8,
+    pub d: u16,
+    pub a: u32,
+    pub b: u32,
+    pub c: u32,
+}
+
+impl Op {
+    /// a store or guard uses the value before it, only then it is an argument or a result
+    #[inline]
+    pub fn uses_value(self) -> bool {
+        self <= Op::CCall
+    }
+}
+
+/// decode the ops of code (well formed, see scan). A pc everywhere in the VM is an index in this
+fn decode(code: &Code) -> Box<[Instr]> {
+    let ops = &code.ops;
+    let module = code.module();
+    let data = &module.data;
+    let mut ins: Vec<Instr> = Vec::with_capacity(ops.len() / 2 + 1);
+    let mut pc = 0;
+    let mut open: Vec<usize> = vec![]; // the calls not yet invoked
+    let mut close: Vec<(usize, usize)> = vec![]; // calls, each with its invoke
+    loop {
+        let op = ops[pc];
+        pc += 1;
+        let mut i = Instr { op: Op::End, n: 0, d: 0, a: 0, b: 0, c: 0 };
+        let size = |pc: &mut usize| read_size(ops, pc) as u32;
+        i.op = match op {
+            OP_END => Op::End,
+            OP_STMT => Op::Stmt,
+            OP_CERR => Op::Cerr,
+            OP_TRUE => Op::True,
+            OP_FALSE => Op::False,
+            OP_NULL => Op::Null,
+            OP_UNDEF => Op::Undef,
+            OP_ARGS => Op::Args,
+            OP_THIS => Op::This,
+            OP_INT | OP_SYSTEM | OP_GLOBAL | OP_LOCAL | OP_VGET | OP_ARG | OP_STORE | OP_VSTORE | OP_VENV => {
+                i.a = size(&mut pc);
+                match op {
+                    OP_INT => Op::Int,
+                    OP_SYSTEM => Op::System,
+                    OP_GLOBAL => Op::Global,
+                    OP_ARG => Op::Arg,
+                    OP_STORE => Op::Store,
+                    OP_VSTORE => Op::VStore,
+                    OP_VENV => Op::VEnv,
+                    _ => Op::Local,
+                }
+            }
+            OP_MODULE | OP_BIND => {
+                let r = read_ref(ops, &mut pc);
+                let v = match &r {
+                    Ref::Lit(v) => Some(v),
+                    Ref::Data(at) => data.get(*at),
+                };
+                match (op, v, &r) {
+                    (OP_MODULE, Some(Value::Int(n)), _) if i32::try_from(*n).is_ok() => {
+                        i.a = *n as i32 as u32;
+                        Op::Int
+                    }
+                    (_, _, Ref::Data(at)) => {
+                        i.a = *at as u32;
+                        if op == OP_BIND { Op::Bind } else { Op::Module }
+                    }
+                    (_, Some(Value::Bool(true)), _) => Op::True,
+                    (_, Some(Value::Bool(false)), _) => Op::False,
+                    _ => Op::Null,
+                }
+            }
+            OP_ENVARGS | OP_ENVTHIS => {
+                i.d = size(&mut pc) as u16;
+                if op == OP_ENVARGS { Op::EnvArgs } else { Op::EnvThis }
+            }
+            OP_ENV | OP_EVGET | OP_ENVARG | OP_EVSTORE | OP_EVENV => {
+                i.d = size(&mut pc) as u16;
+                i.a = size(&mut pc);
+                match op {
+                    OP_ENV => Op::Env,
+                    OP_EVGET => Op::EVGet,
+                    OP_ENVARG => Op::EnvArg,
+                    OP_EVENV => Op::EVEnv,
+                    _ => Op::EVStore,
+                }
+            }
+            OP_RSTORE | OP_VRSTORE => {
+                i.b = size(&mut pc);
+                i.a = size(&mut pc);
+                if op == OP_RSTORE { Op::RStore } else { Op::VRStore }
+            }
+            OP_EVRSTORE => {
+                i.b = size(&mut pc);
+                i.d = size(&mut pc) as u16;
+                i.a = size(&mut pc);
+                Op::EVRStore
+            }
+            OP_INVOKE => {
+                let call = open.pop().expect("invoke without call");
+                close.push((call, ins.len()));
+                if ins[call].op == Op::CCall { Op::InvokeC } else { Op::Invoke }
+            }
+            _ => {
+                i.a = size(&mut pc);
+                if op & 0x10 != 0 {
+                    if let Ref::Data(at) = read_ref(ops, &mut pc) {
+                        if let Some(Value::List(names)) = data.get(at) {
+                            i.b = at as u32;
+                            i.n |= CALL_NAMES;
+                            i.d = names.items.iter().filter(|v| v.is_str()).count().min(u16::MAX as usize) as u16;
+                        }
+                    }
+                }
+                if op & 0x7 == 0 || op == OP_SCALL {
+                    i.n |= CALL_METHOD;
+                }
+                if op == OP_SCALL {
+                    i.n |= CALL_SETTER;
+                } else if op & 0x8 != 0 {
+                    i.n |= CALL_SAFE;
+                }
+                if op == OP_BCALL {
+                    i.n |= CALL_BCALL;
+                }
+                open.push(ins.len());
+                if op == OP_CCALL {
+                    Op::CCall
+                } else if i.n & CALL_METHOD == 0 && ops[pc] == OP_GLOBAL {
+                    Op::CallG
+                } else {
+                    Op::Call
+                }
+            }
+        };
+        ins.push(i);
+        if i.op == Op::End {
+            break;
+        }
+    }
+    // where a guard goes on: past the next Invoke when not taken, past the next Cerr when taken
+    let (mut invoke, mut cerr) = (ins.len(), ins.len());
+    for at in (0..ins.len()).rev() {
+        match ins[at].op {
+            Op::Cerr => cerr = at + 1,
+            Op::CCall => ins[at].b = invoke as u32,
+            Op::Invoke | Op::InvokeC => {
+                invoke = at + 1;
+                if ins[at].op == Op::InvokeC {
+                    ins[at].b = cerr as u32;
+                }
+            }
+            _ => {}
+        }
+    }
+    // where a lazy argument ends that starts here: past the op or the whole call, and the stores
+    // (`f(n += 1)`) and guards (`[{ c }: 1]`) that use its value
+    let mut cerr = ins.len();
+    let mut ends = vec![0u32; ins.len() + 1]; // past what uses a value left at this index
+    ends[ins.len()] = ins.len() as u32;
+    for at in (0..ins.len()).rev() {
+        ends[at] = match ins[at].op {
+            Op::Cerr => {
+                cerr = at + 1;
+                at as u32
+            }
+            Op::CCall => ends[cerr],
+            op if op.uses_value() => ends[at + 1],
+            _ => at as u32,
+        };
+    }
+    for at in 0..ins.len() {
+        ins[at].c = ends[at + 1];
+    }
+    for (call, invoke) in close {
+        ins[call].c = ends[invoke + 1];
+    }
+    ins.into()
+}
+
 // ---- modules and code ----
 
 pub struct Module {
@@ -197,7 +426,8 @@ pub struct Code {
     pub locals: usize,
     pub calldepth: Cell<usize>,
     pub ops: Box<[u8]>,
-    pub stmts: RefCell<Vec<usize>>, // where the OP_STMTs are
+    instrs: OnceCell<Box<[Instr]>>, // the ops decoded, when the code first runs
+    pub stmts: Vec<usize>,          // where the OP_STMTs are (as an index in instrs)
     pub trace: RefCell<Option<std::rc::Rc<crate::trace::TraceInfo>>>, // what the live editor traces of it
 }
 
@@ -208,23 +438,24 @@ impl Code {
     pub fn name(&self) -> Option<&Str> {
         self.debug.name.as_ref()
     }
+    #[inline]
+    pub fn instrs(&self) -> &[Instr] {
+        self.instrs.get_or_init(|| decode(self))
+    }
     pub fn nstmts(&self) -> usize {
-        self.stmts.borrow().len()
+        self.stmts.len()
     }
     /// the statement (from 1) the code is in at pc; 0 before the first
     pub fn stmt_at(&self, pc: usize) -> usize {
-        self.stmts.borrow().partition_point(|s| *s <= pc)
+        self.stmts.partition_point(|s| *s <= pc)
     }
-    /// how many CALLs or GLOBALs are before pc, counting bytes
-    pub fn pos_ops_for_pc(&self, pc: usize) -> usize {
-        let mut pos = 0;
-        for p in 0..pc.min(self.ops.len()) {
-            let op = self.ops[p];
-            if op == OP_GLOBAL || op == OP_INVOKE || op & 0xE0 == 0xE0 {
-                pos += 1;
-            }
-        }
-        pos
+    /// how many calls, invokes and globals are before pc: the compiler notes a position for each
+    fn pos_ops_for_pc(&self, pc: usize) -> usize {
+        let positioned = |i: &&Instr| {
+            matches!(i.op, Op::Global | Op::Call | Op::CallG | Op::CCall | Op::Invoke | Op::InvokeC)
+        };
+        let instrs = self.instrs();
+        instrs[..pc.min(instrs.len())].iter().filter(positioned).count()
     }
     /// the byte offset in the source of the call at pc, or None
     pub fn offset_at(&self, pc: usize) -> Option<i64> {
@@ -267,7 +498,7 @@ pub struct Closure {
     pub env: Option<Gc<Env>>,
 }
 
-/// a lazy argument: code of the caller from pc, run in its env when asked
+/// a lazy argument: code of the caller from pc (an index in its instrs), run in its env when asked
 pub struct Lazy {
     pub env: Gc<Env>,
     pub pc: usize,
@@ -452,7 +683,8 @@ impl<'a> Reader<'a> {
             locals,
             calldepth: Cell::new(calldepth),
             ops,
-            stmts: RefCell::new(stmts),
+            instrs: OnceCell::new(),
+            stmts,
             trace: RefCell::new(None),
         });
         codes.borrow_mut().push(code.clone());
@@ -519,35 +751,46 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// an operand that says how many scopes up
+fn read_depth(ops: &[u8], pc: &mut usize) -> LoadResult<()> {
+    u16::try_from(read_size(ops, pc)).map(|_| ()).map_err(|_| "scopes nested too deep".into())
+}
+
 /// the call depth and statements of code, and whether it is well formed
 fn scan(ops: &[u8]) -> LoadResult<(usize, Vec<usize>)> {
     let (mut depth, mut maxdepth) = (0usize, 0usize);
     let mut stmts = vec![];
     let mut pc = 0;
+    let mut at = 0; // how many ops before this one
     loop {
         if pc >= ops.len() {
             return Err("code runs past its end".into());
         }
         let op = ops[pc];
         pc += 1;
+        at += 1;
         match op {
             OP_END => break,
-            OP_STMT => stmts.push(pc - 1),
+            OP_STMT => stmts.push(at - 1),
             OP_TRUE | OP_FALSE | OP_NULL | OP_UNDEF | OP_ARGS | OP_THIS => {}
-            OP_INT | OP_SYSTEM | OP_GLOBAL | OP_LOCAL | OP_VGET | OP_ARG | OP_STORE | OP_VSTORE | OP_ENVARGS
-            | OP_ENVTHIS | OP_VENV => {
+            OP_INT | OP_SYSTEM | OP_GLOBAL | OP_LOCAL | OP_VGET | OP_ARG | OP_STORE | OP_VSTORE | OP_VENV => {
                 read_size(ops, &mut pc);
             }
+            OP_ENVARGS | OP_ENVTHIS => read_depth(ops, &mut pc)?,
             OP_MODULE | OP_BIND => {
                 read_ref(ops, &mut pc);
             }
-            OP_ENV | OP_EVGET | OP_ENVARG | OP_EVSTORE | OP_RSTORE | OP_VRSTORE | OP_EVENV => {
+            OP_RSTORE | OP_VRSTORE => {
                 read_size(ops, &mut pc);
+                read_size(ops, &mut pc);
+            }
+            OP_ENV | OP_EVGET | OP_ENVARG | OP_EVSTORE | OP_EVENV => {
+                read_depth(ops, &mut pc)?;
                 read_size(ops, &mut pc);
             }
             OP_EVRSTORE => {
                 read_size(ops, &mut pc);
-                read_size(ops, &mut pc);
+                read_depth(ops, &mut pc)?;
                 read_size(ops, &mut pc);
             }
             OP_INVOKE => {
@@ -652,7 +895,8 @@ fn empty_code(codes: &Codes) -> Gc<Code> {
         locals: 0,
         calldepth: Cell::new(0),
         ops: Box::new([OP_END]),
-        stmts: RefCell::new(vec![]),
+        instrs: OnceCell::new(),
+        stmts: vec![],
         trace: RefCell::new(None),
     });
     codes.borrow_mut().push(code.clone());
