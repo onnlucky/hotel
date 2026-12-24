@@ -212,3 +212,40 @@ test "an error in an if has the lines of its blocks and values":
         x = 1
         x.nosuch if x > 0
     assert lines(value) == 0
+
+test "the function of a block that ran is there when asked for, one for each run":
+    f = n ->
+        if n > 0:
+            var m = n
+            f(n - 1)
+            Error("end").throw
+        { n == 0 }:
+            Error("end").throw
+    trace = (catch: e -> return e.stack
+             f(1))
+    fnOf = i -> Object.get(trace.frame(i), "fn")
+    fns = 1.to(4).map(fnOf)
+    assert fns.all(isFunction)
+    assert 1.to(4).map(fnOf) == fns
+    assert fns[1] != fns[3] and fns[2] == fns[4] # two blocks, f twice
+    assert trace.frame(3).locals["m"] == 1
+
+test "a block that only reads a value gives that":
+    var v = 1
+    f = a ->
+        b = a + 1
+        g = i ->
+            { i == 1 }: a
+            { i == 2 }: b
+            { i == 3 }: i
+            { i == 4 }: v
+            { i == 5 }: "text"
+            { i == 6 }: null
+            { i == 7 }: true
+            {        }: -1
+        1.to(8).map: i -> g(i)
+    assert f(1) == [1, 2, 3, 1, "text", null, true, -1]
+    v = 5
+    assert f(2)[4] == 5
+    this_ = {x=3, get=(-> if(true, block=(-> this)))}
+    assert this_.get.x == 3

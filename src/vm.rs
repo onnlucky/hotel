@@ -1189,7 +1189,9 @@ impl Vm {
         } else if let Some(e) = Gc::get_mut_acyclic(&mut f.env) {
             let args = e.args.take();
             if let Some(p) = e.parent.take() {
-                Gc::drop_untrapped(p); // the function in args holds it too, and is let go of below
+                // the function in args holds it too, and is let go of below (a block without one: the
+                // frame that runs it, and is let go of after it)
+                Gc::drop_untrapped(p);
             }
             if e.link.get_mut().is_some() {
                 *e.link.get_mut() = None;
@@ -1324,9 +1326,16 @@ impl Vm {
     #[inline(always)]
     fn enter(&mut self, f: &mut CodeFrame, call: Gc<Args>, depth: usize) {
         let Value::Closure(closure) = &call.fn_ else { unreachable!("not a function of hotel") };
+        let parent = closure.env.clone();
+        self.enter_in(f, parent, call, depth);
+    }
+
+    /// the same, with the scope it runs in
+    #[inline(always)]
+    fn enter_in(&mut self, f: &mut CodeFrame, parent: Option<Gc<Env>>, call: Gc<Args>, depth: usize) {
+        let size = f.code.localnames.items.len();
         let e = Gc::get_mut_acyclic(&mut f.env).expect("the Env of a pooled frame is shared");
-        e.parent = closure.env.clone();
-        let size = closure.code.localnames.items.len();
+        e.parent = parent;
         if size > 0 {
             e.data.get_mut().resize(size, None);
         }
@@ -1341,15 +1350,25 @@ impl Vm {
         self.swap.is_none() && (self.max_depth == 0 || f.depth < self.max_depth)
     }
 
+    /// the value of the block i binds, when all it does is read that and nothing wants to see it run.
+    /// (An undefined does: it notes where it came by)
+    #[inline(always)]
+    fn block_value(&self, f: &CodeFrame, i: &Instr) -> Option<Value> {
+        if i.n == 0 || self.trace.is_some() {
+            return None;
+        }
+        let v = self.simple_value(f, &Instr { a: i.b, ..*i }, i.n);
+        (!v.is_undef()).then_some(v)
+    }
+
     /// run the block that is at in the data of the module, as a call without arguments: f is its
     /// frame then, on the stack above the one it was
     #[inline(always)]
     fn enter_block(&mut self, f: &mut Box<CodeFrame>, at: usize) {
         let Some(Value::Code(code)) = f.module().data.get(at) else { unreachable!("a Bind without code") };
-        let code = code.clone();
-        let mut callee = self.take_frame(&code);
-        let call = self.args_for(Value::Closure(gc(Closure { code, env: Some(f.env.clone()) })), []);
-        self.enter(&mut callee, call, f.depth + 1);
+        let mut callee = self.take_frame(code);
+        let call = self.args_for(Value::Code(code.clone()), []);
+        self.enter_in(&mut callee, Some(f.env.clone()), call, f.depth + 1);
         self.stack.push(Frame::Code(std::mem::replace(f, callee)));
     }
 
@@ -1364,11 +1383,11 @@ impl Vm {
 
     fn push_lazy_frame(&mut self, lazy: &Gc<Lazy>) -> Delivery {
         let args = lazy.env.args.as_ref().expect("lazy without args");
-        let Value::Closure(closure) = &args.fn_ else {
+        let Some(code) = args.code() else {
             return self.throw(self.error("lazy argument without its function"));
         };
         let depth = self.depth();
-        let mut f = self.take_frame(&closure.code);
+        let mut f = self.take_frame(code);
         f.own_env = Some(std::mem::replace(&mut f.env, lazy.env.clone()));
         self.push_frame(f, lazy.pc, true, depth);
         Ok(Value::Null)
@@ -2293,6 +2312,28 @@ impl Vm {
                                 f.calls.push(call);
                                 continue 'run;
                             }
+                            Op::CCall if i.n == GUARD_BLOCK && v.truthy() => {
+                                v = Value::Null;
+                                let block = &ins[pc];
+                                let next = ins[pc + 1].b as usize;
+                                if !self.under_goto(&f, &ins[next]) && self.may_enter(&f) {
+                                    if let Some(r) = self.block_value(&f, block) {
+                                        if self.tick_quick() {
+                                            pc = next;
+                                            break 'value r;
+                                        }
+                                    } else if self.tick_quick() {
+                                        f.pc = next;
+                                        self.enter_block(&mut f, block.a as usize);
+                                        input = Value::Null;
+                                        continue 'frame;
+                                    }
+                                }
+                                // (the block is made and called as it is)
+                                let call = self.start_call(&f, i);
+                                f.calls.push(call);
+                                continue 'run;
+                            }
                             Op::Call | Op::CCall => {
                                 let taken = i.op == Op::Call || v.truthy();
                                 v = Value::Null;
@@ -2342,6 +2383,10 @@ impl Vm {
                                     continue 'frame;
                                 }
                                 if quick && at != 0 && !lazy && self.may_enter(&f) && self.tick_quick_n(2) {
+                                    if let Some(r) = self.block_value(&f, &ins[at]) {
+                                        pc = a;
+                                        break 'value r;
+                                    }
                                     f.pc = a;
                                     self.enter_block(&mut f, ins[at].a as usize);
                                     input = Value::Null;
@@ -2792,8 +2837,7 @@ impl Vm {
         if let Some(v) = quick_arg(call, at) {
             return v.clone();
         }
-        let Value::Closure(c) = &call.fn_ else { return Value::Null };
-        let code = &c.code;
+        let Some(code) = call.code() else { return Value::Null };
         let Some(spec) = code.args.get(at) else { return Value::Null };
         if spec.this {
             return call.target.clone().unwrap_or_else(Value::undef);
@@ -2856,8 +2900,8 @@ impl Vm {
                 s.add_value(n);
             }
             if let Some(a) = &e.args {
-                if let Value::Closure(c) = &a.fn_ {
-                    for spec in c.code.args.iter() {
+                if let Some(code) = a.code() {
+                    for spec in code.args.iter() {
                         if let Some(n) = &spec.name {
                             s.add(n.as_str());
                         }

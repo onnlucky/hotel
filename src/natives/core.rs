@@ -818,8 +818,8 @@ pub fn env_local_object(vm: &Vm, env: &Gc<Env>) -> Gc<Object> {
         }
     }
     if let Some(args) = &env.args {
-        if let Value::Closure(c) = &args.fn_ {
-            for (i, spec) in c.code.args.iter().enumerate() {
+        if let Some(code) = args.code() {
+            for (i, spec) in code.args.iter().enumerate() {
                 let Some(name) = &spec.name else { continue };
                 put(name.clone(), vm.arg_value(&args, i));
             }

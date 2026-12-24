@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 
 use crate::args::Args;
+use crate::code::Closure;
 use crate::collections::List;
 use crate::heap::{gc, Gc};
 use crate::value::Value;
@@ -46,10 +47,23 @@ impl Env {
 
     /// the names of the locals: those of the code it is a call of
     pub fn names(&self) -> &[Value] {
-        match self.args.as_ref().map(|a| &a.fn_) {
-            Some(Value::Closure(c)) => &c.code.localnames.items,
-            _ => &[],
+        match self.args.as_ref().and_then(|a| a.code()) {
+            Some(code) => &code.localnames.items,
+            None => &[],
         }
+    }
+
+    /// the function it is a call of. A block that ran without one gets it now, kept after the locals
+    /// so it is the same one each time
+    pub fn function(&self) -> Value {
+        let Some(args) = &self.args else { return Value::Null };
+        let Value::Code(code) = &args.fn_ else { return args.fn_.clone() };
+        let size = code.localnames.items.len();
+        let mut data = self.data.borrow_mut();
+        if data.len() == size {
+            data.push(Some(Value::Closure(gc(Closure { code: code.clone(), env: self.parent.clone() }))));
+        }
+        data[size].clone().unwrap_or(Value::Null)
     }
 
     #[inline]

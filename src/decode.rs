@@ -22,7 +22,7 @@ pub enum Op {
     EVStore,  // d: depth, a: slot
     EVRStore, // d: depth, a: slot, b: which result
     /// a guard: its call when the value is true, else on from b
-    CCall, // a: size
+    CCall, // a: size, n: GUARD_BLOCK
     /// the name of the method (or field) to call on the value, the target of the MethodCall at b;
     /// c: past its invoke, n: MEMBER_INDEX for `value[i]` with a simple i
     Member, // a: index of the name in the data
@@ -51,7 +51,9 @@ pub enum Op {
     EnvArgs, // d: depth
     This,
     EnvThis, // d: depth
-    Bind,    // a: index in the data
+    /// a: index in the data. When the block only reads one value: n: the simple op that reads it from
+    /// here, with d and b: its a (n 0: it does more)
+    Bind,
     VEnv,    // a: slot
     EVEnv,   // d: depth, a: slot
     EVGet,   // d: depth, a: slot
@@ -320,6 +322,23 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
             ins[at].op = Op::CallG;
         }
     }
+    for at in 0..ins.len() {
+        match ins[at].op {
+            Op::Bind => {
+                let read = match data.get(ins[at].a as usize) {
+                    Some(Value::Code(block)) => read_of(block, code),
+                    _ => None,
+                };
+                if let Some(r) = read {
+                    ins[at] = Instr { n: r.op as u8, d: r.d, b: r.a, ..ins[at] };
+                }
+            }
+            Op::CCall if ins[at].a == 0 && ins[at + 1].op == Op::Bind && ins[at + 2].op == Op::InvokeC => {
+                ins[at].n = GUARD_BLOCK;
+            }
+            _ => {}
+        }
+    }
     // (last: what uses a value changes with these)
     mark_methods(&mut ins, module);
     mark_ifs(&mut ins, module, &close);
@@ -337,6 +356,49 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
         }
     }
     ins.into()
+}
+
+/// the simple op that gives in outer what block does, when that is all it does: read one value
+fn read_of(block: &Code, outer: &Code) -> Option<Instr> {
+    let ops = &block.ops;
+    if ops.first() != Some(&OP_STMT) || !block.args.is_empty() {
+        return None;
+    }
+    let mut pc = 2;
+    let mut i = Instr { op: Op::Null, n: 0, d: 0, a: 0, b: 0, c: 0 };
+    match *ops.get(1)? {
+        OP_NULL => {}
+        OP_TRUE => i.op = Op::True,
+        OP_FALSE => i.op = Op::False,
+        OP_INT => {
+            i.op = Op::Int;
+            i.a = read_size(ops, &mut pc) as u32;
+        }
+        OP_MODULE => match read_ref(ops, &mut pc) {
+            Ref::Data(at) => {
+                i.op = Op::Module;
+                i.a = at as u32;
+            }
+            Ref::Lit(Value::Null) => {}
+            Ref::Lit(Value::Bool(b)) => i.op = if b { Op::True } else { Op::False },
+            _ => return None,
+        },
+        op @ (OP_ENV | OP_EVGET | OP_ENVARG) => {
+            let depth = read_size(ops, &mut pc);
+            i.a = read_size(ops, &mut pc) as u32;
+            i.d = depth.saturating_sub(1) as u16;
+            i.op = match (op, depth) {
+                (OP_ENVARG, 0) if outer.args.get(i.a as usize).is_some_and(|s| !s.this) => Op::Arg,
+                (OP_ENVARG, 0) => return None,
+                (OP_ENVARG, _) => Op::EnvArg,
+                (_, 0) => Op::Local,
+                (OP_ENV, _) => Op::Env,
+                _ => Op::EVGet,
+            };
+        }
+        _ => return None,
+    }
+    (ops.get(pc) == Some(&OP_END)).then_some(i)
 }
 
 /// is ins a call of the `if` that is the native one now, up to its condition
@@ -460,6 +522,9 @@ pub const IF_THEN_LAZY: u8 = 1;
 pub const IF_ELSE_LAZY: u8 = 2;
 /// Instr::n of an IfThen: always make the call
 pub const IF_AS_CALL: u8 = 4;
+
+/// Instr::n of a CCall: what it calls is the block that follows
+pub const GUARD_BLOCK: u8 = 32;
 
 /// Instr::n of a Member
 pub const MEMBER_INDEX: u8 = 1;
