@@ -55,9 +55,6 @@ impl Opaque for Trace {
     fn kind_name(&self) -> &'static str {
         "Trace"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
     fn to_text(&self, v: &Value) -> String {
         format!("<Trace@{}>", crate::print::addr_text(v))
     }
@@ -963,7 +960,7 @@ fn break_signal(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
 // _break_stack(): the #StackTrace of the stopped task, its frames as they are now
 fn break_stack(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     let Some(t) = vm.tr.stopped.clone() else { return Value::Null.into() };
-    let task: Gc<dyn Opaque> = t.clone().into_opaque();
+    let task = t.clone().into_opaque();
     let trace = crate::vm::stack_trace_of(&t.inner.borrow().stack, 0, Value::Opaque(task));
     Value::Opaque(trace.into_opaque()).into()
 }

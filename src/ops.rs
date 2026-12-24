@@ -79,7 +79,7 @@ pub fn value_eq(a: &Value, b: &Value) -> bool {
             crate::heap::same(x, y)
                 || (x.table.len() == y.table.len() && x.table.entries.iter().all(|(k, _)| y.table.has(k)))
         }
-        (Opaque(x), Opaque(y)) => crate::heap::same(x, y) || x.equals(b),
+        (Opaque(x), Opaque(_)) => a.same(b) || x.equals(b),
         (UObject(x), UObject(y)) => crate::userclass::equals(x, y, &value_eq),
         _ => a.same(b),
     }

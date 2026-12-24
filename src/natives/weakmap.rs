@@ -530,9 +530,6 @@ impl Opaque for WeakMap {
             Weakly::Values(_) => "WeakValueMap",
         }
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
     fn to_text(&self, v: &Value) -> String {
         format!("<{}@{} {}>", self.kind_name(), crate::print::addr_text(v), self.len())
     }

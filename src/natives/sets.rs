@@ -393,9 +393,6 @@ impl crate::vm::Opaque for IdentitySet {
     fn kind_name(&self) -> &'static str {
         "IdentitySet"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
 impl IdentitySet {
     fn add(&self, v: Value) -> bool {

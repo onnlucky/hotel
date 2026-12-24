@@ -1,7 +1,6 @@
 // The methods of the VM's kinds of values: String, List, Map, Set, Args, the mutables, numbers,
 // and the globals that make them (Object, MutableList, MutableMap, Env, Int).
 
-use std::any::Any;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 
@@ -39,9 +38,6 @@ impl Opaque for Buffer {
     }
     fn lock(&self) -> Option<&crate::task::Lock> {
         Some(&self.lock)
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 }
 
@@ -991,7 +987,7 @@ fn unused(_: List) {}
 
 fn target_trace(args: &Args) -> Option<&crate::vm::StackTrace> {
     match &args.target {
-        Some(Value::Opaque(o)) => o.as_any().downcast_ref::<crate::vm::StackTrace>(),
+        Some(Value::Opaque(o)) => o.downcast_ref::<crate::vm::StackTrace>(),
         _ => None,
     }
 }

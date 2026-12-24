@@ -2,7 +2,6 @@
 // the host; reading and writing are commands, and a task that would block waits in io.tl's io loop
 // (_io_waitread, _io_waitwrite).
 
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
@@ -64,18 +63,12 @@ macro_rules! opaque_kind {
             fn kind_name(&self) -> &'static str {
                 $name
             }
-            fn as_any(&self) -> &dyn Any {
-                self
-            }
-        }
+                }
     };
 }
 impl Opaque for File {
     fn kind_name(&self) -> &'static str {
         "File"
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
     }
     fn to_text(&self, _v: &Value) -> String {
         let fd = if self.stream.closed.get() { -1 } else { self.stream.handle as i64 };
@@ -114,7 +107,7 @@ pub fn file_value_kind(handle: u64, kind: StreamKind) -> Value {
     Value::Opaque(crate::heap::gc_opaque(File { stream, reader, writer }))
 }
 
-fn of<T: 'static>(v: Option<&Value>) -> Option<Gc<T>> {
+fn of<T: crate::vm::Opaque>(v: Option<&Value>) -> Option<Gc<T>> {
     match v? {
         Value::Opaque(o) => downcast_opaque::<T>(o),
         _ => None,

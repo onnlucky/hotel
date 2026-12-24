@@ -31,9 +31,9 @@ pub mod tls;
 pub mod weakmap;
 pub mod zlib;
 
-use crate::heap::Gc;
+use crate::heap::{AnyOpaque, Gc};
 use crate::value::{Sym, Value};
-use crate::vm::{Opaque, Vm};
+use crate::vm::Vm;
 
 pub fn install(vm: &mut Vm) {
     core::install(vm);
@@ -69,7 +69,7 @@ pub fn install(vm: &mut Vm) {
 }
 
 /// the members of opaque values that are not methods of their kind
-pub fn opaque_resolve(_vm: &Vm, o: &Gc<dyn Opaque>, _v: &Value, name: &Sym) -> Option<Value> {
+pub fn opaque_resolve(_vm: &Vm, o: &AnyOpaque, _v: &Value, name: &Sym) -> Option<Value> {
     tasks::msg_queue_input_resolve(o).or_else(|| mutable::resolve(o, name))
 }
 

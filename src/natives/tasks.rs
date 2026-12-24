@@ -5,13 +5,13 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use crate::args::Args;
-use crate::heap::Gc;
+use crate::heap::{AnyOpaque, Gc};
 use crate::task::{Scheduler, Start, Task, TaskState};
 use crate::value::Value;
 use crate::vm::{downcast_opaque, Flow, NativeFrame, Opaque, Step, Vm};
 
 fn task_value(t: &Gc<Task>) -> Value {
-    let o: Gc<dyn Opaque> = t.clone().into_opaque();
+    let o = t.clone().into_opaque();
     Value::Opaque(o)
 }
 
@@ -321,7 +321,7 @@ fn task_error_stack(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let stack = if Gc::ptr_eq(&task, &vm.task) { vm.error_stack.clone() } else { task.inner.borrow().error_stack.clone() };
     match stack {
         Some(s) => {
-            let o: Gc<dyn Opaque> = s.into_opaque();
+            let o = s.into_opaque();
             Value::Opaque(o).into()
         }
         None => Value::Null.into(),
@@ -371,9 +371,6 @@ struct RendezvousState {
 impl Opaque for Queue {
     fn kind_name(&self) -> &'static str {
         "Queue"
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 
@@ -442,7 +439,7 @@ impl Queue {
 //. object Queue: passes values from one task to another, in order
 //. Queue.new: a new queue
 fn queue_new(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
-    let q: Gc<dyn Opaque> = Queue::new().into_opaque();
+    let q = Queue::new().into_opaque();
     Value::Opaque(q).into()
 }
 
@@ -561,28 +558,19 @@ impl Opaque for MsgQueue {
     fn kind_name(&self) -> &'static str {
         "MsgQueue"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
 impl Opaque for MsgQueueInput {
     fn kind_name(&self) -> &'static str {
         "MsgQueueInput"
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 impl Opaque for Message {
     fn kind_name(&self) -> &'static str {
         "Message"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
 
-fn opaque_of<T: 'static>(v: Option<&Value>) -> Option<Gc<T>> {
+fn opaque_of<T: crate::vm::Opaque>(v: Option<&Value>) -> Option<Gc<T>> {
     match v? {
         Value::Opaque(o) => downcast_opaque::<T>(o),
         _ => None,
@@ -592,8 +580,8 @@ fn opaque_of<T: 'static>(v: Option<&Value>) -> Option<Gc<T>> {
 fn msg_queue_new(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     let state = Gc::new(RefCell::new(QueueState { messages: VecDeque::new(), getters: VecDeque::new() }));
     let send = Value::Native(Vm::native_fn("send", msg_queue_send));
-    let input: Gc<dyn Opaque> = crate::heap::gc_opaque(MsgQueueInput { state: state.clone(), send });
-    let queue: Gc<dyn Opaque> = crate::heap::gc_opaque(MsgQueue { state, input: Value::Opaque(input) });
+    let input = crate::heap::gc_opaque(MsgQueueInput { state: state.clone(), send });
+    let queue = crate::heap::gc_opaque(MsgQueue { state, input: Value::Opaque(input) });
     Value::Opaque(queue).into()
 }
 
@@ -605,7 +593,7 @@ fn msg_queue_input(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 
 fn message_value(m: Gc<Message>) -> Value {
-    let o: Gc<dyn Opaque> = m.into_opaque();
+    let o = m.into_opaque();
     Value::Opaque(o)
 }
 
@@ -642,8 +630,8 @@ fn msg_queue_send(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 
 /// every method of a queue's input sends a message
-pub fn msg_queue_input_resolve(o: &Gc<dyn Opaque>) -> Option<Value> {
-    o.as_any().downcast_ref::<MsgQueueInput>().map(|i| i.send.clone())
+pub fn msg_queue_input_resolve(o: &AnyOpaque) -> Option<Value> {
+    o.downcast_ref::<MsgQueueInput>().map(|i| i.send.clone())
 }
 
 fn target_message(vm: &Vm, args: &Args) -> Result<Gc<Message>, Flow> {
@@ -740,7 +728,7 @@ fn scheduler_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None | Some(Value::Undef(_)) => true,
         Some(v) => v.truthy(),
     };
-    let s: Gc<dyn Opaque> = crate::heap::gc_opaque(Scheduler::new(locks, random));
+    let s = crate::heap::gc_opaque(Scheduler::new(locks, random));
     Value::Opaque(s).into()
 }
 
@@ -1034,7 +1022,7 @@ fn task_stacktrace(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Some(Value::Int(i)) if *i > 0 => *i as usize,
         _ => 0,
     };
-    let t: Gc<dyn Opaque> = vm.stack_trace(skip).into_opaque();
+    let t = vm.stack_trace(skip).into_opaque();
     Value::Opaque(t).into()
 }
 

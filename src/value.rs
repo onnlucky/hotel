@@ -15,10 +15,10 @@ use crate::args::Args;
 use crate::code::{Closure, Code, Lazy, Module};
 use crate::collections::{List, MList, MMap, MSet, Map, Object, Set};
 use crate::env::Env;
-use crate::heap::{addr, gc, same, Gc};
+use crate::heap::{addr, gc, same, AnyOpaque, Gc, Header};
 use crate::number::Decimal;
 use crate::undefined::Undef;
-use crate::vm::{Class, Native, Opaque};
+use crate::vm::{Class, Native};
 
 // ---- strings and symbols ----
 
@@ -225,12 +225,17 @@ pub fn sym(s: &str) -> Sym {
 
 // ---- values ----
 
-#[derive(Clone)]
+// Two words: which kind, and the number or the pointer. The kinds that are not counted come first,
+// so whether to count is one comparison. The kind fills its word (u64): as a byte, reading a Value
+// whole just after its kind was written makes the processor wait for the write (a fifth of all time).
+#[repr(u64)]
 pub enum Value {
     Null,
     Bool(bool),
     Int(i64),
     Float(f64),
+    /// a global the linker could not find
+    Unknown,
     Undef(Undef),
     Str(Str),
     Big(Gc<BigInt>),
@@ -256,67 +261,66 @@ pub enum Value {
     UClass(Gc<crate::userclass::UserClass>),
     UObject(Gc<crate::userclass::UserObject>),
     /// all other kinds of values: Buffer, StackTrace, ...
-    Opaque(Gc<dyn Opaque>),
-    /// a global the linker could not find
-    Unknown,
+    Opaque(AnyOpaque),
+}
+
+const _: () = assert!(std::mem::size_of::<Value>() == 16 && std::mem::size_of::<Option<Value>>() == 16);
+
+impl Clone for Value {
+    #[inline]
+    fn clone(&self) -> Value {
+        if let Some(h) = self.header() {
+            h.retain();
+        }
+        // the bits of a Value are its kind and a plain value, or a pointer counted just now
+        unsafe { std::ptr::read(self) }
+    }
 }
 
 impl Value {
+    /// the header of its box in the heap; None for a plain value
+    #[inline(always)]
+    pub fn header(&self) -> Option<&Header> {
+        use Value::*;
+        Some(match self {
+            Null | Bool(_) | Int(_) | Float(_) | Unknown => return None,
+            Str(g) => g.0.header(),
+            Undef(g) => g.0.header(),
+            Big(g) => g.header(),
+            Dec(g) => g.header(),
+            List(g) => g.header(),
+            Object(g) => g.header(),
+            Map(g) => g.header(),
+            Set(g) => g.header(),
+            MList(g) => g.header(),
+            MMap(g) => g.header(),
+            MSet(g) => g.header(),
+            Args(g) => g.header(),
+            Result(g) => g.header(),
+            Closure(g) => g.header(),
+            Lazy(g) => g.header(),
+            LazyData(g) => g.header(),
+            Native(g) => g.header(),
+            Class(g) => g.header(),
+            Env(g) => g.header(),
+            Code(g) => g.header(),
+            Module(g) => g.header(),
+            UClass(g) => g.header(),
+            UObject(g) => g.header(),
+            Opaque(g) => g.header(),
+        })
+    }
+
     /// can this value never be part of a cycle (see heap.rs)
     #[inline]
     pub fn acyclic(&self) -> bool {
-        use crate::heap::Gc as G;
-        match self {
-            Value::Undef(u) => !G::may_cycle(&u.0),
-            Value::List(g) => !G::may_cycle(g),
-            Value::Object(g) => !G::may_cycle(g),
-            Value::Map(g) => !G::may_cycle(g),
-            Value::Set(g) => !G::may_cycle(g),
-            Value::MList(g) => !G::may_cycle(g),
-            Value::MMap(g) => !G::may_cycle(g),
-            Value::MSet(g) => !G::may_cycle(g),
-            Value::Args(g) => !G::may_cycle(g),
-            Value::Result(g) => !G::may_cycle(g),
-            Value::Closure(g) => !G::may_cycle(g),
-            Value::Lazy(g) => !G::may_cycle(g),
-            Value::LazyData(g) => !G::may_cycle(g),
-            Value::Env(g) => !G::may_cycle(g),
-            Value::UClass(g) => !G::may_cycle(g),
-            Value::UObject(g) => !G::may_cycle(g),
-            Value::Opaque(g) => !G::may_cycle(g),
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Big(_)
-            | Value::Dec(_) | Value::Native(_) | Value::Class(_) | Value::Code(_) | Value::Module(_)
-            | Value::Unknown => true,
-        }
+        !self.header().is_some_and(|h| h.may_cycle())
     }
 }
 
 impl crate::heap::Trace for Value {
     fn trace(&self, t: &mut crate::heap::Tracer) {
-        match self {
-            Value::Undef(u) => t.gc(&u.0),
-            Value::List(g) => t.gc(g),
-            Value::Object(g) => t.gc(g),
-            Value::Map(g) => t.gc(g),
-            Value::Set(g) => t.gc(g),
-            Value::MList(g) => t.gc(g),
-            Value::MMap(g) => t.gc(g),
-            Value::MSet(g) => t.gc(g),
-            Value::Args(g) => t.gc(g),
-            Value::Result(g) => t.gc(g),
-            Value::Closure(g) => t.gc(g),
-            Value::Lazy(g) => t.gc(g),
-            Value::LazyData(g) => t.gc(g),
-            Value::Env(g) => t.gc(g),
-            Value::UClass(g) => t.gc(g),
-            Value::UObject(g) => t.gc(g),
-            Value::Opaque(g) => t.gc(g),
-            // never part of a cycle: plain values, and what the VM keeps for good (natives, the
-            // built-in classes, code and modules)
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Big(_)
-            | Value::Dec(_) | Value::Native(_) | Value::Class(_) | Value::Code(_) | Value::Module(_)
-            | Value::Unknown => {}
-        }
+        t.value(self)
     }
 }
 
@@ -448,54 +452,16 @@ impl Value {
         }
     }
 
+    #[inline]
     pub fn heap_addr(&self) -> Option<usize> {
-        use Value::*;
-        Some(match self {
-            Str(s) => s.addr(),
-            Big(v) => addr(v),
-            Dec(v) => addr(v),
-            List(v) => addr(v),
-            Object(v) => addr(v),
-            Map(v) => addr(v),
-            Set(v) => addr(v),
-            MList(v) => addr(v),
-            MMap(v) => addr(v),
-            MSet(v) => addr(v),
-            Args(v) => addr(v),
-            Result(v) => addr(v),
-            Closure(v) => addr(v),
-            Lazy(v) => addr(v),
-            LazyData(v) => addr(v),
-            Native(v) => addr(v),
-            Class(v) => addr(v),
-            Env(v) => addr(v),
-            Code(v) => addr(v),
-            Module(v) => addr(v),
-            UClass(v) => addr(v),
-            UObject(v) => addr(v),
-            Opaque(v) => addr(v),
-            _ => return None,
-        })
+        self.header().map(|h| h.addr())
     }
 
     /// a WeakMap or WeakValueMap holds this value weakly (or no longer); false when it cannot be: a
     /// plain value, or one the VM keeps to itself
     pub fn set_weak(&self, on: bool) -> bool {
-        match self {
-            Value::List(g) => Gc::set_weak(g, on),
-            Value::Object(g) => Gc::set_weak(g, on),
-            Value::Map(g) => Gc::set_weak(g, on),
-            Value::Set(g) => Gc::set_weak(g, on),
-            Value::MList(g) => Gc::set_weak(g, on),
-            Value::MMap(g) => Gc::set_weak(g, on),
-            Value::MSet(g) => Gc::set_weak(g, on),
-            Value::Args(g) => Gc::set_weak(g, on),
-            Value::Closure(g) => Gc::set_weak(g, on),
-            Value::Native(g) => Gc::set_weak(g, on),
-            Value::Class(g) => Gc::set_weak(g, on),
-            Value::UClass(g) => Gc::set_weak(g, on),
-            Value::UObject(g) => Gc::set_weak(g, on),
-            Value::Opaque(g) => Gc::set_weak(g, on),
+        match self.header() {
+            Some(h) if self.can_be_weak() => h.set_weak(on),
             _ => return false,
         }
         true
@@ -504,23 +470,10 @@ impl Value {
         use Value::*;
         matches!(self, List(_) | Object(_) | Map(_) | Set(_) | MList(_) | MMap(_) | MSet(_) | Args(_) | Closure(_) | Native(_) | Class(_) | UClass(_) | UObject(_) | Opaque(_))
     }
-    /// see Gc::may_cycle_now
+    /// see Header::may_cycle_now
     pub fn may_cycle_now(&self) {
-        match self {
-            Value::List(g) => Gc::may_cycle_now(g),
-            Value::Object(g) => Gc::may_cycle_now(g),
-            Value::Map(g) => Gc::may_cycle_now(g),
-            Value::Set(g) => Gc::may_cycle_now(g),
-            Value::MList(g) => Gc::may_cycle_now(g),
-            Value::MMap(g) => Gc::may_cycle_now(g),
-            Value::MSet(g) => Gc::may_cycle_now(g),
-            Value::Args(g) => Gc::may_cycle_now(g),
-            Value::Closure(g) => Gc::may_cycle_now(g),
-            Value::Native(g) => Gc::may_cycle_now(g),
-            Value::Class(g) => Gc::may_cycle_now(g),
-            Value::UClass(g) => Gc::may_cycle_now(g),
-            Value::UObject(g) => Gc::may_cycle_now(g),
-            Value::Opaque(g) => Gc::may_cycle_now(g),
+        match self.header() {
+            Some(h) if self.can_be_weak() => h.may_cycle_now(),
             _ => {}
         }
     }

@@ -259,9 +259,6 @@ impl Opaque for Hash {
     fn kind_name(&self) -> &'static str {
         "Hash"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
     fn to_text(&self, _v: &Value) -> String {
         let n = self.state.borrow().count;
         format!("<Hash {} of {} byte{}>", self.name, n, if n == 1 { "" } else { "s" })

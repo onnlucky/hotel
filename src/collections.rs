@@ -1,6 +1,6 @@
 // The collections: List, Object (keyed by symbols), Map, Set and their mutable kinds.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
@@ -28,7 +28,7 @@ impl List {
 
 thread_local! {
     static EMPTY_LIST: Gc<List> = gc(List::new(vec![]));
-    static EMPTY_OBJECT: Gc<Object> = gc(Object::from_sorted(Gc::from(vec![]), vec![]));
+    static EMPTY_OBJECT: Gc<Object> = gc(Object::from_sorted(Keys::new(vec![]), vec![]));
 }
 
 pub fn empty_list() -> Gc<List> {
@@ -41,9 +41,30 @@ pub fn empty_list() -> Gc<List> {
 // installed into a class's methods by the boot script).
 
 pub struct Object {
-    pub keys: Gc<[Sym]>,
+    pub keys: Gc<Keys>,
     pub vals: RefCell<Vec<Value>>,
-    index: std::cell::OnceCell<HashMap<usize, usize, PtrHash>>, // key address -> position, for big objects
+}
+
+/// the keys of an Object, shared by those made from it with other values
+pub struct Keys {
+    names: Box<[Sym]>,
+    index: OnceCell<HashMap<usize, usize, PtrHash>>, // key address -> position, for big objects
+}
+
+impl Keys {
+    fn new(names: Vec<Sym>) -> Gc<Keys> {
+        gc(Keys { names: names.into(), index: OnceCell::new() })
+    }
+}
+impl std::ops::Deref for Keys {
+    type Target = [Sym];
+    #[inline]
+    fn deref(&self) -> &[Sym] {
+        &self.names
+    }
+}
+impl Trace for Keys {
+    const MAY_CYCLE: bool = false;
 }
 
 /// a hasher for addresses: they are unique already, only spread them
@@ -76,8 +97,8 @@ impl Object {
     pub fn empty() -> Gc<Object> {
         EMPTY_OBJECT.with(|o| o.clone())
     }
-    pub fn from_sorted(keys: Gc<[Sym]>, vals: Vec<Value>) -> Object {
-        Object { keys, vals: RefCell::new(vals), index: std::cell::OnceCell::new() }
+    pub fn from_sorted(keys: Gc<Keys>, vals: Vec<Value>) -> Object {
+        Object { keys, vals: RefCell::new(vals) }
     }
     /// from pairs in any order; a later key wins
     pub fn from_pairs(pairs: Vec<(Sym, Value)>) -> Gc<Object> {
@@ -95,7 +116,7 @@ impl Object {
             keys.push(k);
             vals.push(v);
         }
-        gc(Object::from_sorted(Gc::from(keys), vals))
+        gc(Object::from_sorted(Keys::new(keys), vals))
     }
     pub fn len(&self) -> usize {
         self.keys.len()
@@ -106,7 +127,7 @@ impl Object {
         if self.keys.len() <= OBJECT_SCAN {
             return self.keys.iter().position(|k| k.ptr_eq(key));
         }
-        let index = self.index.get_or_init(|| self.keys.iter().enumerate().map(|(i, k)| (k.addr(), i)).collect());
+        let index = self.keys.index.get_or_init(|| self.keys.iter().enumerate().map(|(i, k)| (k.addr(), i)).collect());
         index.get(&key.addr()).copied()
     }
     pub fn get(&self, key: &Sym) -> Option<Value> {

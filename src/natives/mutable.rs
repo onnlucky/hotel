@@ -8,7 +8,7 @@ use std::cell::RefCell;
 
 use crate::args::Args;
 use crate::collections::Object;
-use crate::heap::Gc;
+use crate::heap::{AnyOpaque, Gc};
 use crate::value::{Sym, Value};
 use crate::vm::{downcast_opaque, Flow, Opaque, Vm};
 
@@ -19,9 +19,6 @@ pub struct Mutable {
 impl Opaque for Mutable {
     fn kind_name(&self) -> &'static str {
         "Mutable"
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 
@@ -34,7 +31,7 @@ fn mutable_new(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Some(Value::Object(o)) => o.clone(),
         _ => Object::empty(),
     };
-    let m: Gc<dyn Opaque> = crate::heap::gc_opaque(Mutable { data: RefCell::new(data) });
+    let m = crate::heap::gc_opaque(Mutable { data: RefCell::new(data) });
     Value::Opaque(m).into()
 }
 
@@ -54,8 +51,8 @@ fn find(data: &Gc<Object>, name: &str) -> Option<Value> {
 }
 
 /// what a message to a Mutable resolves to (mutableSend)
-pub fn resolve(o: &Gc<dyn Opaque>, name: &Sym) -> Option<Value> {
-    let m = o.as_any().downcast_ref::<Mutable>()?;
+pub fn resolve(o: &AnyOpaque, name: &Sym) -> Option<Value> {
+    let m = o.downcast_ref::<Mutable>()?;
     let data = m.data.borrow().clone();
     if let Some(v) = find(&data, name.as_str()) {
         return Some(v);

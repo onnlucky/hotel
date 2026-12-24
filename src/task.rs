@@ -153,9 +153,6 @@ impl Opaque for Scheduler {
     fn kind_name(&self) -> &'static str {
         "Scheduler"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
     fn to_text(&self, v: &Value) -> String {
         format!("<Scheduler@{}>", crate::print::addr_text(v))
     }
@@ -667,9 +664,6 @@ impl Task {
 impl Opaque for Task {
     fn kind_name(&self) -> &'static str {
         "Task"
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
     fn to_text(&self, v: &Value) -> String {
         format!("<Task@{} - {}>", crate::print::addr_text(v), self.state.get().name())

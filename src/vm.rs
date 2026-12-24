@@ -15,7 +15,7 @@ use crate::args::Args;
 use crate::code::*;
 use crate::collections::{List, Object};
 use crate::env::Env;
-use crate::heap::{gc, Gc};
+use crate::heap::{gc, AnyOpaque, Gc};
 use crate::number::NumCtx;
 use crate::undefined::Undef;
 use crate::value::{Str, Sym, Value};
@@ -92,7 +92,6 @@ pub struct Class {
 /// any other kind of value: buffers, stack traces, user objects, ...
 pub trait Opaque: Any {
     fn kind_name(&self) -> &'static str;
-    fn as_any(&self) -> &dyn Any;
     fn to_text(&self, v: &Value) -> String {
         format!("<{}@{}>", self.kind_name(), crate::print::addr_text(v))
     }
@@ -111,9 +110,9 @@ pub trait Opaque: Any {
     }
 }
 
-pub fn opaque<T: 'static>(v: &Value) -> Option<&T> {
+pub fn opaque<T: Opaque>(v: &Value) -> Option<&T> {
     match v {
-        Value::Opaque(o) => o.as_any().downcast_ref::<T>(),
+        Value::Opaque(o) => o.downcast_ref::<T>(),
         _ => None,
     }
 }
@@ -319,9 +318,6 @@ impl Opaque for StackTrace {
     fn kind_name(&self) -> &'static str {
         "StackTrace"
     }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
     fn to_text(&self, _v: &Value) -> String {
         match self.entries.first() {
             None => "<StackTrace>".into(),
@@ -428,7 +424,7 @@ pub struct Vm {
     /// the cycle collector can do this
     pub modules: Vec<Gc<Module>>,
     /// the compiled compiler (modules/compiler.tlb), for _vm_get_compiler
-    pub compiler: Option<Gc<[u8]>>,
+    pub compiler: Option<std::rc::Rc<[u8]>>,
     /// seconds since the epoch, for time() (the clock above only measures)
     pub wall_clock: fn() -> f64,
     /// fills the bytes from a secure random source; false when there is none (crypto.randomBytes)
@@ -711,7 +707,7 @@ impl Vm {
             } else {
                 stack_trace_of(&t.inner.borrow().stack, 0, Value::Opaque(t.clone().into_opaque()))
             };
-            let o: Gc<dyn Opaque> = stack.into_opaque();
+            let o = stack.into_opaque();
             let stack = Value::Opaque(o);
             let waits = if i == 0 { Some(on.clone()) } else { t.inner.borrow().waits_on.clone() };
             let next = &tasks[(i + 1) % n];
@@ -2445,12 +2441,8 @@ impl Vm {
     }
 }
 
-pub fn downcast_opaque<T: 'static>(o: &Gc<dyn Opaque>) -> Option<Gc<T>> {
-    if o.as_any().downcast_ref::<T>().is_none() {
-        return None;
-    }
-    // the same allocation: the Opaque is a T
-    Some(unsafe { o.cast::<T>() })
+pub fn downcast_opaque<T: Opaque>(o: &AnyOpaque) -> Option<Gc<T>> {
+    o.downcast()
 }
 
 /// the parameter (index into argspec) argument `arg` of a call with these names goes to

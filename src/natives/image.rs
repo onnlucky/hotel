@@ -25,9 +25,6 @@ impl Opaque for Image {
     fn kind_name(&self) -> &'static str {
         "Image"
     }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
     fn to_text(&self, _v: &Value) -> String {
         format!("<Image {}x{}>", self.width, self.height)
     }
