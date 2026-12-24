@@ -99,7 +99,8 @@ fn callee(args: &Args, fn_: Option<Value>) -> Option<(Value, bool)> {
 }
 
 /// a call of f as the interpreter makes it: an undefined argument is an error unless f takes it, one
-/// that f has as lazy is passed as a thunk
+/// that f has as lazy is passed as a thunk. data comes from Vm::take_vec: it and the Args are used again
+/// when the call is done, unless f kept its args
 fn call(vm: &mut Vm, f: &Value, mut data: Vec<Value>) -> Step {
     for (at, v) in data.iter_mut().enumerate() {
         if v.is_undef() {
@@ -128,6 +129,12 @@ fn call(vm: &mut Vm, f: &Value, mut data: Vec<Value>) -> Step {
     }
     let call = vm.make_args(Args::new(f.clone(), data));
     Step::Call(call)
+}
+
+fn call_two(vm: &mut Vm, f: &Value, a: Value, b: Value) -> Step {
+    let mut data = vm.take_vec(2);
+    data.extend([a, b]);
+    call(vm, f, data)
 }
 
 /// the error for undefined v, given to the function called name
@@ -215,7 +222,7 @@ impl Each {
         }
         let at = self.at;
         self.at += 1;
-        let mut data = Vec::with_capacity(4);
+        let mut data = vm.take_vec(4);
         if let To::Last(v) = &self.to {
             data.push(v.clone());
         }
@@ -1023,12 +1030,12 @@ impl Sort {
     fn step(&mut self, vm: &mut Vm) -> Step {
         let mut left = 200;
         match self.next() {
-            Some((a, b)) if self.compare.is_none() => call(vm, &self.f, vec![a, b]),
+            Some((a, b)) if self.compare.is_none() => call_two(vm, &self.f, a, b),
             Some(mut two) => loop {
                 left -= 1;
                 if left == 0 {
                     // a call now and then, for the task's limits and the other tasks
-                    return call(vm, &self.f, vec![two.0, two.1]);
+                    return call_two(vm, &self.f, two.0, two.1);
                 }
                 let order = self.compare.unwrap()(&two.0, &two.1);
                 self.answer(order == -1);

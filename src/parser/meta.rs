@@ -299,26 +299,6 @@ pub fn list_of(arr: Option<Vec<Value>>) -> Value {
     }
 }
 
-/// the symbol of a name in the source here or in a grammar: found by its address, there are few
-fn sym_of(name: &'static str) -> Sym {
-    const SIZE: usize = 256;
-    thread_local! {
-        static SYMS: RefCell<Vec<Option<(&'static str, Sym)>>> = RefCell::new(vec![None; SIZE]);
-    }
-    let addr = name.as_ptr() as usize;
-    SYMS.with(|syms| {
-        let slot = &mut syms.borrow_mut()[(addr ^ addr >> 8) % SIZE];
-        match slot {
-            Some((n, sym)) if std::ptr::eq(*n, name) => sym.clone(),
-            _ => {
-                let sym = Str::sym(name);
-                *slot = Some((name, sym.clone()));
-                sym
-            }
-        }
-    })
-}
-
 /// the keys of the objects that have the same names: sorted, and for each the value it gets
 struct Shape {
     names: Vec<&'static str>,
@@ -575,7 +555,7 @@ pub fn prim_text(p: &mut Parser, pos: usize, text: &str, ignored: bool) -> State
 // ---- the functions of the actions ----
 
 fn sym(s: &'static str) -> Value {
-    Value::Str(sym_of(s))
+    Value::Str(Str::sym(s))
 }
 fn obj<const N: usize>(pairs: [(&'static str, Value); N]) -> Value {
     object_of(pairs)
@@ -592,14 +572,14 @@ fn items(v: Value) -> Vec<Value> {
 }
 fn get(o: &Value, key: &'static str) -> Option<Value> {
     match o {
-        Value::Object(o) => o.get(&sym_of(key)),
+        Value::Object(o) => o.get(&Str::sym(key)),
         _ => None,
     }
 }
 /// a field of an object that is not used after: taken out when nothing else has the object
 fn take(o: &mut Value, key: &'static str) -> Option<Value> {
     let Value::Object(o) = o else { return None };
-    let at = o.index(&sym_of(key))?;
+    let at = o.index(&Str::sym(key))?;
     match Gc::get_mut_acyclic(o) {
         Some(o) => Some(std::mem::replace(&mut o.vals.get_mut()[at], Value::Null)),
         None => Some(o.value_at(at)),
@@ -608,7 +588,7 @@ fn take(o: &mut Value, key: &'static str) -> Option<Value> {
 /// o with key set to v, in place when nothing else has the object
 fn set(o: Value, key: &'static str, v: Value) -> Value {
     let Value::Object(mut o) = o else { return o };
-    let key = sym_of(key);
+    let key = Str::sym(key);
     if let Some(at) = o.index(&key) {
         if let Some(o) = Gc::get_mut_acyclic(&mut o) {
             o.vals.get_mut()[at] = v;

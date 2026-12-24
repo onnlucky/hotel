@@ -1045,7 +1045,7 @@ impl Vm {
 
     /// an empty argument list for a call of size arguments
     #[inline]
-    fn take_vec(&mut self, size: usize) -> Vec<Value> {
+    pub fn take_vec(&mut self, size: usize) -> Vec<Value> {
         match self.vec_pool.pop() {
             Some(v) => v,
             None => Vec::with_capacity(size.max(4)),
