@@ -849,8 +849,6 @@ pub fn gc_opaque<T: Opaque + Trace>(v: T) -> AnyOpaque {
     Gc::new(v).into_opaque()
 }
 
-
-
 #[cfg(test)]
 mod tests {
     use crate::collections::List;

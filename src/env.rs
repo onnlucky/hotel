@@ -64,8 +64,6 @@ impl Env {
         }
     }
 
-
-
     /// the env depth scopes up, without counting it
     #[inline]
     pub fn parent_ref(&self, depth: usize) -> Option<&Env> {
@@ -75,7 +73,6 @@ impl Env {
         }
         Some(env)
     }
-
 
     /// link this env to an earlier one, taking its values
     pub fn link_to(&self, link: &Gc<Env>, localvars: Option<&Gc<List>>) {
