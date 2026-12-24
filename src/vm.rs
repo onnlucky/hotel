@@ -60,6 +60,7 @@ pub const FAST_GTE: u8 = 10;
 pub const FAST_OPS: &[&str] = &["add", "sub", "mul", "mod", "eq", "neq", "lt", "lte", "gt", "gte"];
 
 /// not operators, but natives the interpreter knows
+pub const OP_IS_IF: u8 = 251;
 pub const OP_IS_LIST_GET: u8 = 252;
 pub const OP_IS_MLIST_GET: u8 = 253;
 pub const OP_IS_OPASSIGN: u8 = 254;
@@ -1334,6 +1335,33 @@ impl Vm {
         self.start_frame(f, 0, false, depth);
     }
 
+    /// may a function of hotel run next to f without a look at what it is
+    #[inline(always)]
+    fn may_enter(&self, f: &CodeFrame) -> bool {
+        self.swap.is_none() && (self.max_depth == 0 || f.depth < self.max_depth)
+    }
+
+    /// run the block that is at in the data of the module, as a call without arguments: f is its
+    /// frame then, on the stack above the one it was
+    #[inline(always)]
+    fn enter_block(&mut self, f: &mut Box<CodeFrame>, at: usize) {
+        let Some(Value::Code(code)) = f.module().data.get(at) else { unreachable!("a Bind without code") };
+        let code = code.clone();
+        let mut callee = self.take_frame(&code);
+        let call = self.args_for(Value::Closure(gc(Closure { code, env: Some(f.env.clone()) })), []);
+        self.enter(&mut callee, call, f.depth + 1);
+        self.stack.push(Frame::Code(std::mem::replace(f, callee)));
+    }
+
+    /// run the lazy argument of f that starts at pc: f is its frame then
+    #[inline(always)]
+    fn enter_lazy(&mut self, f: &mut Box<CodeFrame>, pc: usize) {
+        let mut callee = self.take_frame(&f.code);
+        callee.own_env = Some(std::mem::replace(&mut callee.env, f.env.clone()));
+        self.start_frame(&mut callee, pc, true, f.depth);
+        self.stack.push(Frame::Code(std::mem::replace(f, callee)));
+    }
+
     fn push_lazy_frame(&mut self, lazy: &Gc<Lazy>) -> Delivery {
         let args = lazy.env.args.as_ref().expect("lazy without args");
         let Value::Closure(closure) = &args.fn_ else {
@@ -2283,6 +2311,52 @@ impl Vm {
                                 pc += 1;
                                 continue 'run;
                             }
+                            Op::IfCall => {
+                                v = Value::Null;
+                                continue 'run;
+                            }
+                            Op::IfThen => {
+                                let cond = take(&mut v).first();
+                                let yes = cond.truthy();
+                                let at = if yes { i.b } else { i.c } as usize;
+                                let lazy = i.n & if yes { IF_THEN_LAZY } else { IF_ELSE_LAZY } != 0;
+                                let invoke = &ins[a - 1];
+                                let quick = i.n & IF_AS_CALL == 0
+                                    && self.op_of(&f, invoke) == OP_IS_IF
+                                    && !self.under_goto(&f, &ins[a]);
+                                if quick && at == 0 && self.tick_quick() {
+                                    pc = a;
+                                    break 'value Value::Null;
+                                }
+                                if quick && at != 0 && lazy && self.tick_quick_n(2) {
+                                    if ins[at].op.is_simple() && ins[at].c as usize == at + 1 {
+                                        let r = self.simple_value(&f, &ins[at], ins[at].op as u8);
+                                        if !r.is_undef() {
+                                            pc = a;
+                                            break 'value r;
+                                        }
+                                    }
+                                    f.pc = a;
+                                    self.enter_lazy(&mut f, at);
+                                    input = Value::Null;
+                                    continue 'frame;
+                                }
+                                if quick && at != 0 && !lazy && self.may_enter(&f) && self.tick_quick_n(2) {
+                                    f.pc = a;
+                                    self.enter_block(&mut f, ins[at].a as usize);
+                                    input = Value::Null;
+                                    continue 'frame;
+                                }
+                                // the call as it is
+                                let mut call = self.start_call(&f, &ins[invoke.b as usize]);
+                                call.set_fn(code.module_ref().linked.borrow()[invoke.a as usize].clone());
+                                call.add(cond);
+                                if call.flags & ENTRY_LAZY != 0 {
+                                    pc = add_lazy(self, &mut call, &f.env, ins, pc);
+                                }
+                                f.calls.push(call);
+                                continue 'run;
+                            }
                             Op::OpAssignCall => {
                                 v = Value::Null;
                                 pc += 4;
@@ -2493,8 +2567,7 @@ impl Vm {
                         _ if under_goto => {}
                         // a function of hotel is the frame to run now, when invoke would only push it
                         Value::Closure(c) => {
-                            let plain = self.swap.is_none() && (self.max_depth == 0 || f.depth < self.max_depth);
-                            if plain && call.target.as_ref().map_or(true, |t| crate::task::lock_of(t).is_none()) && self.tick_quick() {
+                            if self.may_enter(&f) && call.target.as_ref().map_or(true, |t| crate::task::lock_of(t).is_none()) && self.tick_quick() {
                                 let mut callee = self.take_frame(&c.code);
                                 self.enter(&mut callee, call, f.depth + 1);
                                 self.stack.push(Frame::Code(std::mem::replace(&mut f, callee)));

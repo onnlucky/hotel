@@ -141,3 +141,74 @@ test "an index that is a var, on a list and a mutable one":
     assert [xs[i], ms[i], xs[last], ms[last]] == [2, 2, 3, 3]
     assert isUndefined(xs[past])
     assert isUndefined(ms[past])
+
+test "if gives what is chosen, however it is called":
+    yes = -> true
+    size = n ->
+        if n > 10: "big"
+        else if yes() and n > 5: "middle"
+        else: "small"
+    assert [size(11), size(6), size(1)] == ["big", "middle", "small"]
+    assert if(1 > 2, "a", "b") == "b"
+    assert if(yes(), "a") == "a"
+    assert if(1 > 2, "a") == null
+    assert if(1 > 2, block="a", else=(-> "c")) == "c"
+    assert if(block="a", 1 < 2) == "a"
+    assert isFunction(if(yes(), (-> 1)))
+    assert if([1][2], "a", "b") == "b"
+    several = n ->
+        if n: return 1, 2
+        else: return 3, 4
+    a, b = several(true)
+    c, d = several(false)
+    assert [a, b, c, d] == [1, 2, 3, 4]
+    # nested in a condition, an argument, a goto
+    assert if(if(yes(), false, true), 1, if(yes(), 2, 3)) == 2
+    down = n -> if(n > 0, (goto down(n - 1)), "done")
+    assert down(20_000) == "done"
+
+test "an if of another name or meaning is a call like any other":
+    var seen = 0
+    chosen = if
+    assert chosen(true, seen += 1) == 1
+    own = ->
+        if = (cond, &then -> [cond, then()])
+        r = if(1 > 2, seen += 1)
+        r
+    assert own() == [false, 2]
+
+test "a block of an if has its own vars, for each time it runs":
+    fs = List.mutable
+    1.to(3): i ->
+        if i != 2:
+            var n = i * 10
+            fs.add(-> n += 1)
+            n += 5
+    assert fs.map(f -> f()) == [16, 36]
+    assert fs.map(f -> f()) == [17, 37]
+    # and a catch; args are those of the function
+    g = a ->
+        if a > 0:
+            catch: e -> "caught $e"
+            throw "x"
+            1
+    f = a ->
+        n = (if a > 0: args.size)
+        got = g(a)
+        [n, args.size, got]
+    assert f(1, 2) == [2, 2, "caught x"]
+
+test "an error in an if has the lines of its blocks and values":
+    lines = f ->
+        t = Task.new.run(f)
+        t.result
+        s = t.errorStack
+        s.frame(1).line - s.frame(2).line
+    block = ->
+        if 1 > 0:
+            [1].nosuch
+    assert lines(block) == 1
+    value = ->
+        x = 1
+        x.nosuch if x > 0
+    assert lines(value) == 0

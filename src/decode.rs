@@ -29,6 +29,9 @@ pub enum Op {
     /// the right operand, of the OperCall at b, that the value is the left operand of. n: the op it
     /// is itself (a simple one), c: past the invoke
     OperRight,
+    /// the condition of the IfCall is there: the one to do starts at b when it is true, at c when it
+    /// is not (0: there is none); a: past the invoke, n: IF_ flags
+    IfThen,
     /// the invoke of the OpAssignCall at b: the value is that of `x op= value`
     OpAssignValue,
     // these give a value; a lazy argument that starts with it ends at c. n: PLAIN_ARG for a simple one
@@ -58,6 +61,9 @@ pub enum Op {
     OperCall,
     /// a CallG of _opassign, that is done by its OpAssignValue
     OpAssignCall,
+    /// a call of `if`, that is done by its IfThen when its condition is there. (Its Global is left
+    /// out, for the IfThen; its invoke has the Global's a, and as b where this is)
+    IfCall,
     // calls: n CALL_ flags, a: size, b: index of the names in the data, d: how many are names
     Call,
     /// a call of a function (not a method): the next op gives it, a Global or a simple one
@@ -131,7 +137,7 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
     let data = &module.data;
     let mut ins: Vec<Instr> = Vec::with_capacity(ops.len() / 2 + 1);
     let mut pc = 0;
-    let mut open: Vec<usize> = vec![]; // the calls not yet invoked
+    let mut open: Vec<(usize, usize)> = vec![]; // the calls not yet invoked, how many parts they have
     let mut close: Vec<(usize, usize)> = vec![]; // calls, each with its invoke
     loop {
         let op = ops[pc];
@@ -213,7 +219,7 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
                 Op::EVRStore
             }
             OP_INVOKE => {
-                let call = open.pop().expect("invoke without call");
+                let (call, _) = open.pop().expect("invoke without call");
                 close.push((call, ins.len()));
                 if ins[call].op == Op::CCall { Op::InvokeC } else { Op::Invoke }
             }
@@ -239,7 +245,7 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
                 if op == OP_BCALL {
                     i.n |= CALL_BCALL;
                 }
-                open.push(ins.len());
+                open.push((ins.len(), 0));
                 if op == OP_CCALL {
                     Op::CCall
                 } else {
@@ -250,6 +256,24 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
         ins.push(i);
         if i.op == Op::End {
             break;
+        }
+        // a value is there: a part of the innermost call, when nothing uses it first
+        let used = matches!(ops[pc], OP_STORE | OP_RSTORE | OP_VSTORE | OP_VRSTORE | OP_EVSTORE | OP_EVRSTORE | OP_CCALL);
+        if used || matches!(i.op, Op::Call | Op::CCall | Op::InvokeC | Op::Stmt) {
+            continue;
+        }
+        if let Some((call, parts)) = open.last_mut() {
+            *parts += 1;
+            if *parts == 2 && is_if(&ins[*call..], module) {
+                let global = ins.remove(*call + 1);
+                ins[*call].op = Op::IfCall;
+                for (c, invoke) in close.iter_mut().filter(|(c, _)| *c > *call) {
+                    *c -= 1;
+                    *invoke -= 1;
+                }
+                let past = (ins.len() - *call) as u32;
+                ins.push(Instr { op: Op::IfThen, n: 0, d: 0, a: global.a, b: past, c: 0 });
+            }
         }
     }
     // where a guard goes on: past the next Invoke when not taken, past the next Cerr when taken
@@ -298,6 +322,7 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
     }
     // (last: what uses a value changes with these)
     mark_methods(&mut ins, module);
+    mark_ifs(&mut ins, module, &close);
     mark_operators(&mut ins, module, &close);
     for at in 0..ins.len() - 1 {
         let next = ins[at + 1].op;
@@ -312,6 +337,71 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
         }
     }
     ins.into()
+}
+
+/// is ins a call of the `if` that is the native one now, up to its condition
+fn is_if(ins: &[Instr], module: &Module) -> bool {
+    let native = match module.linked.borrow().get(ins[1].a as usize) {
+        Some(Value::Native(n)) => ins[1].op == Op::Global && n.op.get() == vm::OP_IS_IF,
+        _ => false,
+    };
+    let call = &ins[0];
+    native && call.op == Op::Call && call.n & !CALL_NAMES == 0 && !ins.iter().any(|i| i.op == Op::Stmt)
+}
+
+/// where the IfThen of each `if` goes on
+fn mark_ifs(ins: &mut [Instr], module: &Module, close: &[(usize, usize)]) {
+    let mut invokes = vec![0; ins.len()];
+    for &(call, invoke) in close {
+        invokes[call] = invoke;
+    }
+    for at in 0..ins.len() {
+        if ins[at].op != Op::IfThen {
+            continue;
+        }
+        let (global, call) = (ins[at].a, at - ins[at].b as usize);
+        let invoke = invokes[call];
+        let i = match if_parts(ins, module, call, at, invoke) {
+            Some([(then, then_lazy), (els, else_lazy)]) => {
+                let n = if then_lazy { IF_THEN_LAZY } else { 0 } | if else_lazy { IF_ELSE_LAZY } else { 0 };
+                Instr { n, b: then as u32, c: els as u32, ..ins[at] }
+            }
+            None => Instr { n: IF_AS_CALL, ..ins[at] },
+        };
+        ins[at] = Instr { a: invoke as u32 + 1, ..i };
+        ins[invoke].a = global;
+        ins[invoke].b = call as u32;
+    }
+}
+
+/// where the then and the else of an `if` start, and if that is a lazy argument (else it is the Bind
+/// of a block); None when its arguments are any others
+fn if_parts(ins: &[Instr], module: &Module, call: usize, at: usize, invoke: usize) -> Option<[(usize, bool); 2]> {
+    let i = &ins[call];
+    let names = match module.data.get(i.b as usize) {
+        Some(Value::List(names)) if i.n & CALL_NAMES != 0 => &names.items[..],
+        _ => &[],
+    };
+    let mut parts = [(0, false); 2];
+    let (mut pc, mut positional) = (at + 1, 0);
+    for arg in 0..i.a as usize {
+        let (part, block) = match names.get(arg) {
+            Some(Value::Str(s)) if arg > 0 && s.as_str() == "block" => (0, true),
+            Some(Value::Str(s)) if arg > 0 && s.as_str() == "else" => (1, true),
+            Some(Value::Str(_)) => return None,
+            _ if arg == 0 => continue, // the condition
+            _ => {
+                positional += 1;
+                (positional - 1, false)
+            }
+        };
+        if part > 1 || parts[part].0 != 0 || block && (ins[pc].op != Op::Bind || ins[pc + 1].op.uses_value()) {
+            return None;
+        }
+        parts[part] = (pc, !block);
+        pc = if block { pc + 1 } else { ins[pc].c as usize };
+    }
+    (pc == invoke).then_some(parts)
 }
 
 /// a call of a method by name is started where the name is, when its target is known: until then it
@@ -364,6 +454,12 @@ pub const NOT_THIS: u8 = 1;
 /// Instr::n of a simple op, or an Oper (whose other bits are CALL_ flags): where a call has its
 /// function, this is an argument of it as it is
 pub const PLAIN_ARG: u8 = 32;
+
+/// Instr::n of an IfThen: the then or the else is a lazy argument, not a block
+pub const IF_THEN_LAZY: u8 = 1;
+pub const IF_ELSE_LAZY: u8 = 2;
+/// Instr::n of an IfThen: always make the call
+pub const IF_AS_CALL: u8 = 4;
 
 /// Instr::n of a Member
 pub const MEMBER_INDEX: u8 = 1;

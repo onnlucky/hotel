@@ -89,6 +89,9 @@ pub fn install(vm: &mut Vm) {
         n.lazy.set(mask);
     };
     lazy(vm, "if", if_ as _, 0x6);
+    if let Some(Value::Native(n)) = vm.get_global("if") {
+        n.op.set(crate::vm::OP_IS_IF);
+    }
     lazy(vm, "and", and as _, 0x2);
     lazy(vm, "or", or as _, 0x2);
     lazy(vm, "while", while_ as _, 0x1);
