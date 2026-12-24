@@ -444,20 +444,6 @@ _install_method(Map, "each", (each = (fn ->
     if not block: throw "each expects a block or fn"
     this.keys.each: k, n -> block(k, this[k], n)
 )))
-#. Object.each(object, fn): call function or block `fn(name, value, index)` for each field
-_object_each = (m, fn ->
-    block = args.block or fn
-    if not block: throw "each expects a block or fn"
-    keys = Object.keys(m)
-    keys.each: k, n -> block(k, Object.get(m, k), n)
-)
-#. Object.map(object, fn): a list of the results of function or block `fn(name, value, index)` for each field
-_object_map = (m, fn ->
-    block = args.block or fn
-    if not block: throw "map expects a block or fn"
-    keys = Object.keys(m)
-    keys.map: k, n -> block(k, Object.get(m, k), n)
-)
 #. Object.filter(object, fn): a new object of only the fields for which function or block `fn(name, value)` gives true
 _object_filter = (m, fn ->
     block = args.block or fn
@@ -477,8 +463,6 @@ _map_setAll = (->
 )
 _install_method(Map, "setAll", _map_setAll)
 
-_install(Object, "each", _object_each)
-_install(Object, "map", _object_map)
 _install(Object, "filter", _object_filter)
 
 #. MutableMap.filterInPlace(fn): keep only the keys for which `fn` gives true, see `Map.filter`; returns the map

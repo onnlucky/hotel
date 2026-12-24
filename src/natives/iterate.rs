@@ -153,6 +153,8 @@ enum From {
     Elements(Value),
     /// the keys and values of a Map
     Entries(Gc<Map>),
+    /// the names and values of an object
+    Fields(Vec<(crate::value::Sym, Value)>),
     /// the keys a MutableMap had at the start, with their values when their turn comes
     Keys(Gc<MMap>, Vec<Value>),
     /// whole numbers, after this one
@@ -231,6 +233,10 @@ impl Each {
                     self.current = Some((k.clone(), v.clone()));
                 }
                 data.extend([k, v]);
+            }
+            From::Fields(fields) => {
+                let (k, v) = fields[at].clone();
+                data.extend([Value::Str(k), v]);
             }
             From::Keys(m, keys) => {
                 let k = keys[at].clone();
@@ -342,6 +348,7 @@ impl NativeFrame for Each {
         match &self.from {
             From::Elements(v) => t.value(v),
             From::Entries(m) => t.gc(m),
+            From::Fields(fields) => fields.iter().for_each(|(_, v)| t.value(v)),
             From::Keys(m, keys) => {
                 t.gc(m);
                 t.values(keys)
@@ -485,6 +492,7 @@ pub fn reduce(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let start = start.unwrap_or_else(|| {
         let first = match &from {
             From::Entries(m) => m.table.entries.first().map(|e| e.1.clone()),
+            From::Fields(fields) => fields.first().map(|f| f.1.clone()),
             From::Keys(m, _) => m.table.borrow().entries.first().map(|e| e.1.clone()),
             From::Elements(v) => element(vm, v, 0),
             From::Numbers(_) => None,
@@ -789,6 +797,22 @@ fn pairs(args: &Args) -> Vec<Value> {
 //. > [a=1, b=2].toList == [["a", 1], ["b", 2]]
 pub fn map_to_list(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::list(pairs(args)).into()
+}
+
+fn over_fields(vm: &mut Vm, args: &Gc<Args>, name: &'static str, to: To) -> Flow {
+    let Some(f) = block_or(args, param(args, 1, "fn")) else { return throw(&format!("{} expects a block or fn", name)) };
+    let Some(Value::Object(o)) = param(args, 0, "object") else { return vm.fail("Expected an Object") };
+    let fields = o.pairs();
+    let size = fields.len();
+    Each::new(name, From::Fields(fields), size, (f, true), to).push()
+}
+//. Object.each(object, fn): call function or block `fn(name, value, index)` for each field
+pub fn object_each(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    over_fields(vm, args, "each", To::Nothing)
+}
+//. Object.map(object, fn): a list of the results of function or block `fn(name, value, index)` for each field
+pub fn object_map(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    over_fields(vm, args, "map", To::Results(vec![]))
 }
 
 // ---- numbers ----

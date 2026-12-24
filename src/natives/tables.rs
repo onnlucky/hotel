@@ -248,8 +248,8 @@ pub const K_CONSTRUCTOR: &[(&str, Option<NativeFn>)] = &[
     ("toMap", Some(maps::object_to_map)),
     ("merge", Some(kinds::object_merge)),
     ("inherit", Some(kinds::object_inherit)),
-    ("each", None),
-    ("map", None),
+    ("each", Some(iterate::object_each)),
+    ("map", Some(iterate::object_map)),
     ("filter", None),
 ];
 
