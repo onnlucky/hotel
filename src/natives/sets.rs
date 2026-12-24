@@ -387,7 +387,7 @@ pub fn binop(op: char, l: &Value, r: &Value) -> Option<Value> {
 
 pub struct IdentitySet {
     items: std::cell::RefCell<Vec<Value>>,
-    index: std::cell::RefCell<std::collections::HashMap<usize, usize>>,
+    index: std::cell::RefCell<std::collections::HashMap<usize, usize, crate::collections::PtrHash>>,
 }
 impl crate::vm::Opaque for IdentitySet {
     fn kind_name(&self) -> &'static str {
