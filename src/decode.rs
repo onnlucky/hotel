@@ -88,8 +88,10 @@ pub enum Op {
     Oper,
     /// the same for `x op= operand` on a var, a CallG of _opassign. a: 4
     OpAssign,
-    /// the whole call of _seal, the end of a constructor, else the CallG it is. b: past it
-    Seal,
+    /// a call that Vm::quick_whole does as a whole when it can: of _seal, the end of a constructor (b: past
+    /// it), else the CallG it is; or, d WHOLE_CHANGE, one found by mark_changes (b: its Member): a MethodCall
+    /// (n CALL_METHOD), or the CallG of _settable that is its target
+    Whole,
     /// the whole call of `break` or `continue`, else the CallG it is. n: JUMP_CONTINUE, b: past it
     Jump,
     Invoke,
@@ -360,6 +362,7 @@ pub fn decode(code: &Code) -> Box<[Instr]> {
     mark_methods(&mut ins, module);
     mark_ifs(&mut ins, module, &close);
     mark_operators(&mut ins, module, &close);
+    mark_changes(&mut ins, module);
     for at in 0..ins.len() - 1 {
         let next = ins[at + 1].op;
         let past = if ins[at].op == Op::Oper { ins[ins[at].b as usize].op } else { next };
@@ -605,6 +608,46 @@ pub const MEMBER_INDEX: u8 = 1;
 /// how many calls an Oper may be: working it out nests on the host stack
 const MAX_OPER: u16 = 8;
 
+/// Instr::d of a Whole
+pub const WHOLE_CHANGE: u16 = 1;
+
+/// past the operand at, a simple op or an Oper
+pub fn past_operand(ins: &[Instr], at: usize) -> Option<usize> {
+    match ins[at].op {
+        Op::Oper => Some(ins[at].b as usize),
+        op if op.is_simple() => Some(at + 1),
+        _ => None,
+    }
+}
+
+/// calls of `set` and `add` whose target and arguments only read: the interpreter does those of a
+/// MutableList as a whole (Vm::quick_whole). The target of `x[i] = v` is `_settable(x)`
+fn mark_changes(ins: &mut [Instr], module: &Module) {
+    for at in 0..ins.len() {
+        let i = ins[at];
+        if i.op != Op::Member || ins[i.b as usize].n != CALL_METHOD {
+            continue;
+        }
+        let call = i.b as usize;
+        let settable = ins[call + 1].op == Op::CallG && ins[call + 1].n == 0 && ins[call + 1].a == 1;
+        let target = if settable { call + 3 } else { call + 1 };
+        if !ins[target].op.is_simple() || at != target + if settable { 2 } else { 1 } {
+            continue;
+        }
+        let Some(Value::Str(name)) = module.data.get(i.a as usize) else { continue };
+        let first = past_operand(ins, at + 1);
+        let past = match (name.as_str(), ins[call].a) {
+            ("set", 2) => first.and_then(|v| past_operand(ins, v)),
+            ("add", 1) if !settable => first,
+            _ => None,
+        };
+        if past == Some(i.c as usize - 1) {
+            let start = if settable { call + 1 } else { call };
+            ins[start] = Instr { op: Op::Whole, d: WHOLE_CHANGE, b: at as u32, ..ins[start] };
+        }
+    }
+}
+
 /// Calls of the operators the interpreter does itself: an Oper when both operands are simple, or
 /// OpAssign; done by an OperRight when the right one is simple (`f(x) + 1`), by an OpAssignValue for
 /// any `x op= value`. close has the invoke of each call
@@ -664,7 +707,7 @@ fn mark_operators(ins: &mut [Instr], module: &Module, close: &[(usize, usize)]) 
             }
         } else if native(&ins[at + 1]) == vm::OP_IS_SEAL {
             if i.a == 2 && ins[at + 2].op == Op::This && ins[at + 3].op == Op::Arg && invoke == at + 4 {
-                ins[at] = Instr { op: Op::Seal, b: invoke as u32 + 1, ..i };
+                ins[at] = Instr { op: Op::Whole, b: invoke as u32 + 1, ..i };
             }
         } else if native(&ins[at + 1]) == vm::OP_IS_RETURN && (i.a == 1 || i.a == 2) && ins[at + 2].op == Op::Int {
             // (the scope is always an int; what follows a value is not part of it)

@@ -101,6 +101,9 @@ fn mark_leafs(vm: &mut Vm) {
     ] {
         if let Some(Value::Native(n)) = vm.get_global(name) {
             n.leaf.set(true);
+            if name == "_settable" {
+                n.op.set(crate::vm::OP_IS_SETTABLE);
+            }
         }
     }
     let methods: &[(&'static str, &[&str])] = &[
@@ -128,6 +131,8 @@ fn mark_leafs(vm: &mut Vm) {
                 match (table_kind, *name) {
                     ("List", "get") => n.op.set(crate::vm::OP_IS_LIST_GET),
                     ("MutableList", "get") => n.op.set(crate::vm::OP_IS_MLIST_GET),
+                    ("MutableList", "set") => n.op.set(crate::vm::OP_IS_MLIST_SET),
+                    ("MutableList", "add") => n.op.set(crate::vm::OP_IS_MLIST_ADD),
                     _ => {}
                 }
             }

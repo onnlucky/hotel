@@ -645,6 +645,9 @@ What keeps it fast, and what a change has to respect:
   (`enters`, `quick_return`, `quick_jump`, `again`, `round`, `resume_native` in `src/vm.rs`) must agree with
   `invoke` about locks, depth, quota and journals. Each hotel call and loop round ticks, or a program could not
   be stopped.
+  A branch more in its match can cost all scripts 4% (how it compiles changes), also one that never runs: put
+  a new fast way in a function that is not inline, on a branch that is there (`Op::Whole`, `quick_whole`: `x[i] = v`
+  and `x.add(v)` of a MutableList), and compare with `ab.mjs`.
 - **Reuse**: frames, their Env and Args go back to a pool when nothing else holds them, else they are left to
   whoever captured them. Whatever is reused must be cleared of the last call (its data, names, target, method).
 - **Blocks without a function**: `Args.fn_` of a block of an `if` or guard is its Code; the function is made

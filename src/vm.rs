@@ -60,6 +60,9 @@ pub const FAST_GTE: u8 = 10;
 pub const FAST_OPS: &[&str] = &["add", "sub", "mul", "mod", "eq", "neq", "lt", "lte", "gt", "gte"];
 
 /// not operators, but natives the interpreter knows
+pub const OP_IS_MLIST_SET: u8 = 239;
+pub const OP_IS_MLIST_ADD: u8 = 240;
+pub const OP_IS_SETTABLE: u8 = 241;
 pub const OP_IS_SETFIELD: u8 = 242;
 pub const OP_IS_SEAL: u8 = 243;
 pub const OP_IS_AND: u8 = 244;
@@ -2252,6 +2255,100 @@ impl Vm {
         (!v.is_undef() && !self.under_goto(f, next) && self.tick_quick()).then_some(v)
     }
 
+    /// an operand of a change (see mark_changes), and how many calls it is. Only reads
+    #[inline(always)]
+    fn operand_value(&self, f: &CodeFrame, ins: &[Instr], at: usize) -> Option<(Value, i64)> {
+        let i = &ins[at];
+        let (v, n) = match i.op {
+            Op::Oper => (self.oper_value(f, ins, at)?, i.d as i64),
+            op => (self.simple_value(f, i, op as u8), 0),
+        };
+        (!v.is_undef()).then_some((v, n))
+    }
+
+    /// the Whole at: its value, and where to go on. None leaves a call of _seal to the ops as they are.
+    /// (Not inline, and the one place for all of these: each branch that exec gets slows down all it does)
+    #[inline(never)]
+    fn quick_whole(&mut self, f: &mut CodeFrame, ins: &[Instr], at: usize) -> Option<(Value, usize)> {
+        let i = &ins[at];
+        if i.d == WHOLE_CHANGE {
+            // (where the target is, a simple op: of the method, or of _settable)
+            let method = i.n == CALL_METHOD;
+            let target = if method { at + 1 } else { at + 2 };
+            f.pc = target;
+            let v = self.simple_value(f, &ins[target], ins[target].op as u8);
+            let mut calls = 1;
+            if !method {
+                if self.op_of(f, &ins[at + 1]) != OP_IS_SETTABLE || !matches!(v, Value::MList(_) | Value::MMap(_)) {
+                    return None;
+                }
+                calls += 1;
+            }
+            let member = i.b as usize;
+            if let Some(done) = self.quick_change(f, ins, member, &v, calls) {
+                return Some(done);
+            }
+            // no: on with the target
+            return (method || self.tick_quick()).then_some((v, member));
+        }
+        let next = i.b as usize;
+        let this = f.args().target.clone()?;
+        if self.op_of(f, &ins[at + 1]) != OP_IS_SEAL || self.under_goto(f, &ins[next]) || !self.tick_quick() {
+            return None;
+        }
+        let cls = self.simple_value(f, &ins[next - 2], Op::Arg as u8);
+        crate::natives::classes::end_constructor(&this, Some(&cls));
+        Some((this, next))
+    }
+
+    /// `list[i] = v` for an element that is there, and `list.add(v)`, from the Member on (mark_changes
+    /// found it): when list is a MutableList and its method the native one. Takes ticks for calls more
+    /// than its operands are. Its value, and where to go on; None changed nothing
+    #[inline(always)]
+    fn quick_change(&mut self, f: &CodeFrame, ins: &[Instr], member: usize, list: &Value, mut calls: i64) -> Option<(Value, usize)> {
+        let after = ins[member].c as usize;
+        let Value::MList(l) = list else { return None };
+        if !self.may_call_now(list) || self.under_goto(f, &ins[after]) {
+            return None;
+        }
+        let Some(Value::Str(name)) = f.module().data.get(ins[member].a as usize) else { return None };
+        let Some(Value::Native(method)) = self.resolve(list, name) else { return None };
+        // (a statement that follows does not look at the value)
+        let unused = ins[after].op == Op::Stmt && self.trace.is_none();
+        let (first, n) = self.operand_value(f, ins, member + 1)?;
+        calls += n;
+        let r = match method.op.get() {
+            OP_IS_MLIST_SET => {
+                let (v, n) = self.operand_value(f, ins, past_operand(ins, member + 1)?)?;
+                calls += n;
+                let size = l.items.borrow().len();
+                let slot = match first {
+                    Value::Int(i) if i > 0 && i as u64 <= size as u64 => i as usize - 1,
+                    Value::Int(i) if i < 0 && i.unsigned_abs() <= size as u64 => (size as i64 + i) as usize,
+                    _ => return None,
+                };
+                if !self.tick_quick_n(calls) || self.change(l).is_some() {
+                    return None;
+                }
+                let r = if unused { Value::Null } else { v.clone() };
+                let old = std::mem::replace(&mut l.items.borrow_mut()[slot], v);
+                drop(old);
+                r
+            }
+            OP_IS_MLIST_ADD => {
+                if !self.tick_quick_n(calls) || self.change(l).is_some() {
+                    return None;
+                }
+                let mut items = l.items.borrow_mut();
+                items.push(first);
+                let size = Value::Int(items.len() as i64);
+                if unused { Value::Null } else { Value::Result(gc(vec![list.clone(), size])) }
+            }
+            _ => return None,
+        };
+        Some((r, after))
+    }
+
     /// call native n, a leaf, from the code frame that runs (it is not on the stack meanwhile). Its
     /// value, or when it did not give one what to do instead: the call as always, which gives the
     /// same again (an error then finds the frames of an undefined, and has its stack)
@@ -2554,19 +2651,11 @@ impl Vm {
                             Op::Jump if self.quick_jump(&mut f, i.n == JUMP_CONTINUE, base) => {
                                 break 'run Value::Null;
                             }
-                            Op::Seal
-                                if self.op_of(&f, &ins[pc]) == OP_IS_SEAL
-                                    && f.args().target.is_some()
-                                    && !self.under_goto(&f, &ins[i.b as usize])
-                                    && self.tick_quick() =>
-                            {
-                                pc = i.b as usize;
-                                let this = f.args().target.clone().unwrap_or(Value::Null);
-                                let cls = self.simple_value(&f, &ins[pc - 2], Op::Arg as u8);
-                                crate::natives::classes::end_constructor(&this, Some(&cls));
-                                this
+                            Op::Whole if let Some((r, next)) = self.quick_whole(&mut f, ins, pc - 1) => {
+                                pc = next;
+                                r
                             }
-                            Op::CallG | Op::Oper | Op::OpAssign | Op::Jump | Op::Seal => {
+                            Op::CallG | Op::Oper | Op::OpAssign | Op::Jump | Op::Whole => {
                                 if i.op == Op::OpAssign {
                                     match self.quick_opassign_int(&f, ins, pc - 1) {
                                         Some(Ok(r)) => {
