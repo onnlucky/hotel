@@ -250,47 +250,19 @@ _str = o ->
 toString = o(=undefined) ->
     s = o?toString
     if s: return s
-    if _is_user_object(o) or isObject(o): return _plain_text(o) or _value_text(o, [])
+    if _is_user_object(o) or isObject(o): return _plain_text(o) or _value_text(o)
     repr(o)
 
-# a map key as written in a literal: a name as it is, other keys as values
-_key_text = (k, seen ->
-    if isString(k) and k.size > 0 and Regex("^[a-zA-Z_][a-zA-Z0-9_\$]*\$").match(k): return k
-    _value_text(k, seen)
-)
-
-# a value as hotel code, inside the text of a collection; seen holds the collections around it
-_value_text = (v, seen ->
-    if isString(v) or isFloat(v): return repr(v)
-    collection = isList(v) or isMutableList(v) or isSet(v) or isMutableSet(v) or isMap(v) or isMutableMap(v)
-    if collection or isObject(v):
-        if seen.any(s -> _same(s, v)): return "<circular>"
-        seen = seen.cat([v])
-        text = x -> _plain_text(x, 1000) or _value_text(x, seen) # small parts at once
-        { isList(v) or isMutableList(v) }: return "[" + v.map(text).join(", ") + "]"
-        { isSet(v) or isMutableSet(v) }: return "[|" + v.map(text).join(", ") + "|]"
-        { isMap(v) or isMutableMap(v) }:
-            if v.size == 0: return "[=]"
-            return "[" + v.map(k, x -> _key_text(k, seen) + "=" + text(x)).join(", ") + "]"
-        s = v?toString
-        if isString(s): return s
-        return "{" + Object.keys(v).filter(k -> k != "class").sort.map(k -> _key_text(k, seen) + "=" + text(Object.get(v, k))).join(", ") + "}"
-    s = v?toString
-    if isString(s): return s
-    if _is_user_object(v) and not _names_of(v).has("toString"):
-        if seen.any(s -> _same(s, v)): return "<circular>"
-        seen = seen.cat([v])
-        star = { isMutableObject(v) }: "*"
-               {                    }: ""
-        return star + _type_name(v) + "(" + _fields_of(v).map(kv -> kv[1] + "=" + _value_text(kv[2], seen)).join(", ") + ")"
-    repr(v)
-)
+# what a toString of the value itself gives, for _value_text; waits for the value when it is locked
+_install_global("_own_text", (v -> v?toString))
+# the text of an object without one that another task is in: once that is done, and before the next is
+_install_global("_locked_text", (v -> _with_lock(v): _value_text(v)))
 
 #. List.toString: the list as it is written in code
 #. > [1, "a"].toString == "[1, \"a\"]"
 #. Set.toString: the set as it is written in code, like `[|1, 2|]`
 #. Map.toString: the map as it is written in code, like `[a=1, 2="b"]`
-_collection_toString = -> _plain_text(this) or _value_text(this, [])
+_collection_toString = -> _plain_text(this) or _value_text(this)
 _install_method(List, "toString", _collection_toString)
 _install_method(MutableList, "toString", _collection_toString)
 _install_method(Set, "toString", _collection_toString)

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use crate::heap::{gc, Gc};
-use crate::ops::{check_hashable, key_hash, value_eq};
+use crate::ops::{check_hashable, key_hash, same_key, value_eq};
 use crate::value::{Sym, Value};
 
 // ---- List: immutable ----
@@ -216,12 +216,6 @@ struct Slot {
 const FREE: u32 = u32::MAX;
 const SMALL: usize = 8; // up to this many entries have no index
 
-/// whether a and b are one key, as the index finds it: equal, with the same hash. A Float is == to each
-/// whole number it is nearest to, past 2 ** 53 to several, but is only one key with the one it is exactly
-fn same_key(a: &Value, b: &Value) -> bool {
-    value_eq(a, b) && (matches!((a, b), (Value::Int(_), Value::Int(_))) || key_hash(a) == key_hash(b))
-}
-
 impl Table {
     pub fn new() -> Table {
         Table::default()
@@ -243,6 +237,37 @@ impl Table {
             return self.scan(k);
         }
         self.find(k, key_hash(k)).ok()
+    }
+
+    #[inline]
+    pub fn has_index(&self) -> bool {
+        !self.slots.is_empty()
+    }
+    /// the places of all entries, in any order, with the hash of their keys if there is an index
+    pub fn places(&self) -> impl Iterator<Item = (usize, Option<u32>)> + '_ {
+        let small = if self.has_index() { 0 } else { self.entries.len() };
+        let slots = self.slots.iter().filter(|s| s.at != FREE).map(|s| (s.at as usize, Some(s.hash)));
+        (0..small).map(|at| (at, None)).chain(slots)
+    }
+    /// the places of the keys that can be one with this hash, one for each call, with a cursor from 0;
+    /// those of all keys when there is no index
+    #[inline]
+    pub fn next_like(&self, hash: u32, cursor: &mut usize) -> Option<usize> {
+        if !self.has_index() {
+            let at = *cursor;
+            *cursor += 1;
+            return (at < self.entries.len()).then_some(at);
+        }
+        loop {
+            let slot = self.slots[(self.first_slot(hash) + *cursor) & (self.slots.len() - 1)];
+            if slot.at == FREE {
+                return None;
+            }
+            *cursor += 1;
+            if slot.hash == hash {
+                return Some(slot.at as usize);
+            }
+        }
     }
 
     /// the place of k in a small table

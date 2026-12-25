@@ -7,7 +7,7 @@ use crate::number;
 use crate::ops::value_hash;
 use crate::print;
 use crate::value::{Str, Value};
-use crate::vm::{Flow, Vm};
+use crate::vm::{Flow, Step, Vm};
 
 fn target(args: &Args) -> Str {
     match &args.target {
@@ -383,7 +383,7 @@ fn write_parts<T>(out: &mut String, begin: &str, parts: impl Iterator<Item = T>,
 /// the most text made of a collection at once, the last element may make it longer
 pub const MOST_TEXT: usize = 1 << 20;
 
-/// a value as hotel code, as _value_text in modules/init.tl has it; open: the collections around it.
+/// a value as hotel code, as ValueText writes it, for most values quicker; open: the collections around it.
 /// False when something in it is not plain: circular, locked by another task, or with a toString of its own;
 /// or when there are more than left elements in it, or too much text
 fn write_code(vm: &Vm, out: &mut String, v: &Value, open: &mut Vec<Value>, left: &mut usize) -> bool {
@@ -391,20 +391,19 @@ fn write_code(vm: &Vm, out: &mut String, v: &Value, open: &mut Vec<Value>, left:
         return false;
     }
     *left -= 1;
-    let key = |vm: &Vm, out: &mut String, k: &Value, open: &mut Vec<Value>, left: &mut usize| match k {
-        // a name as it is; `@` can be in a name, but not in one that is written so
-        Value::Str(s) if print::is_name(s.as_str()) && !s.as_str().starts_with('$') && !s.as_str().contains('@') => {
-            out.push_str(s.as_str());
+    let key = |vm: &Vm, out: &mut String, k: &Value, open: &mut Vec<Value>, left: &mut usize| match key_name(k) {
+        Some(name) => {
+            out.push_str(name);
             true
         }
-        k => write_code(vm, out, k, open, left),
+        None => write_code(vm, out, k, open, left),
     };
+    if write_simple(out, v) {
+        return true;
+    }
     match v {
-        Value::Null | Value::Str(_) | Value::Float(_) => out.push_str(&print::repr(v)),
-        Value::Bool(_) | Value::Int(_) | Value::Big(_) | Value::Dec(_) => out.push_str(&print::tl_str(v)),
         Value::List(_) | Value::MList(_) | Value::Set(_) | Value::MSet(_) | Value::Map(_) | Value::MMap(_) | Value::Object(_) => {
-            let locked = crate::task::lock_of(v).is_some_and(|l| !l.is_free() && !l.owned_by(&vm.task));
-            if locked || open.len() > 200 || open.iter().any(|o| o.same(v)) {
+            if locked(vm, v) || open.len() > 200 || open.iter().any(|o| o.same(v)) {
                 return false;
             }
             open.push(v.clone());
@@ -432,9 +431,7 @@ fn write_code(vm: &Vm, out: &mut String, v: &Value, open: &mut Vec<Value>, left:
                     true
                 }
                 Value::Object(o) => {
-                    // one with a class, a getter or a toString is asked for its text
-                    let asked = o.keys.iter().any(|k| matches!(k.as_str(), "class" | "toString" | "_get"));
-                    !asked
+                    !has_own_text(o)
                         && write_parts(out, "{", o.pairs().into_iter(), "}", |out, (k, v)| {
                             entry(out, &(Value::Str(k), v), open, left)
                         })
@@ -442,11 +439,207 @@ fn write_code(vm: &Vm, out: &mut String, v: &Value, open: &mut Vec<Value>, left:
                 _ => false,
             };
             open.pop();
-            return done;
+            done
         }
+        _ => false,
+    }
+}
+
+/// a key that is written as it is in `[name=1]`
+fn key_name(k: &Value) -> Option<&str> {
+    match k {
+        // `@` can be in a name, but not in one that is written so
+        Value::Str(s) if print::is_name(s.as_str()) && !s.as_str().starts_with('$') && !s.as_str().contains('@') => {
+            Some(s.as_str())
+        }
+        _ => None,
+    }
+}
+/// write a value that has no parts, and no toString in hotel
+fn write_simple(out: &mut String, v: &Value) -> bool {
+    match v {
+        Value::Null | Value::Str(_) | Value::Float(_) => out.push_str(&print::repr(v)),
+        Value::Bool(_) | Value::Int(_) | Value::Big(_) | Value::Dec(_) => out.push_str(&print::tl_str(v)),
         _ => return false,
     }
     true
+}
+/// is another task in v, so that this one has to wait (unless it may look at locked values)
+fn locked(vm: &Vm, v: &Value) -> bool {
+    !vm.task.peeks.get() && crate::task::lock_of(v).is_some_and(|l| !l.is_free() && !l.owned_by(&vm.task))
+}
+/// may an object have a toString: one with a class, a getter or a toString is asked for its text
+fn has_own_text(o: &crate::collections::Object) -> bool {
+    o.keys.iter().any(|k| matches!(k.as_str(), "class" | "toString" | "_get"))
+}
+
+/// what ValueText still has to write
+enum Todo {
+    Value(Value),
+    Text(&'static str),
+    /// the parts of a value from here on, and whether one was written
+    Parts(Value, usize, bool),
+}
+
+/// writes any value as hotel code, however deep it is nested: with a toString of its own as that gives it
+struct ValueText {
+    out: String,
+    /// the last one is first
+    todo: Vec<Todo>,
+    /// the addresses of the values that are being written
+    open: std::collections::HashSet<usize>,
+    /// the value whose toString was called
+    asked: Option<Value>,
+}
+
+/// how many values it writes before it lets the limits and other tasks have their turn
+const PAUSE: usize = 10_000;
+/// how many of those count as one call
+const PER_CALL: usize = 100;
+
+impl ValueText {
+    /// write v, or its start when it has parts; false if its toString is to be called first
+    fn start(&mut self, vm: &mut Vm, v: Value) -> bool {
+        if write_simple(&mut self.out, &v) {
+            return true;
+        }
+        let address = v.heap_addr().unwrap_or(0);
+        let ask = match &v {
+            Value::List(_) | Value::MList(_) | Value::Set(_) | Value::MSet(_) | Value::Map(_) | Value::MMap(_) => {
+                !self.open.contains(&address) && locked(vm, &v)
+            }
+            Value::Object(o) => !self.open.contains(&address) && has_own_text(o),
+            _ => vm.resolve(&v, &Str::sym("toString")).is_some() || locked(vm, &v),
+        };
+        if ask {
+            self.asked = Some(v);
+            return false;
+        }
+        self.parts(vm, v);
+        true
+    }
+    /// write v, that has no toString of its own
+    fn parts(&mut self, vm: &mut Vm, v: Value) {
+        let begin = match &v {
+            Value::List(_) | Value::MList(_) => "[",
+            Value::Set(_) | Value::MSet(_) => "[|",
+            Value::Map(m) if m.table.is_empty() => return self.out.push_str("[=]"),
+            Value::MMap(m) if m.table.borrow().is_empty() => return self.out.push_str("[=]"),
+            Value::Map(_) | Value::MMap(_) => "[",
+            Value::Object(_) => "{",
+            Value::UObject(_) if vm.resolve(&v, &Str::sym("toString")).is_none() => "",
+            v => return self.out.push_str(&print::repr(v)),
+        };
+        if !self.open.insert(v.heap_addr().unwrap_or(0)) {
+            return self.out.push_str("<circular>");
+        }
+        self.out.push_str(begin);
+        if let Value::UObject(o) = &v {
+            self.out.push_str(if o.cls.mutable { "*" } else { "" });
+            self.out.push_str(o.cls.name.as_str());
+            self.out.push('(');
+        }
+        self.todo.push(Todo::Parts(v, 0, false));
+    }
+    /// write part at of v, and what is around it
+    fn part(&mut self, v: Value, mut at: usize, some: bool) {
+        let entry = |e: &(Value, Value)| (Some(e.0.clone()), e.1.clone());
+        let part = match &v {
+            Value::List(l) => l.items.get(at).map(|v| (None, v.clone())),
+            Value::MList(l) => l.items.borrow().get(at).map(|v| (None, v.clone())),
+            Value::Set(s) => s.table.entries.get(at).map(|e| (None, e.0.clone())),
+            Value::MSet(s) => s.table.borrow().entries.get(at).map(|e| (None, e.0.clone())),
+            Value::Map(m) => m.table.entries.get(at).map(entry),
+            Value::MMap(m) => m.table.borrow().entries.get(at).map(entry),
+            Value::Object(o) => {
+                at += o.keys.get(at).is_some_and(|k| k.as_str() == "class") as usize;
+                o.keys.get(at).map(|k| (Some(Value::Str(k.clone())), o.value_at(at)))
+            }
+            Value::UObject(o) => {
+                at += o.cls.hidden[at..].iter().take_while(|hidden| **hidden).count();
+                o.cls.order.get(at).map(|k| (Some(Value::Str(k.clone())), o.get(at).unwrap_or_else(Value::undef)))
+            }
+            _ => None,
+        };
+        let Some((key, value)) = part else {
+            self.open.remove(&v.heap_addr().unwrap_or(0));
+            return self.out.push_str(match &v {
+                Value::Set(_) | Value::MSet(_) => "|]",
+                Value::Object(_) => "}",
+                Value::UObject(_) => ")",
+                _ => "]",
+            });
+        };
+        if some {
+            self.out.push_str(", ");
+        }
+        self.todo.push(Todo::Parts(v, at + 1, true));
+        self.todo.push(Todo::Value(value));
+        if let Some(key) = key {
+            match key_name(&key) {
+                Some(name) => {
+                    self.out.push_str(name);
+                    self.out.push('=');
+                }
+                None => {
+                    self.todo.push(Todo::Text("="));
+                    self.todo.push(Todo::Value(key));
+                }
+            }
+        }
+    }
+}
+impl crate::vm::NativeFrame for ValueText {
+    fn name(&self) -> &str {
+        "toString"
+    }
+    fn resume(&mut self, vm: &mut Vm, value: Value) -> Step {
+        if let Some(v) = self.asked.take() {
+            match value.first() {
+                Value::Str(s) => self.out.push_str(s.as_str()),
+                _ => self.parts(vm, v),
+            }
+        }
+        // a long text counts too
+        let most = self.out.len() + PAUSE * 100;
+        for _ in 0..PAUSE {
+            if self.out.len() > MAX_BYTES {
+                return Step::Throw(vm.error("toString: the string would be larger than 1 GB"));
+            }
+            match self.todo.pop() {
+                None => return Step::Done(Value::string(std::mem::take(&mut self.out))),
+                Some(Todo::Text(s)) => self.out.push_str(s),
+                Some(Todo::Parts(v, at, some)) => self.part(v, at, some),
+                Some(Todo::Value(v)) => {
+                    if !self.start(vm, v) {
+                        let v = self.asked.clone().unwrap_or(Value::Null);
+                        let own = !matches!(v, Value::UObject(_)) || vm.resolve(&v, &Str::sym("toString")).is_some();
+                        let f = vm.get_global(if own { "_own_text" } else { "_locked_text" }).unwrap_or(Value::Null);
+                        return Step::Call(vm.args_for(f, [v]));
+                    }
+                }
+            }
+            if self.out.len() > most {
+                break;
+            }
+        }
+        vm.spend((PAUSE / PER_CALL) as i64);
+        let f = vm.get_global("identity").unwrap_or(Value::Null);
+        Step::Call(vm.args_for(f, [Value::Null]))
+    }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.values(self.todo.iter().filter_map(|todo| match todo {
+            Todo::Value(v) | Todo::Parts(v, ..) => Some(v),
+            Todo::Text(_) => None,
+        }));
+        t.values(&self.asked);
+    }
+}
+
+/// _value_text(value): its text as hotel code, for one that _plain_text does not do
+pub fn value_text(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let todo = vec![Todo::Value(args.arg(0))];
+    Flow::Push(Box::new(ValueText { out: String::new(), todo, open: Default::default(), asked: None }))
 }
 
 /// _plain_text(value, most=100_000): its text as hotel code, or null when hotel has to work it out, as for one

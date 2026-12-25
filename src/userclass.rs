@@ -108,6 +108,10 @@ impl UserObject {
     pub fn get(&self, slot: usize) -> Option<Value> {
         self.fields.borrow().get(slot).cloned().flatten()
     }
+    /// where the fields are that take part in equality, in declared order
+    pub fn seen(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.cls.order.len()).filter(|at| !self.cls.hidden[*at])
+    }
     /// the fields that take part in equality, in declared order
     pub fn visible(&self) -> Vec<(Sym, Option<Value>)> {
         let f = self.fields.borrow();
@@ -122,7 +126,7 @@ impl UserObject {
 }
 
 /// value objects compare by class and fields; others by identity
-pub fn equals(a: &Gc<UserObject>, b: &Gc<UserObject>, eq: &dyn Fn(&Value, &Value) -> bool) -> bool {
+pub fn equals(a: &Gc<UserObject>, b: &Gc<UserObject>, eq: &mut impl FnMut(&Value, &Value) -> bool) -> bool {
     if Gc::ptr_eq(a, b) {
         return true;
     }

@@ -23,6 +23,7 @@ pub fn parse_hotel(code: &str) -> Result<Value, String> {
 /// the value of a JSON text (a bit more lenient than JSON: see tools/parser/json.tlg)
 pub fn parse_json(text: &str) -> Result<Value, String> {
     let mut p = meta::Parser::new(text);
+    p.most_stack = meta::MAX_STACK_JSON;
     if p.parse(json::parse_start) {
         return Ok(std::mem::replace(&mut p.value, Value::Null));
     }

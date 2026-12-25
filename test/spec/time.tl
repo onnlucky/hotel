@@ -1,5 +1,7 @@
 test "basic strftime example":
-    assert strftime("%c", 1406703361) == "Wed Jul 30 08:56:01 2014"
+    assert strftime("%c", gmtime(1406703361)) == "Wed Jul 30 06:56:01 2014"
+    # a number is shown in the timezone of the computer
+    assert strftime("%c", 1406703361) == strftime("%c", localtime(1406703361))
 
 test "strptime":
     test = "23:55:03.684"

@@ -979,12 +979,29 @@ pub fn fill(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 /// a and b are equal, and nothing tells them apart: it does not matter which goes first
 fn alike(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Int(_), Value::Int(_)) | (Value::Str(_), Value::Str(_)) => true,
-        (Value::Bool(_), Value::Bool(_)) | (Value::Null, Value::Null) => true,
-        (Value::Dec(_), Value::Dec(_)) => number::to_string(a) == number::to_string(b),
-        (Value::List(x), Value::List(y)) => x.items.iter().zip(&y.items).all(|(a, b)| alike(a, b)),
-        _ => a.same(b),
+    // the lists in them that are still to do: not by recursion, they can be nested deep
+    let mut lists: Vec<(&Value, &Value)> = vec![];
+    let (mut a, mut b) = (a, b);
+    loop {
+        let same = match (a, b) {
+            (Value::Int(_), Value::Int(_)) | (Value::Str(_), Value::Str(_)) => true,
+            (Value::Bool(_), Value::Bool(_)) | (Value::Null, Value::Null) => true,
+            (Value::Dec(_), Value::Dec(_)) => number::to_string(a) == number::to_string(b),
+            (Value::List(x), Value::List(y)) => {
+                if !crate::heap::same(x, y) {
+                    lists.extend(x.items.iter().zip(&y.items));
+                }
+                true
+            }
+            _ => a.same(b),
+        };
+        if !same {
+            return false;
+        }
+        match lists.pop() {
+            Some(next) => (a, b) = next,
+            None => return true,
+        }
     }
 }
 

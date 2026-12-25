@@ -2,6 +2,7 @@
 #
 #   make              ./tl, the compiled modules (modules/*.tlb) and the doc index of the repl
 #   make test         cargo test, test/spec/*.tl, test/noboot and test/scripts/*.tl
+#   make test-wasm    the specs that can work there on the VM in wasm, in node (test/wasm.mjs)
 #   make pregen       compile modules/init.tl and modules/compiler.tl into src/boot/ with this checkout's
 #                     tl, then rebuild tl: needed after a change to either
 #   make parsers      regenerate src/parser/*.rs from the grammars in tools/parser/
@@ -12,6 +13,8 @@
 
 CARGO ?= cargo
 PREFIX ?= /usr/local
+# wasm needs the cargo of rustup, which has the target wasm32-unknown-unknown (as in web/build.tl)
+WASM_CARGO ?= $(firstword $(wildcard $(HOME)/.cargo/bin/cargo /opt/homebrew/opt/rustup/bin/cargo) cargo)
 
 ifeq ($(BUILD),debug)
 	CARGOFLAGS :=
@@ -85,6 +88,11 @@ test: all
 	cd test/noboot && ./run.sh
 	cd test/scripts && $(RUN) $(CURDIR)/tl tester.tl
 .PHONY: test
+
+test-wasm: all
+	cd wasm && PATH="$(patsubst %/,%:,$(filter /%,$(dir $(WASM_CARGO))))$$PATH" $(WASM_CARGO) build --release --target wasm32-unknown-unknown
+	node test/wasm.mjs
+.PHONY: test-wasm
 
 web:
 	sh web/build.sh

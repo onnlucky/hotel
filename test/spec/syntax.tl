@@ -790,3 +790,40 @@ test "a text nested too deep is an error, for json too":
     assert json.parse(deep(500, "[", "]")).size == 1
     assert try(json.parse(deep(200000, "[", "]")), "error") == "error"
     assert try(deep(200000, "(", ")").eval, "error") == "error"
+
+test "a task as an element or argument, not only the last":
+    f = x -> x + 1
+    xs = [!f(1), !f(2) + 1, 3]
+    assert xs[1].value == 2 and xs[2].value == 4 and xs[3] == 3
+    m = [a=!f(1), b=2]
+    assert m["a"].value == 2 and m["b"] == 2
+    o = {a=1, b=!f(1), c=3}
+    assert Object.get(o, "b").value == 2 and o.c == 3
+    g = a, b -> a.value + b
+    assert g(a=!f(1), 5) == 7
+    assert g(!f(1), 5) == 7
+    lines = [
+        !f(1)
+        !f(2),
+        3
+    ]
+    assert lines[1].value + lines[2].value + lines[3] == 8
+    ys = [!(x = 1; f(x)), !(f(1)) , !(f(1)) + 1, 4]
+    assert ys[1].value == 2 and ys[2].value == 2 and ys[3].value == 3 and ys[4] == 4
+    # a statement in a task still takes all its arguments
+    var got = null
+    set = a, b -> got = [a, b]
+    t = !set 1, 2
+    t.value
+    assert got == [1, 2]
+
+test "a function in ( ) called at once, anywhere in an expression":
+    assert [(-> 3)(), 2] == [3, 2]
+    assert [1, (x -> x)(2), 3] == [1, 2, 3]
+    assert [a=(-> 3)(), b=2] == [a=3, b=2]
+    assert [|(-> 3)(), 2|] == [|3, 2|]
+    assert max((-> 3)(), 2) == 3
+    assert (1 + (x, y -> x * y)(3, 4) * 2) == 25
+    assert [(-> 3).call, 2] == [3, 2]
+    assert [1, 2].map((x -> x * 2)) == [2, 4]
+    assert isFunction([(x -> x), 2][1])

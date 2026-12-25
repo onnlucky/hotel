@@ -1,0 +1,65 @@
+// Run the specs on the VM in wasm, in node, each file in a process of its own: make test-wasm
+//   node test/wasm.mjs [name...]     test/spec/name.tl, or all that can work there
+// It prints what fails. A spec that needs what wasm in node does not have goes in SKIP, with why.
+import { spawn } from "node:child_process"
+import { readdirSync } from "node:fs"
+import { availableParallelism } from "node:os"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+// a spec file, or one test in it: "file - name of the test"
+const SKIP = {
+  "canvas": "no canvas in node",
+  "couchdb": "no sockets",
+  "http": "no sockets",
+  "exitcode": "no processes",
+  "live": "no processes",
+  "piped": "no processes",
+  "dir - io.mkdir with parents=true creates nested directories and is idempotent": "no processes",
+  "modules - a program that is started does not keep our sockets": "no sockets",
+  "string - print writes values as toString does": "no processes",
+}
+const SECONDS = 60 // for one file
+
+const test = dirname(fileURLToPath(import.meta.url))
+const all = readdirSync(join(test, "spec")).filter(name => name.endsWith(".tl")).map(name => name.slice(0, -3)).sort()
+const named = process.argv.slice(2)
+const files = named.length ? named : all.filter(name => !SKIP[name])
+let passed = 0, failed = 0
+const skipped = named.length ? [] : all.filter(name => SKIP[name])
+const wrong = (...lines) => { failed++; console.log(lines.join("\n")) }
+
+const run = name => new Promise(resolve => {
+  const child = spawn(process.execPath, [join(test, "bench/wasm.mjs"), "--home", test, join(test, "runspec.tl"), name], { timeout: SECONDS * 1000 })
+  let out = ""
+  child.stdout.on("data", data => out += data)
+  child.stderr.on("data", data => out += data)
+  child.on("error", error => out += error)
+  child.on("close", (code, signal) => resolve([out, signal]))
+})
+
+const check = async name => {
+  const [out, signal] = await run(name)
+  const skips = Object.keys(SKIP).filter(skip => skip.startsWith(name + " - "))
+  passed += out.match(/^pass: .* - /gm)?.length ?? 0
+  // a failed test, with the lines of its error
+  for (const fail of out.match(/^FAIL: .*(\n(?!pass: |FAIL: |specification: ).*)*/gm) ?? []) {
+    const skip = skips.find(skip => fail.startsWith(`FAIL: ${skip} `))
+    if (skip) skipped.push(skip)
+    else wrong(fail.trimEnd())
+  }
+  for (const skip of skips) {
+    if (out.includes(`\npass: ${skip}\n`) || out.startsWith(`pass: ${skip}\n`)) wrong(`FAIL: ${skip}: works now, take it out of SKIP in test/wasm.mjs`)
+  }
+  // the last line of a run that got to its end
+  if (!/^specification: /m.test(out)) wrong(`FAIL: ${name} - ${signal ? `stopped after ${SECONDS} seconds` : "the VM ended"}`, out.split("\n").slice(-20).join("\n"))
+}
+
+for (const skip of Object.keys(SKIP)) if (!all.includes(skip.split(" - ")[0])) wrong(`FAIL: ${skip}: in SKIP, but there is no such spec`)
+const todo = [...files]
+await Promise.all(Array.from({ length: Math.min(8, availableParallelism()) }, async () => {
+  while (todo.length) await check(todo.shift())
+}))
+for (const skip of skipped.sort()) console.log(`skipped: ${skip} (${SKIP[skip]})`)
+console.log(`wasm: ${passed} passed, ${failed} failed, in ${files.length} spec files`)
+process.exit(failed ? 1 : 0)

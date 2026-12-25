@@ -74,5 +74,5 @@ those first. What is here:
 - [~] algorithms: sorting, graphs, dp, parsers, interpreters
 - [x] large generated functions: many locals, many statements, deep nesting
 - [~] many objects, cycles, memory
-- [ ] values nested very deep in every built-in (see `bugs/deep-values-overflow.tl`)
+- [x] values nested very deep: `==`, `compare`, hashing, `sort`, `flatten`, `Bytes`, `toString` and `join`
 - [ ] the live editor's focus, breakpoints and undo on random programs; random programs in wasm

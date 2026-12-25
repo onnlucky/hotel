@@ -392,19 +392,20 @@ test "limit pause resumes from time limit without restarting":
     j = _journal_new()
     _journal_limit_pause(j, true)
     var $n = 0
+    var $go = false
     root = Task.new(time=0.02, journal=j).run:
-        t0 = time()
-        while time() - t0 < 0.04:
-            $n += 1
-        $n
+        while not $go: $n += 1
+        $n += 1
     hit = _journal_wait(j, root)
     assert hit == "time"
     mid = $n
     assert mid > 0
     assert not root.isDone
+    $go = true
     _journal_grant(j, 0, 1.0)
     assert _journal_wait(j, root) == "done"
-    assert root.value > mid
+    # the round it stopped in, if it was past the condition, and the last add
+    assert root.value == mid + 1 or root.value == mid + 2
 
 test "limit pause catches child task quota and resumes":
     j = _journal_new()

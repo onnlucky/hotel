@@ -15,6 +15,7 @@ the history of master, up to `2f40c1a`).
 make                     # ./tl (cargo build --release, copied to the root), modules/*.tlb, modules/tldoc.txt
 make tl                  # just the interpreter
 make test                # cargo test, test/spec/*.tl, test/noboot, test/scripts/*.tl, test/canvas
+make test-wasm           # the specs on the VM in wasm, in node; one: node test/wasm.mjs string
 test/runspec.sh string   # run one spec file: test/spec/string.tl
 make pregen              # recompile src/boot/init.tlb and compiler.tlb, after changing modules/init.tl or compiler.tl
 make parsers             # regenerate src/parser/*.rs from tools/parser/*.tlg
@@ -495,6 +496,7 @@ held by task 2; task 2 waits for the result of task 1`; its `cycle` has `{name, 
 stack, threw}` for each (one task threw it, the others go on once it lets go of its locks), and the
 live editor shows the summary with a line per task, where it waits (`deadlockOf` in
 `modules/live/server.tl`). Built by `Vm::deadlock_error`.
+The text of a value (`print`, `"$x"`, `toString`) waits too, unless the task has `_peek_locks(true)`.
 A field read waits too, and gives the field as it is once the lock is free (`resolve_again` in
 `src/task.rs`: the member is looked up again after the wait); `_locked_by_other(v)` tells, without
 waiting, that another task holds v (the live editor shows it as `🔒<MutableList>`).
@@ -667,6 +669,15 @@ What keeps it fast, and what a change has to respect:
   reference in the VM costs a copy.
 - **Memory** (`src/heap.rs`, `src/pool.rs`): a value is freed when its last reference goes, scripts see that
   through WeakMap. The pool keeps empty blocks by size, in wasm for everything, in tl for the heap.
+- **Values nested deep**: a native must not recurse as deep as a value is nested, the host stack is small.
+  `==`, `compare` and hashing (`src/ops.rs`) recurse 500 levels and go on with a stack on the heap
+  (`src/deep.rs`); a Rust test checks that both give the same.
+  `toString` does so too: `_plain_text` writes most values, the frame `ValueText` (`src/natives/strings.rs`) those
+  that are deep, large, locked, circular, objects of a class, or have a `toString` in hotel.
+- **In wasm** calls are on the stack of the JavaScript engine, about 1 MB, which the VM cannot measure: the
+  parsers stop at an amount of the stack in wasm's memory instead (`MAX_STACK`, `MAX_STACK_JSON` in
+  `src/parser/meta.rs`). `make test-wasm` runs the specs there; one that needs what node does not have
+  (processes, sockets, a canvas) goes in `SKIP` in `test/wasm.mjs`.
 - A panic ends `tl` (`panic = "abort"`), also one in a helper thread.
 
 ## Conventions for changes

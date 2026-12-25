@@ -20,7 +20,7 @@ const script = args[0]?.endsWith(".tl") ? args.shift() : join(root, "test/bench/
 
 const Hotel = new Function("document", readFileSync(join(root, "web/hotel.js"), "utf8") + "\nreturn Hotel")(undefined)
 const vm = await Hotel.load(readFileSync(wasm))
-for (const name of readdirSync(modules)) {
+for (const name of readdirSync(modules, { recursive: true })) {
   if (name.endsWith(".tl") || name.endsWith(".tlb") || name.endsWith(".txt")) vm.putFile("/modules/" + name, readFileSync(join(modules, name)))
 }
 // init and compiler as built into tl, not the ones make compiled: the same code as natively

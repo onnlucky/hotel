@@ -75,8 +75,12 @@ test "values: values in a cycle go when the cycle collector finds them":
         d.next = d
         m[i] = d
         null
-    1.to(30_000): i -> make(i); Task.yield
-    assert m.size < 30_000
+    # when it runs depends on what the specs before this left behind
+    var made = 0
+    while m.size == made and made < 1_000_000:
+        make(made += 1)
+        Task.yield
+    assert m.size < made
 
 test "values: undo puts entries back":
     m = WeakValueMap.new
@@ -170,8 +174,11 @@ test "keys: data that holds its key goes when the cycle collector finds it":
     kept = Doc("kept")
     extra[kept] = [kept]
     make = i -> d = Doc(i); extra[d] = {owner=d}; null
-    1.to(30_000): i -> make(i); Task.yield
-    assert extra.size < 30_000
+    var made = 0
+    while extra.size == made + 1 and made < 1_000_000:
+        make(made += 1)
+        Task.yield
+    assert extra.size < made
     assert extra[kept][1] == kept
 
 test "keys: undo puts entries back":

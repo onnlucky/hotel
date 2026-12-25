@@ -50,10 +50,15 @@ pub struct Parser {
     pub error_msg: Option<String>,
     /// where the host stack was when parsing started
     stack: usize,
+    /// how much of it the text may take
+    pub most_stack: usize,
 }
 
 /// how much of the host stack a text may take, the rules call each other on it
 const MAX_STACK: usize = if cfg!(target_arch = "wasm32") { 512 << 10 } else { 4 << 20 };
+/// the same for json. In wasm this sees only the stack in its memory; the calls are on that of the
+/// JavaScript engine (about 1 MB), and the rules of json take more of that one
+pub const MAX_STACK_JSON: usize = if cfg!(target_arch = "wasm32") { 192 << 10 } else { MAX_STACK };
 
 /// about where the host stack is
 #[inline(always)]
@@ -65,7 +70,7 @@ fn stack_here() -> usize {
 /// is the text nested so deep that there is no stack left to parse it: then that is the error
 #[inline]
 pub fn too_deep(p: &mut Parser, pos: usize) -> bool {
-    if p.error_line == 0 && p.stack.abs_diff(stack_here()) > MAX_STACK {
+    if p.error_line == 0 && p.stack.abs_diff(stack_here()) > p.most_stack {
         p.error_msg = Some("less nesting, this is too deep".into());
         (p.error_pos_begin, p.error_pos_end) = (pos, pos);
         p.process_error();
@@ -123,6 +128,7 @@ impl Parser {
             error_rule: None,
             error_msg: None,
             stack: stack_here(),
+            most_stack: MAX_STACK,
         }
     }
 

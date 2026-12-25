@@ -142,3 +142,128 @@ test "isa of built-in values":
     assert Regex("a") isa Regex and Buffer.new isa Buffer and (!1) isa Task and not (1 isa Task)
     class P(x)
     assert P(1) isa P and not (1 isa P) and not (P(1) isa String)
+
+test "values nested deep are compared and hashed as others":
+    nest = n, end, fn ->
+        var x = end
+        n.times: x = fn(x)
+        x
+    class Node(value, next)
+    kinds = [
+        (x -> [x]), (x -> {next=x}), (x -> [a=x]), (x -> [|x|]), (x -> Node(1, x))
+    ]
+    kinds.each: fn ->
+        a = nest(100_000, 1, fn)
+        b = nest(100_000, 1, fn)
+        c = nest(100_000, 2, fn)
+        assert a == b
+        assert a != c
+        assert Set(a, b, c).size == 2
+        assert compare(a, b) == 0
+        assert compare(a, c) != 0 and compare(a, c) == 0 - compare(c, a)
+        assert [c, a, b].sort.size == 3
+
+test "objects of a mutable class that have themselves as a field have an order":
+    mutable class Link(id, var prev(=null), var next(=null))
+    ring = n, last ->
+        links = List.fill(n): i -> Link(if(i == n, last, i))
+        1.to(n): i ->
+            links[i].next = links[i % n + 1]
+            links[i].prev = links[(i - 2) % n + 1]
+        links[1]
+    a = ring(20, 20)
+    b = ring(20, 21)
+    assert compare(a, b) == -1
+    assert compare(b, a) == 1
+    assert compare(a, a) == 0
+    same = ring(20, 20)
+    assert a != same
+    assert compare(a, same) != 0 and compare(a, same) == 0 - compare(same, a)
+
+test "the text of values nested deep":
+    nest = n, fn ->
+        var x = 1
+        n.times: x = fn(x)
+        x
+    class Node(x)
+    class Own(x): toString = -> "own"
+    n = 100_000
+    assert toString(nest(n, (x -> [x]))) == "[".times(n) + "1" + "]".times(n)
+    assert "$(nest(n, (x -> {n=x})))" == "{n=".times(n) + "1" + "}".times(n)
+    assert nest(n, (x -> [a=x])).toString == "[a=".times(n) + "1" + "]".times(n)
+    assert toString(nest(n, (x -> [|x|]))) == "[|".times(n) + "1" + "|]".times(n)
+    assert toString(nest(n, (x -> Node(x)))) == "Node(x=".times(n) + "1" + ")".times(n)
+    assert toString(nest(1000, (x -> [x, Own(x)]))) == "[".times(1000) + "1" + ", own]".times(1000)
+    assert [nest(n, (x -> [x]))].join.size == 2 * n + 1
+
+test "a text that is too much work is stopped by a limit":
+    var x = [1]
+    60.times: x = [x, x]
+    t = Task.new(10_000)
+    t.run: toString(x)
+    assert try(t.value, "stopped") == "stopped"
+    t = Task.new(time=0.05)
+    t.run: toString(x)
+    assert try(t.value, "stopped") == "stopped"
+
+test "the text of a value that another task has locked waits for it":
+    mutable class Slow(var n(=0)):
+        toString = -> "slow $n"
+        work = ->
+            n = 1
+            Task.sleep(0.02)
+            n = 2
+    s = Slow()
+    t = !s.work
+    Task.sleep(0.005)
+    assert "$([s])" == "[slow 2]"
+    t.value
+    xs = [1].mutable
+    t = !(_with_lock(xs): xs.add(2); Task.sleep(0.02); xs.add(3))
+    Task.sleep(0.005)
+    assert "$([xs])" == "[[1, 2, 3]]"
+    t.value
+
+test "the text of an object that another task is in waits for it":
+    mutable class Pair(var a(=0), var b(=0), var other(=null)):
+        step = ->
+            a += 1
+            Task.sleep(0.02)
+            b += 1
+    p = Pair()
+    start = ->
+        t = !p.step
+        Task.sleep(0.005)
+        t
+    t = start()
+    assert "$p" == "*Pair(a=1, b=1, other=null)"
+    t.value
+    t = start()
+    assert toString([p, 3]) == "[*Pair(a=2, b=2, other=null), 3]"
+    t.value
+    # one that is in itself, and the text made by the task that is in it
+    p.other = p
+    t = start()
+    assert "$p" == "*Pair(a=3, b=3, other=<circular>)"
+    t.value
+    mutable class Me(var n(=1)): text = -> "$this"
+    assert Me().text == "*Me(n=1)"
+
+test "a task that may look at locked values does not wait for their text":
+    mutable class Box(var n(=0))
+    b = Box()
+    xs = [1].mutable
+    t = !(_with_lock(xs, b): xs.add(2); Task.sleep(0.05); xs.add(3))
+    Task.sleep(0.005)
+    _peek_locks(true)
+    text = "$xs $b"
+    _peek_locks(false)
+    assert text == "[1, 2] *Box(n=0)"
+    t.value
+
+test "an error in a toString inside a value is thrown on":
+    class Fails(x): toString = -> throw "no text"
+    text = v ->
+        catch: e -> return "threw $e"
+        toString(v)
+    assert text([1, Fails(1)]) == "threw no text"
