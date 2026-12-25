@@ -129,7 +129,7 @@ pub fn float_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-/// Decimal(x, digits=null, rounding=): a number as a Decimal, rounded to digits
+/// Decimal(x, digits=null, rounding=null): a number as a Decimal, rounded to digits
 pub fn decimal_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = args.arg(0);
     let res = match &v {
@@ -144,25 +144,26 @@ pub fn decimal_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         },
         _ => return vm.fail(format!("Decimal() needs a number or a string, not: {}", crate::print::tl_str(&v))),
     };
-    let Some(d) = args.get(1) else { return res.into() };
+    let Some(d) = args.get(1).filter(|d| !d.is_null()) else { return res.into() };
     let digits = number::to_i64(d);
     if !(0..=number::MAX_PRECISION).contains(&digits) {
         return vm.fail(format!("Decimal(x, digits) needs 0 to {} digits", number::MAX_PRECISION));
     }
-    let mode = match rounding_arg(vm, args) {
+    let mode = match rounding_arg(vm, args, 2) {
         Ok(m) => m,
         Err(f) => return f,
     };
     number::round(&res, Some(digits), mode).into()
 }
 
-fn rounding_arg(vm: &mut Vm, args: &Args) -> Result<Rounding, Flow> {
-    match args.named("rounding") {
-        Some(Value::Str(s)) => match Rounding::from_name(s.as_str()) {
+/// the rounding argument, by name or at its place; without one what the task uses
+pub fn rounding_arg(vm: &mut Vm, args: &Args, at: usize) -> Result<Rounding, Flow> {
+    match args.named("rounding").or_else(|| args.get(at)) {
+        None | Some(Value::Null) => Ok(vm.num.rounding),
+        Some(v) => match v.as_str().and_then(|s| Rounding::from_name(s.as_str())) {
             Some(m) => Ok(m),
-            None => Err(vm.fail(format!("unknown rounding: {}", s))),
+            None => Err(vm.fail(format!("unknown rounding: {}", crate::print::tl_str(v)))),
         },
-        _ => Ok(vm.num.rounding),
     }
 }
 

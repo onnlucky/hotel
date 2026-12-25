@@ -606,6 +606,30 @@ test "named super":
         tocall = -> super.tocall(1, in=40, 2)
     assert Test().tocall == 42
 
+test "super is that of the class the method is in, also for an object of a deeper class":
+    class A(x):
+        name = -> "A$x"
+        both = -> "A"
+    class B(local x):
+        extend A(x + 1)
+        name = -> "B<$(super.name)>"
+        both = -> [1, 2].map(n -> super.both + n).join
+        early = super.name
+    class C(local x):
+        extend B(x * 2)
+    class D(local x):
+        extend C(x)
+        name = -> "D<$(super.name)>"
+        both = -> "D" + super.both
+    assert B(1).name == "B<A2>" and C(1).name == "B<A3>" and D(1).name == "D<B<A3>>"
+    assert C(1).both == "A1A2" and D(1).both == "DA1A2"
+    assert D(1).early == "A3"
+
+test "super in a class that extends nothing is an error, also for an object of a deeper class":
+    class A: m = -> super.m
+    class B: extend A
+    assert try(A().m, "threw") == "threw" and try(B().m, "threw") == "threw"
+
 test "safe operator works for objects":
     class Base:
         f = 100

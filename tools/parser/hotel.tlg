@@ -7,7 +7,8 @@ slcomment*: "#"!"##" (!nl _)* (nl|end)
 mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
   comment*: "(#" (!"#)" (comment|_))* ("#)"|end)
 
-   postif*: ("if"|"unless") !letter
+// `if(c, a, b)` is a call, not a postfix if: `return if(c, a, b)`
+   postif*: !ifcall ("if"|"unless") !letter
 
       ws: (sp | comment)*
     wsnl: (sp | nl | comment | slcomment)*
@@ -176,11 +177,13 @@ literal*: t=("true"|"false"|"null"|"undefined") !letter -> t
    xorkw: t="xor" !letter    -> t
    isakw: t="isa" !letter    -> t
     ifkw: t="if" !letter     -> t
+ whilekw: t="while" !letter  -> t
 unlesskw: t="unless" !letter -> t
   elsekw: t="else" !letter   -> t
     ref*: pos=pos !opname !reserved name=name type=<ref>
-  vparen: "(".. pos=pos e=mexpr ..")" -> process_paren(e, pos)
-        | "(".. pos=pos guards=pglist ..")" type=<guards>
+classkw*: ("mutable" sp+)? "class" sp+ first
+  vparen: "(".. !classkw CI pos=pos e=mexpr ..")" -> process_paren(e, pos)
+        | "(".. pos=pos guards=pglist ..")"                               -> process_paren_guards(guards, pos)
         | "(".. pos=pos body=body ..")" type=<scope>
    value: class
         | object
@@ -266,8 +269,10 @@ opassign: pos=pos to=intro .op=op "="!"=".. @"a value" value=expr type=<assignop
 
       op: "+" | "-" | "**" | "*" | "//" | "/." | "/" | "%" | "~" | "|" | "&" | "^" | "<<" | ">>>" | ">>"
 // whitespace before a binary operator: a new line only continues the expression when it is indented
-// deeper than the block it is in, so `return x` followed by a line `-1` are two statements
-    opnl: .. addindent ""
+// deeper than the block it is in, so `return x` followed by a line `-1` are two statements; on the line
+// where the left side ends any column will do: `f(x ->` then `x) + 1`
+    opnl: . !nl !slcomment !end
+        | .. addindent ""
 // a line indented deeper that starts with a binary operator: it continues the expression above
 contline: opnl (orkw | xorkw | andkw | isakw)
         | opnl ("<=" | "<" | ">=" | ">" | "==" | "!=" | op)
@@ -302,14 +307,21 @@ contline: opnl (orkw | xorkw | andkw | isakw)
   pglist: CI g=guard gs=(.. guard)*                         -> prepend(gs, g)
 
 // TODO keep track of indent
+// `if(c, a, b)` with something after it, `if(c, 1, 2) + 1`, is a call in an expression: see mexpr2
+  ifcall*: ifkw "(".. !selfref CI arg ..",".. arg
   ifexpr: &ifkw e=mcall &eostm                                             -> e
-        | pos=pos ifkw. c=expr . b=block &eostm els=elifexpr               -> process_if(c, b, els, pos)
+        | !ifcall pos=pos ifkw. c=expr . b=block &eostm els=elifexpr               -> process_if(c, b, els, pos)
+// `while (n > 0) and more:` has a condition as if has, it is not `while(n > 0) and ...`
+        | &whilekw e=mbcall &eostm                                         -> e
+        | pos=pos whilekw. c=expr . b=block &eostm                         -> process_while(c, b, pos)
         | e=mexpr2 pos=pos.ifkw. c=expr &eostm                             -> process_postif(c, e, pos)
         | e=mexpr2 pos=pos.unlesskw. c=expr &eostm                         -> process_unless(c, e, pos)
-elifexpr: ..elsekw. pos=pos ifkw. c=expr . b=block &eostm els=elifexpr     -> process_elif(c, b, els, pos)
+// an `else` belongs to the `if` of the block it is in: not to one in a block that is indented deeper
+elifexpr: ..elseind elsekw. pos=pos ifkw. c=expr . b=block &eostm els=elifexpr     -> process_elif(c, b, els, pos)
         | elsepxr
- elsepxr: ..elsekw. b=block &eostm                                         -> b
-        | !(..elsekw)
+ elsepxr: ..elseind elsekw. b=block &eostm                                 -> b
+        | !(..elseind elsekw)
+ elseind: setindent ""
 
   intro*: !reserved name
  newvar*: "var" sp. !opname !reserved pos=pos name=name type=<newvar>
@@ -328,14 +340,20 @@ selfref*: pos=pos !opname !reserved name=("return"|"goto"|"break"|"continue") !l
  retref*: pos=pos name="return" !letter type=<ref>
   retarg: v=guards
         | v=retif
-        | v=vparen &eostm
-   retif: pos=pos ifkw. c=expr . b=block &eostm els=elifexpr               -> process_if(c, b, els, pos)
+        | !retargs v=vparen &eostm
+   retif: !ifcall pos=pos ifkw. c=expr . b=block &eostm els=elifexpr               -> process_if(c, b, els, pos)
   assign: localvar
         | newvar
         | field
         | pos=pos name=intro type=<local>
         | pos=pos "\"" name=stext "\"" type=<local>
-   mexpr: pos=pos value=retref " ". a=retarg &eostm                          -> process_tail(value, process_call(tlListFrom1(a), tlNull, pos))
+ retexpr: pos=pos value=retref " ". a=retarg &eostm                          -> process_tail(value, process_call(tlListFrom1(a), tlNull, pos))
+// `return (a + b) * 2` and `return (x).size` return all of that, they do not call return with (a + b)
+        | pos=pos value=retref .!retargs &"(" e=garg es=(.","..garg)* &eostm -> process_tail(value, process_call(prepend(es, e), tlNull, pos))
+ retargs*: "(".. ")" | "(".. !"{" !selfref CI arg ..","
+   mexpr: e=retexpr pos=pos.ifkw. c=expr &eostm                              -> process_postif(c, e, pos)
+        | e=retexpr pos=pos.unlesskw. c=expr &eostm                          -> process_unless(c, e, pos)
+        | e=retexpr !(.postif)                                               -> e
         | guards
         | ifexpr
         | e=mfunction &eoexpr                                                -> e
@@ -373,12 +391,13 @@ selfref*: pos=pos !opname !reserved name=("return"|"goto"|"break"|"continue") !l
    bodyl: linestart b=bodyst                   -> b
         | ts=stms tss=(.. stms)*               -> flatten(prepend(tss, ts))
   bodyst: setindent ts=stms tss=(.. bline)* bodyend -> flatten(prepend(tss, ts))
+ closing: ")" | "}" | "]" | "|]"
    bline: mlcomment                            -> tlListEmpty()
         | indent !end stms
  bodyend: .. &(end | ")" | "}")
         | .. @"no indentation here, the line above opens no block (a ':' missing?)" end
 
- bodynl*: addindent ts=stms tss=(.. indent !end mstms)* -> flatten(prepend(tss, ts))
+ bodynl*: addindent ts=stms tss=(.. indent !end !closing mstms)* -> flatten(prepend(tss, ts))
         | ""                                            -> tlListEmpty()
 
 hashbang: "#!" (!nl _)*

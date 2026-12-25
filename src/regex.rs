@@ -1,5 +1,5 @@
 //! POSIX extended regular expressions, as macOS's regcomp and regexec do them in
-//! the C locale: bytes, not characters; the leftmost longest match; subexpressions leftmost longest
+//! the C locale, but on characters (code points), not bytes; the leftmost longest match; subexpressions leftmost longest
 //! in order; an escaped character is that character (`\s` is `s`); `[[:<:]]` and `[[:>:]]` are
 //! word boundaries. The match is found with an NFA (no backtracking), the subexpressions only when
 //! asked for, by dissecting the match (as the BSD engine does).
@@ -23,7 +23,73 @@ const ECOLLATE: &str = "invalid collating element";
 const EESCAPE: &str = "trailing backslash (\\)";
 const DUPMAX: usize = 255;
 
-type ByteSet = Box<[bool; 256]>;
+/// the characters an atom matches: a table for ascii, ranges for the others
+#[derive(Clone)]
+struct CharSet {
+    ascii: [bool; 128],
+    /// the other characters, or with others the ones it does not match
+    ranges: Vec<(char, char)>,
+    others: bool,
+}
+impl CharSet {
+    fn none() -> CharSet {
+        CharSet { ascii: [false; 128], ranges: vec![], others: false }
+    }
+    fn add(&mut self, from: char, to: char) {
+        if from.is_ascii() {
+            self.ascii[from as usize..=(to as usize).min(127)].fill(true);
+        }
+        if !to.is_ascii() {
+            self.ranges.push((from.max('\u{80}'), to));
+        }
+    }
+    fn negate(&mut self) {
+        self.ascii.iter_mut().for_each(|b| *b = !*b);
+        self.others = !self.others;
+    }
+    fn has(&self, c: char) -> bool {
+        if c.is_ascii() {
+            return self.ascii[c as usize];
+        }
+        self.ranges.iter().any(|&(from, to)| from <= c && c <= to) != self.others
+    }
+    /// each letter in upper and lower case
+    fn both_cases(&mut self) {
+        for c in b'a'..=b'z' {
+            let u = c.to_ascii_uppercase();
+            let either = self.ascii[c as usize] || self.ascii[u as usize];
+            self.ascii[c as usize] = either;
+            self.ascii[u as usize] = either;
+        }
+        for (from, to) in self.ranges.clone() {
+            // more than an alphabet: a range of everything, not of letters
+            if to as u32 - from as u32 > 1000 {
+                continue;
+            }
+            for c in from..=to {
+                for other in [one(c.to_lowercase()), one(c.to_uppercase())].into_iter().flatten() {
+                    if other != c {
+                        self.add(other, other);
+                    }
+                }
+            }
+        }
+    }
+}
+/// the character, if it is just one
+fn one(mut chars: impl Iterator<Item = char>) -> Option<char> {
+    chars.next().filter(|_| chars.next().is_none())
+}
+/// the character that starts at byte i of s, which is not its end, and where the next one starts
+fn char_at(s: &str, i: usize) -> (char, usize) {
+    match s.as_bytes()[i] {
+        b if b.is_ascii() => (b as char, i + 1),
+        _ => {
+            let c = s[i..].chars().next().unwrap();
+            (c, i + c.len_utf8())
+        }
+    }
+}
 
 #[derive(Clone)]
 enum Node {
@@ -55,7 +121,7 @@ enum Inst {
 
 pub struct Regex {
     nodes: Vec<Node>,
-    sets: Vec<ByteSet>,
+    sets: Vec<CharSet>,
     root: usize,
     prog: Vec<Inst>,
     newline: bool,
@@ -72,10 +138,11 @@ fn is_word(c: u8) -> bool {
 // ---- parsing ----
 
 struct Parser<'a> {
+    text: &'a str,
     s: &'a [u8],
     i: usize,
     nodes: Vec<Node>,
-    sets: Vec<ByteSet>,
+    sets: Vec<CharSet>,
     nsub: usize,
     icase: bool,
     newline: bool,
@@ -139,22 +206,26 @@ impl<'a> Parser<'a> {
         }
         false
     }
-    fn set(&mut self, mut set: ByteSet) -> usize {
+    /// the next character, which may take more bytes
+    fn next_char(&mut self) -> Option<char> {
+        if self.i >= self.s.len() {
+            return None;
+        }
+        let (c, next) = char_at(self.text, self.i);
+        self.i = next;
+        Some(c)
+    }
+    fn set(&mut self, mut set: CharSet) -> usize {
         if self.icase {
-            for c in b'a'..=b'z' {
-                let u = c.to_ascii_uppercase();
-                let either = set[c as usize] || set[u as usize];
-                set[c as usize] = either;
-                set[u as usize] = either;
-            }
+            set.both_cases();
         }
         self.sets.push(set);
         let n = self.sets.len() - 1;
         self.add(Node::Set(n))
     }
-    fn literal(&mut self, c: u8) -> usize {
-        let mut set = Box::new([false; 256]);
-        set[c as usize] = true;
+    fn literal(&mut self, c: char) -> usize {
+        let mut set = CharSet::none();
+        set.add(c, c);
         self.set(set)
     }
 
@@ -221,19 +292,23 @@ impl<'a> Parser<'a> {
             b'*' | b'+' | b'?' => return Err(BADRPT),
             b'{' if self.peek().is_some_and(|c| c.is_ascii_digit()) => return Err(BADRPT),
             b'.' => {
-                let mut set = Box::new([true; 256]);
+                let mut set = CharSet::none();
                 if self.newline {
-                    set[b'\n' as usize] = false;
+                    set.add('\n', '\n');
                 }
+                set.negate();
                 self.set(set)
             }
             b'[' => self.bracket()?,
             b'\\' => {
-                let Some(c) = self.peek() else { return Err(EESCAPE) };
-                self.i += 1;
+                let Some(c) = self.next_char() else { return Err(EESCAPE) };
                 self.literal(c)
             }
-            c => self.literal(c),
+            _ => {
+                self.i -= 1;
+                let c = self.next_char().unwrap();
+                self.literal(c)
+            }
         };
         if !is_rep(self.s, self.i) {
             return Ok(atom);
@@ -354,12 +429,12 @@ impl<'a> Parser<'a> {
             self.i += 6;
             return Ok(self.add(Node::Eow));
         }
-        let mut set = Box::new([false; 256]);
+        let mut set = CharSet::none();
         let neg = self.eat(b'^');
         if self.eat(b']') {
-            set[b']' as usize] = true;
+            set.add(']', ']');
         } else if self.eat(b'-') {
-            set[b'-' as usize] = true;
+            set.add('-', '-');
         }
         while let Some(c) = self.peek() {
             if c == b']' || (c == b'-' && self.s.get(self.i + 1) == Some(&b']')) {
@@ -368,7 +443,7 @@ impl<'a> Parser<'a> {
             self.term(&mut set)?;
         }
         if self.eat(b'-') {
-            set[b'-' as usize] = true;
+            set.add('-', '-');
         }
         if !self.eat(b']') {
             return Err(EBRACK);
@@ -376,24 +451,20 @@ impl<'a> Parser<'a> {
         if neg {
             // icase first, as negating [a] must leave out A too
             if self.icase {
-                for c in b'a'..=b'z' {
-                    let u = c.to_ascii_uppercase();
-                    let either = set[c as usize] || set[u as usize];
-                    set[c as usize] = either;
-                    set[u as usize] = either;
-                }
+                set.both_cases();
             }
-            for b in set.iter_mut() {
-                *b = !*b;
-            }
+            set.negate();
             if self.newline {
-                set[b'\n' as usize] = false;
+                set.ascii[b'\n' as usize] = false;
             }
+            self.sets.push(set);
+            let n = self.sets.len() - 1;
+            return Ok(self.add(Node::Set(n)));
         }
         Ok(self.set(set))
     }
 
-    fn term(&mut self, set: &mut [bool; 256]) -> Result<(), &'static str> {
+    fn term(&mut self, set: &mut CharSet) -> Result<(), &'static str> {
         let c = self.peek().unwrap();
         let next = self.s.get(self.i + 1).copied();
         if c == b'[' && next == Some(b':') {
@@ -407,9 +478,9 @@ impl<'a> Parser<'a> {
             if !(self.eat(b':') && self.eat(b']')) {
                 return Err(ECTYPE);
             }
-            for b in 0..=255u8 {
+            for b in 0..128u8 {
                 if f(b) {
-                    set[b as usize] = true;
+                    set.ascii[b as usize] = true;
                 }
             }
             return Ok(());
@@ -417,7 +488,7 @@ impl<'a> Parser<'a> {
         if c == b'[' && next == Some(b'=') {
             self.i += 2;
             let e = self.coll_elem(b'=')?;
-            set[e as usize] = true;
+            set.add(e, e);
             return Ok(());
         }
         if c == b'-' {
@@ -426,31 +497,27 @@ impl<'a> Parser<'a> {
         let start = self.symbol()?;
         if self.peek() == Some(b'-') && self.s.get(self.i + 1).is_some_and(|c| *c != b']') {
             self.i += 1;
-            let end = if self.eat(b'-') { b'-' } else { self.symbol()? };
+            let end = if self.eat(b'-') { '-' } else { self.symbol()? };
             if start > end {
                 return Err(ERANGE);
             }
-            for b in start..=end {
-                set[b as usize] = true;
-            }
+            set.add(start, end);
         } else {
-            set[start as usize] = true;
+            set.add(start, start);
         }
         Ok(())
     }
 
-    fn symbol(&mut self) -> Result<u8, &'static str> {
+    fn symbol(&mut self) -> Result<char, &'static str> {
         if self.peek() == Some(b'[') && self.s.get(self.i + 1) == Some(&b'.') {
             self.i += 2;
             return self.coll_elem(b'.');
         }
-        let Some(c) = self.peek() else { return Err(EBRACK) };
-        self.i += 1;
-        Ok(c)
+        self.next_char().ok_or(EBRACK)
     }
 
     /// a collating element up to `end]`: one character, or the name of one
-    fn coll_elem(&mut self, end: u8) -> Result<u8, &'static str> {
+    fn coll_elem(&mut self, end: u8) -> Result<char, &'static str> {
         let start = self.i;
         while self.i < self.s.len() && !(self.s[self.i] == end && self.s.get(self.i + 1) == Some(&b']')) {
             self.i += 1;
@@ -458,13 +525,13 @@ impl<'a> Parser<'a> {
         if self.i >= self.s.len() {
             return Err(EBRACK);
         }
-        let name = &self.s[start..self.i];
+        let name = &self.text[start..self.i];
         self.i += 2;
-        if name.len() == 1 {
-            return Ok(name[0]);
+        if let Some(c) = one(name.chars()) {
+            return Ok(c);
         }
-        match CNAMES.iter().find(|(n, _)| n.as_bytes() == name) {
-            Some((_, c)) => Ok(*c),
+        match CNAMES.iter().find(|(n, _)| *n == name) {
+            Some((_, c)) => Ok(*c as char),
             None => Err(ECOLLATE),
         }
     }
@@ -532,20 +599,16 @@ fn compile(nodes: &[Node], n: usize, prog: &mut Vec<Inst>) {
 /// the text to match, and whether its start is not that of a line (REG_NOTBOL)
 #[derive(Clone, Copy)]
 struct Subject<'a> {
-    s: &'a [u8],
+    s: &'a str,
     notbol: bool,
 }
 
 impl Regex {
     /// regcomp: the error is regerror's text
-    pub fn new(pattern: &[u8], flags: i64) -> Result<Regex, &'static str> {
-        // regcomp reads a C string
-        let pattern = match pattern.iter().position(|b| *b == 0) {
-            Some(n) => &pattern[..n],
-            None => pattern,
-        };
+    pub fn new(pattern: &str, flags: i64) -> Result<Regex, &'static str> {
         let mut p = Parser {
-            s: pattern,
+            text: pattern,
+            s: pattern.as_bytes(),
             i: 0,
             nodes: vec![],
             sets: vec![],
@@ -576,6 +639,7 @@ impl Regex {
 
     fn assert_at(&self, inst: Inst, on: Subject, pos: usize) -> bool {
         let Subject { s, notbol } = on;
+        let s = s.as_bytes();
         match inst {
             Inst::Bol => (pos == 0 && !notbol) || (self.newline && pos > 0 && s[pos - 1] == b'\n'),
             Inst::Eol => pos == s.len() || (self.newline && s[pos] == b'\n'),
@@ -610,13 +674,14 @@ impl Regex {
     }
 
     /// the leftmost longest match in s, as byte offsets
-    fn search(&self, s: &[u8], notbol: bool) -> Option<(usize, usize)> {
+    fn search(&self, s: &str, notbol: bool) -> Option<(usize, usize)> {
         let on = Subject { s, notbol };
         let mut mark = vec![0usize; self.prog.len()];
         let mut clist: Vec<(usize, usize)> = vec![];
         let mut nlist: Vec<(usize, usize)> = vec![];
         let mut best: Option<(usize, usize)> = None;
-        for pos in 0..=s.len() {
+        let mut pos = 0;
+        loop {
             if best.is_none() {
                 self.add(&mut clist, &mut mark, 0, pos, on, pos);
             }
@@ -637,15 +702,17 @@ impl Regex {
             if pos == s.len() || (clist.is_empty() && best.is_some()) {
                 break;
             }
+            let (c, next) = char_at(s, pos);
             nlist.clear();
             for &(pc, origin) in &clist {
                 if let Inst::Byte(set) = self.prog[pc] {
-                    if self.sets[set][s[pos] as usize] {
-                        self.add(&mut nlist, &mut mark, pc + 1, origin, on, pos + 1);
+                    if self.sets[set].has(c) {
+                        self.add(&mut nlist, &mut mark, pc + 1, origin, on, next);
                     }
                 }
             }
             std::mem::swap(&mut clist, &mut nlist);
+            pos = next;
         }
         best
     }
@@ -653,12 +720,7 @@ impl Regex {
     /// regexec: the match and its subexpressions as byte offsets in s, from `from` on (where `^`
     /// matches only when from is 0); an unset subexpression is None; with groups false only the
     /// match itself
-    pub fn exec(&self, s: &[u8], from: usize, groups: bool) -> Option<Vec<Option<(usize, usize)>>> {
-        // regexec reads a C string
-        let s = match s.iter().position(|b| *b == 0) {
-            Some(n) => &s[..n],
-            None => s,
-        };
+    pub fn exec(&self, s: &str, from: usize, groups: bool) -> Option<Vec<Option<(usize, usize)>>> {
         let from = from.min(s.len());
         let sub = &s[from..];
         let (b, e) = self.search(sub, from > 0)?;
@@ -694,11 +756,8 @@ impl Dissect<'_> {
         let res: Ends = match &self.re.nodes[n] {
             Node::Empty => Rc::new(vec![i]),
             Node::Set(set) => {
-                if i < self.hi && self.re.sets[*set][self.on.s[i] as usize] {
-                    Rc::new(vec![i + 1])
-                } else {
-                    Rc::new(vec![])
-                }
+                let next = (i < self.hi).then(|| char_at(self.on.s, i)).filter(|(c, _)| self.re.sets[*set].has(*c));
+                Rc::new(next.map(|(_, next)| next).into_iter().collect())
             }
             Node::Bol | Node::Eol | Node::Bow | Node::Eow => {
                 let inst = match self.re.nodes[n] {

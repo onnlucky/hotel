@@ -365,6 +365,8 @@ test "rounding modes":
     assert modes.map(m -> Float(-2.5).round(rounding=m)) == [-3, -2, -3, -2, -2]
     assert try(Decimal.rounding("up"), "error") == "error" and Decimal.rounding == "half"
     assert try(2.5.round(rounding="up"), "error") == "error"
+    assert 7.89.round(1, "floor") == 7.8 and Decimal(7.89, 1, "floor") == 7.8
+    assert try(2.5.round(0, "up"), "error") == "error"
 
 test "the rounding mode applies to all results":
     assert(Decimal.rounding("even"): 2.5.round == 2)
@@ -420,3 +422,10 @@ test "precision and rounding for a function":
 test "min and max of more than two":
     assert max(1, 2, 5) == 5 and max(5, 1) == 5 and max(1, 9, 3, 2) == 9
     assert min(3, 1, 2) == 1 and min(4, 3, 2, 9) == 2
+
+test "// and % of floats go together":
+    tenth = Float("0.1")
+    q, m = 16f // tenth
+    assert q == 159 and m < tenth and 16f % tenth == m
+    assert 2f ** 44 % Float("1e-9") < Float("1e-9")
+    assert -1f % 3f == 2f and -1f // 3f == -1 and 1f % -3f == -2f and 7f // 2 == 3 and 7.5f % 2 == 1.5f

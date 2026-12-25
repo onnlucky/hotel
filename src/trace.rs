@@ -464,10 +464,8 @@ impl Vm {
     /// error point of the statement the frame was at, [error, origin], origin true for the first
     /// traced run the error unwinds; the run is kept. Not break, continue, or the trap
     pub fn trace_unwind(&mut self, f: &CodeFrame, error: &Value) {
-        if let Value::Str(s) = error {
-            if s.ptr_eq(&self.syms.break_) || s.ptr_eq(&self.syms.continue_) {
-                return;
-            }
+        if self.is_jump(error) {
+            return;
         }
         if error.same(&self.tr.trapped_error) {
             return;

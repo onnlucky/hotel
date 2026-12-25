@@ -1239,40 +1239,41 @@ fn r_value_6(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
 }
 
 fn r_value(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
-    let c = cached(p, start, 2);
+    let c = cached(p, start, 6 + ignored as u32);
     if c.ok { return parser_pass(p, start, c, 0); }
+    if too_deep(p, start) { return c; }
     let mut pos = start;
     let mut r: State;
     'directs: {
         r = r_value_1(p, pos, if start == pos { rec } else { 0 }, ignored);
-        if r.ok { return parser_pass(p, start, r, 2); }
+        if r.ok { return parser_pass(p, start, r, 6 + ignored as u32); }
         if p.error_line != 0 { return r; }
         r = r_value_2(p, pos, if start == pos { rec } else { 0 }, ignored);
-        if r.ok { return parser_pass(p, start, r, 2); }
+        if r.ok { return parser_pass(p, start, r, 6 + ignored as u32); }
         if p.error_line != 0 { return r; }
         r = r_value_3(p, pos, if start == pos { rec } else { 0 }, ignored);
-        if r.ok { return parser_pass(p, start, r, 2); }
+        if r.ok { return parser_pass(p, start, r, 6 + ignored as u32); }
         if p.error_line != 0 { return r; }
         r = r_value_4(p, pos, if start == pos { rec } else { 0 }, ignored);
-        if r.ok { return parser_pass(p, start, r, 2); }
+        if r.ok { return parser_pass(p, start, r, 6 + ignored as u32); }
         if p.error_line != 0 { return r; }
         r = r_value_5(p, pos, if start == pos { rec } else { 0 }, ignored);
-        if r.ok { return parser_pass(p, start, r, 2); }
+        if r.ok { return parser_pass(p, start, r, 6 + ignored as u32); }
         if p.error_line != 0 { return r; }
         r = r_value_6(p, pos, if start == pos { rec } else { 0 }, ignored);
-        if r.ok { return parser_pass(p, start, r, 2); }
+        if r.ok { return parser_pass(p, start, r, 6 + ignored as u32); }
         if p.error_line != 0 { return r; }
         r = r_num(p, pos, if start == pos { rec } else { 0 }, ignored);
-        if r.ok { return parser_pass(p, start, r, 2); }
+        if r.ok { return parser_pass(p, start, r, 6 + ignored as u32); }
         if p.error_line != 0 { return r; }
         r = r_string(p, pos, if start == pos { rec } else { 0 }, ignored);
-        if r.ok { return parser_pass(p, start, r, 2); }
+        if r.ok { return parser_pass(p, start, r, 6 + ignored as u32); }
         if p.error_line != 0 { return r; }
         r = r_list(p, pos, if start == pos { rec } else { 0 }, ignored);
-        if r.ok { return parser_pass(p, start, r, 2); }
+        if r.ok { return parser_pass(p, start, r, 6 + ignored as u32); }
         if p.error_line != 0 { return r; }
         r = r_object(p, pos, if start == pos { rec } else { 0 }, ignored);
-        if r.ok { return parser_pass(p, start, r, 2); }
+        if r.ok { return parser_pass(p, start, r, 6 + ignored as u32); }
         if p.error_line != 0 { return r; }
         parser_fail(p, start)
     }

@@ -1,0 +1,9 @@
+hi A1/hi A1
+hi B2,2<A2>/hi B2,2<A2>
+C:hi B6,10<A6>/C:hi B6,10<A6>
+true true true false true C(x=6, y=10)
+9 18 2
+abs
+9 7
+[[0, 0], [1, 0], [0, 1], [1, 1]] 2 null
+true true

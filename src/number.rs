@@ -289,9 +289,18 @@ pub fn floor_divmod(l: &Value, r: &Value) -> Option<(Value, Value)> {
         if b == 0.0 {
             return None;
         }
-        let q = (a / b).floor();
-        let m = a - q * b;
-        return Some((float_to_number(q), Value::Float(m)));
+        // as Python: the exact remainder, and the quotient that goes with it (16 // 0.1 is 159, as the
+        // double 0.1 is a bit more than a tenth)
+        let mut m = a % b;
+        if a.is_infinite() || m.is_nan() {
+            return Some((float_to_number((a / b).floor()), Value::Float(m)));
+        }
+        let mut q = (a - m) / b;
+        if m != 0.0 && (m < 0.0) != (b < 0.0) {
+            m += b;
+            q -= 1.0;
+        }
+        return Some((float_to_number(q.round()), Value::Float(m)));
     }
     if is_zero(r) {
         return None;

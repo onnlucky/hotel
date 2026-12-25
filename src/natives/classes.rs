@@ -295,14 +295,37 @@ pub fn end_constructor(this: &Value, cls: Option<&Value>) {
     }
 }
 
-/// _super(this, name): the method of a base class, or a field one declares (as a lazy value)
+/// the class, cls or one it extends, that has the function f as a method or constructor
+fn class_with(vm: &Vm, cls: &Gc<UserClass>, f: &Value) -> Option<Gc<UserClass>> {
+    let is_f = |m: &Value| m.same(f) || vm.is_swapped(m, f);
+    if is_f(&cls.constructor) || cls.methods.vals.borrow().iter().any(is_f) {
+        return Some(cls.clone());
+    }
+    cls.extends.iter().find_map(|c| class_with(vm, c, f))
+}
+
+/// the class the code that runs is written in, for an object of cls: cls, or one it extends
+fn class_around(vm: &Vm, cls: &Gc<UserClass>) -> Gc<UserClass> {
+    let mut env = vm.stack.iter().rev().find_map(|f| f.as_code()).map(|f| f.env.clone());
+    while let Some(e) = env {
+        if let Some(c) = e.args.as_ref().and_then(|a| class_with(vm, cls, &a.fn_)) {
+            return c;
+        }
+        env = e.parent.clone();
+    }
+    cls.clone()
+}
+
+/// _super(this, name): the method of a base class, or a field one declares (as a lazy value); a base
+/// class of the class the code is in, which `this` may be an object of a deeper class of
 fn super_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::UObject(o)) = args.get(0) else { return vm.fail("not an class based object") };
     let Some(name) = args.arg(1).as_sym() else { return vm.fail("require a name") };
-    if let Some(m) = crate::userclass::list_method(&o.cls.extends, &name) {
+    let cls = class_around(vm, &o.cls);
+    if let Some(m) = crate::userclass::list_method(&cls.extends, &name) {
         return m.into();
     }
-    for base in o.cls.extends.iter() {
+    for base in cls.extends.iter() {
         if base.slot(&name).is_some() {
             let i = o.cls.slot(&name).unwrap();
             return match o.get(i) {

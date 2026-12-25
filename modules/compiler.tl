@@ -983,9 +983,21 @@ compile = (text, ast(=null) ->
         #if fill.size == 0: return {type="data", data=map.toObject}, true
         {type=term.type, {fill, map}}
     lexers["map"] = lexers["object"]
+    # guards in the condition of a guard, outside a function in it: the end of those in the bytecode
+    # would be taken for the end of the guards around them
+    hasGuards = node ->
+        { isList(node)                            }: node.any(n -> hasGuards(n))
+        { not isObject(node)                      }: false
+        { node?type == "guards"                   }: true
+        { ["function", "block", "scope", "class", "async"].indexOf(node?type) }: false
+        {                                         }: Object.values(node).any(n -> hasGuards(n))
+
     lexers["guards"] = scope, term, name, pos ->
         gs = term.guards.map(guard ->
-            cond = lex(scope, (guard?cond or "true"))
+            test = guard?cond or "true"
+            test = { hasGuards(test) }: {type="scope",body=[test],pos=guard.pos}
+                   {                 }: test
+            cond = lex(scope, test)
             function = lextop(scope,{type="block", body=guard.body, pos=guard.pos})
             _, fn = functions.add({name="",open=false,function=function})
             block = {type="function",function=fn}

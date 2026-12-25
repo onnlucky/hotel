@@ -84,6 +84,24 @@ test "break":
     )
     assert $count == 6
 
+test "break and continue go past a catch, and are not a thrown text":
+    seen = List.mutable
+    [1, 2, 3].each: x ->
+        catch: e -> seen.add(e)
+        continue if x == 1
+        break if x == 3
+        seen.add(x)
+    assert seen.toList == [2]
+    thrown = [1, 2].map: x ->
+        catch: e -> e
+        throw "break" if x == 1
+        throw "continue"
+    assert thrown == ["break", "continue"]
+    v = (catch: e -> return e
+         [1].each: throw "break"
+         "no error")
+    assert v == "break"
+
 test "continue":
     var $count = 0
     [1,2,3,4,5].each(e ->

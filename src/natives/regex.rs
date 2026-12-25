@@ -19,8 +19,8 @@ impl Opaque for RegexValue {
 
 pub struct Match {
     string: Str,
-    /// byte offsets of the match and its subexpressions, up to the first that is not set
-    groups: Vec<(usize, usize)>,
+    /// byte offsets of the match and its groups; None for a group that matched nothing: the `(a)` of `(a)|b` for "b"
+    groups: Vec<Option<(usize, usize)>>,
 }
 impl Opaque for Match {
     fn kind_name(&self) -> &'static str {
@@ -49,11 +49,12 @@ fn char_for_byte(s: &str, byte: usize) -> usize {
     s.char_indices().take_while(|(i, _)| *i < byte).count()
 }
 
-fn part(s: &Str, (b, e): (usize, usize)) -> Value {
+fn part(s: &Str, group: Option<(usize, usize)>) -> Value {
+    let Some((b, e)) = group else { return Value::Null };
     if e <= b {
         return Value::str("");
     }
-    Value::str(&String::from_utf8_lossy(&s.as_str().as_bytes()[b..e]))
+    Value::str(&s.as_str()[b..e])
 }
 
 //. Regex(pattern): a regular expression, to find and take apart text
@@ -66,7 +67,7 @@ pub fn regex_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Some(Value::Int(f)) => *f,
         _ => 0,
     };
-    match regex::Regex::new(pattern.as_str().as_bytes(), flags) {
+    match regex::Regex::new(pattern.as_str(), flags) {
         Ok(re) => Value::Opaque(crate::heap::gc_opaque(RegexValue { pattern: pattern.clone(), re })).into(),
         Err(e) => vm.fail(format!("Regex: {}", e)),
     }
@@ -98,7 +99,7 @@ pub fn regex_find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(f) => f,
         Err(f) => return f,
     };
-    let Some(m) = r.re.exec(s.as_str().as_bytes(), from, false) else { return Value::Null.into() };
+    let Some(m) = r.re.exec(s.as_str(), from, false) else { return Value::Null.into() };
     let (b, e) = m[0].unwrap();
     let text = s.as_str();
     Value::Result(gc(vec![Value::Int(char_for_byte(text, b) as i64 + 1), Value::Int(char_for_byte(text, e) as i64)])).into()
@@ -113,9 +114,8 @@ pub fn regex_match(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(f) => f,
         Err(f) => return f,
     };
-    let Some(m) = r.re.exec(s.as_str().as_bytes(), from, true) else { return Value::Null.into() };
-    let groups = m.into_iter().map_while(|g| g).collect();
-    Value::Opaque(crate::heap::gc_opaque(Match { string: s, groups })).into()
+    let Some(m) = r.re.exec(s.as_str(), from, true) else { return Value::Null.into() };
+    Value::Opaque(crate::heap::gc_opaque(Match { string: s, groups: m })).into()
 }
 
 //. Regex.pattern: the pattern as a string
@@ -180,7 +180,8 @@ pub fn match_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Int(m.groups.len() as i64 - 1).into()
 }
 
-//. Match.get(index): what group `index`, a part of the pattern in `( )`, matched; `match[index]` does the same
+//. Match.get(index): what group `index`, a part of the pattern in `( )`, matched; `match[index]` does the same;
+//. null for a group that had no part in the match, like the first of `(a)|(b)` for "b"
 //. > m = Regex("([a-z]+)=([0-9]+)").match("a=1"); m[1] == "a" and m[2] == "1"
 pub fn match_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = match_of(args) else { return vm.fail("expected a Match") };
@@ -200,7 +201,7 @@ pub fn match_group(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             None => return Value::undef().into(),
         }
     };
-    let (b, e) = m.groups[at];
+    let Some((b, e)) = m.groups[at] else { return Value::Null.into() };
     let text = m.string.as_str();
     Value::Result(gc(vec![Value::Int(char_for_byte(text, b) as i64 + 1), Value::Int(char_for_byte(text, e) as i64)])).into()
 }
@@ -210,9 +211,9 @@ pub fn match_group(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn match_to_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = match_of(args) else { return vm.fail("expected a Match") };
     let size = m.groups.len() - 1;
-    let text_of = |g: (usize, usize)| match part(&m.string, g) {
+    let text_of = |g: Option<(usize, usize)>| match part(&m.string, g) {
         Value::Str(s) => quoted(s.as_str()),
-        _ => String::new(),
+        _ => "null".into(),
     };
     if size == 0 {
         return cut_text("Match", 0, text_of(m.groups[0]), width_arg(args)).into();

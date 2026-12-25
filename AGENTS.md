@@ -79,6 +79,7 @@ node test/bench/ab.mjs A B       # two built checkouts side by side, natively an
 | `wasm/`, `web/` | The VM as a wasm module and its JavaScript host (`web/hotel.js`), the browser build of the editor and the website (`web/build.tl`, the pages in `web/site/`) |
 | `test/spec/*.tl` | Behaviour specs, the best reference for how built-ins behave (`test/runspec.sh [name...]`) |
 | `test/scripts/`, `test/noboot/` | More tests: scripts that assert (`net/` needs the network, not run by `make test`); `noboot` compares output against `.ref` files |
+| `test/fuzz/` | Random programs checked against Python (`gen.py`, `gen_values.py`, `gen_misc.py`), handwritten ones, bugs found and not fixed (`bugs/`); `ideas.md` says how to run them and what was tested. Not part of `make test` |
 | `test/bench/` | Benchmarks |
 | `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value, and the values inside functions and blocks (one of the first three or last three runs), and completes names, members and keys from the current values; `edits.js` formats, re-indents pastes and translates Python/JavaScript/Rust/Go to hotel (Cmd-K palette); see `modules/live/README.md` |
 
@@ -314,7 +315,8 @@ f(1, 2);  f 1, 2                  # parens optional for a simple statement call
 assert solve ex == 2              # a call without parens inside one takes its argument up to a
 if valid a and valid b: …         # comparison, `and`, `or` or `xor`: assert(solve(ex) == 2); the
 print g x, y                      # first call takes all (print x == 3); without those, the rest: g(x, y)
-f(y=2, 1)                         # named arguments, any order
+f(y=2, 1)                         # named arguments, any order; built-ins take them too, by the names in their
+                                  # docs, and throw for others; a hotel function has those in `args`
 lazy = &cond -> cond()            # lazy arg: passed as a thunk
 d = (x(=10) -> x)                 # default value (no space before `(`); `x(@Number)` annotates a type;
                                   # a parameter without one that a call does not give is undefined:
@@ -360,7 +362,7 @@ function body returns.
 if x > 3: print "big"
 else if x > 1: print "medium"     # `else if` chains, also as a value: `v = if c: 1` then `else: 2`
                                   # on the next line (`if c: 1 else: 2` on one line does not parse)
-else: print "small"
+else: print "small"               # an `else` belongs to the `if` of its own column
 print "big" if x > 3              # postfix if / unless
 loop:                             # infinite loop, exit with break or return
     if done: break
@@ -619,6 +621,7 @@ A new global goes in there; keep them few, all other names in the file are only 
   to the end), `h.digest` (h goes on after), `crypto.hmac(name, key, x)`, `crypto.Hmac(name, key)`,
   `crypto.randomBytes(n)` (an effect on the tape), `crypto.equal(a, b)` (constant time).
   `openssl.md5`/`openssl.sha1` too. `test/runspec.sh crypto` tests it.
+- `Regex` works on characters, not bytes; a group that had no part in the match is null.
 - `Regex` is **POSIX ERE** — no `\d`/`\w`; use `[0-9]`, `[a-z]`. `Regex("([0-9]+)").match(s)[1]`, `.find(s)`.
   A regex prints as `<Regex(2) "([a-z]+) (.+)">` (`r.size` groups, `r.pattern`), a match as
   `<Match(2) ["x", "hello"]>` (the main match when there are no groups); `toString(width)` on either
@@ -670,6 +673,10 @@ What keeps it fast, and what a change has to respect:
 - Rust natives: `fn name(vm: &mut Vm, args: &Gc<Args>) -> Flow`, registered with `vm.native("name", f)`
   in an `install` of `src/natives/`; fail with `vm.fail("...")`. Document it with a `//.` line just
   above it.
+  Its parameter names go in `PARAMS` in `src/natives/params.rs`, the same as in its doc
+  (`test/spec/params.tl` compares them), so it can be called with them: `x.round(digits=2)`. Before the
+  native runs, `place_named` puts such arguments at their places; a name the native does not have throws.
+  A `_name` native gets its arguments as they are.
 - Hotel std lib additions usually go in `modules/init.tl` via `_install_method(Class, "name", fn)`.
 - Add or extend a `test/spec/*.tl` test (`test "name": assert …`) for behaviour changes; run it
   with `test/runspec.sh <name>`.

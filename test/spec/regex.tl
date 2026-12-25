@@ -110,3 +110,24 @@ test "regex toString shows its subexpressions and pattern":
     assert toString(r) == "<Regex(2) \"([a-z]+) (.+)\">"
     assert r.toString(0) == "<Regex(2) \"([a-z]+) ...>"
     assert toString(Regex("[0-9]+")) == "<Regex(0) \"[0-9]+\">"
+
+test "a regex works on characters, not bytes":
+    assert Regex("éé?").find("cébé") == 2 and Regex("[é]").match("aéb").main == "é"
+    assert Regex("^.$").match("€").main == "€" and Regex("[^a]+").match("a😀éa").main == "😀é"
+    assert Regex("[à-ü]+").match("abcéèz").main == "éè" and Regex("(é){2}").match("éé").main == "éé"
+    assert Regex("É", 2).match("é").main == "é"
+    assert Regex("é*").find("..") == 1
+
+test "a regex reads past a zero character":
+    assert Regex("b").find("a\u{0}b") == 3
+
+test "a group without a part in the match is null, those after it are there":
+    m = Regex("(a)?(b)(c)?").match("b")
+    assert m.size == 3 and m[1] == null and m[2] == "b" and m[3] == null and m[4] == undefined
+    assert m.group(1) == null and "$m" == '<Match(3) [null, "b", null]>'
+
+test "split and replace with a regex that can match nothing":
+    x = Regex("x*")
+    assert "abc".split(x) == ["a", "b", "c"] and "éaxxb".split(x) == ["é", "a", "b"]
+    assert "xaxb".split(x) == ["", "a", "b"] and "a".split(x) == ["a"] and "".split(x) == [""]
+    assert "abc".replace(x, "-") == "-a-b-c-" and "a,bx".split(Regex(",")) == ["a", "bx"]

@@ -280,7 +280,6 @@ KEEP.each: name ->
     assert not directleft[name]
     assert not isindented(names[name], Set.mutable(name)), "what $name gives depends on the indentation"
 
-var $nextcache = 1
 rectokens = Map.mutable
 rectoken = name ->
     if not rectokens.has(name): rectokens[name] = rectokens.size
@@ -300,15 +299,14 @@ emit_rule = rule ->
     fn = { keep }: rule.name + "_new"
          {      }: rule.name
     lines.add "fn r_$(fn)(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // $(rule.type)"
-    cache = { rule.name == "expr"   }: $nextcache += 1
-            { rule.name == "mexpr"  }: $nextcache += 1
-            { rule.name == "value"  }: $nextcache += 1
-            { rule.name == "body"   }: $nextcache += 1
-            { rule.name == "bodynl" }: $nextcache += 1
-            {                       }: 0
-    if cache > 0:
+    # what these gave at a place is kept, apart for when the value is ignored, as then there is none
+    kept = ["expr", "mexpr", "value", "body", "bodynl"].indexOf(rule.name)
+    cache = { kept }: "$(kept * 2) + ignored as u32"
+            {      }: "0"
+    if kept:
         lines.add "    let c = cached(p, start, $cache);"
         lines.add "    if c.ok { return parser_pass(p, start, c, 0); }"
+        lines.add "    if too_deep(p, start) { return c; }"
     lines.add "    let mut pos = start;"
     pass = "parser_pass(p, start, "
     { can_optimize_and(rule) }:

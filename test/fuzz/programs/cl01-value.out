@@ -1,0 +1,9 @@
+P(x=1, y=2) P(x=4, y=6) P(x=8, y=12) 25
+true false false true
+2 true
+1 two
+throws
+Q(double=10, neg="no") yes true
+R(a=1, b=2) 6
+E() true
+6 true

@@ -170,8 +170,13 @@ _split_any = on ->
     res = List.mutable
 
     find = start ->
-        { isRegex(on) }: b, e = on.find(this, start)
-                         if not b: return
+        { isRegex(on) }: var b, var e = on.find(this, start)
+                         # one that matches nothing splits between characters, so not at the start of a part
+                         if b == start and e < b:
+                             b1, e1 = on.find(this, start + 1)
+                             b = b1
+                             e = e1
+                         if not b or b > this.size: return
                          return b, e - b + 1
         {             }: return this.find(on, start), on.size
 

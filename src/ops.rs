@@ -330,27 +330,56 @@ pub fn kind_index(v: &Value) -> i32 {
     match v {
         Value::Null => -1,
         Value::Bool(_) => -2,
-        Value::Int(_) => -3,
-        Value::Float(_) => -4,
-        Value::Big(_) => -5,
+        _ if v.is_number() => -3,
         Value::Str(_) => -11,
         _ => 0,
     }
 }
 
 /// compare(a, b): -1, 0 or 1, for any two values. A total order: by kind index, the higher first, then
-/// kind name; values of one kind that do not compare give 1
+/// kind name; a NaN comes before the other numbers; lists and objects go by their first difference
 pub fn total_cmp(l: &Value, r: &Value) -> i64 {
+    use std::cmp::Ordering::Equal;
     if let Some(o) = value_cmp(l, r) {
         return o as i64;
     }
-    let (a, b) = (kind_index(l), kind_index(r));
-    if a != b {
-        return if b < a { -1 } else { 1 };
+    // the first of two rows of values that differ, the shorter row first
+    fn rows(a: &[&Value], b: &[&Value]) -> i64 {
+        let differ = a.iter().zip(b).map(|(a, b)| total_cmp(a, b)).find(|&o| o != 0);
+        differ.unwrap_or(a.len().cmp(&b.len()) as i64)
     }
-    if l.kind_name() < r.kind_name() {
-        -1
-    } else {
-        1
-    }
+    let order = match (l, r) {
+        (a, b) if a.is_number() && b.is_number() => {
+            let nan = |v: &Value| value_cmp(v, v).is_none();
+            nan(b).cmp(&nan(a))
+        }
+        (Value::List(a), Value::List(b)) => {
+            return rows(&a.items.iter().collect::<Vec<_>>(), &b.items.iter().collect::<Vec<_>>());
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            let (av, bv) = (a.vals.borrow(), b.vals.borrow());
+            for i in 0..a.keys.len().min(b.keys.len()) {
+                match a.keys[i].as_str().cmp(b.keys[i].as_str()) as i64 {
+                    0 => {}
+                    o => return o,
+                }
+                match total_cmp(&av[i], &bv[i]) {
+                    0 => {}
+                    o => return o,
+                }
+            }
+            a.keys.len().cmp(&b.keys.len())
+        }
+        (Value::UObject(a), Value::UObject(b)) => {
+            let (a, b) = (a.visible(), b.visible());
+            let values = |fields: &[_]| -> Vec<Value> {
+                fields.iter().map(|(_, v): &(_, Option<Value>)| v.clone().unwrap_or(Value::Null)).collect()
+            };
+            let (a, b) = (values(&a), values(&b));
+            return rows(&a.iter().collect::<Vec<_>>(), &b.iter().collect::<Vec<_>>());
+        }
+        _ => Equal,
+    };
+    let order = order.then_with(|| kind_index(r).cmp(&kind_index(l)));
+    order.then_with(|| l.kind_name().cmp(r.kind_name())) as i64
 }

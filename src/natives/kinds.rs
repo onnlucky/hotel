@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use crate::args::Args;
 use crate::collections::{List, MList, MMap, Map, Object, Table};
 use crate::heap::{gc, Gc};
-use crate::number::{self, Rounding};
+use crate::number;
 use crate::ops::value_cmp;
 use crate::value::{Str, Value};
 use crate::vm::{Class, Flow, NativeFn, Opaque, Vm};
@@ -329,12 +329,9 @@ pub fn string_trim(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn number_round(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = this(args);
     let digits = args.get(0).filter(|d| !d.is_null()).map(number::to_i64);
-    let mode = match args.named("rounding") {
-        Some(Value::Str(s)) => match Rounding::from_name(s.as_str()) {
-            Some(m) => m,
-            None => return vm.fail(format!("unknown rounding: {}", s)),
-        },
-        _ => vm.num.rounding,
+    let mode = match super::numbers::rounding_arg(vm, args, 1) {
+        Ok(m) => m,
+        Err(f) => return f,
     };
     number::round(&v, digits, mode).into()
 }

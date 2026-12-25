@@ -37,6 +37,8 @@ pub struct Native {
     /// for a method of an immutable value: the same operation done on the target itself, when it
     /// is the only reference to it; None when it cannot, and then `f` makes a new value
     pub inplace: Cell<Option<InPlaceFn>>,
+    /// the names of its parameters (see natives/params.rs); None: it gets a call as it is
+    pub params: Cell<Option<&'static str>>,
 }
 
 /// an operation on an immutable value that changes it in place when nothing else refers to it:
@@ -562,6 +564,7 @@ pub struct Syms {
     pub stack: Sym,
     pub origin: Sym,
     pub methods: Sym,
+    /// what `break` and `continue` throw: texts of their own, no symbols, so `throw "break"` is no jump
     pub break_: Sym,
     pub continue_: Sym,
     pub else_: Sym,
@@ -596,8 +599,8 @@ impl Vm {
             stack: s("stack"),
             origin: s("origin"),
             methods: s("methods"),
-            break_: s("break"),
-            continue_: s("continue"),
+            break_: crate::value::Str::new("break"),
+            continue_: crate::value::Str::new("continue"),
             else_: s("else"),
         };
         let error_class = Object::from_pairs(vec![(s("call"), Value::Null), (s("class"), Value::Null)]);
@@ -692,7 +695,7 @@ impl Vm {
 
     pub fn native_fn(name: &str, f: NativeFn) -> Gc<Native> {
         gc(Native { name: Str::sym(name), f, lazy: Cell::new(0), undef: Cell::new(0),
-            leaf: Cell::new(false), op: Cell::new(0), inplace: Cell::new(None) })
+            leaf: Cell::new(false), op: Cell::new(0), inplace: Cell::new(None), params: Cell::new(None) })
     }
     pub fn native(&mut self, name: &str, f: NativeFn) -> Gc<Native> {
         let n = Vm::native_fn(name, f);
@@ -855,7 +858,7 @@ impl Vm {
     /// throw: an Error gets the stack it is thrown from; any other value but break and continue
     /// gets one kept in error_stack
     pub fn throw(&mut self, error: Value) -> Delivery {
-        let is_jump = matches!(&error, Value::Str(s) if s.ptr_eq(&self.syms.break_) || s.ptr_eq(&self.syms.continue_));
+        let is_jump = self.is_jump(&error);
         if is_jump && self.trace.is_none() {
             self.rethrow_stack = None;
             return Err(error);
@@ -1328,6 +1331,13 @@ impl Vm {
         f.bcall = 0;
     }
 
+    /// whether to is what runs instead of the function from in this task (Task.new(swap))
+    pub fn is_swapped(&self, from: &Value, to: &Value) -> bool {
+        let (Some(swap), Value::Closure(from), Value::Closure(to)) = (&self.swap, from, to) else { return false };
+        matches!((&from.env, &to.env), (Some(a), Some(b)) if Gc::ptr_eq(a, b))
+            && swap.iter().any(|(c, new)| Gc::ptr_eq(c, &from.code) && matches!(new, Value::Code(n) if Gc::ptr_eq(n, &to.code)))
+    }
+
     /// what runs instead of the function of call in this task (Task.new(swap)): the call with that,
     /// or the end of the call
     #[cold]
@@ -1510,6 +1520,14 @@ impl Vm {
                 crate::task::Tick::Throw(e) => {
                     self.recycle(call);
                     return self.throw(e);
+                }
+            }
+            if call.names.is_some() && matches!(call.fn_, Value::Native(_)) {
+                match crate::natives::params::place_named(self, &call) {
+                    None => {}
+                    Some(Ok(placed)) => call = placed,
+                    Some(Err(Flow::Throw(e))) => return self.throw(e),
+                    Some(Err(_)) => unreachable!("only throws"),
                 }
             }
             match &call.fn_ {
@@ -1761,8 +1779,11 @@ impl Vm {
                         return Some(i);
                     }
                 }
-                // lexically related frames, for when the target is not on the stack (a kept block)
-                if let Some(p) = &scope_env.parent {
+                // lexically related frames, for when the target is not on the stack (a kept block, or the
+                // handler of a catch, which took the place of its function)
+                if scope == top && Gc::ptr_eq(&f.env, scope_env) {
+                    scope = i; // what a lazy argument is in: `return 1 if done`
+                } else if let Some(p) = &scope_env.parent {
                     if Gc::ptr_eq(&f.env, p) {
                         scope = i;
                         scope_env = &f.env;
@@ -2020,6 +2041,11 @@ impl Vm {
 
     // ---- the interpreter ----
 
+    /// is this not an error but a `break` or `continue` on its way to its loop
+    pub fn is_jump(&self, error: &Value) -> bool {
+        matches!(error, Value::Str(s) if s.ptr_eq(&self.syms.break_) || s.ptr_eq(&self.syms.continue_))
+    }
+
     fn code_error(&mut self, f: &mut CodeFrame, error: Value) -> Step {
         if self.trace.is_some() {
             self.trace_unwind(f, &error);
@@ -2031,6 +2057,10 @@ impl Vm {
             }
         }
         let Some(handler) = f.handler.clone() else { return Step::Pass(error) };
+        // break and continue go to their loop, past any catch
+        if self.is_jump(&error) {
+            return Step::Pass(error);
+        }
         self.caught_handler = Some(handler.clone());
         match &handler {
             Value::Closure(_) | Value::Native(_) => Step::TailCall(gc(Args::new(handler, vec![error]))),
@@ -2050,8 +2080,9 @@ impl Vm {
             Value::Native(n) => {
                 let mut arg = arg;
                 if let Some(names) = &args.names {
-                    if names.items.get(arg).is_some_and(|v| v.is_str()) {
-                        return false;
+                    if let Some(Value::Str(name)) = names.items.get(arg) {
+                        let place = crate::natives::params::place_of(n, name.as_str());
+                        return place.is_some_and(|at| at < 32 && n.lazy.get() & (1 << at) != 0);
                     }
                     arg = names.items[..arg.min(names.items.len())].iter().filter(|v| !v.is_str()).count();
                 }
@@ -2362,7 +2393,11 @@ impl Vm {
     fn call_leaf(&mut self, mut call: Gc<Args>) -> Result<Value, Step> {
         let Value::Native(n) = &call.fn_ else { return Err(Step::Call(call)) };
         let (native, inplace) = (n.f, n.inplace.get());
-        if call.target.as_ref().is_some_and(|t| !self.may_call_now(t)) || !self.tick_quick() {
+        // invoke puts arguments by name at their places
+        if call.target.as_ref().is_some_and(|t| !self.may_call_now(t))
+            || (call.names.is_some() && !crate::natives::params::only_block(&call))
+            || !self.tick_quick()
+        {
             return Err(Step::Call(call));
         }
         if let Some(inplace) = inplace {
@@ -3119,7 +3154,7 @@ impl Vm {
                         // operators and natives done here, without a call
                         Value::Native(n) => {
                             let (op, leaf, inplace) = (n.op.get(), n.leaf.get(), n.inplace.get());
-                            if op == OP_IS_LOOP && self.tick_quick() {
+                            if op == OP_IS_LOOP && call.nnamed <= 1 && self.tick_quick() {
                                 let native = n.f;
                                 if let Flow::Push(l) = native(self, &call) {
                                     self.recycle(call);

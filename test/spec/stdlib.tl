@@ -34,9 +34,8 @@ test "continue goes on with the next element":
 test "an undefined argument that a method does not have":
     assert "a, b".split(",", trim=undefined) == ["a", " b"]
     assert [1, 2].find(2, from=undefined) == 2
-    assert [2, 1].min(other=undefined) == 1
     assert [1].isEmpty(undefined) == false
-    assert "ab".replace("a", "b", other=undefined) == "bb"
+    assert "ab".replace("a", "b", undefined) == "bb"
     assert isUndefined([].reduce(initial=undefined, (a, b -> 3)))
 
 test "an undefined argument that a method does have":

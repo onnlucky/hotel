@@ -48,22 +48,45 @@ pub struct Parser {
     pub error_line_end: usize,
     pub error_rule: Option<&'static str>,
     pub error_msg: Option<String>,
+    /// where the host stack was when parsing started
+    stack: usize,
+}
+
+/// how much of the host stack a text may take, the rules call each other on it
+const MAX_STACK: usize = if cfg!(target_arch = "wasm32") { 512 << 10 } else { 4 << 20 };
+
+/// about where the host stack is
+#[inline(always)]
+fn stack_here() -> usize {
+    let here = 0u8;
+    std::hint::black_box(&here) as *const u8 as usize
+}
+
+/// is the text nested so deep that there is no stack left to parse it: then that is the error
+#[inline]
+pub fn too_deep(p: &mut Parser, pos: usize) -> bool {
+    if p.error_line == 0 && p.stack.abs_diff(stack_here()) > MAX_STACK {
+        p.error_msg = Some("less nesting, this is too deep".into());
+        (p.error_pos_begin, p.error_pos_end) = (pos, pos);
+        p.process_error();
+    }
+    p.error_line != 0
 }
 
 /// what the rules with a token gave at a position
 struct Memo {
     /// for each position the number (from 1) of its newest result, 0 when there is none
     newest: Vec<u32>,
-    /// token, result, and the number of the result before it at that position
-    results: Vec<(u32, State, u32)>,
+    /// token and indentation around it, result, and the number of the result before it at that position
+    results: Vec<((u32, i64), State, u32)>,
 }
 
 impl Memo {
-    fn add(&mut self, pos: usize, token: u32, state: State) {
+    fn add(&mut self, pos: usize, token: (u32, i64), state: State) {
         self.results.push((token, state, self.newest[pos]));
         self.newest[pos] = self.results.len() as u32;
     }
-    fn get(&self, pos: usize, token: u32) -> Option<&State> {
+    fn get(&self, pos: usize, token: (u32, i64)) -> Option<&State> {
         let mut at = *self.newest.get(pos)?;
         while at > 0 {
             let (of, state, before) = &self.results[at as usize - 1];
@@ -99,6 +122,7 @@ impl Parser {
             error_line_end: 0,
             error_rule: None,
             error_msg: None,
+            stack: stack_here(),
         }
     }
 
@@ -268,12 +292,14 @@ pub fn parser_pass(p: &mut Parser, start: usize, state: State, token: u32) -> St
     if token == 0 {
         return state;
     }
-    p.memo.add(start, token, state.clone());
+    p.memo.add(start, (token, p.indent), state.clone());
     state
 }
 
+/// what a rule gave at pos before, under the same indentation: where a body ends depends on that, and
+/// the alternatives of `( )` try the same text with and without it
 pub fn cached(p: &Parser, pos: usize, token: u32) -> State {
-    match p.memo.get(pos, token) {
+    match p.memo.get(pos, (token, p.indent)) {
         Some(s) => s.clone(),
         None => state_fail(pos),
     }
@@ -281,12 +307,12 @@ pub fn cached(p: &Parser, pos: usize, token: u32) -> State {
 
 /// what a rule gave at pos before, failed or not (token tells which rule, and if its value was ignored)
 pub fn kept(p: &Parser, pos: usize, token: u32) -> Option<State> {
-    p.memo.get(pos, token).cloned()
+    p.memo.get(pos, (token, 0)).cloned()
 }
 /// keep what a rule gave at pos, but not when it failed with an error, as that ends the parse
 pub fn keep(p: &mut Parser, pos: usize, token: u32, state: State) -> State {
     if state.ok || p.error_msg.is_none() {
-        p.memo.add(pos, token, state.clone());
+        p.memo.add(pos, (token, 0), state.clone());
     }
     state
 }
@@ -731,6 +757,12 @@ pub fn m_process_if(cond: Value, block: Value, els: Value, pos: Value) -> Value 
     obj([("target", target), ("args", Value::list(args)), ("type", sym("call")), ("block", block), ("pos", pos)])
 }
 
+pub fn m_process_while(cond: Value, block: Value, pos: Value) -> Value {
+    let target = obj([("type", sym("ref")), ("name", sym("while")), ("pos", pos.clone())]);
+    let args = Value::list(vec![obj([("v", cond)])]);
+    obj([("target", target), ("args", args), ("type", sym("call")), ("block", block), ("pos", pos)])
+}
+
 /// does the expression return (or goto) from where it is, not from a function or scope inside it
 fn has_return(h: &Value) -> bool {
     match h {
@@ -757,6 +789,11 @@ pub fn m_process_paren(e: Value, pos: Value) -> Value {
         return e;
     }
     obj([("pos", pos), ("body", Value::list(vec![e])), ("type", Value::str("scope"))])
+}
+
+/// guards alone in ( ), as process_paren
+pub fn m_process_paren_guards(guards: Value, pos: Value) -> Value {
+    m_process_paren(obj([("pos", pos.clone()), ("guards", guards), ("type", Value::str("guards"))]), pos)
 }
 
 /// `else if c: b` is a block holding the if

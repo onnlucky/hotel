@@ -32,6 +32,19 @@ test "total ordering":
     assert compare("foo", 1) == 1
     assert compare("foo", "fo"+"o") == 0
 
+test "compare is one order for all values":
+    class P(x)
+    f = x -> x
+    sorted = [null, false, true, -1, 0.5, 2, 2.5f, 3.5, 2 ** 70, "a", "b"]
+    1.to(20): assert sorted.randomize.sort == sorted
+    rows = sorted.map(x -> [x, 1])
+    1.to(20): assert rows.randomize.sort == rows
+    all = sorted + rows + sorted.map(x -> {x=x}) + sorted.map(x -> P(x)) + [Float("nan"), f, [||], [=]]
+    all.each: a ->
+        all.each: b ->
+            assert compare(a, b) == -compare(b, a)
+            all.each: c -> assert compare(a, c) <= 0 if compare(a, b) <= 0 and compare(b, c) <= 0
+
 test "sort on mixed array":
     # NOTE the exact order is undefined, it depends on the kind pointers ... should perhaps fix that one day
     res = ["hello", 1, 2, 3, "world", {a=1},{b=1}].sort

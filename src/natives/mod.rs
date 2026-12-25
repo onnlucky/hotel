@@ -22,6 +22,7 @@ pub mod math;
 pub mod mutable;
 pub mod numbers;
 pub mod objects;
+pub mod params;
 pub mod regex;
 pub mod sets;
 pub mod strings;
@@ -79,6 +80,7 @@ pub fn install(vm: &mut Vm) {
     }
     core::allow_undefineds(vm);
     mark_leafs(vm);
+    params::install(vm);
 }
 
 /// the methods of a kind

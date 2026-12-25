@@ -204,9 +204,9 @@ fn str_(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. everything else counts as true, also `0`, `""` and `[]`
 fn bool_(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if arg(args, 0).truthy() {
-        args.get(1).cloned().unwrap_or(Value::Bool(true)).into()
+        args.named("yes").or_else(|| args.get(1)).cloned().unwrap_or(Value::Bool(true)).into()
     } else {
-        args.get(2).cloned().unwrap_or(Value::Bool(false)).into()
+        args.named("no").or_else(|| args.get(if args.named("yes").is_some() { 1 } else { 2 })).cloned().unwrap_or(Value::Bool(false)).into()
     }
 }
 //. not(value): `not value` as a function: true if the value is false, null or undefined

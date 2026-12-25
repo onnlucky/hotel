@@ -142,6 +142,110 @@ test "guards in parentheses need not line up":
          x + 1)
     assert w == 3
 
+test "the body of a guard in parentheses may be on the next line, at any column":
+    x = 2
+    v = [1 + ({ x == 2 }:
+        10
+     { }:
+        y = 5
+        y
+    )]
+    assert v == [11]
+    assert (({ x == 1 }: 0
+        { }:
+            y = 5
+            y)) == 5
+    f = xs -> return (xs.map: x ->
+        x + 1)
+    assert f([1, 2]) == [2, 3]
+
+test "guards in parentheses may be to the left of the statement they are in":
+    f = c -> xs = [1]; if c: return (xs.map(x ->
+        2) or ({ true }: 3))
+    assert f(true) == [2]
+
+test "a condition of while may start with parentheses":
+    var n = 5
+    while (n > 0) and n != 2: n -= 1
+    assert n == 2
+    while (n < 4): n += 1
+    assert n == 4
+    while not (n == 7) or false:
+        n += 1
+    assert n == 7
+
+test "return gives all of an expression that starts with parentheses":
+    double = x -> return (x + 1) * 2
+    size = x -> return (x + "c").size
+    both = x -> return (x + 1) * 2, (x)
+    args = x -> return (x, 5)
+    some = x ->
+        return (x + 1) if x > 1
+        return (x - 1) unless x == 0
+        "zero"
+    assert double(3) == 8 and size("ab") == 3
+    a, b = both(1)
+    assert a == 4 and b == 1
+    a, b = args(1)
+    assert a == 1 and b == 5
+    assert some(2) == 3 and some(1) == 0 and some(0) == "zero"
+
+test "if with its values as arguments is a call, also in an expression":
+    c = true
+    x = if(c, 10, 20) + 1
+    assert x == 11
+    f = c -> return if(c, 10, 20)
+    assert f(true) == 10 and f(false) == 20
+    y = if(not c, 1, 2) * if(c, 3, 4)
+    assert y == 6
+
+test "a closing parenthesis may be at the column of the statements in it":
+    v = [1, 2].map(x ->
+        x + 1
+        )
+    assert v == [2, 3]
+
+test "an operator after a function of several lines":
+    f = g -> g(1)
+    v = [1].map(y -> f(z ->
+        z + 1) + 10)
+    assert v == [12]
+
+test "a class as the value of ( )":
+    v = (class Point(x))
+    assert v(1).x == 1
+
+test "an else belongs to the if of its own block, not to one indented deeper":
+    f = x ->
+        if x > 1:
+            if x > 5: "big"
+            else if x > 3: "mid"
+        else if x == 1: "one"
+        else: "small"
+    assert f(9) == "big" and f(4) == "mid" and f(3) == null and f(1) == "one" and f(0) == "small"
+    var out = []
+    if true:
+        if false: out = out.add(1)
+    else: out = out.add(2)
+    assert out == []
+
+test "guards in the condition of a guard":
+    f = x, y ->
+        { x }: "first"
+        { 10 >= ({ y }: 5
+                 { }: 20) }: "second"
+        { ({ y == null }: true) }: "third"
+        { }: "none"
+    assert f(true, true) == "first" and f(false, true) == "second"
+    assert f(false, null) == "third" and f(false, false) == "none"
+
+test "a return in guards in parentheses ends those, also when they do not line up":
+    f = x ->
+        v = ({ x }: return 1
+          { }: 2)
+        "v$v"
+    assert f(true) == "v1" and f(false) == "v2"
+
 test "guards without a branch taken give null":
     x = 2
     var ran = false
@@ -652,3 +756,37 @@ test "a word of the language ends where a name would":
     # nor for what splits a script in statements (the live editor, parse error hints)
     starts = parsehint.statementsOf("if x: 1\nelse: 2\nelsewhere: 3").map(st -> st.from)
     assert starts == [1, 3]
+
+test "return in a ( ) of a return":
+    f = x ->
+        return (
+            return (
+                throw "x" if x > 1
+                5
+            ) if x
+            6
+        )
+    assert f(1) == 5 and f(null) == 6 and try(f(2), "error") == "error"
+
+test "return in a condition or lazy argument of a catch handler ends the function":
+    f = x ->
+        catch: e ->
+            return 5 if x == 1
+            return 6 if x == 3
+            [1].each: i -> return 7 if x == 4
+            3
+        throw "x"
+    assert [f(0), f(1), f(3), f(4)] == [3, 5, 6, 7]
+    v = (
+        catch: e ->
+            return 8 unless false
+            3
+        throw "x"
+    )
+    assert v == 8
+
+test "a text nested too deep is an error, for json too":
+    deep = n, a, b -> a.times(n) + b.times(n)
+    assert json.parse(deep(500, "[", "]")).size == 1
+    assert try(json.parse(deep(200000, "[", "]")), "error") == "error"
+    assert try(deep(200000, "(", ")").eval, "error") == "error"
