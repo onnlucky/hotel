@@ -25,12 +25,13 @@ use crate::vm::{Class, Native};
 
 /// a String: the text itself is behind this, in the same box (Gc::with_bytes)
 pub struct StrData {
-    len: usize, // in bytes
+    byte_len: usize,
     chars: usize,
     /// the hash of the text, 0 when nothing asked for it yet
     hash: Cell<u32>,
     interned: bool,
     /// a long string past ascii: where every INDEX_STEP'th character starts (see Str::index)
+    #[expect(clippy::box_collection, reason = "few strings have one, so it takes one word in all others")]
     index: OnceCell<Box<Vec<u32>>>,
 }
 
@@ -85,7 +86,7 @@ impl Hasher for TextHasher {
 impl Str {
     fn make(s: &str, interned: bool) -> Str {
         let chars = if s.is_ascii() { s.len() } else { s.chars().count() };
-        let data = StrData { len: s.len(), chars, hash: Cell::new(0), interned, index: OnceCell::new() };
+        let data = StrData { byte_len: s.len(), chars, hash: Cell::new(0), interned, index: OnceCell::new() };
         Str(Gc::with_bytes(data, s.as_bytes()))
     }
     pub fn new(s: &str) -> Str {
@@ -154,14 +155,14 @@ impl Str {
     }
     #[inline]
     pub fn byte_len(&self) -> usize {
-        self.0.len
+        self.0.byte_len
     }
     #[inline]
     pub fn is_ascii(&self) -> bool {
-        self.0.chars == self.0.len
+        self.0.chars == self.0.byte_len
     }
     pub fn is_empty(&self) -> bool {
-        self.0.len == 0
+        self.0.byte_len == 0
     }
     #[inline]
     pub fn ptr_eq(&self, other: &Str) -> bool {
@@ -179,8 +180,8 @@ impl Str {
                     index.push(i as u32);
                 }
             }
-            if self.0.chars % INDEX_STEP == 0 {
-                index.push(self.0.len as u32);
+            if self.0.chars.is_multiple_of(INDEX_STEP) {
+                index.push(self.0.byte_len as u32);
             }
             Box::new(index)
         })
@@ -188,28 +189,28 @@ impl Str {
     /// the byte offset of character at (0 based); len() gives the end
     pub fn byte_offset(&self, at: usize) -> usize {
         if self.is_ascii() {
-            return at.min(self.0.len);
+            return at.min(self.0.byte_len);
         }
         if at >= self.0.chars {
-            return self.0.len;
+            return self.0.byte_len;
         }
-        let (start, skip) = if self.0.len >= INDEX_MIN && at >= INDEX_STEP {
+        let (start, skip) = if self.0.byte_len >= INDEX_MIN && at >= INDEX_STEP {
             (self.index()[at / INDEX_STEP] as usize, at % INDEX_STEP)
         } else {
             (0, at)
         };
         match self.as_str()[start..].char_indices().nth(skip) {
             Some((i, _)) => start + i,
-            None => self.0.len,
+            None => self.0.byte_len,
         }
     }
     /// the character (0 based) that byte offset byte is in; a character it cuts counts whole, the
     /// end gives len()
     pub fn char_at_byte(&self, byte: usize) -> usize {
         if self.is_ascii() {
-            return byte.min(self.0.len);
+            return byte.min(self.0.byte_len);
         }
-        let (mut c, start) = if self.0.len >= INDEX_MIN {
+        let (mut c, start) = if self.0.byte_len >= INDEX_MIN {
             let index = self.index();
             // the last indexed character at or before byte
             let k = index.partition_point(|&b| b as usize <= byte).max(1) - 1;
@@ -644,6 +645,6 @@ impl crate::heap::Trace for StrData {
     const MAY_CYCLE: bool = false;
     #[inline]
     fn bytes(&self) -> usize {
-        self.len
+        self.byte_len
     }
 }

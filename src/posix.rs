@@ -112,12 +112,6 @@ impl Platform {
         }
     }
 
-    /// whether commands wait for an event
-    pub fn waiting(&self) -> bool {
-        self.waits.values().any(|w| w.read.is_some() || w.write.is_some() || w.connect.is_some())
-            || self.procs.values().any(|p| !p.waiters.is_empty())
-    }
-
     fn add(&mut self, h: Handle) -> u64 {
         self.next += 1;
         self.handles.insert(self.next, h);
@@ -366,14 +360,12 @@ impl Platform {
 
     fn write(&mut self, id: u64, handle: u64, bytes: Vec<u8>) -> Option<Reply> {
         match self.handles.get_mut(&handle) {
-            None if handle == 1 => return Some(done(write_all(&mut std::io::stdout(), &bytes))),
-            None if handle == 2 => return Some(done(std::io::stderr().write_all(&bytes))),
-            Some(Handle::Stdin) => return Some(done(write_all_fd(0, &bytes))),
-            None | Some(Handle::Listener(_)) | Some(Handle::Udp(_)) => {
-                return Some(Reply::Error("Bad file descriptor".into()))
-            }
-            Some(Handle::Null) | Some(Handle::Text(_)) => return Some(Reply::Done),
-            Some(Handle::File(f)) => return Some(done(f.write_all(&bytes))),
+            None if handle == 1 => Some(done(write_all(&mut std::io::stdout(), &bytes))),
+            None if handle == 2 => Some(done(std::io::stderr().write_all(&bytes))),
+            Some(Handle::Stdin) => Some(done(write_all_fd(0, &bytes))),
+            None | Some(Handle::Listener(_)) | Some(Handle::Udp(_)) => Some(Reply::Error("Bad file descriptor".into())),
+            Some(Handle::Null) | Some(Handle::Text(_)) => Some(Reply::Done),
+            Some(Handle::File(f)) => Some(done(f.write_all(&bytes))),
             Some(Handle::Tcp(s)) => {
                 if let Ok(Some(e)) = s.take_error() {
                     return Some(Reply::Error(reason(&e)));
@@ -382,26 +374,26 @@ impl Platform {
                     Err(e) if net::is_pending_connect(&e) => {
                         self.waits.entry(handle).or_default().write = Some((id, bytes));
                         self.register_handle(handle);
-                        return None;
+                        None
                     }
-                    Err(e) => return Some(Reply::Error(reason(&e))),
-                    Ok(n) if n == bytes.len() => return Some(Reply::Done),
+                    Err(e) => Some(Reply::Error(reason(&e))),
+                    Ok(n) if n == bytes.len() => Some(Reply::Done),
                     Ok(n) => {
                         self.waits.entry(handle).or_default().write = Some((id, bytes[n..].to_vec()));
                         self.register_handle(handle);
-                        return None;
+                        None
                     }
                 }
             }
             Some(Handle::Pipe(fd)) | Some(Handle::Unix(fd)) => {
                 let fd = fd.as_raw_fd();
                 match write_some(fd, &bytes) {
-                    Err(e) => return Some(Reply::Error(reason(&e))),
-                    Ok(n) if n == bytes.len() => return Some(Reply::Done),
+                    Err(e) => Some(Reply::Error(reason(&e))),
+                    Ok(n) if n == bytes.len() => Some(Reply::Done),
                     Ok(n) => {
                         self.waits.entry(handle).or_default().write = Some((id, bytes[n..].to_vec()));
                         self.register_handle(handle);
-                        return None;
+                        None
                     }
                 }
             }

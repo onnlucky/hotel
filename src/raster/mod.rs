@@ -260,7 +260,7 @@ fn blend_part(to: &mut Pixmap, area: IntRect, mut shader: Shader, blend: BlendMo
         // also without a source: blend all of it, and take as much of that as the mask has
         let before = part.clone();
         part.fill_rect(whole, &paint, Transform::identity(), None);
-        for ((to, from), m) in part.data_mut().chunks_exact_mut(4).zip(before.data().chunks_exact(4)).zip(mask.data()) {
+        for ((to, from), m) in part.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(before.data().as_chunks::<4>().0).zip(mask.data()) {
             let m = *m as u32;
             to.iter_mut().zip(from).for_each(|(a, b)| *a = ((*a as u32 * m + *b as u32 * (255 - m) + 127) / 255) as u8);
         }
@@ -728,11 +728,11 @@ impl Surface {
         let mut out = vec![0; (w * h * 4) as usize];
         let (cw, ch) = (self.pixels.width() as i64, self.pixels.height() as i64);
         let data = self.pixels.data();
-        for (i, to) in out.chunks_exact_mut(4).enumerate() {
+        for (i, to) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (px, py) = (x.saturating_add(i as i64 % w), y.saturating_add(i as i64 / w));
             if (0..cw).contains(&px) && (0..ch).contains(&py) {
                 let at = ((py * cw + px) * 4) as usize;
-                to.copy_from_slice(&paint::unmultiply(&data[at..at + 4]));
+                *to = paint::unmultiply(&data[at..at + 4]);
             }
         }
         Ok(Out::Image(w as u32, h as u32, out))

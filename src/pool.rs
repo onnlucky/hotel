@@ -34,6 +34,12 @@ pub struct Pool {
 #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
 unsafe impl Sync for Pool {}
 
+impl Default for Pool {
+    fn default() -> Pool {
+        Pool::new()
+    }
+}
+
 impl Pool {
     pub const fn new() -> Pool {
         let mut lists = [const { List { first: null_mut(), room: 0 } }; CLASSES];
@@ -48,7 +54,9 @@ impl Pool {
     #[inline(always)]
     fn class(layout: &Layout) -> Option<usize> {
         // a size is never 0 here (GlobalAlloc)
-        (layout.size() <= (CLASSES - 1) * STEP && layout.align() <= STEP).then_some((layout.size() + STEP - 1) / STEP)
+        #[expect(clippy::manual_div_ceil, reason = "div_ceil has a branch more, which costs all scripts 1%")]
+        let class = (layout.size() + STEP - 1) / STEP;
+        (layout.size() <= (CLASSES - 1) * STEP && layout.align() <= STEP).then_some(class)
     }
     #[inline(always)]
     fn block(class: usize) -> Layout {

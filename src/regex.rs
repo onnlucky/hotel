@@ -89,7 +89,9 @@ fn is_rep(s: &[u8], i: usize) -> bool {
     }
 }
 
-const CLASSES: &[(&str, fn(u8) -> bool)] = &[
+/// a class of characters, `[:name:]`, and whether a byte is in it
+type Class = (&'static str, fn(u8) -> bool);
+const CLASSES: &[Class] = &[
     ("alnum", |c| c.is_ascii_alphanumeric()),
     ("alpha", |c| c.is_ascii_alphabetic()),
     ("blank", |c| c == b' ' || c == b'\t'),
@@ -527,6 +529,13 @@ fn compile(nodes: &[Node], n: usize, prog: &mut Vec<Inst>) {
     }
 }
 
+/// the text to match, and whether its start is not that of a line (REG_NOTBOL)
+#[derive(Clone, Copy)]
+struct Subject<'a> {
+    s: &'a [u8],
+    notbol: bool,
+}
+
 impl Regex {
     /// regcomp: the error is regerror's text
     pub fn new(pattern: &[u8], flags: i64) -> Result<Regex, &'static str> {
@@ -565,7 +574,8 @@ impl Regex {
         Ok(Regex { nodes: p.nodes, sets: p.sets, root, prog, newline: p.newline, has_groups, nsub: p.nsub })
     }
 
-    fn assert_at(&self, inst: Inst, s: &[u8], pos: usize, notbol: bool) -> bool {
+    fn assert_at(&self, inst: Inst, on: Subject, pos: usize) -> bool {
+        let Subject { s, notbol } = on;
         match inst {
             Inst::Bol => (pos == 0 && !notbol) || (self.newline && pos > 0 && s[pos - 1] == b'\n'),
             Inst::Eol => pos == s.len() || (self.newline && s[pos] == b'\n'),
@@ -576,7 +586,7 @@ impl Regex {
     }
 
     /// the threads at pc, and those it leads to without reading, at pos
-    fn add(&self, list: &mut Vec<(usize, usize)>, mark: &mut [usize], pc: usize, origin: usize, s: &[u8], pos: usize, notbol: bool) {
+    fn add(&self, list: &mut Vec<(usize, usize)>, mark: &mut [usize], pc: usize, origin: usize, on: Subject, pos: usize) {
         let mut todo = vec![pc];
         while let Some(pc) = todo.pop() {
             if mark[pc] == pos + 1 {
@@ -590,7 +600,7 @@ impl Regex {
                     todo.push(a);
                 }
                 i @ (Inst::Bol | Inst::Eol | Inst::Bow | Inst::Eow) => {
-                    if self.assert_at(i, s, pos, notbol) {
+                    if self.assert_at(i, on, pos) {
                         todo.push(pc + 1);
                     }
                 }
@@ -601,13 +611,14 @@ impl Regex {
 
     /// the leftmost longest match in s, as byte offsets
     fn search(&self, s: &[u8], notbol: bool) -> Option<(usize, usize)> {
+        let on = Subject { s, notbol };
         let mut mark = vec![0usize; self.prog.len()];
         let mut clist: Vec<(usize, usize)> = vec![];
         let mut nlist: Vec<(usize, usize)> = vec![];
         let mut best: Option<(usize, usize)> = None;
         for pos in 0..=s.len() {
             if best.is_none() {
-                self.add(&mut clist, &mut mark, 0, pos, s, pos, notbol);
+                self.add(&mut clist, &mut mark, 0, pos, on, pos);
             }
             for &(pc, origin) in &clist {
                 if let Inst::Match = self.prog[pc] {
@@ -630,7 +641,7 @@ impl Regex {
             for &(pc, origin) in &clist {
                 if let Inst::Byte(set) = self.prog[pc] {
                     if self.sets[set][s[pos] as usize] {
-                        self.add(&mut nlist, &mut mark, pc + 1, origin, s, pos + 1, notbol);
+                        self.add(&mut nlist, &mut mark, pc + 1, origin, on, pos + 1);
                     }
                 }
             }
@@ -654,7 +665,7 @@ impl Regex {
         let mut caps = vec![None; if groups { self.nsub + 1 } else { 1 }];
         caps[0] = Some((b, e));
         if groups && self.nsub > 0 {
-            let mut d = Dissect { re: self, s: sub, hi: e, notbol: from > 0, memo: HashMap::default(), caps: &mut caps };
+            let mut d = Dissect { re: self, on: Subject { s: sub, notbol: from > 0 }, hi: e, memo: HashMap::default(), caps: &mut caps };
             d.dissect(self.root, b, e);
         }
         Some(caps.into_iter().map(|c| c.map(|(b, e)| (b + from, e + from))).collect())
@@ -668,9 +679,8 @@ type Ends = Rc<Vec<usize>>;
 
 struct Dissect<'a> {
     re: &'a Regex,
-    s: &'a [u8],
+    on: Subject<'a>,
     hi: usize,
-    notbol: bool,
     memo: HashMap<(usize, usize), Ends, crate::collections::NumHash>,
     caps: &'a mut Vec<Option<(usize, usize)>>,
 }
@@ -684,7 +694,7 @@ impl Dissect<'_> {
         let res: Ends = match &self.re.nodes[n] {
             Node::Empty => Rc::new(vec![i]),
             Node::Set(set) => {
-                if i < self.hi && self.re.sets[*set][self.s[i] as usize] {
+                if i < self.hi && self.re.sets[*set][self.on.s[i] as usize] {
                     Rc::new(vec![i + 1])
                 } else {
                     Rc::new(vec![])
@@ -697,7 +707,7 @@ impl Dissect<'_> {
                     Node::Bow => Inst::Bow,
                     _ => Inst::Eow,
                 };
-                Rc::new(if self.re.assert_at(inst, self.s, i, self.notbol) { vec![i] } else { vec![] })
+                Rc::new(if self.re.assert_at(inst, self.on, i) { vec![i] } else { vec![] })
             }
             Node::Cat(a, b) => {
                 let (a, b) = (*a, *b);

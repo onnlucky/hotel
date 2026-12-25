@@ -108,7 +108,7 @@ impl Preview {
                 self.list("*[", "]", &items, depth)
             }
             Value::Set(s) => {
-                if s.table.len() == 0 {
+                if s.table.is_empty() {
                     self.str("[||]");
                     return;
                 }
@@ -222,8 +222,8 @@ fn name_distance(a: &[u8], b: &[u8]) -> usize {
     for (i, row) in d.iter_mut().enumerate() {
         row[0] = i;
     }
-    for j in 0..=m {
-        d[0][j] = j;
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
     }
     for i in 1..=n {
         for j in 1..=m {

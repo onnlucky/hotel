@@ -115,7 +115,7 @@ fn call(vm: &mut Vm, mut call: Gc<Args>) -> Step {
         if v.is_undef() {
             let takes = match f {
                 Value::Native(n) => n.undef.get() == !0 || n.undef.get() & (1 << at) != 0,
-                Value::Closure(c) => c.code.args.get(at).map_or(true, |a| a.undef),
+                Value::Closure(c) => c.code.args.get(at).is_none_or(|a| a.undef),
                 _ => false,
             };
             if !takes {
@@ -630,7 +630,7 @@ fn extreme(vm: &mut Vm, args: &Gc<Args>, side: i64) -> Flow {
     let items = elements(vm, &this(args));
     let mut best: Option<&Value> = None;
     for e in &items {
-        if best.map_or(true, |b| total_cmp(e, b) == side) {
+        if best.is_none_or(|b| total_cmp(e, b) == side) {
             best = Some(e);
         }
     }
@@ -859,7 +859,7 @@ fn map_extreme(args: &Gc<Args>, side: i64) -> Flow {
     let map = entries(args);
     let mut best: Option<&(Value, Value)> = None;
     for e in &map.table.entries {
-        if best.map_or(true, |b| total_cmp(&e.1, &b.1) == side) {
+        if best.is_none_or(|b| total_cmp(&e.1, &b.1) == side) {
             best = Some(e);
         }
     }

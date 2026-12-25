@@ -245,7 +245,7 @@ fn io_getdomainname(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
             return vm.fail(format!("getdomainname '{}'", std::io::Error::last_os_error()));
         }
         let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        return Value::string(String::from_utf8_lossy(&buf[..end]).into_owned()).into();
+        Value::string(String::from_utf8_lossy(&buf[..end]).into_owned()).into()
     }
     #[cfg(not(unix))]
     return vm.fail("getdomainname: not on this platform");
@@ -294,7 +294,7 @@ fn io_exec(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         let Some((cmd, rest)) = argv.split_first() else { return vm.fail("expected a String") };
         vm.flush();
         let e = std::process::Command::new(cmd).args(rest).current_dir(&cwd).exec();
-        return vm.fail(format!("oeps: {}", e));
+        vm.fail(format!("oeps: {}", e))
     }
     #[cfg(windows)]
     {
@@ -302,7 +302,7 @@ fn io_exec(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         vm.flush();
         match std::process::Command::new(cmd).args(rest).current_dir(&cwd).status() {
             Ok(status) => std::process::exit(status.code().unwrap_or(1)),
-            Err(e) => return vm.fail(format!("oeps: {}", e)),
+            Err(e) => vm.fail(format!("oeps: {}", e)),
         }
     }
     #[cfg(not(any(unix, windows)))]

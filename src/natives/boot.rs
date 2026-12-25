@@ -96,7 +96,7 @@ fn install_(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 fn install_global(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Str(name)) = args.get(0) else { return vm.fail("expected a String") };
     let Some(v) = args.get(1) else { return vm.fail("expected a Value") };
-    if args.named("keep").map_or(false, |k| k.truthy()) && vm.get_global(name.as_str()).is_some() {
+    if args.named("keep").is_some_and(|k| k.truthy()) && vm.get_global(name.as_str()).is_some() {
         return Value::Null.into();
     }
     let sym = Str::sym(name.as_str());

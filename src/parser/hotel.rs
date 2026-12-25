@@ -18,7 +18,7 @@ fn r_add_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
         r = prim_text(p, pos, "-", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -175,7 +175,7 @@ fn r_arg(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { /
         r = r_arg_3(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -261,7 +261,7 @@ fn r_args(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
         r = r_args_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -340,7 +340,7 @@ fn r_assign(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = r_assign_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -437,7 +437,7 @@ fn r_bitwise_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) ->
         r = prim_text(p, pos, "^", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -539,7 +539,7 @@ fn r_bline(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_bline_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -683,7 +683,7 @@ fn r_block(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_block_3(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -724,7 +724,7 @@ fn r_body(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
         r = r_body_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 2); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -741,7 +741,7 @@ fn r_bodyend_1_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) ->
         r = prim_text(p, pos, "}", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -790,7 +790,7 @@ fn r_bodyend(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
         r = r_bodyend_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -860,7 +860,7 @@ fn r_bodyl(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_bodyl_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -943,7 +943,7 @@ fn r_bodynl(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = r_bodynl_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 3); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -1295,7 +1295,7 @@ fn r_carg(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
         r = r_carg_5(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -1380,7 +1380,7 @@ fn r_cbody(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_cbody_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -1433,7 +1433,7 @@ fn r_cbodyb(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = r_cbodyb_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -1471,7 +1471,7 @@ fn r_cbound_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
         r = r_xorkw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -1517,7 +1517,7 @@ fn r_cbound(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = r_eostmb(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -1703,7 +1703,7 @@ fn r_class(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_class_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -1836,7 +1836,7 @@ fn r_classdef(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
         r = r_classdef_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -1865,7 +1865,7 @@ fn r_cmpop(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_isakw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -1978,7 +1978,7 @@ fn r_cnot(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
         r = r_cnot_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -1999,7 +1999,7 @@ fn r_comment_2_1_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) ->
         r = prim_any(p, pos, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2037,7 +2037,7 @@ fn r_comment_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
         r = r_end(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2083,7 +2083,7 @@ fn r_compare_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) ->
         r = r_isakw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2158,7 +2158,7 @@ fn r_contline_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> 
         r = r_isakw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2202,7 +2202,7 @@ fn r_contline_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> 
         r = r_op(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2231,7 +2231,7 @@ fn r_contline(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
         r = r_contline_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2267,7 +2267,7 @@ fn r_coperand(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
         r = r_ncall(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2485,7 +2485,7 @@ fn r_dollar_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
         r = prim_text(p, pos, "(", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2572,7 +2572,7 @@ fn r_elifexpr(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
         r = r_elsepxr(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2661,7 +2661,7 @@ fn r_elsepxr(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
         r = r_elsepxr_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2735,7 +2735,7 @@ fn r_embed(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_embed_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2788,7 +2788,7 @@ fn r_endexpr_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
         r = r_postif(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2835,7 +2835,7 @@ fn r_endstm_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
         r = r_postif(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2891,7 +2891,7 @@ fn r_eoexpr_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
         r = r_postif(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2939,7 +2939,7 @@ fn r_eostm_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
         r = r_postif(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -2990,7 +2990,7 @@ fn r_eostmb_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
         r = r_postif(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -3070,7 +3070,7 @@ fn r_eov_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_eov_2_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -3210,7 +3210,7 @@ fn r_escape(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = prim_any(p, pos, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -3285,7 +3285,7 @@ fn r_expr(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
         r = r_expr_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 4); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -3561,7 +3561,7 @@ fn r_farg(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
         r = r_farg_6(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -3634,7 +3634,7 @@ fn r_fargs(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_fargs_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -3808,7 +3808,7 @@ fn r_function(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
         r = r_function_3(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -3972,7 +3972,7 @@ fn r_guard(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_guard_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -4296,7 +4296,7 @@ fn r_ifexpr(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = r_ifexpr_4(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -4473,7 +4473,7 @@ fn r_item(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
         r = r_item_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -4581,7 +4581,7 @@ fn r_key(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { /
         r = r_key_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -4733,7 +4733,7 @@ fn r_list(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
         r = r_list_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -4747,7 +4747,7 @@ fn r_litem(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_mexpr(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -4822,7 +4822,7 @@ fn r_literal_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
         r = prim_text(p, pos, "undefined", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -4961,7 +4961,7 @@ fn r_localvar(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
         r = r_localvar_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -5158,7 +5158,7 @@ fn r_map(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { /
         r = r_map_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -5401,7 +5401,7 @@ fn r_margs(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_margs_3(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -5510,7 +5510,7 @@ fn r_mbcall(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = r_mbcall_3(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -5555,7 +5555,7 @@ fn r_mcall(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_call(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -5648,7 +5648,7 @@ fn r_mcbody(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = r_mcbody_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -5783,7 +5783,7 @@ fn r_met_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
         r = r_met_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -5819,7 +5819,7 @@ fn r_method(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = r_method_1(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -5904,7 +5904,7 @@ fn r_mexpr(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_mexpr2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 5); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -6208,7 +6208,7 @@ fn r_mexpr2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = r_expr(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -6348,7 +6348,7 @@ fn r_mitem(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_mitem_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -6362,7 +6362,7 @@ fn r_mkey(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
         r = r_num(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -6490,7 +6490,7 @@ fn r_mlcomment_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
         r = r_end(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -6536,7 +6536,7 @@ fn r_mlline_3_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
         r = r_mltext(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -6689,7 +6689,7 @@ fn r_mstms(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_mstms_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -6888,7 +6888,7 @@ fn r_mtail(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_mtail_3(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -6911,7 +6911,7 @@ fn r_mul_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
         r = prim_text(p, pos, "%", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -7115,7 +7115,7 @@ fn r_nl(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { //
         r = prim_text(p, pos, "\r", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -7153,7 +7153,7 @@ fn r_not(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { /
         r = r_compare(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -7354,7 +7354,7 @@ fn r_ntail(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_ntail_3(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -7617,7 +7617,7 @@ fn r_num_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
         r = r_num_8(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -7697,7 +7697,7 @@ fn r_object(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = r_object_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -7750,7 +7750,7 @@ fn r_op(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { //
         r = prim_text(p, pos, ">>", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -7832,7 +7832,7 @@ fn r_opname_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
         r = r_xorkw(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -7964,7 +7964,7 @@ fn r_paren(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_call(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -8021,7 +8021,7 @@ fn r_postif_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
         r = prim_text(p, pos, "unless", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -8186,7 +8186,7 @@ fn r_reserved_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> 
         r = r_reserved_1(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -8249,7 +8249,7 @@ fn r_retarg(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = r_retarg_3(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -8469,7 +8469,7 @@ fn r_selfref_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
         r = prim_text(p, pos, "continue", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -8603,7 +8603,7 @@ fn r_sescape(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
         r = prim_any(p, pos, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -8683,7 +8683,7 @@ fn r_set(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { /
         r = r_set_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -8712,7 +8712,7 @@ fn r_shift_2_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
         r = prim_text(p, pos, ">>", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -8824,7 +8824,7 @@ fn r_sign_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
         r = r_sign_3(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -8862,7 +8862,7 @@ fn r_sized_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
         r = r_sized_1_1_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -8900,7 +8900,7 @@ fn r_sized(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_text(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -8952,7 +8952,7 @@ fn r_slcomment_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> S
         r = r_end(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -9034,7 +9034,7 @@ fn r_sp(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { //
         r = prim_text(p, pos, "\t", ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -9181,7 +9181,7 @@ fn r_sqtext(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = r_sqtext_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -9634,7 +9634,7 @@ fn r_stm(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { /
         r = r_stm_6(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -9709,7 +9709,7 @@ fn r_stms(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
         r = r_stms_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -10185,7 +10185,7 @@ fn r_tail_10(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     parser_commit(p, pos, "tail_10", 1);
-    let v = if !ignored { Value::Null } else { Value::Null };
+    let v = Value::Null;
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -10223,7 +10223,7 @@ fn r_tail(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
         r = r_tail_10(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -10349,7 +10349,7 @@ fn r_text_5_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> St
         r = r_stext(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -10419,7 +10419,7 @@ fn r_text_new(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
         r = r_text_5(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -10463,7 +10463,7 @@ fn r_text2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_text2_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -10540,7 +10540,7 @@ fn r_value_1_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
         r = r_call(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -10575,7 +10575,7 @@ fn r_value_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Sta
         r = r_call(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -10642,7 +10642,7 @@ fn r_value(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
         r = r_value_2(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 6); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -10757,7 +10757,7 @@ fn r_vparen(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = r_vparen_3(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -10771,7 +10771,7 @@ fn r_ws_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
         r = r_comment(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 
@@ -10817,7 +10817,7 @@ fn r_wsnl_2_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
         r = r_slcomment(p, pos, if start == pos { rec } else { 0 }, ignored);
         if r.ok { return parser_pass(p, start, r, 0); }
         if p.error_line != 0 { return r; }
-        return parser_fail(p, start);
+        parser_fail(p, start)
     }
 }
 

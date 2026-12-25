@@ -144,6 +144,9 @@ pub extern "C" fn hotel_out_len() -> usize {
 }
 
 /// put a file in the file system in memory
+///
+/// # Safety
+/// path and data are from hotel_alloc with that length, written, and not used again
 #[no_mangle]
 pub unsafe extern "C" fn hotel_put_file(path: *mut u8, path_len: usize, data: *mut u8, data_len: usize) {
     let path = text(path, path_len);
@@ -152,6 +155,9 @@ pub unsafe extern "C" fn hotel_put_file(path: *mut u8, path_len: usize, data: *m
 }
 
 /// a file of the file system in memory, in the out buffer; -1 when there is none
+///
+/// # Safety
+/// path is from hotel_alloc with that length, written, and not used again
 #[no_mangle]
 pub unsafe extern "C" fn hotel_get_file(path: *mut u8, path_len: usize) -> i32 {
     let path = text(path, path_len);
@@ -166,6 +172,9 @@ pub unsafe extern "C" fn hotel_get_file(path: *mut u8, path_len: usize) -> i32 {
 
 /// boot: run /modules/init.tlb with args (separated by newlines); 0, or -1 with the reason in the
 /// out buffer
+///
+/// # Safety
+/// args is from hotel_alloc with that length, written, and not used again
 #[no_mangle]
 pub unsafe extern "C" fn hotel_boot(args: *mut u8, args_len: usize) -> i32 {
     let args = text(args, args_len);
@@ -260,6 +269,9 @@ pub extern "C" fn hotel_take_output() -> usize {
 }
 
 /// ask the script something (see host.rs): the id of the request
+///
+/// # Safety
+/// url and body are from hotel_alloc with that length, written, and not used again
 #[no_mangle]
 pub unsafe extern "C" fn hotel_request(url: *mut u8, url_len: usize, body: *mut u8, body_len: usize) -> f64 {
     let url = text(url, url_len);

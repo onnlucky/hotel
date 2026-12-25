@@ -15,7 +15,7 @@ pub mod net;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tty;
 #[cfg(unix)]
-pub mod posix;
+pub(crate) mod posix;
 pub mod natives;
 pub mod number;
 pub mod ops;

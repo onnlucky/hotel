@@ -136,7 +136,7 @@ fn rng_big(vm: &mut Vm, bound: &BigInt) -> BigInt {
         return BigInt::from(rng_u64(vm, b));
     }
     let bits = bound.bits() as usize;
-    let words = (bits + 63) / 64;
+    let words = bits.div_ceil(64);
     let top_bits = bits % 64;
     let top_mask = if top_bits == 0 { u64::MAX } else { (1u64 << top_bits) - 1 };
     let mut digits = vec![0u32; words * 2];

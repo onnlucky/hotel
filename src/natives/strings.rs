@@ -112,9 +112,9 @@ pub fn find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if backward {
         // the last match that starts before from, not before upto
         if n == 0 {
-            return if from - 1 >= upto { Value::Int(from).into() } else { Value::Null.into() };
+            return if from > upto { Value::Int(from).into() } else { Value::Null.into() };
         }
-        if from - 1 < upto {
+        if from <= upto {
             return Value::Null.into();
         }
         let lo = s.byte_offset(upto as usize);
@@ -161,7 +161,7 @@ pub fn times(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Some(Value::Int(n)) => (*n).max(0) as usize,
         _ => return vm.fail("times: expected a whole number"),
     };
-    if s.as_str().len().checked_mul(n).map_or(true, |size| size > MAX_BYTES) {
+    if s.as_str().len().checked_mul(n).is_none_or(|size| size > MAX_BYTES) {
         return vm.fail("times: the string would be larger than 1 GB");
     }
     Value::string(s.as_str().repeat(n)).into()
@@ -240,7 +240,7 @@ pub fn split(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None | Some(Value::Null | Value::Undef(_)) => i64::MAX,
         _ => return super::iterate::hotel(vm, args, "_split_any"),
     };
-    let empty = args.named("keepempty").map_or(true, |v| v.truthy());
+    let empty = args.named("keepempty").is_none_or(|v| v.truthy());
     let s = target(args);
     let text = s.as_str();
     let mut res: Vec<Value> = vec![];
@@ -421,10 +421,10 @@ fn write_code(vm: &Vm, out: &mut String, v: &Value, open: &mut Vec<Value>, left:
                 Value::MSet(s) => {
                     write_parts(out, "[|", s.table.borrow().entries.iter(), "|]", |out, e| write_code(vm, out, &e.0, open, left))
                 }
-                Value::Map(m) if m.table.len() > 0 => {
+                Value::Map(m) if !m.table.is_empty() => {
                     write_parts(out, "[", m.table.entries.iter(), "]", |out, e| entry(out, e, open, left))
                 }
-                Value::MMap(m) if m.table.borrow().len() > 0 => {
+                Value::MMap(m) if !m.table.borrow().is_empty() => {
                     write_parts(out, "[", m.table.borrow().entries.iter(), "]", |out, e| entry(out, e, open, left))
                 }
                 Value::Map(_) | Value::MMap(_) => {

@@ -426,7 +426,7 @@ impl<'a> Reader<'a> {
         for spec in argspec.items.iter() {
             match spec {
                 Value::List(l) => {
-                    let lazy = l.items.get(2).map_or(false, |v| v.truthy());
+                    let lazy = l.items.get(2).is_some_and(|v| v.truthy());
                     has_lazy |= lazy;
                     let name = l.items.first().and_then(|n| n.as_sym());
                     args.push(ArgSpec {
@@ -434,7 +434,7 @@ impl<'a> Reader<'a> {
                         name,
                         default: l.items.get(1).cloned(),
                         lazy,
-                        undef: l.items.get(3).map_or(false, |v| v.truthy()),
+                        undef: l.items.get(3).is_some_and(|v| v.truthy()),
                     });
                 }
                 _ => args.push(ArgSpec { name: None, default: None, lazy: false, this: false, undef: false }),
@@ -688,14 +688,14 @@ pub fn disasm(code: &Code) -> String {
             out,
             "   name={}, default={}, lazy={}",
             a.name.as_ref().map(|s| s.to_string()).unwrap_or("null".into()),
-            a.default.as_ref().map(|d| p(d)).unwrap_or_else(|| "<none>".into()),
+            a.default.as_ref().map(&p).unwrap_or_else(|| "<none>".into()),
             a.lazy
         );
     }
     let _ = writeln!(out, " </args>");
     let _ = writeln!(out, " <locals>");
     for (i, n) in code.localnames.items.iter().enumerate() {
-        let var = code.localvars.as_ref().map_or(false, |l| l.items.get(i).map_or(false, |v| v.truthy()));
+        let var = code.localvars.as_ref().is_some_and(|l| l.items.get(i).is_some_and(|v| v.truthy()));
         let _ = writeln!(out, "  {}: {}{}", i, if var { "var " } else { "" }, p(n));
     }
     let _ = writeln!(out, " </locals>");
@@ -751,7 +751,7 @@ pub fn disasm(code: &Code) -> String {
 
 impl Gc<Code> {
     pub fn is_module_body(&self) -> bool {
-        self.module.get().map_or(false, |m| Gc::ptr_eq(&m.body, self))
+        self.module.get().is_some_and(|m| Gc::ptr_eq(&m.body, self))
     }
 }
 

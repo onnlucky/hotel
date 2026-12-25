@@ -23,7 +23,7 @@ impl Opaque for Bytes {
         bytes_code(&self.0)
     }
     fn equals(&self, other: &Value) -> bool {
-        bytes_of(other).map_or(false, |o| o.0 == self.0)
+        bytes_of(other).is_some_and(|o| o.0 == self.0)
     }
     fn hash(&self) -> Option<u64> {
         let mut h: u64 = 0xb17e5;
@@ -161,7 +161,7 @@ pub fn byte_of(v: &Value) -> Option<u8> {
         Value::Int(n) => (0..=255).contains(n).then_some(*n as u8),
         v if v.is_number() => {
             let d = number::to_f64(v);
-            (d >= 0.0 && d <= 255.0 && d == d.trunc()).then_some(d as u8)
+            ((0.0..=255.0).contains(&d) && d == d.trunc()).then_some(d as u8)
         }
         _ => None,
     }

@@ -262,6 +262,9 @@ unsafe fn dropped(h: NonNull<Header>, rc: u32) {
 /// so many frees are in each other before the rest waits for the outermost one
 const NESTED: u32 = 100;
 
+/// a value that waits to be freed, and the entries it was unlinked from
+type Waiting = (NonNull<Header>, Option<Box<Dead>>);
+
 struct Freeing {
     nested: Cell<u32>,
     /// Dead values, each with the entries it had in WeakMaps. Nothing leads to one: its count is 0, so no
@@ -270,7 +273,7 @@ struct Freeing {
     /// could count it again, and so free it twice. What the entries held is dropped with the value, not
     /// before it waits: that would need the stack again.
     /// It can still be a possible root; no collection runs before the list is empty again
-    waiting: UnsafeCell<ManuallyDrop<Vec<(NonNull<Header>, Option<Box<Dead>>)>>>, // see ROOTS
+    waiting: UnsafeCell<ManuallyDrop<Vec<Waiting>>>, // see ROOTS
 }
 thread_local! {
     static FREEING: Freeing = const { Freeing { nested: Cell::new(0), waiting: UnsafeCell::new(ManuallyDrop::new(Vec::new())) } };
@@ -468,7 +471,10 @@ impl<T> Gc<T> {
         }
     }
 
-    /// the same box as a Gc of another type; the caller knows the value is a U
+    /// the same box as a Gc of another type
+    ///
+    /// # Safety
+    /// the value in the box must be a U
     pub unsafe fn cast<U>(&self) -> Gc<U> {
         let g = self.clone();
         let ptr = g.ptr.cast::<GcBox<U>>();

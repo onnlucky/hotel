@@ -136,6 +136,12 @@ pub struct TraceGlobals {
     pub return_resumed: bool,
 }
 
+impl Default for TraceGlobals {
+    fn default() -> TraceGlobals {
+        TraceGlobals::new()
+    }
+}
+
 impl TraceGlobals {
     pub fn new() -> TraceGlobals {
         TraceGlobals {
@@ -157,6 +163,16 @@ impl TraceGlobals {
             return_resumed: false,
         }
     }
+}
+
+/// where a task stops: at statement `at` of info's code (one more than it has: its end), depth traced
+/// calls deep; kind null, "end", "return" or "deadlock", with the values that go with it
+struct Stop<'a> {
+    info: &'a TraceInfo,
+    at: i64,
+    depth: i64,
+    kind: Option<&'a str>,
+    values: Value,
 }
 
 // ---- runs ----
@@ -330,7 +346,7 @@ impl Vm {
             Some(r) => r,
             None => {
                 let mut items = vec![Value::Int(0)];
-                items.extend(std::iter::repeat(Value::Null).take(7));
+                items.extend(std::iter::repeat_n(Value::Null, 7));
                 let r = gc(MList::new(items));
                 mmap_set(&children, body.clone(), Value::MList(r.clone()));
                 r
@@ -506,7 +522,8 @@ impl Vm {
     }
 
     /// stop: where goes in tr.at, [task, run, body, statement, depth, kind, values]
-    fn break_stop(&mut self, run: Option<Value>, info: &TraceInfo, at: i64, depth: i64, kind: Option<&str>, values: Value, v: Value) {
+    fn break_stop(&mut self, run: Option<Value>, stop: Stop, v: Value) {
+        let Stop { info, at, depth, kind, values } = stop;
         self.tr.step = STEP_NONE;
         self.tr.stopped = Some(self.task.clone());
         self.tr.value = v;
@@ -547,7 +564,7 @@ impl Vm {
             return false;
         }
         let depth = self.break_depth_from(i);
-        self.break_stop(run, &info, at as i64, depth, Some("deadlock"), Value::list(vec![e.clone()]), Value::Null);
+        self.break_stop(run, Stop { info: &info, at: at as i64, depth, kind: Some("deadlock"), values: Value::list(vec![e.clone()]) }, Value::Null);
         self.tr.throw = Some(e.clone());
         true
     }
@@ -575,7 +592,7 @@ impl Vm {
             return false;
         }
         let run = f.env.run.borrow().clone();
-        self.break_stop(run, info, at as i64, depth, None, Value::Null, v.clone());
+        self.break_stop(run, Stop { info, at: at as i64, depth, kind: None, values: Value::Null }, v.clone());
         true
     }
 
@@ -599,7 +616,7 @@ impl Vm {
         self.tr.ended = Some(f.id);
         let run = f.env.run.borrow().clone();
         let values = values_list(v);
-        self.break_stop(run, info, info.size as i64 + 1, depth, Some("end"), values, v.clone());
+        self.break_stop(run, Stop { info, at: info.size as i64 + 1, depth, kind: Some("end"), values }, v.clone());
         true
     }
 
@@ -622,7 +639,7 @@ impl Vm {
         }
         let at = run.as_ref().and_then(as_run).map_or(0, |r| int(&slot(&r, RUN_STMT)));
         let values = values_list(res);
-        self.break_stop(run, &info, at, depth, Some("return"), values, res.clone());
+        self.break_stop(run, Stop { info: &info, at, depth, kind: Some("return"), values }, res.clone());
         true
     }
 }

@@ -861,7 +861,7 @@ pub fn env_local_object(vm: &Vm, env: &Gc<Env>) -> Gc<Object> {
         if let Some(code) = args.code() {
             for (i, spec) in code.args.iter().enumerate() {
                 let Some(name) = &spec.name else { continue };
-                put(name.clone(), vm.arg_value(&args, i));
+                put(name.clone(), vm.arg_value(args, i));
             }
         }
         if let Some(Value::Object(t)) = &args.target {
@@ -1180,7 +1180,7 @@ bit_native!(rsh, ">>", |a: i64, b: i64| {
     }
 });
 bit_native!(rrsh, ">>>", |a: i64, b: i64| {
-    if b < -64 || b > 64 {
+    if !(-64..=64).contains(&b) {
         0
     } else if b >= 0 {
         (a as u32).checked_shr(b as u32).unwrap_or(0) as i64
@@ -1193,7 +1193,7 @@ bit_native!(rrsh, ">>>", |a: i64, b: i64| {
 
 pub fn string_text(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if let Some(f) = vm.text_fallback.clone() {
-        if !(0..args.size()).all(|i| args.get(i).map_or(true, crate::natives::boot::is_plain)) {
+        if !(0..args.size()).all(|i| args.get(i).is_none_or(crate::natives::boot::is_plain)) {
             return crate::natives::boot::fallback_call(&f, args);
         }
     }
@@ -1214,11 +1214,11 @@ fn string_cat(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 //. isUndefined(value): true if there is no value: a missing argument, map key or list index
 fn is_undefined(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    Value::Bool(args.get(0).map_or(true, |v| v.is_undef())).into()
+    Value::Bool(args.get(0).is_none_or(|v| v.is_undef())).into()
 }
 //. isDefined(value): true if there is a value, also when it is null
 fn is_defined(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    Value::Bool(args.get(0).map_or(false, |v| !v.is_undef())).into()
+    Value::Bool(args.get(0).is_some_and(|v| !v.is_undef())).into()
 }
 
 // ---- serializing ----

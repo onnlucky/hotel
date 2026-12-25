@@ -58,6 +58,7 @@ pub struct Task {
     /// its places in the lines of locks, one per lock it holds or waits for (see LockOwner); the
     /// first ones in the task, more boxed in a list that only grows, so none of them ever moves
     owners: [LockOwner; INLINE_OWNERS],
+    #[expect(clippy::vec_box, reason = "a lock points to its owner, which so may not move when the list grows")]
     more_owners: RefCell<Vec<Box<LockOwner>>>,
     /// how many are in use, and whether a free one may be among the first `owners_used`
     owners_used: Cell<usize>,
@@ -101,7 +102,7 @@ pub struct TaskInner {
     pub taping: i64,
     pub trace: Option<Gc<crate::trace::Trace>>,
     pub error_traced: bool,
-    pub swap: Option<Gc<Vec<(Gc<crate::code::Code>, Value)>>>,
+    pub swap: Option<Gc<crate::vm::Swaps>>,
     pub locals: Option<Gc<crate::collections::Object>>,
     /// what _with_lock holds for it (by identity): with one worker a lock only marks ownership
     pub locks: Vec<Value>,
@@ -367,7 +368,7 @@ impl Lock {
     }
     #[inline]
     pub fn owned_by(&self, task: &Gc<Task>) -> bool {
-        self.head().and_then(|o| o.task()).map_or(false, |t| Gc::ptr_eq(t, task))
+        self.head().and_then(|o| o.task()).is_some_and(|t| Gc::ptr_eq(t, task))
     }
     pub fn owner(&self) -> Option<Gc<Task>> {
         self.head().and_then(|o| o.task()).cloned()
@@ -1374,7 +1375,7 @@ impl crate::heap::Trace for Task {
     }
 }
 
-impl crate::heap::Trace for Vec<(Gc<crate::code::Code>, Value)> {
+impl crate::heap::Trace for crate::vm::Swaps {
     fn trace(&self, t: &mut crate::heap::Tracer) {
         self.iter().for_each(|(_, v)| t.value(v));
     }

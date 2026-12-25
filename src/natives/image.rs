@@ -86,7 +86,7 @@ fn color_from(v: &Value) -> Option<[f64; 4]> {
 
 /// the color in the arguments from at: r, g, b, a=1, [r, g, b, a], "#rrggbb" or a name (colorArg)
 fn color_arg(vm: &Vm, args: &Args, at: usize, method: &str) -> Result<[f64; 4], Flow> {
-    let missing = |v: Option<&Value>| v.map_or(true, |v| v.is_undef() || v.is_null());
+    let missing = |v: Option<&Value>| v.is_none_or(|v| v.is_undef() || v.is_null());
     if let Some(v) = args.get(at).filter(|v| !missing(Some(v)) && !v.is_number()) {
         return color_from(v).ok_or_else(|| vm.fail(format!("{}: not a color: {}", method, crate::print::tl_str(v))));
     }

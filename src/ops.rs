@@ -73,7 +73,7 @@ pub fn value_eq(a: &Value, b: &Value) -> bool {
         (Map(x), Map(y)) => {
             crate::heap::same(x, y)
                 || (x.table.len() == y.table.len()
-                    && x.table.entries.iter().all(|(k, v)| y.table.get(k).map_or(false, |w| value_eq(v, w))))
+                    && x.table.entries.iter().all(|(k, v)| y.table.get(k).is_some_and(|w| value_eq(v, w))))
         }
         (Set(x), Set(y)) => {
             crate::heap::same(x, y)

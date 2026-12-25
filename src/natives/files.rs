@@ -732,7 +732,7 @@ fn tty_setup(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 
 thread_local! {
-    static UNIQUE: Cell<i64> = Cell::new(0);
+    static UNIQUE: Cell<i64> = const { Cell::new(0) };
 }
 // _unique(): a number that was not returned before; to tell objects apart in effect keys
 fn unique(_vm: &mut Vm, _args: &Gc<Args>) -> Flow {

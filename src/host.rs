@@ -211,6 +211,9 @@ pub struct StatInfo {
 /// turns the reply of a command into what the waiting task gets
 pub type Convert = Box<dyn FnOnce(&mut Vm, Reply) -> Delivery>;
 
+/// a native's continuation, called with the reply
+pub type Callback = Box<dyn FnOnce(&mut Vm, Reply)>;
+
 enum Waiter {
     /// a task that waits in a native
     Task(Gc<Task>, Convert),
@@ -219,7 +222,7 @@ enum Waiter {
     /// a read (true) or write of a stream (natives/files.rs)
     Stream(Gc<crate::natives::files::Stream>, bool),
     /// a native's own continuation, that no task waits for
-    Callback(Box<dyn FnOnce(&mut Vm, Reply)>),
+    Callback(Callback),
 }
 
 struct Timer {

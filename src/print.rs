@@ -101,7 +101,7 @@ pub fn pprint(out: &mut String, v: &Value, askey: bool, print: bool, depth: usiz
             out.push_str("|]");
         }
         Value::Map(m) => {
-            if m.table.len() == 0 {
+            if m.table.is_empty() {
                 out.push_str("[=]");
                 return false;
             }

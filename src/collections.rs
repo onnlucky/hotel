@@ -21,6 +21,9 @@ impl List {
     pub fn len(&self) -> usize {
         self.items.len()
     }
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
     pub fn get(&self, at: usize) -> Option<&Value> {
         self.items.get(at)
     }
@@ -125,6 +128,9 @@ impl Object {
     pub fn len(&self) -> usize {
         self.keys.len()
     }
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
     /// the position of a key; keys are symbols, compared by identity
     #[inline]
     pub fn index(&self, key: &Sym) -> Option<usize> {
@@ -222,6 +228,9 @@ impl Table {
     }
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
     pub fn get(&self, k: &Value) -> Option<&Value> {
         self.position(k).map(|i| &self.entries[i].1)
@@ -349,75 +358,6 @@ impl Table {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// numbers that are == are found the same way with an index as without
-    #[test]
-    fn numbers_of_all_kinds_are_the_same_keys_in_a_large_table() {
-        let two: num_bigint::BigInt = 2.into();
-        let mut keys = vec![Value::Float(0.5), Value::Float(-0.0), Value::Float(f64::INFINITY), Value::Float(1e300)];
-        for at in [0, 1, 52, 53, 54, 62, 63, 64, 70] {
-            for by in [-1, 0, 1] {
-                for sign in [-1, 1] {
-                    let n = (two.pow(at) + by) * sign;
-                    keys.push(Value::Float(num_traits::ToPrimitive::to_f64(&n).unwrap()));
-                    keys.push(crate::number::int_from_big(n));
-                }
-            }
-        }
-        for f in [9.0e18, -9.0e18, 1.0e19] {
-            keys.push(Value::Float(f));
-            keys.push(crate::number::float_to_number(f));
-        }
-        let nested: Vec<Value> = keys.iter().map(|k| Value::list(vec![k.clone()])).collect();
-        keys.extend(nested);
-        for a in &keys {
-            let (mut small, mut large) = (Table::new(), Table::new());
-            small.set(a.clone(), Value::Null);
-            large.set(a.clone(), Value::Null);
-            (0..20).for_each(|i| drop(large.set(Value::str(&format!("other {i}")), Value::Null)));
-            for b in &keys {
-                assert_eq!(small.has(b), large.has(b), "{a:?} {b:?}");
-            }
-        }
-        for f in [9.0e18, 1.0e19, 1.0e300, -9223372036854775808.0] {
-            let mut t = Table::new();
-            t.set(crate::number::float_to_number(f), Value::Int(1));
-            t.set(Value::Float(f), Value::Int(2));
-            assert_eq!(t.len(), 1);
-        }
-    }
-
-    /// a Table against a plain list, through a long row of random changes
-    #[test]
-    fn table_does_what_a_list_does() {
-        for range in [6, 40, 3000] {
-            let (mut table, mut list) = (Table::new(), Vec::<(i64, i64)>::new());
-            let mut rng = 42u64;
-            for step in 0..20_000i64 {
-                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let k = ((rng >> 33) % range) as i64;
-                let at = list.iter().position(|e| e.0 == k);
-                assert_eq!(table.position(&Value::Int(k)), at);
-                if (rng >> 20) % 5 < 2 {
-                    let old = table.del(&Value::Int(k)).and_then(|v| v.as_int());
-                    assert_eq!(old, at.map(|at| list.remove(at).1));
-                } else {
-                    let old = table.set(Value::Int(k), Value::Int(step)).and_then(|v| v.as_int());
-                    match at {
-                        Some(at) => assert_eq!(old, Some(std::mem::replace(&mut list[at].1, step))),
-                        None => list.push((k, step)),
-                    }
-                }
-                assert_eq!(table.len(), list.len());
-            }
-            assert!(table.entries.iter().zip(&list).all(|(e, l)| e.0.as_int() == Some(l.0) && e.1.as_int() == Some(l.1)));
-        }
-    }
-}
-
 pub struct Map {
     pub table: Table,
 }
@@ -450,6 +390,11 @@ pub struct MMap {
     pub version: Cell<i64>,
     pub epoch: Cell<i64>, // see journal.rs
     pub lock: crate::task::Lock,
+}
+impl Default for MMap {
+    fn default() -> MMap {
+        MMap::new()
+    }
 }
 impl MMap {
     pub fn new() -> MMap {
@@ -584,6 +529,75 @@ impl Gc<Object> {
                 true
             }
             None => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// numbers that are == are found the same way with an index as without
+    #[test]
+    fn numbers_of_all_kinds_are_the_same_keys_in_a_large_table() {
+        let two: num_bigint::BigInt = 2.into();
+        let mut keys = vec![Value::Float(0.5), Value::Float(-0.0), Value::Float(f64::INFINITY), Value::Float(1e300)];
+        for at in [0, 1, 52, 53, 54, 62, 63, 64, 70] {
+            for by in [-1, 0, 1] {
+                for sign in [-1, 1] {
+                    let n = (two.pow(at) + by) * sign;
+                    keys.push(Value::Float(num_traits::ToPrimitive::to_f64(&n).unwrap()));
+                    keys.push(crate::number::int_from_big(n));
+                }
+            }
+        }
+        for f in [9.0e18, -9.0e18, 1.0e19] {
+            keys.push(Value::Float(f));
+            keys.push(crate::number::float_to_number(f));
+        }
+        let nested: Vec<Value> = keys.iter().map(|k| Value::list(vec![k.clone()])).collect();
+        keys.extend(nested);
+        for a in &keys {
+            let (mut small, mut large) = (Table::new(), Table::new());
+            small.set(a.clone(), Value::Null);
+            large.set(a.clone(), Value::Null);
+            (0..20).for_each(|i| drop(large.set(Value::str(&format!("other {i}")), Value::Null)));
+            for b in &keys {
+                assert_eq!(small.has(b), large.has(b), "{a:?} {b:?}");
+            }
+        }
+        for f in [9.0e18, 1.0e19, 1.0e300, -9223372036854775808.0] {
+            let mut t = Table::new();
+            t.set(crate::number::float_to_number(f), Value::Int(1));
+            t.set(Value::Float(f), Value::Int(2));
+            assert_eq!(t.len(), 1);
+        }
+    }
+
+    /// a Table against a plain list, through a long row of random changes
+    #[test]
+    fn table_does_what_a_list_does() {
+        for range in [6, 40, 3000] {
+            let (mut table, mut list) = (Table::new(), Vec::<(i64, i64)>::new());
+            let mut rng = 42u64;
+            for step in 0..20_000i64 {
+                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let k = ((rng >> 33) % range) as i64;
+                let at = list.iter().position(|e| e.0 == k);
+                assert_eq!(table.position(&Value::Int(k)), at);
+                if (rng >> 20) % 5 < 2 {
+                    let old = table.del(&Value::Int(k)).and_then(|v| v.as_int());
+                    assert_eq!(old, at.map(|at| list.remove(at).1));
+                } else {
+                    let old = table.set(Value::Int(k), Value::Int(step)).and_then(|v| v.as_int());
+                    match at {
+                        Some(at) => assert_eq!(old, Some(std::mem::replace(&mut list[at].1, step))),
+                        None => list.push((k, step)),
+                    }
+                }
+                assert_eq!(table.len(), list.len());
+            }
+            assert!(table.entries.iter().zip(&list).all(|(e, l)| e.0.as_int() == Some(l.0) && e.1.as_int() == Some(l.1)));
         }
     }
 }

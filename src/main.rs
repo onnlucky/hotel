@@ -206,7 +206,7 @@ fn tool(mode: &str, file: &str) {
         "--missing" => {
             let vm = Vm::new();
             for l in module.links.iter() {
-                if vm.globals.get(l).is_none() {
+                if !vm.globals.contains_key(l) {
                     println!("{}", l);
                 }
             }

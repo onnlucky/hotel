@@ -1094,12 +1094,19 @@ pub fn install(vm: &mut Vm) {
 
 // ---- a host for tests: keeps what was drawn as text ----
 
+/// what a canvas of the Recorder was told: its commands as text, and its properties as they were set
+#[derive(Default)]
+struct Recorded {
+    log: Vec<String>,
+    props: HashMap<String, Vec<u8>>,
+}
+
 /// a canvas host that draws nothing: it keeps the commands as text (see _canvas_log); measureText
 /// gives 10 pixels a character, a property what it was set to
 #[derive(Default)]
 pub struct Recorder {
     next: u32,
-    canvases: HashMap<u32, (Vec<String>, HashMap<String, Vec<u8>>)>,
+    canvases: HashMap<u32, Recorded>,
 }
 
 impl CanvasHost for Recorder {
@@ -1109,7 +1116,7 @@ impl CanvasHost for Recorder {
         Ok(self.next)
     }
     fn draw(&mut self, handle: u32, cmd: &[u8]) {
-        let Some((log, props)) = self.canvases.get_mut(&handle) else { return };
+        let Some(Recorded { log, props }) = self.canvases.get_mut(&handle) else { return };
         let text = describe(cmd);
         match cmd[0] {
             enc::RESET => props.clear(),
@@ -1126,7 +1133,7 @@ impl CanvasHost for Recorder {
     }
     fn read(&mut self, handle: u32, cmd: &[u8]) -> Vec<u8> {
         let mut w = Writer::default();
-        let Some((log, props)) = self.canvases.get_mut(&handle) else {
+        let Some(Recorded { log, props }) = self.canvases.get_mut(&handle) else {
             w.u8(enc::ERROR);
             w.str("no such canvas");
             return w.0;
@@ -1161,7 +1168,7 @@ impl CanvasHost for Recorder {
                 w.u8(enc::IMAGE);
                 w.u32(n[2]);
                 w.u32(n[3]);
-                w.0.extend(std::iter::repeat(0).take((n[2] * n[3] * 4) as usize));
+                w.0.extend(std::iter::repeat_n(0, (n[2] * n[3] * 4) as usize));
             }
             _ => w.u8(enc::NULL),
         }
@@ -1171,6 +1178,6 @@ impl CanvasHost for Recorder {
         self.canvases.remove(&handle);
     }
     fn log(&self, handle: u32) -> Option<Vec<String>> {
-        self.canvases.get(&handle).map(|(l, _)| l.clone())
+        self.canvases.get(&handle).map(|c| c.log.clone())
     }
 }

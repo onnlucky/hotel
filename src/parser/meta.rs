@@ -114,8 +114,8 @@ impl Parser {
 
     fn line_char(&self, pos: usize) -> (usize, usize) {
         let (mut l, mut c) = (0, 0);
-        for i in 0..pos.min(self.len) {
-            if self.input[i] == b'\n' {
+        for &b in &self.input[..pos.min(self.len)] {
+            if b == b'\n' {
                 l += 1;
                 c = 0;
             } else {
@@ -466,8 +466,7 @@ pub fn prim_ucode(p: &mut Parser, pos: usize, ignored: bool) -> State {
         return parser_fail(p, pos);
     }
     let (mut c, mut n): (u32, usize) = (0, 0);
-    let end;
-    if p.at(pos + 2) == b'{' {
+    let end = if p.at(pos + 2) == b'{' {
         while n < 7 {
             let Some(d) = hexdigit(p.at(pos + 3 + n)) else { break };
             c = c.wrapping_mul(16).wrapping_add(d);
@@ -479,15 +478,15 @@ pub fn prim_ucode(p: &mut Parser, pos: usize, ignored: bool) -> State {
             parser_set_anchor(p, prev);
             return s;
         }
-        end = pos + 4 + n;
+        pos + 4 + n
     } else {
         while n < 4 {
             let Some(d) = hexdigit(p.at(pos + 2 + n)) else { return parser_fail(p, pos) };
             c = c * 16 + d;
             n += 1;
         }
-        end = pos + 6;
-    }
+        pos + 6
+    };
     if c > 0x10FFFF || (0xD800..=0xDFFF).contains(&c) {
         let prev = parser_set_anchor(p, Some("a code point: 0 to 10FFFF, but no surrogate (D800 to DFFF)"));
         let s = parser_error(p, "ucode", pos, end);

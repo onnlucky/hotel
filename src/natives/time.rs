@@ -163,6 +163,7 @@ mod libc_time {
             yday: tm.tm_yday as i64,
             isdst: tm.tm_isdst as i64,
             zone,
+            #[allow(clippy::unnecessary_cast, reason = "a c_long, which is an i32 on some platforms")]
             gmtoff: tm.tm_gmtoff as i64,
         }
     }
@@ -556,13 +557,9 @@ fn parse_into(
                 }
                 sc.at > start
             }
-            b'%' => {
-                if sc.s.get(sc.at) == Some(&b'%') {
-                    sc.at += 1;
-                    true
-                } else {
-                    false
-                }
+            b'%' if sc.s.get(sc.at) == Some(&b'%') => {
+                sc.at += 1;
+                true
             }
             _ => false,
         };

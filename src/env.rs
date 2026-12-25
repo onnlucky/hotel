@@ -97,7 +97,7 @@ impl Env {
             let mut data = self.data.borrow_mut();
             for i in 0..size.min(data.len()) {
                 if let Some(lv) = localvars {
-                    if lv.items.get(i).map_or(false, |v| v.truthy()) {
+                    if lv.items.get(i).is_some_and(|v| v.truthy()) {
                         mustlink = from[i].is_some();
                         continue;
                     }

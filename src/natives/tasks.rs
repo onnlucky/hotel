@@ -1028,7 +1028,7 @@ fn task_stacktrace(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 /// the pairs of Task.new(swap=[[code or fn, to], ...]): to is code (or a function), undefined, or
 /// a String to throw
-fn swap_list(v: &Value) -> Result<Vec<(Gc<crate::code::Code>, Value)>, String> {
+fn swap_list(v: &Value) -> Result<crate::vm::Swaps, String> {
     let Value::List(list) = v else { return Err("swap must be a list of pairs [code, to] or null".into()) };
     let mut res = vec![];
     for pair in list.items.iter() {

@@ -778,7 +778,7 @@ pub fn mmap_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     v.into()
 }
 pub fn mmap_has(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    Value::Bool(target_mmap(args).map_or(false, |m| m.table.borrow().has(&args.arg(0)))).into()
+    Value::Bool(target_mmap(args).is_some_and(|m| m.table.borrow().has(&args.arg(0)))).into()
 }
 //. MutableMap.del(*keys): remove the keys; returns the value each had, or undefined
 //. > m = Map.mutable(a=1, b=2); a, b = m.del("a", "b"); a == 1 and b == 2

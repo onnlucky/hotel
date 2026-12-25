@@ -90,7 +90,9 @@ impl<T: Update + FixedOutput + Clone + 'static> Hasher for T {
     }
 }
 
-const ALGORITHMS: &[(&str, fn() -> Box<dyn Hasher>, fn(&[u8]) -> Box<dyn Hasher>)] = &[
+/// its name, what makes its hasher, and what makes that of its hmac with a key
+type Algorithm = (&'static str, fn() -> Box<dyn Hasher>, fn(&[u8]) -> Box<dyn Hasher>);
+const ALGORITHMS: &[Algorithm] = &[
     ("md5", || Box::new(md5::Md5::default()), |k| keyed::<md5::Md5>(k)),
     ("sha1", || Box::new(sha1::Sha1::default()), |k| keyed::<sha1::Sha1>(k)),
     ("sha224", || Box::new(sha2::Sha224::default()), |k| keyed::<sha2::Sha224>(k)),

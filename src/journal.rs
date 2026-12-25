@@ -244,15 +244,18 @@ impl Journaled for crate::userclass::UserObject {
     }
 }
 
+/// a read-only journal refuses a change to a value older than it
+pub struct ReadOnly;
+
 /// what to do before a task with journal j changes v: Ok when it may (recorded if needed), Err when
 /// the journal is read-only and v is older than it
-pub fn record<T: Journaled>(j: &Journal, v: &Gc<T>) -> Result<(), ()> {
+pub fn record<T: Journaled>(j: &Journal, v: &Gc<T>) -> Result<(), ReadOnly> {
     let epoch = v.epoch().get();
     if epoch >= j.epoch {
         return Ok(());
     }
     if j.readonly {
-        return Err(());
+        return Err(ReadOnly);
     }
     j.entries.borrow_mut().push((T::save(v), epoch));
     v.epoch().set(j.epoch);
@@ -276,6 +279,12 @@ impl Opaque for Tape {
     }
     fn to_text(&self, v: &Value) -> String {
         format!("<Tape@{}>", crate::print::addr_text(v))
+    }
+}
+
+impl Default for Tape {
+    fn default() -> Tape {
+        Tape::new()
     }
 }
 

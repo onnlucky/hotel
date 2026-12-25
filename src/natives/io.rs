@@ -38,7 +38,7 @@ pub fn install(vm: &mut Vm) {
 pub fn system_object(exe: Option<String>, prefix: &str) -> Value {
     let pairs = vec![
         (Str::sym("prefix"), Value::str(prefix)),
-        (Str::sym("exe"), exe.map(|e| Value::string(e)).unwrap_or(Value::Null)),
+        (Str::sym("exe"), exe.map_or(Value::Null, Value::string)),
         (Str::sym("version"), Value::str(env!("TL_VERSION"))),
         (Str::sym("platform"), Value::str(if cfg!(target_arch = "wasm32") { "web" } else { std::env::consts::OS })),
         (Str::sym("cpu"), Value::str(std::env::consts::ARCH)),

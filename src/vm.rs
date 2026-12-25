@@ -44,6 +44,9 @@ pub struct Native {
 /// None to leave it to the native (which then makes a new value, as it always may)
 pub type InPlaceFn = fn(&mut Vm, &mut Args) -> Option<Value>;
 
+/// code, and what a call of it runs instead (Task.new(swap)): code, undefined or a String
+pub type Swaps = Vec<(Gc<Code>, Value)>;
+
 // the operators the interpreter does itself when both operands are Ints (Native::op)
 pub const FAST_ADD: u8 = 1;
 pub const FAST_SUB: u8 = 2;
@@ -473,7 +476,7 @@ pub struct Vm {
     /// for, then {cwd=host.cwd}
     pub locals: Option<Gc<crate::collections::Object>>,
     /// what calls of code run instead in this task (Task.new(swap)): code, undefined or a String
-    pub swap: Option<Gc<Vec<(Gc<Code>, Value)>>>,
+    pub swap: Option<Gc<Swaps>>,
     /// tracing state shared by all tasks: runs counted, the trap, breakpoints (see trace.rs)
     pub tr: crate::trace::TraceGlobals,
     /// the handler of the last error caught (a value thrown again in it keeps its stack)
@@ -539,6 +542,7 @@ pub struct Vm {
     pub(crate) nested: usize,
     pub syms: Syms,
     args_pool: Vec<Gc<Args>>,   // Args of finished calls, to use again with their argument lists
+    #[expect(clippy::vec_box, reason = "a frame goes to and from the stack in its box, without copying it")]
     frame_pool: Vec<Box<CodeFrame>>, // finished frames, each with an empty Env and call list
 }
 
@@ -567,6 +571,12 @@ pub type Delivery = Result<Value, Value>;
 
 const POOL_MAX: usize = 256; // how many Args (and argument lists) to keep for use again
 const POOL_VEC_MAX: usize = 16; // the largest argument list to keep
+
+impl Default for Vm {
+    fn default() -> Vm {
+        Vm::new()
+    }
+}
 
 impl Vm {
     pub fn new() -> Vm {
@@ -896,7 +906,7 @@ impl Vm {
         let j = self.journal.as_ref()?;
         match crate::journal::record(j, v) {
             Ok(()) => None,
-            Err(()) => Some(self.fail(crate::journal::REFUSED)),
+            Err(crate::journal::ReadOnly) => Some(self.fail(crate::journal::REFUSED)),
         }
     }
 
@@ -906,7 +916,7 @@ impl Vm {
         let j = self.journal.as_ref()?;
         match crate::journal::record(j, env) {
             Ok(()) => None,
-            Err(()) => Some(self.error(crate::journal::REFUSED)),
+            Err(crate::journal::ReadOnly) => Some(self.error(crate::journal::REFUSED)),
         }
     }
 
@@ -960,7 +970,7 @@ impl Vm {
         }
         entries.reverse();
         if let Some(id) = newest {
-            if let Some(i) = self.stack.iter().position(|f| f.as_code().map_or(false, |c| c.id == id)) {
+            if let Some(i) = self.stack.iter().position(|f| f.as_code().is_some_and(|c| c.id == id)) {
                 for f in self.stack[..i].iter().rev().take(STACKTRACE_HEAD + STACKTRACE_TAIL) {
                     if let Frame::Code(c) = f {
                         entries.push(TraceEntry::Code {
@@ -1348,10 +1358,7 @@ impl Vm {
                 Err(d) => return d,
             };
         }
-        let depth = match self.next_depth() {
-            Ok(d) => d,
-            Err(e) => return Err(e),
-        };
+        let depth = self.next_depth()?;
         let Value::Closure(closure) = &call.fn_ else { unreachable!("not a function of hotel") };
         let mut f = self.take_frame(&closure.code);
         self.enter(&mut f, call, depth);
@@ -1506,7 +1513,7 @@ impl Vm {
                 }
             }
             match &call.fn_ {
-                Value::Closure(_) if call.target.as_ref().map_or(true, |t| crate::task::lock_of(t).is_none()) => {
+                Value::Closure(_) if call.target.as_ref().is_none_or(|t| crate::task::lock_of(t).is_none()) => {
                     return self.push_code_frame(call);
                 }
                 Value::Lazy(l) if call.target.is_none() => {
@@ -2043,7 +2050,7 @@ impl Vm {
             Value::Native(n) => {
                 let mut arg = arg;
                 if let Some(names) = &args.names {
-                    if names.items.get(arg).map_or(false, |v| v.is_str()) {
+                    if names.items.get(arg).is_some_and(|v| v.is_str()) {
                         return false;
                     }
                     arg = names.items[..arg.min(names.items.len())].iter().filter(|v| !v.is_str()).count();
@@ -2355,7 +2362,7 @@ impl Vm {
     fn call_leaf(&mut self, mut call: Gc<Args>) -> Result<Value, Step> {
         let Value::Native(n) = &call.fn_ else { return Err(Step::Call(call)) };
         let (native, inplace) = (n.f, n.inplace.get());
-        if !call.target.as_ref().map_or(true, |t| self.may_call_now(t)) || !self.tick_quick() {
+        if call.target.as_ref().is_some_and(|t| !self.may_call_now(t)) || !self.tick_quick() {
             return Err(Step::Call(call));
         }
         if let Some(inplace) = inplace {
@@ -2617,7 +2624,7 @@ impl Vm {
                     let (a, d) = (i.a as usize, i.d as usize);
                     // an op gives a value, or a call that has all its arguments, or goes on itself
                     let CallEntry { args: mut call, flags, .. } = 'invoke: {
-                        break 'value match i.op {
+                        let value = match i.op {
                             // ---- statements and the end ----
                             Op::Stmt => {
                                 if self.trace.is_some() {
@@ -3076,6 +3083,7 @@ impl Vm {
                                 take(&mut v)
                             }
                         };
+                        break 'value value;
                     };
 
                     // ---- make the call ----
@@ -3344,7 +3352,7 @@ impl Vm {
 
     /// a block may store an undefined in a var of the function it is part of, while it runs
     fn undefined_to_outer_var(&mut self, env: &Gc<Env>) -> Result<(), Value> {
-        let running = self.stack.iter().any(|fr| fr.as_code().map_or(false, |c| !c.lazy && Gc::ptr_eq(&c.env, env)));
+        let running = self.stack.iter().any(|fr| fr.as_code().is_some_and(|c| !c.lazy && Gc::ptr_eq(&c.env, env)));
         if !running {
             return Err(self.undefined_error("cannot store undefined in a var of a function that is not running", &Value::undef()));
         }
@@ -3370,9 +3378,8 @@ impl Vm {
             }
             // how many unnamed parameters before this one
             let mut skipped = 0;
-            for i in 0..at {
-                let n = &code.args[i].name;
-                let given = n.as_ref().map_or(false, |n| names.items.iter().any(|x| matches!(x, Value::Str(s) if s.ptr_eq(n))));
+            for before in &code.args[..at] {
+                let given = before.name.as_ref().is_some_and(|n| names.items.iter().any(|x| matches!(x, Value::Str(s) if s.ptr_eq(n))));
                 if !given {
                     skipped += 1;
                 }
@@ -3472,7 +3479,7 @@ pub fn arg_spec_for(code: &Code, names: Option<&Gc<List>>, arg: usize) -> Option
     if let Some(names) = names {
         match names.items.get(arg) {
             Some(Value::Str(name)) => {
-                return code.args.iter().position(|a| a.name.as_ref().map_or(false, |n| n.ptr_eq(name)));
+                return code.args.iter().position(|a| a.name.as_ref().is_some_and(|n| n.ptr_eq(name)));
             }
             _ => {
                 let mut unnamed = names.items[..arg.min(names.items.len())].iter().filter(|v| !v.is_str()).count();

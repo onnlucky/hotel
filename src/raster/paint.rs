@@ -93,7 +93,7 @@ pub fn scales(b: BlendMode) -> bool {
 /// 4 bytes a pixel, not premultiplied, as a Pixmap
 pub fn premultiply(width: u32, height: u32, rgba: &[u8]) -> Option<Pixmap> {
     let mut p = Pixmap::new(width, height)?;
-    for (to, c) in p.data_mut().chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+    for (to, c) in p.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(rgba.as_chunks::<4>().0) {
         let a = c[3] as u32;
         for i in 0..3 {
             to[i] = ((c[i] as u32 * a + 127) / 255) as u8;
@@ -118,7 +118,7 @@ fn half(p: &Pixmap) -> Option<Pixmap> {
     let (w, h) = (p.width(), p.height());
     let mut out = Pixmap::new(w.div_ceil(2), h.div_ceil(2))?;
     let (ow, data) = (out.width(), p.data());
-    for (i, to) in out.data_mut().chunks_exact_mut(4).enumerate() {
+    for (i, to) in out.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = (i as u32 % ow * 2, i as u32 / ow * 2);
         let at = |x: u32, y: u32| ((y.min(h - 1) * w + x.min(w - 1)) * 4) as usize;
         let from = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
@@ -151,7 +151,7 @@ pub fn blur(p: &mut Pixmap, sigma: f64) {
     let sum: f32 = kernel.iter().sum();
     kernel.iter_mut().for_each(|k| *k /= sum);
     let (w, h) = (p.width() as usize, p.height() as usize);
-    let from: Vec<[f32; 4]> = p.data().chunks_exact(4).map(|c| std::array::from_fn(|i| c[i] as f32)).collect();
+    let from: Vec<[f32; 4]> = p.data().as_chunks::<4>().0.iter().map(|c| c.map(f32::from)).collect();
     // each row, then each column
     let pass = |from: &[[f32; 4]], lines: usize, len: usize, step: usize, next: usize| {
         let mut to = vec![[0f32; 4]; from.len()];
@@ -173,7 +173,7 @@ pub fn blur(p: &mut Pixmap, sigma: f64) {
     };
     let rows = pass(&from, h, w, 1, w);
     let done = pass(&rows, w, h, w, 1);
-    for (to, c) in p.data_mut().chunks_exact_mut(4).zip(done) {
+    for (to, c) in p.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(done) {
         let a = c[3].round().min(255.0);
         (0..4).for_each(|i| to[i] = c[i].round().min(a) as u8);
     }
@@ -315,7 +315,7 @@ impl Filter {
                 p.draw_pixmap(0, 0, shadow.as_ref(), &paint, at, None);
             }
             Filter::Matrix(m) => {
-                for c in p.data_mut().chunks_exact_mut(4).filter(|c| c[3] != 0) {
+                for c in p.data_mut().as_chunks_mut::<4>().0.iter_mut().filter(|c| c[3] != 0) {
                     let a = c[3] as f64;
                     let v: [f64; 3] = std::array::from_fn(|i| c[i] as f64 / a);
                     for i in 0..3 {

@@ -99,7 +99,7 @@ fn tables_of(args: &Gc<Args>) -> Result<Vec<Table>, Value> {
 fn set_op(vm: &mut Vm, args: &Gc<Args>, op: char) -> Flow {
     let Some(set) = target_set(args) else { return vm.fail("expected a Set") };
     let Ok(others) = tables_of(args) else { return vm.fail(EXPECTED_SET) };
-    if others.is_empty() || (op == '|' && others.iter().all(|o| o.len() == 0)) {
+    if others.is_empty() || (op == '|' && others.iter().all(|o| o.is_empty())) {
         return Value::Set(set).into();
     }
     operation(op, &set.table, &others).into()
@@ -123,7 +123,7 @@ pub fn set_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 //. Set.has(element): true if `element` is in the set
 pub fn set_has(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    Value::Bool(target_set(args).map_or(false, |s| s.table.has(&args.arg(0)))).into()
+    Value::Bool(target_set(args).is_some_and(|s| s.table.has(&args.arg(0)))).into()
 }
 //. Set.indexOf(element): the index of `element`, in the order they were added, or null if it is not in the set
 pub fn set_index_of(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -158,7 +158,7 @@ pub fn set_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. Set.slice(first, last): a new set of the elements from index `first` up to and including `last`
 pub fn set_slice(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(set) = target_set(args) else { return vm.fail("expected a Set") };
-    if set.table.len() > 0 {
+    if !set.table.is_empty() {
         let (offset, len) = sub_offset(int_or(args.get(0), 1), int_or(args.get(1), -1), set.table.len());
         if offset == 0 && len == set.table.len() {
             return Value::Set(set).into();

@@ -389,7 +389,9 @@ emit_rule = rule ->
                         if directs.size == 0:
                             lines.add "        if r.ok { return $(pass)r, $cache); }"
                             lines.add "        if p.error_line != 0 { return r; }"
-        lines.add "        return parser_fail(p, start);"
+        # the block is the last expression of the function, unless the loop below follows it
+        { directs.size > 0 }: lines.add "        return parser_fail(p, start);"
+        {                  }: lines.add "        parser_fail(p, start)"
         lines.add "    }"
         if directs.size > 0:
             lines.add "    loop {"
@@ -450,7 +452,9 @@ emit_rule = rule ->
             if consumes(term):
                 lines.add "    parser_commit(p, pos, $rn, $n);"
         { try(rule.act)  }:
-            lines.add "    let v = if !ignored { " + translate(rule.act) + " } else { Value::Null };"
+            act = translate(rule.act)
+            { act == "Value::Null" }: lines.add "    let v = Value::Null;"
+            {                      }: lines.add "    let v = if !ignored { " + act + " } else { Value::Null };"
         { bound.size > 0 }:
             inner = bound.toList.map(n -> "(\"$n\", v_$n)").join(", ")
             lines.add "    let v = if !ignored { object_of([$inner]) } else { Value::Null };"
