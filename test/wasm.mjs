@@ -18,6 +18,7 @@ const SKIP = {
   "piped": "no processes",
   "dir - io.mkdir with parents=true creates nested directories and is idempotent": "no processes",
   "modules - a program that is started does not keep our sockets": "no sockets",
+  "losttasks": "no processes",
   "string - print writes values as toString does": "no processes",
 }
 const SECONDS = 60 // for one file

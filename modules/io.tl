@@ -6,9 +6,11 @@ _io_queue = _io_init()
 _io = _io_queue.input
 
 # the init task will call this, this is basically hotelvm's mainloop
-ioloop = ->
+# failed(error, stack) is called for each task that threw while nobody can ask for its result
+ioloop = failed(=null) ->
     loop:
         Task.yield
+        if failed: _lost_tasks().each: lost -> !failed(lost[1], lost[2])
         loop:
             msg = _io_queue.poll
             if msg == null: break

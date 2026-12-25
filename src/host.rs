@@ -252,6 +252,10 @@ pub struct HostState {
     request_waiter: Option<(Gc<Task>, bool)>,
     replies: Vec<(u64, String)>,
     next_request: u64,
+    /// tasks that threw while nobody waited for them: somebody may still ask for their result
+    pub failed: std::collections::VecDeque<Gc<Task>>,
+    /// those nobody can ask any more: the io loop prints their errors (_lost_tasks)
+    lost: Vec<Gc<Task>>,
     /// what streams that are gone leave to be closed
     pub unused: crate::natives::files::Unused,
 }
@@ -266,6 +270,9 @@ impl Vm {
                 return RunState::Done;
             }
             self.fire_timers();
+            if !self.host.failed.is_empty() {
+                self.find_lost();
+            }
             let Some(task) = self.run_q.pop_front() else {
                 if self.host.io_task.is_some() || self.host.events > 0 || !self.host.timers.is_empty() || !self.host.pending.is_empty() {
                     return RunState::Wait(self.next_timer());
@@ -284,6 +291,37 @@ impl Vm {
                 return RunState::Ready;
             }
         }
+    }
+
+    /// which of the failed tasks nobody can ask for their result any more; looks at a few at a time
+    #[cold]
+    #[inline(never)]
+    fn find_lost(&mut self) {
+        const MOST: usize = 16;
+        for _ in 0..self.host.failed.len().min(MOST) {
+            let Some(task) = self.host.failed.pop_front() else { break };
+            if !task.reports() {
+                continue;
+            }
+            // the references of this list, of the VM to the task that ran last, and of stacks
+            let ours = 1 + Gc::ptr_eq(&task, &self.task) as usize + task.stacks.get() as usize;
+            if Gc::strong_count(&task) > ours {
+                self.host.failed.push_back(task);
+            } else {
+                self.host.lost.push(task);
+            }
+        }
+        if !self.host.lost.is_empty() {
+            self.wake_io();
+        }
+    }
+    /// the tasks whose error nobody got; all: also of those somebody still has
+    pub fn take_lost(&mut self, all: bool) -> Vec<Gc<Task>> {
+        let mut lost = std::mem::take(&mut self.host.lost);
+        if all {
+            lost.extend(std::mem::take(&mut self.host.failed).into_iter().filter(|t| t.reports()));
+        }
+        lost
     }
 
     /// the result of the main task, once run says Done

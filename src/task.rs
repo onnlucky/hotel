@@ -53,6 +53,10 @@ pub struct Task {
     pub inner: RefCell<TaskInner>,
     /// calls values other tasks hold the lock of without waiting (_peek_locks)
     pub peeks: Cell<bool>,
+    /// somebody got its result, or the error it threw
+    pub seen: Cell<bool>,
+    /// how many StackTraces refer to it (that of its own error does)
+    pub stacks: Cell<i32>,
     /// currently parked in a journal's parked list (skip scheduler_after_run while paused)
     pub journal_parked: Cell<bool>,
     /// its places in the lines of locks, one per lock it holds or waits for (see LockOwner); the
@@ -609,6 +613,8 @@ impl Task {
             id,
             state: Cell::new(TaskState::Init),
             peeks: Cell::new(false),
+            seen: Cell::new(false),
+            stacks: Cell::new(0),
             journal_parked: Cell::new(false),
             inner: RefCell::new(TaskInner {
                 start: None,
@@ -656,6 +662,12 @@ impl Task {
             owners_used: Cell::new(0),
             owners_gap: Cell::new(false),
         }
+    }
+    /// is an error it threw to be printed when nobody asks for it: not when it was aborted, nor in the
+    /// live editor and explore, which follow their tasks themselves
+    pub fn reports(&self) -> bool {
+        let t = self.inner.borrow();
+        !(self.seen.get() || t.aborted || t.journal.is_some() || t.tape.is_some() || t.trace.is_some() || t.scheduler.is_some())
     }
     pub fn is_done(&self) -> bool {
         matches!(self.state.get(), TaskState::Done | TaskState::Error)
@@ -1280,6 +1292,11 @@ impl Vm {
             t.result = Some(d.clone());
             (std::mem::take(&mut t.waiters), t.error_stack.clone())
         };
+        if !waiters.is_empty() {
+            task.seen.set(true);
+        } else if d.is_err() {
+            self.host.failed.push_back(task.clone());
+        }
         for (w, passive) in waiters {
             if passive {
                 let v = match &d { Ok(v) | Err(v) => v.clone() };

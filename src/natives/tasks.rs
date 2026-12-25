@@ -269,6 +269,7 @@ fn task_wait_impl(vm: &mut Vm, args: &Gc<Args>, passive: bool) -> Flow {
         }
     }
     if task.is_done() {
+        task.seen.set(true);
         let (result, stack) = {
             let t = task.inner.borrow();
             (t.result.clone().unwrap_or(Ok(Value::Null)), t.error_stack.clone())
@@ -300,6 +301,7 @@ fn task_wait_impl(vm: &mut Vm, args: &Gc<Args>, passive: bool) -> Flow {
 }
 
 //. Task.value: wait for the task to end and return its result; if it threw an error, that is thrown here
+//. An error of a task that nobody can ask for its `value` or `result` any more is printed.
 //. > t = !(1 + 1); t.value == 2
 //. Task.wait: the same as `value`
 /// wait (and value): the result of a task, waiting for it to be done; throws what it threw
@@ -318,6 +320,7 @@ fn task_error_stack(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(t) => t,
         Err(f) => return f,
     };
+    task.seen.set(true);
     let stack = if Gc::ptr_eq(&task, &vm.task) { vm.error_stack.clone() } else { task.inner.borrow().error_stack.clone() };
     match stack {
         Some(s) => {
@@ -326,6 +329,22 @@ fn task_error_stack(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         }
         None => Value::Null.into(),
     }
+}
+
+/// _lost_tasks(all): `[error, stack]` for each task that threw, and nobody asked for its result nor
+/// can any more; with all also those somebody still could, as the program ends
+fn lost_tasks(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let all = args.arg(0).truthy();
+    let lost = vm.take_lost(all).into_iter().map(|task| {
+        let t = task.inner.borrow();
+        let error = match &t.result {
+            Some(Ok(v) | Err(v)) => v.clone(),
+            None => Value::Null,
+        };
+        let stack = t.error_stack.clone().map_or(Value::Null, |s| Value::Opaque(s.into_opaque()));
+        Value::list(vec![error, stack])
+    });
+    Value::list(lost.collect()).into()
 }
 
 //. Task.toString: the task as text, like `<Task@0x.. - ready>`
@@ -929,7 +948,7 @@ fn scheduler_step(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 //. object Task: runs code at the same time as other tasks; `!f()` starts one, and `Task.waitAll` waits for several
 pub fn install(vm: &mut Vm) {
-    vm.natives(&[("_Task_new", task_new_bang), ("_scheduler_new", scheduler_new)]);
+    vm.natives(&[("_Task_new", task_new_bang), ("_scheduler_new", scheduler_new), ("_lost_tasks", lost_tasks)]);
     let sched_klass = Vm::methods(&[
         ("ready", Some(scheduler_ready)),
         ("step", Some(scheduler_step)),

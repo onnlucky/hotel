@@ -473,6 +473,7 @@ t.value                   # wait for its result
 ts = List.fill(10): !work()   # ten tasks
 Task.waitAll(ts)          # wait for all: a List of their values (also Task.waitAll(!a(), !b()))
 bg = !( ...block... )     # background block
+                          # an error nobody can ask for any more (no reference to the task) is printed
 Task.yield
 Task.sleep(0.5)           # pause this task, in seconds, while others go on
 t = Task.new(100_000, depth=1000)   # sandbox: throws Error "Out of quota" after 100k calls,
@@ -485,6 +486,11 @@ t.abort                             # stop it from another task
 Default recursion depth is 1,000,000 calls per task (~400MB of frames); `!` and
 `Task.new` inherit the current task's depth, `depth=0` is unlimited. Hotel code never runs on the host stack (its frames are in
 `Vm::stack`, `src/vm.rs`), so deep recursion does not crash.
+
+A task that threw while nobody waited for it is in `HostState.failed`; once only that list and stack traces
+(`Task.stacks`) refer to it, the io loop prints its error (`find_lost` in `src/host.rs`, `_taskFailed` in
+`modules/init.tl`), at the end of the program also of those still held. Not for tasks that were aborted
+or have a journal, tape, trace or scheduler (the live editor, `explore`).
 
 A mutable value works as if one lock is around it, like an actor: a call on it (a method of a
 `mutable class`, a native of a MutableList, ...) is a message that runs to completion,

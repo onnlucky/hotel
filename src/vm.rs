@@ -382,6 +382,27 @@ pub struct StackTrace {
     pub task: Value,
 }
 
+impl StackTrace {
+    /// the task counts the stacks that refer to it (Task.stacks)
+    fn new(entries: Vec<TraceEntry>, task: Value) -> StackTrace {
+        let s = StackTrace { entries, task };
+        s.count(1);
+        s
+    }
+    fn count(&self, n: i32) {
+        if let Value::Opaque(o) = &self.task {
+            if let Some(t) = downcast_opaque::<crate::task::Task>(o) {
+                t.stacks.set(t.stacks.get() + n);
+            }
+        }
+    }
+}
+impl Drop for StackTrace {
+    fn drop(&mut self) {
+        self.count(-1);
+    }
+}
+
 impl Opaque for StackTrace {
     fn kind_name(&self) -> &'static str {
         "StackTrace"
@@ -987,7 +1008,7 @@ impl Vm {
                 }
             }
         }
-        gc(StackTrace { entries, task: Value::Opaque(self.task.clone().into_opaque()) })
+        gc(StackTrace::new(entries, Value::Opaque(self.task.clone().into_opaque())))
     }
 
     // ---- running ----
@@ -3739,7 +3760,7 @@ pub fn stack_trace_of(stack: &[Frame], skip: usize, task: Value) -> Gc<StackTrac
                 });
             }
         }
-        gc(StackTrace { entries, task })
+        gc(StackTrace::new(entries, task))
 }
 
 // ---- what the collector sees (heap.rs) ----

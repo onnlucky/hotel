@@ -898,8 +898,17 @@ runmain = all ->
 
 main = !runmain(args)
 
+# prints the error of a task that nobody waits for
+_taskFailed = (e, stack ->
+    catch: _ -> print "error in a task:", repr(e)
+    text = _uncaughtText(e, (isObject(e) and e?stack) or stack)
+    print "error in a task" + text["error".size + 1:]
+)
+
 # this will only return when there are no more tasks to run
-io.ioloop
+io.ioloop(_taskFailed)
+# those that could still be asked for their result, but were not
+_lost_tasks(true).each: lost -> _taskFailed(lost[1], lost[2])
 
 # we are done, print the results, if any, error has already been printed
 if main.value: print toString(main.value)
