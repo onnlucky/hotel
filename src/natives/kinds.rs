@@ -576,9 +576,19 @@ pub fn args_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn args_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     slice_of(&target_args(args).positional(), args).into()
 }
-//. Args.block: the block that was passed, or null: `f(1): print "in the block"`
-pub fn args_block(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    target_args(args).block().cloned().unwrap_or(Value::Null).into()
+//. Args.block(*values): call the block that was passed, with these values; throws if there is none
+//. `args["block"]` gives the block itself, `args.has("block")` tells if there is one
+//. > twice = (-> args.block(1) + args.block(2)); (twice: x -> x * 10) == 30
+pub fn args_block(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let a = target_args(args);
+    match a.block().filter(|b| !b.is_null()) {
+        Some(block) if vm.is_callable(block) => Flow::Call(gc(Args::from(args, block.clone(), None, None))),
+        Some(value) => value.clone().into(),
+        None => match a.code().and_then(|c| c.name().cloned()) {
+            Some(name) => vm.fail(format!("{} expects a block", name)),
+            None => vm.fail("expected a block"),
+        },
+    }
 }
 //. Args.this: the object the method was called on
 pub fn args_this(_vm: &mut Vm, args: &Gc<Args>) -> Flow {

@@ -4,7 +4,7 @@ mutable class Fork(id):
     var holder = null
     pickUp = who ->
         holder = who
-        args.block.call
+        args.block
         holder = null
 
 class Philosopher(id, leftFork, rightFork):
@@ -80,7 +80,7 @@ test "controlled tasks interoperate safely with uncontrolled tasks on shared loc
         hold = n ->
             v = n
             Task.yield
-            args.block.call if args.block
+            args.block if args["block"]
             v
 
     box = Box()

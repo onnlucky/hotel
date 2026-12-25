@@ -659,7 +659,7 @@ test "a mutable class is compared by identity, even without var fields":
     assert isMutableObject(Sub()) and Sub() != Sub()
     # a mutable class with no var fields still has identity, prints with *, and keeps non-var fields constant
     mutable class Fork(id):
-        pickUp = -> args.block.call
+        pickUp = -> args.block
     f1 = Fork(1)
     f2 = Fork(1)
     assert isMutableObject(Fork) and isMutableObject(f1)

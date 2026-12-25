@@ -18,7 +18,7 @@ assert counts["the"] == 10 * 100 * 4
 mutable class Fork(n):
     use = ->
         Task.yield
-        args.block.call
+        args.block
 
 table = order ->
     forks = List.fill(5): i -> Fork(i)

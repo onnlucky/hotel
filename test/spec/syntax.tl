@@ -291,7 +291,7 @@ test "a block after the last argument belongs to that argument, not to the call 
     pair = a, b -> [a, b]
     assert pair(0, xs.map: x -> x * 2) == [0, [2, 4, 6]]
     # outside parentheses the block is the block of the outer call
-    first = (a, b -> args.block)
+    first = (a, b -> args["block"])
     b = first xs.size: x -> x
     assert isFunction(b)
     # the block may span lines, and ends where the arguments end
@@ -322,8 +322,8 @@ test "a function in parentheses is an argument, only a ':' passes a block":
     assert call(x -> x + 1) == 2
     assert call((x -> x + 1)) == 2
     assert call(-> 5) == 5
-    gotBlock = (-> args.block)
-    assert gotBlock(x -> x) == null
+    gotBlock = (-> args["block"])
+    assert isUndefined(gotBlock(x -> x))
     assert isFunction(gotBlock: x -> x)
     two = a, b -> b(a)
     assert two(3, x -> x * 2) == 6
@@ -345,6 +345,45 @@ test "a function in parentheses is an argument, only a ':' passes a block":
     m = Map.mutable(k -> List.mutable)
     m["a"].add(1)
     assert m["a"].toList == [1]
+
+test "args.block calls the block, args['block'] gives it":
+    var n = 0
+    once = -> args.block
+    assert (once: n += 1) == 1 and n == 1
+    pass = -> args.block(3, 4)
+    assert (pass: a, b -> [a, b]) == [3, 4]
+    named = -> args.block(b=1, 2)
+    assert (named: a, b -> [a, b]) == [2, 1]
+    # a function passed as the block gets the values given, and a block, but not those of the function
+    count = x -> args.block(5, 6)
+    assert count(1, block=(-> args.size)) == 2
+    nested = -> args.block(5): 6
+    assert nested(block=(x -> x + args.block)) == 11
+    # in a block it is the block of the function around it
+    inner = -> [1, 2].map: x -> args.block(x)
+    assert (inner: x -> x * 10) == [10, 20]
+    grab = -> args["block"]
+    assert isFunction(grab: 1) and isUndefined(grab())
+    has = -> args.has("block")
+    assert (has: 1) and not has()
+    # return in the block returns from the function around it
+    early = ->
+        once: return "early"
+        "late"
+    assert early() == "early"
+    # in a method
+    class Runner(k):
+        run = -> args.block(k)
+    assert (Runner(7).run: x -> x + 1) == 8
+
+test "args.block without a block throws, with the name of the function":
+    withBlock = -> args.block
+    message = fn ->
+        catch: e -> return e.msg
+        fn()
+        null
+    assert message(-> withBlock()) == "withBlock expects a block"
+    assert message(-> withBlock(block=null)) == "withBlock expects a block"
 
 test "default argument values are values, also null, true, false and strings":
     a = (x(=null) -> x)
@@ -603,7 +642,7 @@ test "a word of the language ends where a name would":
     assert "elsewhere = 3; if false: 1\nelsewhere + 1".eval == 4
     var called = false
     elsewhere = ->
-        b = args.block
+        b = args["block"]
         called = b()
     if true: 1
     elsewhere: 7

@@ -26,7 +26,7 @@ input = text, pos, value -> {
     }
 
 # TODO this is crappy, use args.slice and .call ... but cannot quite do that yet?
-rule = fn -> fn = args.block or fn; (a1(=null), a2(=null), a3(=null), a4(=null), a5(=null), a6(=null) -> (in -> in = args.block or in; fn(in, a1, a2, a3, a4, a5, a6)))
+rule = fn -> fn = args["block"] or fn; (a1(=null), a2(=null), a3(=null), a4(=null), a5(=null), a6(=null) -> (in -> in = args["block"] or in; fn(in, a1, a2, a3, a4, a5, a6)))
 
 parse = parser, text ->
     out = (

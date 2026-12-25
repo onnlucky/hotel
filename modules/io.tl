@@ -220,7 +220,7 @@ Server = {
             _io.close(this.file)
         )
         serve = (fn ->
-            block = args.block or fn; if not block: throw "serve expects a block"
+            block = args["block"] or fn; if not block: throw "serve expects a block"
             loop:
                 client = this.accept
                 block(client)
@@ -301,7 +301,7 @@ Dir = {
         #. each(fn): call function or block `fn(name)` for each file and directory in it
         #. > io.Dir(".").each: name -> print name
         each = (fn ->
-            block = (args.block) or fn
+            block = (args["block"]) or fn
             if not block: throw "each expects a block or fn"
             dirNames(this.name).each(block)
         )
@@ -319,7 +319,7 @@ Path = {
             _var_get(this._stat)
         )
         each = (fn ->
-            block = (args.block) or fn
+            block = (args["block"]) or fn
             if not block: throw "each expects a block or fn"
             dirNames(this.name).each(block)
         )

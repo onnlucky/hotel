@@ -118,7 +118,7 @@ hor = left, &right ->
     if not left: return right()
     return left
 hwhile = &cond ->
-    block = args.block; if not block: throw "while expects a block"
+    block = args["block"]; if not block: throw "while expects a block"
     loop:
         if not cond(): break
         block()

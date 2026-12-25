@@ -26,9 +26,9 @@ new = name ->
         # notice these are "delegates" to the _black-ing store
         size= -> this._back.size
         get = i -> this._back.get(i)
-        each= fn -> this._back.each(args.block or fn)
-        find= fn -> this._back.find(args.block or fn)
-        map= fn -> this._back.map(args.block or fn)
+        each= fn -> this._back.each(args["block"] or fn)
+        find= fn -> this._back.find(args["block"] or fn)
+        map= fn -> this._back.map(args["block"] or fn)
     }
 
     genid = ->

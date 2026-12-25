@@ -26,7 +26,7 @@ test = title ->
             msg = try(e.toString, try(e.msg), e)
             _results.add({pass=false,{name,msg}})
         size = _results.size
-        args.block.call
+        args.block
         if _results.size == size: # no sub tests were done, assuming this was the test
             _results.add({pass=true, {name}})
     )

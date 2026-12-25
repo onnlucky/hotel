@@ -44,7 +44,7 @@ iter2 = node, fn ->
     return null
 
 iter = node, fn ->
-    fn = fn or args.block
+    fn = fn or args["block"]
     if not fn: throw "require a block or cb"
     iter2(node, fn)
 
@@ -166,7 +166,7 @@ DomNode = {
         sb.join
 
     each = fn ->
-        fn = args.block or fn
+        fn = args["block"] or fn
         if not fn: throw "expect a block or function"
         var $n = this.firstChild
         var $m = $n?next

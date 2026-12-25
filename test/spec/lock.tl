@@ -251,7 +251,7 @@ test "reading a field waits while another task holds the object, then reads it a
 
 test "a mutable class with no var fields still locks calls and detects deadlocks":
     mutable class Fork(id):
-        pickUp = -> args.block.call
+        pickUp = -> args.block
     f = Fork(1)
     var $active = 0
     var $overlap = false

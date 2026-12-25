@@ -12,7 +12,7 @@ Let's model this in Hotel. Starting with a `Fork` class, declared as `mutable cl
 ```hotel title="1. Fork"
 mutable class Fork(id):
     pickUp = ->
-        args.block.call
+        args.block
 ```
 
 Then we model the philosophers. When they are going to dine, they start out thinking, then they pick up one of the two forks beside their plate, then think a bit more, pick up the last fork, think, eat, and finally put down their forks. We simulate thinking with `Task.yield`. 

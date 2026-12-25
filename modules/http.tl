@@ -267,7 +267,7 @@ Server = {
         ip = -> this.sock.ip
         close = -> this.sock.close
         serve = (fn ->
-            block = args.block or fn; if not block: throw "expect a block"
+            block = args["block"] or fn; if not block: throw "expect a block"
             loop:
                 client = this.sock.accept
                 if not client: return

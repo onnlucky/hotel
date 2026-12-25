@@ -30,7 +30,7 @@ _install_global("_setindexop", _setindexop_locked, keep=true)
 #. > try(Number("x").abs, 0) == 0
 try = &test, &otherwise ->
     catch: return otherwise()
-    if args.block: return args.block.call
+    if args["block"]: return args.block
     test()
 
 #. min(*values): the smallest of two or more values; for a list use `List.min`
@@ -53,14 +53,14 @@ _get_random = -> this.get(1 + random(this.size))
 #. MutableList.filterInPlace(fn): keep only the elements for which `fn` gives true, see `List.filter`; returns the list
 #. > xs = List.mutable(1, 2, 3); xs.filterInPlace(x -> x > 1); xs.toList == [2, 3]
 _mutablelist_filter = predicate ->
-    kept = this.filter(args.block or predicate or null)
+    kept = this.filter(args["block"] or predicate or null)
     if kept.size == this.size: return this
     this.clear
     this.addAll(kept)
 
 #. MutableSet.filterInPlace(fn): keep only the elements for which `fn` gives true, see `Set.filter`; returns the set
 _mutableset_filter = predicate ->
-    kept = this.filter(args.block or predicate or null)
+    kept = this.filter(args["block"] or predicate or null)
     if kept.size == this.size: return this
     this.intersectInPlace(kept)
 
@@ -210,7 +210,7 @@ _install_global("_split_any", _split_any)
 # Number.to for a decimal, or a list that is very long
 _to_any = to, fn ->
     if not isNumber(to): throw "to expects a number"
-    block = args.block or fn
+    block = args["block"] or fn
 
     from, to = { this <= to }: multi(this - 1, to)
                {            }: multi(to - 1, this)
@@ -356,7 +356,7 @@ _install_method(Args, "flatten", _flatten)
 
 #. MutableSet.sortInPlace(fn): put the elements in order, see `List.sort`; returns the set
 _mutableset_sort = fn ->
-    sorted = this.sort(args.block or fn or null)
+    sorted = this.sort(args["block"] or fn or null)
     if sorted == this.toList: return this
     this.clear.addAll(sorted)
 #. Set.first: the element that was added first, or undefined if the set is empty
@@ -417,7 +417,7 @@ _install_method(List, "flatten", _flatten)
 #. > List.fill(3, (i -> i * i)) == [1, 4, 9]
 _list_fill = n, value(=undefined) ->
     if not isInt(n) or n < 0: throw "List.fill expects a count of 0 or more, not $(repr(n))"
-    var $block = args.block
+    var $block = args["block"]
     if isDefined(value):
         if $block: throw "List.fill expects a value or a block, not both"
         { isFunction(value) }: $block = value
@@ -450,13 +450,13 @@ _install(Task, "waitAll", _task_waitAll)
 #. Map.each(fn): call function or block `fn(key, value, index)` for each key, in order
 #. > [a=1, b=2].each: k, v -> print k, v
 _install_method(Map, "each", (each = (fn ->
-    block = args.block or fn
+    block = args["block"] or fn
     if not block: throw "each expects a block or fn"
     this.keys.each: k, n -> block(k, this[k], n)
 )))
 #. Object.filter(object, fn): a new object of only the fields for which function or block `fn(name, value)` gives true
 _object_filter = (m, fn ->
-    block = args.block or fn
+    block = args["block"] or fn
     if not block: throw "filter expects a block or fn"
     Map.mutable(m).filterInPlace(block).toObject
 )
@@ -478,7 +478,7 @@ _install(Object, "filter", _object_filter)
 #. MutableMap.filterInPlace(fn): keep only the keys for which `fn` gives true, see `Map.filter`; returns the map
 #. > m = Map.mutable(a=1, b=2); m.filterInPlace(k, v -> v > 1); m.toMap == [b=2]
 _hashmap_filter = (fn ->
-    block = args.block or fn
+    block = args["block"] or fn
     if not block: throw "filter expects a block or fn"
     drop = List.mutable
     this.each(k, v, n -> if not block(k, v, n): drop.add(k))
@@ -646,7 +646,7 @@ assert filename("../foo/test/hello.html") == "hello.html"
 #. > test "adding": assert 1 + 1 == 2
 test = ->
     catch: e -> print "TEST FAILED:", args.slice.join(" "); print toString(e)
-    args.block.call
+    args.block
 
 #. object Mock: a fake object for tests, which remembers what was called on it
 #. > m = Mock.new; m.observer.save; m.expect("save")

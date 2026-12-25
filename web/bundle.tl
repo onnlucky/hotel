@@ -57,7 +57,7 @@ rewriteExport = specs ->
 
 # replace all regex matches in `s` by calling `fn(match)` (or block)
 replaceAll = s, re, fn(=null) ->
-    cb = args.block or fn
+    cb = args["block"] or fn
     out = List.mutable
     var $at = 1
     loop:

@@ -18,7 +18,7 @@ throws = &e -> errorOf(e()) != "no error"
 # true when the block throws
 fails = ->
     catch: e -> return true
-    args.block.call
+    args.block
     false
 
 test "undefined is what has no value possible":

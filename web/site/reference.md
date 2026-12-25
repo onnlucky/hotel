@@ -181,7 +181,7 @@ sq = (x -> x * x)                     # in an expression, wrap it in ()
 
 - A parameter without a default is required: leaving it out gives `undefined`. Write
   `x(=null)` to make it optional.
-- `args` holds what a function got: `args[2:]` the rest, `args["name"]`, `args.block`.
+- `args` holds what a function got: `args[2:]` the rest, `args["name"]` a named one.
 - `&x` takes an argument unevaluated; call `x()` to get it.
 - `goto f(x)` calls without growing the stack.
 
@@ -192,11 +192,14 @@ ys = xs.map: x -> x * 2
 
 withTitle = title ->
     print "== $title"
-    args.block.call
+    args.block
 
 withTitle "report":
     print "all good"
 ```
+
+`args.block` calls the block, with values as `args.block(1, 2)`, and throws if there is none.
+`args["block"]` gives the block itself, `args.has("block")` tells if there is one.
 
 - The block goes to the outermost call: `print xs.map: ...` gives it to `print`. Write
   `print(xs.map: x -> x * 2)`.

@@ -90,7 +90,7 @@ test "stacktraces of very deep stacks are shortened":
 # the stack of where a task threw, for any value thrown (Task.errorStack), with the frames
 failed = work ->
     # a function written as the argument (`failed(-> f())`) comes as the block
-    run = work or args.block
+    run = work or args["block"]
     t = Task.new(100_000)
     t.run(-> run())
     try(t.value)

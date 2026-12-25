@@ -1,4 +1,4 @@
-testblock = -> out bool(args.block,"block","no block"), "\n"
+testblock = -> out bool(args["block"],"block","no block"), "\n"
 
 # blocks
 testblock: 42

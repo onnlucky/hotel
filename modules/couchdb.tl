@@ -124,7 +124,7 @@ Database = dbname, host, port, create ->
         port = port
         dbname = dbname
         base = base
-        onchange = fn -> afterChangeHandler = args.block or fn
+        onchange = fn -> afterChangeHandler = args["block"] or fn
         new = data -> Document(this, data)
         size = -> query(base, "/_all_docs?limit=0").total_rows
         get = key ->
@@ -142,7 +142,7 @@ Database = dbname, host, port, create ->
             return
         each = fn ->
             checkopen()
-            block = args.block or fn
+            block = args["block"] or fn
             if not block: Error("each requires a block or function").throw
             data = query(base, "/_all_docs?include_docs=true")
             var n = 0
@@ -158,7 +158,7 @@ Database = dbname, host, port, create ->
             return as.toList
         with = fn ->
             checkopen()
-            block = args.block or fn
+            block = args["block"] or fn
             if not block: Error("with requires block or function").throw
             _with_lock(changes):
                 block()

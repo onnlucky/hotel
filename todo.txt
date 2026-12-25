@@ -21,7 +21,6 @@ Chained comparisons `1 <= x <= 10`: support them or give a clear error.
 A `match` that switches on a value, next to guards.
 `if x = find(): ...` binds x for the block.
 `defer` runs cleanup when its scope ends, also when it throws.
-Decide how to take a block: `args.block(3)` ignores the 3 and returns the block (make it throw?), while a `block(=null)` parameter already works (document that as the normal way?).
 
 ## vm
 

@@ -410,7 +410,7 @@ mutable class DfsFrame(initialChoice, done, doneLocks, todo, todoKeys, sleep):
 #. [maxRuns] [maxSteps] how many orders to try, and how many steps each may take
 #. [stopOnError] false to go on after the first failure
 check = ->
-    fn = args.block or args[1]
+    fn = args["block"] or args[1]
     if not fn: throw "explore.check expects a function or block"
     maxRuns = args.get("maxRuns", 50000)
     stopOnError = args.get("stopOnError", true)

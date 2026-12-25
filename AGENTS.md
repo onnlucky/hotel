@@ -321,13 +321,16 @@ d = (x(=10) -> x)                 # default value (no space before `(`); `x(@Num
                                   # write `x(=null)` for an optional one
                                   # a literal default is that value; any other is evaluated when the
                                   # argument is missing (or undefined): `(x, y(=x * 2) -> ...)`
-args, args[2:], args["name"], args.block   # inside any function: all args, rest, named, block
+args, args[2:], args["name"]      # inside any function: all args, rest, named
+args.block(1)                     # calls the block (also without parens), throws "f expects a block"
+                                  # if there is none; `args["block"]` is the block itself (undefined
+                                  # if none), `args.has("block")` tells if there is one
                                   # (`*rest` parses but is NOT implemented; use args[2:])
 obj.method                        # NO parens needed: this *calls* method (also a function stored
                                   # in a field: read it with Object.get(obj, "fn"))
 obj.method(1)
 ```
-**Blocks** — a trailing `:` passes a block (available as `args.block`):
+**Blocks** — a trailing `:` passes a block (`args.block` calls it, `args["block"]` is the block):
 ```hotel
 [1,2,3].each: x -> print x
 xs.map(x -> x * 2)                # or pass a function
