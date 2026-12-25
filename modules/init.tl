@@ -898,8 +898,9 @@ runmain = all ->
 
 main = !runmain(args)
 
-# prints the error of a task that nobody waits for
+# prints the error of a task that nobody waits for; the program ends with 1, unless it set a status itself
 _taskFailed = (e, stack ->
+    _set_exitcode(1, true)
     catch: _ -> print "error in a task:", repr(e)
     text = _uncaughtText(e, (isObject(e) and e?stack) or stack)
     print "error in a task" + text["error".size + 1:]

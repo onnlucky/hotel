@@ -23,6 +23,17 @@ test "a script":
     assert running("throw \"no\"") == 1
     assert running("x = (1 +") == 1
 
+test "a script with a task that failed":
+    # nobody can ask for its result, or nobody did
+    assert running("!(throw \"no\")") == 1
+    assert running("t = !(throw \"no\")") == 1
+    # somebody got the error, or it was aborted
+    assert running("t = !(throw \"no\")\ntry(t.value)") == 0
+    assert running("t = !Task.sleep(5)\nTask.yield\nt.abort") == 0
+    # a status the script set itself stays
+    assert running("_set_exitcode(3)\n!(throw \"no\")") == 3
+    assert running("!(throw \"no\")\nTask.sleep(0.02)\n_set_exitcode(3)") == 3
+
 test "a script that waits for ever":
     status, out = running("q = Queue.new; q.get")
     assert status == 1, out

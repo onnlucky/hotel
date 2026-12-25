@@ -230,6 +230,7 @@ test "a deadlock of tasks waiting for each other's result, or for its own":
          t1.value)
     assert e.msg == "deadlock: task 1 waits for the result of task 2; task 2 waits for the result of task 1"
     assert _same(e.cycle[1].waitsFor, $t2)
+    assert _same($t2.result, e) # the one that waits gets the same error
     me = !(Task.current.value)
     e2 = (catch: e -> return e
           me.value)

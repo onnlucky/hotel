@@ -301,7 +301,7 @@ fn task_wait_impl(vm: &mut Vm, args: &Gc<Args>, passive: bool) -> Flow {
 }
 
 //. Task.value: wait for the task to end and return its result; if it threw an error, that is thrown here
-//. An error of a task that nobody can ask for its `value` or `result` any more is printed.
+//. An error of a task that nobody can ask for its `value` or `result` any more is printed, and `tl` exits with 1.
 //. > t = !(1 + 1); t.value == 2
 //. Task.wait: the same as `value`
 /// wait (and value): the result of a task, waiting for it to be done; throws what it threw

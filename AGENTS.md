@@ -489,7 +489,7 @@ Default recursion depth is 1,000,000 calls per task (~400MB of frames); `!` and
 
 A task that threw while nobody waited for it is in `HostState.failed`; once only that list and stack traces
 (`Task.stacks`) refer to it, the io loop prints its error (`find_lost` in `src/host.rs`, `_taskFailed` in
-`modules/init.tl`), at the end of the program also of those still held. Not for tasks that were aborted
+`modules/init.tl`), at the end of the program also of those still held; `tl` then exits with 1. Not for tasks that were aborted
 or have a journal, tape, trace or scheduler (the live editor, `explore`).
 
 A mutable value works as if one lock is around it, like an actor: a call on it (a method of a

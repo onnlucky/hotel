@@ -255,7 +255,7 @@ results = Task.waitAll(!fetch(a), !fetch(b))
 ```
 
 An error in a task is thrown where its `value` is asked for. When nobody can ask any more, as for
-`!save(x)` on a line of its own, it is printed.
+`!save(x)` on a line of its own, it is printed, and the program exits with status 1.
 
 A mutable value takes one call at a time, like an actor: a call runs to its end, even when it
 waits, before another task's call starts. Many tasks can share one counter safely:

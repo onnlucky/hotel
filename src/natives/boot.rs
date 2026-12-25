@@ -153,12 +153,14 @@ fn set_print_fallback(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
-fn set_exitcode(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
+fn set_exitcode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let code = match args.get(0) {
         Some(Value::Int(i)) => *i as i32,
         _ => 0,
     };
-    _vm.exit_code = Some(code);
+    if vm.exit_code.is_none() || !args.arg(1).truthy() {
+        vm.exit_code = Some(code);
+    }
     Value::Null.into()
 }
 

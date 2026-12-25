@@ -16,6 +16,8 @@ cursorPosition = term ->
 term = io.stdin
 interactive = term.isTTY
 term.setRaw if interactive
+# what was typed and failed is no failure of tl, nor is a task it started
+_set_exitcode(0) if interactive
 
 prompt = "> "
 var $left = ""
