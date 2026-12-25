@@ -896,7 +896,6 @@ runmain = all ->
         _set_exitcode(1)
 
     if as.size == 0: return resolve("commandline")()
-    #if as[1] == "snippets": return snippets.run
 
     # tl --editor [file] [port]: the live editor, served in the browser
     if as[1] == "--editor":
