@@ -31,6 +31,7 @@ fileArg = args.get(1, null) and not Number(args[1]) and args[1]
 portArg = { fileArg }: args.get(2, null)
           {         }: args.get(1, null)
 port = (portArg and Number(portArg)) or 8017
+var $port = port # the one it listens on, set at the end
 
 # io.chdir is per task, and new tasks inherit it; it also makes the working directory absolute
 io.chdir(".")
@@ -3350,8 +3351,8 @@ reload = req ->
         Task.sleep(0.2) # let the reply go out first
         print "hotel live editor: reloading $exe"
         io.chdir(cwd)
-        { f }: _io_exec(exe, "--editor", f, "$actualPort")
-        {   }: _io_exec(exe, "--editor", "$actualPort")
+        { f }: _io_exec(exe, "--editor", f, "$($port)")
+        {   }: _io_exec(exe, "--editor", "$($port)")
     )
     {reloading=true}
 
@@ -3448,6 +3449,7 @@ listen = ->
         $at += 1
 
 server, actualPort = listen()
+$port = actualPort
 print "hotel live editor: http://localhost:$actualPort/"
 { $file }: print "editing $(shown($file))"
 {       }: print "editing the scratch file $SCRATCH"

@@ -69,12 +69,17 @@ opensyslog = fac, rfc ->
             return
     outputlog(4, "WARNING", ["unable to open syslog socket, tried:", repr(sockets), "reason:", firsterror])
 
+closesyslog = ->
+    socket = logsocket
+    logsocket = null
+    socket.close if socket
+
 levelToNumber = level ->
     levels[level] or Error("unknown level '$level'").throw
 
 {
     #. setOutput(backend, facility): where messages go: "stdout", or "syslog" for the log of the system
-    setOutput = backend, facility, rfc5424 ->
+    setOutput = backend, facility(=null), rfc5424(=false) ->
         { backend == "syslog" }: opensyslog(facility, rfc5424)
         {                     }: closesyslog()
 

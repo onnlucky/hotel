@@ -35,7 +35,7 @@ store = doc ->
     doc._back["_id"] = id
     doc._back["_rev"] = res.rev
 
-create = db, key, data ->
+createDocument = db, key, data ->
     res, err = query(db.base, "/$key", data, method="PUT", contentType="application/json")
     if err: return null
     id = res.id
@@ -79,6 +79,8 @@ Document = db, data ->
     { _has_lock(changes) }: outs.add(doc)
     {                    }: store(doc)
     return doc
+
+isDocument = v -> isObject(v) and v isa DocumentClass
 
 sync = db, aftercb ->
     _with_lock(changes):
@@ -129,8 +131,8 @@ Database = dbname, host, port, create ->
             checkopen()
             data, err = query(base, "/$key")
             { data                     }: Document(this, data)
-            { isObject(args["create"]) }: create(this, key, args["create"])
-            { args["create"]           }: create(this, key, {})
+            { isObject(args["create"]) }: createDocument(this, key, args["create"])
+            { args["create"]           }: createDocument(this, key, {})
             {                          }: null
         del = doc ->
             checkopen()

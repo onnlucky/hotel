@@ -135,11 +135,24 @@ fn resolve_bind_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
 
 // ---- platform socket creation (SO_REUSEADDR + dual-stack IPV6_V6ONLY=0) ----
 
+/// a new socket (or -1), closed in the programs that are started: they would keep its port taken, also
+/// the tl that replaces this one (_io_exec)
+#[cfg(unix)]
+pub fn socket(domain: i32, kind: i32, protocol: i32) -> i32 {
+    unsafe {
+        let fd = libc::socket(domain, kind, protocol);
+        if fd >= 0 {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        fd
+    }
+}
+
 #[cfg(unix)]
 fn bind_tcp_socket(addr: SocketAddr, backlog: i32, dual_stack: bool) -> Result<TcpListener, String> {
     use std::os::fd::FromRawFd;
     let domain = if addr.is_ipv6() { libc::AF_INET6 } else { libc::AF_INET };
-    let fd = unsafe { libc::socket(domain, libc::SOCK_STREAM, 0) };
+    let fd = socket(domain, libc::SOCK_STREAM, 0);
     if fd < 0 {
         return Err(format!("failed: {}", reason(&std::io::Error::last_os_error())));
     }
@@ -171,7 +184,7 @@ fn bind_tcp_socket(addr: SocketAddr, backlog: i32, dual_stack: bool) -> Result<T
 fn bind_udp_socket(addr: SocketAddr, dual_stack: bool) -> Result<UdpSocket, String> {
     use std::os::fd::FromRawFd;
     let domain = if addr.is_ipv6() { libc::AF_INET6 } else { libc::AF_INET };
-    let fd = unsafe { libc::socket(domain, libc::SOCK_DGRAM, 0) };
+    let fd = socket(domain, libc::SOCK_DGRAM, 0);
     if fd < 0 {
         return Err(format!("failed: {}", reason(&std::io::Error::last_os_error())));
     }

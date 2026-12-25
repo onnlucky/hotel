@@ -826,7 +826,7 @@ fn connect_unix(path: &str, dgram: bool) -> Result<OwnedFd, String> {
         sa.sun_path[i] = b as libc::c_char;
     }
     let kind = if dgram { libc::SOCK_DGRAM } else { libc::SOCK_STREAM };
-    let fd = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
+    let fd = crate::net::socket(libc::AF_UNIX, kind, 0);
     if fd < 0 {
         return Err(format!("failed: {}", reason(&std::io::Error::last_os_error())));
     }
