@@ -669,6 +669,8 @@ What keeps it fast, and what a change has to respect:
   reference in the VM costs a copy.
 - **Memory** (`src/heap.rs`, `src/pool.rs`): a value is freed when its last reference goes, scripts see that
   through WeakMap. The pool keeps empty blocks by size, in wasm for everything, in tl for the heap.
+- **Files, pipes and sockets** close when the last reference to their `Stream` goes (`Drop` in
+  `src/natives/files.rs`, the host does it with its next commands), or earlier by `close`.
 - **Values nested deep**: a native must not recurse as deep as a value is nested, the host stack is small.
   `==`, `compare` and hashing (`src/ops.rs`) recurse 500 levels and go on with a stack on the heap
   (`src/deep.rs`); a Rust test checks that both give the same.

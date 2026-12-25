@@ -252,6 +252,8 @@ pub struct HostState {
     request_waiter: Option<(Gc<Task>, bool)>,
     replies: Vec<(u64, String)>,
     next_request: u64,
+    /// what streams that are gone leave to be closed
+    pub unused: crate::natives::files::Unused,
 }
 
 impl Vm {
@@ -291,7 +293,18 @@ impl Vm {
 
     /// the commands for the host to do; each is answered with `complete`
     pub fn take_commands(&mut self) -> Vec<Command> {
-        std::mem::take(&mut self.host.commands)
+        // first what nothing refers to any more: it may make room for a file one of the others opens
+        let unused = self.host.unused.take();
+        if unused.is_empty() {
+            return std::mem::take(&mut self.host.commands);
+        }
+        let commands = std::mem::take(&mut self.host.commands);
+        for handle in unused {
+            self.host_send(Op::Close { handle });
+        }
+        let mut all = std::mem::take(&mut self.host.commands);
+        all.extend(commands);
+        all
     }
 
     /// the output written since the last call

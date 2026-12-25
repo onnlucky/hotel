@@ -116,9 +116,9 @@ pub fn io_launch(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Reply::Launched { process, pid, stdin, stdout, stderr } => {
             let child = gc(Child {
                 pid,
-                stdin: file_value(stdin),
-                stdout: file_value(stdout),
-                stderr: file_value(stderr),
+                stdin: file_value(vm, stdin),
+                stdout: file_value(vm, stdout),
+                stderr: file_value(vm, stderr),
                 exit: Cell::new(None),
                 waiters: RefCell::new(vec![]),
             });

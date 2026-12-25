@@ -229,7 +229,8 @@ impl Platform {
                     let _ = stream.set_nodelay(true);
                     return Some(Reply::Handle(self.add(Handle::Tcp(stream))));
                 }
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                // (aborted: the other side was gone before it was accepted)
+                Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::ConnectionAborted) => continue,
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     self.waits.entry(handle).or_default().read = Some(id);
                     self.register_handle(handle);

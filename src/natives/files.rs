@@ -47,6 +47,23 @@ pub struct Stream {
     close_after_write: Cell<bool>,
     /// writer half-closed while a write was still being done
     shutdown_after_write: Cell<bool>,
+    /// where its handle goes for the host to close when nothing refers to the stream any more; None for
+    /// one that is not ours to close (stdin, stdout, stderr)
+    unused: Option<Unused>,
+}
+/// the handles the host has to close (Vm::take_commands)
+pub type Unused = std::rc::Rc<RefCell<Vec<u64>>>;
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let Some(unused) = &self.unused else { return };
+        let mut unused = unused.borrow_mut();
+        // connections nobody took
+        unused.extend(self.accepted.get_mut().drain(..));
+        if !self.closed.get() {
+            unused.push(self.handle);
+        }
+    }
 }
 
 pub struct File {
@@ -78,11 +95,15 @@ impl Opaque for File {
 opaque_kind!(Reader, "Reader");
 opaque_kind!(Writer, "Writer");
 
-pub fn file_value(handle: u64) -> Value {
-    file_value_kind(handle, StreamKind::Byte)
+pub fn file_value(vm: &Vm, handle: u64) -> Value {
+    file_value_kind(vm, handle, StreamKind::Byte)
 }
 
-pub fn file_value_kind(handle: u64, kind: StreamKind) -> Value {
+fn file_value_kind(vm: &Vm, handle: u64, kind: StreamKind) -> Value {
+    new_file(handle, kind, Some(vm.host.unused.clone()))
+}
+
+fn new_file(handle: u64, kind: StreamKind, unused: Option<Unused>) -> Value {
     let stream = gc(Stream {
         handle,
         kind,
@@ -101,6 +122,7 @@ pub fn file_value_kind(handle: u64, kind: StreamKind) -> Value {
         write_error: RefCell::new(None),
         close_after_write: Cell::new(false),
         shutdown_after_write: Cell::new(false),
+        unused,
     });
     let reader = Value::Opaque(crate::heap::gc_opaque(Reader(stream.clone())));
     let writer = Value::Opaque(crate::heap::gc_opaque(Writer(stream.clone())));
@@ -183,7 +205,7 @@ fn reader_accept(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         return vm.fail(format!("{}: accept: failed: {}", s.handle, e));
     }
     if let Some(h) = s.accepted.borrow_mut().pop_front() {
-        return file_value(h).into();
+        return file_value(vm, h).into();
     }
     if s.eof.get() {
         s.rclosed.set(true);
@@ -395,7 +417,7 @@ fn socket_connect(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         return vm.fail("expected a port");
     };
     vm.host_request(Op::Connect { address, port: port as u16 }, |vm, reply| match reply {
-        Reply::Handle(h) => Ok(file_value(h)),
+        Reply::Handle(h) => Ok(file_value(vm, h)),
         r => Err(reply_fail(vm, "tcp_connect", r)),
     })
 }
@@ -404,7 +426,7 @@ fn socket_connect_unix(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(path) = str_arg(args, 0) else { return vm.fail("expected a unix path") };
     let dgram = args.get(1).is_some_and(|v| v.truthy());
     vm.host_request(Op::ConnectUnix { path, dgram }, |vm, reply| match reply {
-        Reply::Handle(h) => Ok(file_value(h)),
+        Reply::Handle(h) => Ok(file_value(vm, h)),
         r => Err(reply_fail(vm, "unix_connect", r)),
     })
 }
@@ -420,7 +442,7 @@ fn server_socket_listen(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         _ => None,
     });
     vm.host_request(Op::Listen { host, port: port as u16, backlog }, |vm, reply| match reply {
-        Reply::Handle(h) => Ok(file_value_kind(h, StreamKind::Listener)),
+        Reply::Handle(h) => Ok(file_value_kind(vm, h, StreamKind::Listener)),
         r => Err(reply_fail(vm, "tcp_listen", r)),
     })
 }
@@ -442,7 +464,7 @@ fn socket_udp(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         _ => None,
     });
     vm.host_request(Op::Udp { host, port, broadcast }, |vm, reply| match reply {
-        Reply::Handle(h) => Ok(file_value_kind(h, StreamKind::Udp)),
+        Reply::Handle(h) => Ok(file_value_kind(vm, h, StreamKind::Udp)),
         r => Err(reply_fail(vm, "udp socket", r)),
     })
 }
@@ -502,7 +524,7 @@ fn file_open(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let path = vm.host_path(&name);
     vm.host_request(Op::Open { path, flags }, move |vm, reply| -> Delivery {
         match reply {
-            Reply::Handle(h) => Ok(file_value(h)),
+            Reply::Handle(h) => Ok(file_value(vm, h)),
             Reply::Error(e) => Err(vm.error(format!("open: failed: {} file: '{}'", e, name))),
             r => Err(reply_fail(vm, "open", r)),
         }
@@ -510,7 +532,7 @@ fn file_open(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 fn file_from(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match args.get(0) {
-        Some(Value::Int(fd)) if *fd >= 0 => file_value(*fd as u64).into(),
+        Some(Value::Int(fd)) if *fd >= 0 => new_file(*fd as u64, StreamKind::Byte, None).into(),
         _ => vm.fail("espected a file descriptor"),
     }
 }

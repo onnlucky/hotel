@@ -42,6 +42,11 @@ IGNORE = [|"modules/live/server.tlb"|]
 # file -> [mtime, size, text]: mtime is in whole seconds, so a file changed in the last two seconds
 # also has its text (two saves in one second differ in it); else text is null
 stamps = ->
+    catch: e ->
+        # a file that went away while looking, say: the watching goes on
+        print "dev: $(try(e.msg, e))"
+        Task.sleep(1)
+        goto stamps()
     found = Map.mutable
     now = time()
     walk = dir, exts, deep ->

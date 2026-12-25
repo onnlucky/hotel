@@ -269,7 +269,14 @@ Server = {
         serve = (fn ->
             block = args["block"] or fn; if not block: throw "expect a block"
             loop:
-                client = this.sock.accept
+                client = (catch: e ->
+                              # goes on once others are done with theirs
+                              if not "$e".find("Too many open files"): throw e
+                              log.error(e)
+                              Task.sleep(0.1)
+                              return false
+                          this.sock.accept)
+                if client == false: continue
                 if not client: return
                 conn = HttpConnection(client)
                 !(

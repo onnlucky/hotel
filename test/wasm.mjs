@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url"
 const SKIP = {
   "canvas": "no canvas in node",
   "couchdb": "no sockets",
+  "files": "no files the system keeps open",
   "http": "no sockets",
   "exitcode": "no processes",
   "live": "no processes",
