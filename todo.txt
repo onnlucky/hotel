@@ -38,7 +38,6 @@ done, the other modules not.
 
 `*rest` parses as a plain parameter: implement it or make it a parse error.
 Spread a list into a call, `f(a, *xs)`, and into a `return`.
-Chained comparisons `1 <= x <= 10`: support them or give a clear error.
 A `match` that switches on a value, next to guards.
 `defer` runs cleanup when its scope ends, also when it throws.
 

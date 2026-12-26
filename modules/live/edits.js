@@ -772,7 +772,8 @@ var hotelEdits = (() => {
     return ts
   }
 
-  // python chained comparisons: `a < b < c` is `a < b and b < c`
+  // python chained comparisons: hotel has those that go one way, others (`a < b > c`, `a != b != c`) are
+  // `a < b and b > c`
   const COMPARE = ["<", "<=", ">", ">=", "==", "!="]
   function chains(ts) {
     const out = []
@@ -780,7 +781,8 @@ var hotelEdits = (() => {
     const flush = () => {
       const at = []
       seg.forEach((t, k) => { if (isOp(t, COMPARE)) at.push(k) })
-      if (at.length < 2) { out.push(...seg); seg = []; return }
+      const oneWay = way => at.every(k => isOp(seg[k], way))
+      if (at.length < 2 || oneWay(["<", "<=", "=="]) || oneWay([">", ">=", "=="])) { out.push(...seg); seg = []; return }
       const parts = [], ops = []
       let from = 0
       for (const k of at) { parts.push(seg.slice(from, k)); ops.push(seg[k]); from = k + 1 }

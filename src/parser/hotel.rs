@@ -1278,7 +1278,7 @@ fn r_carg_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     let v_rs = r.value;
     pos = r.pos;
     parser_commit(p, pos, "carg_5", 2);
-    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
+    let v = if !ignored { m_process_compare(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2062,7 +2062,7 @@ fn r_cnot_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     if !r.ok { return parser_fail(p, pos); }
     let v_rs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
+    let v = if !ignored { m_process_compare(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -2235,7 +2235,7 @@ fn r_compare(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     if !r.ok { return parser_fail(p, pos); }
     let v_rs = r.value;
     pos = r.pos;
-    let v = if !ignored { m_process_expr(v_l, v_rs) } else { Value::Null };
+    let v = if !ignored { m_process_compare(v_l, v_rs) } else { Value::Null };
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 

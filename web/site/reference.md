@@ -139,7 +139,7 @@ and the error says where it came from.
 | | |
 | --- | --- |
 | `+ - * / // % **` | `7 / 2 == 3.5`, `7 // 2 == 3`, `-1 % 5 == 4`; `/.` divides as floats |
-| `== != < <= > >=` | `<` throws for things that don't compare, like `1 < "a"` |
+| `== != < <= > >=` | `<` throws for things that don't compare, like `1 < "a"`; they chain: `1 < x <= 10` |
 | `and or not xor` | `and` and `or` give one of their sides: `m[k] or 0` |
 | `+` on strings | joins, turning the other side into text: `"n=" + 3 == "n=3"` |
 | `\| & -` on sets | union, intersection, difference |

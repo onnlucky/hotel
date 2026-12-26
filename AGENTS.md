@@ -302,6 +302,10 @@ Buffer.new  Regex("[0-9]+")               # misc; a Buffer is a stream: write at
 - `/ 0`, `// 0`, `% 0` throw (also by `0.0`); a Float division by `0` gives infinity.
 - `"a" + "b"` concatenates; a String and anything else gives the other as `toString` writes it
   (`"n is " + 3 == "n is 3"`, like `"n is $n"`; null and undefined too); `"ab" * 3` throws: use `"ab".times(3)`.
+- Comparisons chain: `1 < x <= 10` is `1 < x and x <= 10` with x evaluated once, left to right, stopping at
+  the first that fails (`chained` in `modules/compiler.tl`; `( )` make it no chain). A chain goes one way,
+  with `<` `<=` `==` or `>` `>=` `==`; others (`a < b > c`, `!=`, `a == b == true`) are a compile error.
+  `isa` is not part of one.
 - `and` binds tighter than `or`, as in most languages: `a or b and c` is `a or (b and c)`
   (`true or false and false` is `true`); `xor` sits between them, gives `true` or `false`
   and, unlike `and` and `or`, always evaluates both sides.

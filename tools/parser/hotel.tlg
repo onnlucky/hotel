@@ -213,11 +213,11 @@ classkw*: ("mutable" sp+)? "class" sp+ first
         | l=cland rs=(opnl pos=pos op=xorkw.. r=cland)+                          -> process_expr(l, rs)
         | l=cnot rs=(opnl pos=pos op=andkw.. r=cnot)+                            -> process_expr(l, rs)
         | pos=pos type=notkw.. rhs=cnot
-        | l=coperand rs=(opnl pos=pos op=cmpop.. r=coperand)+                    -> process_expr(l, rs)
+        | l=coperand rs=(opnl pos=pos op=cmpop.. r=coperand)+                    -> process_compare(l, rs)
     cxor: l=cland rs=(opnl pos=pos op=xorkw.. r=cland)*                          -> process_expr(l, rs)
    cland: l=cnot rs=(opnl pos=pos op=andkw.. r=cnot)*                            -> process_expr(l, rs)
     cnot: pos=pos type=notkw.. rhs=cnot
-        | l=coperand rs=(opnl pos=pos op=cmpop.. r=coperand)*                    -> process_expr(l, rs)
+        | l=coperand rs=(opnl pos=pos op=cmpop.. r=coperand)*                    -> process_compare(l, rs)
    cmpop: "<=" | "<" | ">=" | ">" | "==" | "!=" | isakw
 // what may follow an operand of carg; an operand that is not followed by one is a call
   cbound: opnl ("<=" | "<" | ">=" | ">" | "==" | "!=" | isakw | andkw | orkw | xorkw)
@@ -288,7 +288,8 @@ contline: opnl (orkw | xorkw | andkw | isakw)
     lxor: l=land rs=(opnl pos=pos op=xorkw.. r=land)*                               -> process_expr(l, rs)
     land: l=not rs=(opnl pos=pos op=andkw.. r=not)*                                 -> process_expr(l, rs)
      not: pos=pos type=notkw.. rhs=not | compare
- compare: l=bitwise rs=(opnl pos=pos op=("<="|"<"|">="|">"|"=="|"!="|isakw).. r=bitwise)* -> process_expr(l, rs)
+// `1 < x < 3` is a chain: 1 < x and x < 3 (see "chain" in modules/compiler.tl)
+ compare: l=bitwise rs=(opnl pos=pos op=("<="|"<"|">="|">"|"=="|"!="|isakw).. r=bitwise)* -> process_compare(l, rs)
  bitwise: l=shift rs=(opnl pos=pos op=("&"|"|"|"^").. r=shift)*                     -> process_expr(l, rs)
    shift: l=add rs=(opnl pos=pos op=("<<"|">>>"|">>").. r=add)*                     -> process_expr(l, rs)
      add: l=mul rs=(opnl pos=pos op=("+"|"-").. r=mul)*                             -> process_expr(l, rs)

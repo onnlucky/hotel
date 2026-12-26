@@ -395,6 +395,45 @@ compile = (text, ast(=null) ->
     memberCall = ref, args, names, block, pos ->
         {type="method",target=ref.target,method=ref.name,args=args,names=names,block=block,pos=pos,member=ref.member}
 
+    # `a < b < c` is `a < b and b < c`, with b evaluated once: (.chain1 = a; .chain2 = b; .chain1 < .chain2
+    # and .chain2 < c). They are evaluated from left to right, and c only when a < b. A value that
+    # cannot change in between, a literal or a name that is no var, needs no hidden local; without any
+    # it is just the `and`. wrap: what to make of that `and` (see assertCheck)
+    isFixed = scope, term ->
+        { term?type == "ref"    }:
+            ref = scope.ref(term.name, peek=true)
+            [|"arg", "envarg", "local", "env"|].has(ref.type) and not isVarName(scope, term.name)
+        { term?type == "string" }: true
+        {                       }: not isObject(term)
+    var $chained = 0
+    chained = scope, term, wrap ->
+        links = term.links.add({op=term.op,r=term.rhs,pos=term.pos})
+        ops = links.map(l -> l.op)
+        inOrder = ops.all(op -> op == "<" or op == "<=" or op == "==") or ops.all(op -> op == ">" or op == ">=" or op == "==")
+        if not inOrder:
+            failAt(term.pos, "cannot chain `$(ops.join("` and `"))` on line ", ": a chain goes one way, `a < b <= c`, without `!=`; join others with 'and'")
+        if ([term.lhs] + links.map(l -> l.r)).any(v -> v == "true" or v == "false"):
+            failAt(term.pos, "a chain of comparisons on line ", " has true or false in it: `a == b == true` is `a == b and b == true`; use ( ) for `(a == b) == true`")
+        inits = List.mutable
+        hide = value ->
+            if isFixed(scope, value): return value
+            $chained += 1 # each its own name: the rest of a chain is in a scope inside this one
+            hidden = ".chain$($chained)"
+            inits.add({type="assign",to={type="local",name=hidden,pos=term.pos},{value}})
+            {type="ref",name=hidden,pos=term.pos,of=value}
+        compared = lhs, link, rhs -> {type="op",op=link.op,{lhs,rhs},pos=link.pos}
+        # only the first two are always evaluated, the next one in the `and` when it gets there
+        first = links[1]
+        middle = first.r
+        lhs = { isFixed(scope, middle) }: term.lhs
+              {                        }: hide(term.lhs)
+        mid = hide(middle)
+        more = { links.size == 2 }: compared(mid, links[2], links[2].r)
+               {                 }: {type="chain",lhs=mid,links=links[2:-2],op=term.op,rhs=term.rhs,pos=term.pos}
+        both = wrap({type="op",op="and",lhs=compared(lhs, first, mid),rhs=more,pos=term.pos})
+        if inits.isEmpty: return both
+        {type="scope",body=inits.toList.add(both),pos=term.pos,synthetic=true}
+
     # `assert condition, message...` as `_assert(code, check, "message ...")`: it throws unless check is
     # null, and evaluates the message only then. Null for what the native assert reports itself.
     # The check keeps both sides of a comparison, so a failing assert shows them, each evaluated once.
@@ -414,7 +453,7 @@ compile = (text, ast(=null) ->
         if messages.size > 0 and (first?type == "string" or first?type == "stringlist"):
             wrong("starts with a text, which is always true: the condition goes first, then the message")
         messages.each: m ->
-            if m == "true" or m == "false" or m?type == "not" or (m?type == "op" and (COMPARISONS.has(m.op) or [|"and", "or", "xor", "isa"|].has(m.op))):
+            if m == "true" or m == "false" or m?type == "not" or m?type == "chain" or (m?type == "op" and (COMPARISONS.has(m.op) or [|"and", "or", "xor", "isa"|].has(m.op))):
                 wrong("checks only its first argument, the others are its message: join conditions with 'and'")
         global = name -> {type="global",name=name,pos=term.pos}
         call = name, args -> {type="call",target=global(name),args=args,pos=term.pos}
@@ -437,6 +476,9 @@ compile = (text, ast(=null) ->
         { term?type == "not" }: assertCheck(scope, term.rhs, not negate, only)
         { term?type == "op" and COMPARISONS.has(term.op) }:
             call("_check", [{type="string",data=term.op}, lex(scope, term.lhs), lex(scope, term.rhs), flag])
+        { term?type == "chain" }:
+            # the comparison that fails shows, by the code of its values
+            lex(scope, chained(scope, term, (both -> {type="check",term=both,{negate,only}})))
         { term?type == "op" and term.op == "isa" }:
             call("_check_isa", [lex(scope, term.lhs), lex(scope, term.rhs), assertCode(term.rhs), flag, {type="global",name="isa",pos=term.pos}])
         { term?type == "op" and (term.op == "and" or term.op == "or") }:
@@ -458,6 +500,7 @@ compile = (text, ast(=null) ->
     assertName = term ->
         dots = { (term?args or []).isEmpty and not term?block }: ""
                {                                              }: "(...)"
+        { term?of               }: assertName(term.of) # what a chain keeps in a hidden local
         { term?type == "ref"    }: term.name
         { term?type == "call"   }: (name = assertName(term.target); if name: "$name$dots")
         { term?type == "method" }: (name = assertName(term.target); if name: "$name.$(term.method)$dots")
@@ -941,6 +984,8 @@ compile = (text, ast(=null) ->
         lhs = lex(scope, term.lhs)
         rhs = lex(scope, term.rhs)
         {type="op", op=term.op, {lhs, rhs}, pos=term.pos}
+    lexers["chain"] = scope, term, name, pos -> lex(scope, chained(scope, term, (both -> both)))
+    lexers["check"] = scope, term, name, pos -> assertCheck(scope, term.term, term.negate, term.only)
     lexers["ref"] = scope, term, name, pos ->
         # a peek ref reads a name without closing the function or class it names: its body is
         # still compiled at the first real read, seeing the names defined until then (the

@@ -839,3 +839,68 @@ test "a function in ( ) called at once, anywhere in an expression":
     assert [(-> 3).call, 2] == [3, 2]
     assert [1, 2].map((x -> x * 2)) == [2, 4]
     assert isFunction([(x -> x), 2][1])
+
+test "comparisons chain: 1 < x < 3 is 1 < x and x < 3":
+    x = 2
+    var y = 2
+    assert 1 < x < 3 and not (1 < x < 2) and not (2 < x < 3)
+    assert 1 < y < 3 and 3 > y >= x > 1 and 1 <= x <= 2 < 4 < 5
+    assert (1 < x < 3) == true and (1 < x < 1) == false
+    assert x == y == 2 and not (x == y == 3) and 1 < x == y < 3
+    assert "a" < "b" < "c"
+    # a chain is tighter than not, and, or
+    assert not 1 < x < 2 and 0 < y < 3
+    # ( ) make it no chain, and isa is not part of one
+    assert (x == 2) == true and ((1 < x) == true) and (x isa Number == true)
+    assert [1, 5, 9].filter(e -> 2 < e < 8) == [5]
+    # a block belongs to the last value
+    same = x -> x
+    assert same(0 < 1 < [1, 2, 3].count: e -> e > 1) == true
+
+test "a chain evaluates its values once, from left to right, up to the comparison that fails":
+    seen = List.mutable
+    v = x -> seen.add(x); x
+    ran = &chain ->
+        seen.clear
+        res = chain()
+        [res, seen.toList]
+    assert ran(v(1) < v(2) < v(3)) == [true, [1, 2, 3]]
+    assert ran(v(5) < v(2) < v(3)) == [false, [5, 2]]
+    assert ran(v(1) < v(2) < v(2) < v(9)) == [false, [1, 2, 2]]
+    assert ran(v(1) < v(2) < v(3) < v(4) <= v(4) < v(6)) == [true, [1, 2, 3, 4, 4, 6]]
+    # the same code twice runs twice
+    var $n = 0
+    next = -> $n += 1; $n
+    assert next() < next() < next() and $n == 3
+    # a var is read when its turn comes, also when a later value changes it
+    var y = 1
+    bump = -> y += 1; y
+    r = y < bump() < y + 5
+    assert r and y == 2
+    # in a function, a method, and with args
+    f = a ->
+        if 0 < a <= 10: return "in"
+        "out"
+    assert f(5) == "in" and f(11) == "out"
+    g = -> 1 < args.size + 1 < 3
+    assert g(1) and not g(1, 2)
+    mutable class C(var n):
+        ok = -> 0 < n < 5
+    assert C(3).ok and not C(7).ok
+
+test "a chain in an assert shows the comparison that failed":
+    fails = &test -> (catch: e -> return e.msg
+                      test())
+    x = 2
+    v = n -> n
+    assert fails((assert 1 < x < 2)) == "Assertion Failed: 1 < x < 2\n  2 < 2"
+    assert fails((assert 1 < v(7) < 5, "why")) == "Assertion Failed: 1 < v(7) < 5\n  7 < 5\n  why"
+    assert fails((assert 1 < [][1] < 5)) == "cannot compare 1 < undefined (undefined: no index 1, the list is empty)"
+
+test "a chain that is likely a mistake is an error":
+    fails = code -> (catch: e -> return e
+                     code.eval
+                     null)
+    assert fails("1 < 2 > 1").startsWith("cannot chain `<` and `>` on line 1")
+    assert fails("1 != 2 != 1").startsWith("cannot chain `!=` and `!=` on line 1")
+    assert fails("a = 1; a == 1 == true").startsWith("a chain of comparisons on line 1 has true or false in it")

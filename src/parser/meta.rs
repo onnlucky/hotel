@@ -940,6 +940,25 @@ pub fn m_process_expr(lhs: Value, rhs: Value) -> Value {
     lhs
 }
 
+/// comparisons: more than one is a chain, `1 < x < 3`: {lhs, links=[{op, r, pos}], op, rhs, pos}, the last
+/// one in op and rhs, as in an op (see add_block_last). With `isa` in it, it goes from left to right
+pub fn m_process_compare(lhs: Value, rhs: Value) -> Value {
+    let mut rest = items(rhs);
+    let is_isa = |r: &Value| matches!(get(r, "op"), Some(Value::Str(s)) if s.as_str() == "isa");
+    if rest.len() < 2 || rest.iter().any(is_isa) {
+        return m_process_expr(lhs, Value::list(rest));
+    }
+    let mut last = rest.pop().unwrap();
+    obj([
+        ("type", sym("chain")),
+        ("lhs", lhs),
+        ("links", Value::list(rest)),
+        ("rhs", take(&mut last, "r").unwrap_or(Value::Null)),
+        ("op", take(&mut last, "op").unwrap_or(Value::Null)),
+        ("pos", take(&mut last, "pos").unwrap_or(Value::Null)),
+    ])
+}
+
 pub fn m_process_mcall(r: Value, arg: Value, pos: Value) -> Value {
     obj([("target", r), ("args", Value::list(vec![arg])), ("type", sym("call")), ("pos", pos)])
 }
