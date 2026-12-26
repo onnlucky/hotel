@@ -102,8 +102,10 @@ answered = answer, method(="GET") ->
 
 test "Content-Length is a number, not code":
     assert posted("Content-Length: 2", "ab") == "body: \"ab\""
-    assert posted("content-length:  2 ", "abc") == "body: \"ab\""
-    ["(throw \"run\")", "1 + 1", "-1", "+2", "0x2", "2.0", "", "9".times(30)].each: length ->
+    assert posted("content-length:  2 \t", "abc") == "body: \"ab\""
+    assert posted("Content-Length: 2\r\ncontent-length: 2", "ab") == "body: \"ab\""
+    ["(throw \"run\")", "1 + 1", "-1", "+2", "0x2", "2.0", "", "9".times(30), "2\0", "2\u{b}",
+        "2\r\nContent-Length: 1", "2\r\ncontent-LENGTH: 1"].each: length ->
         res = posted("Content-Length: $length", "ab")
         assert res.startsWith("error: not a Content-Length"), length, res
 
@@ -123,6 +125,8 @@ test "a chunked body":
     assert chunked("zz\r\nhello\r\n0\r\n\r\n").startsWith("error: not the size of a chunk")
     assert chunked("\r\nhello\r\n0\r\n\r\n").startsWith("error: not the size of a chunk")
     assert chunked("3\r\nhello\r\n0\r\n\r\n").startsWith("error: a chunk is longer")
+    assert chunked("3b9aca01\r\nhello") == "error: the body is too large"
+    assert chunked("3b9ac9ff\r\nhello") == "error: the connection ended in the middle of the body"
 
 test "a body read bit by bit ends once":
     handler = req ->
@@ -168,7 +172,94 @@ test "a header cannot start another one":
     # a field set directly is looked at when it is sent, and what the handler said does not reach the error
     res = rawly((req -> req.setHeader("Content-Encoding", "gzip"); req.contentType = "a\r\nY: b"), "GET / HTTP/1.0\r\n\r\n")
     assert res.startsWith("HTTP/1.0 500") and not res.find("Y: b") and not res.find("gzip"), res
+    res = rawly((req -> req.status = "200 OK\r\nY: b"), "GET / HTTP/1.0\r\n\r\n")
+    assert res.startsWith("HTTP/1.0 500") and not res.find("Y: b"), res
     assert try(http.send("GET", "http://localhost:1/", contentType="a\r\nb"), "threw") == "threw"
+
+errorOf = fn ->
+    catch: e -> return e.msg
+    fn()
+
+# block(stream) of the body of this answer; what more the server does with the connection is in more
+streamed = answer, block, more(=null) ->
+    server = io.Socket.listen(null)
+    bg = !(
+        catch: e -> return "threw"
+        conn = server.accept
+        conn.find("\r\n\r\n")
+        conn.write(answer)
+        if more: more(conn)
+        conn.close
+        "ended"
+    )
+    body, _ = http.send("GET", "http://localhost:$(server.port)/", stream=true)
+    res = block(body)
+    server.close
+    [res, bg.value]
+
+test "closing a stream does not wait for the end":
+    first = body ->
+        start = body.read(5)
+        body.close
+        [start, body.read(5)]
+    endless = headers, piece ->
+        more = conn ->
+            loop:
+                conn.write(piece)
+                Task.sleep(0.005)
+        streamed("HTTP/1.1 200 OK\r\n$headers\r\n\r\n", first, more)
+    assert endless("Transfer-Encoding: chunked", "5\r\nhello\r\n") == [[Bytes("hello"), null], "threw"]
+    assert endless("Content-Length: 999999999", "hello") == [[Bytes("hello"), null], "threw"]
+
+test "a stream does not break a character":
+    letters = body -> 1.to(5).map(n -> body.readString(1))
+    good = ["a", "€", "é", "�", null]
+    text = Bytes("a€é", 0xE2)
+    assert streamed(Bytes("HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n", text), letters)[1] == good
+    chunks = text.toList.map(b -> Bytes("1\r\n", b, "\r\n"))
+    assert streamed(Bytes("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", chunks, "0\r\n\r\n"), letters)[1] == good
+
+test "a compressed body as a stream":
+    data = zlib.deflate(Bytes("hello world"), 6, true)
+    res = streamed(Bytes("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: $(data.size)\r\n\r\n", data), (body ->
+        parts = [body.read(5), body.readString(100), body.read(1), body.readString(1)]
+        body.close
+        parts))
+    assert res[1] == [Bytes("hello"), " world", null, null], res
+
+test "a compressed body has a limit":
+    many = Bytes("a".times(1000))
+    [true, false].each: gzip ->
+        data = zlib.deflate(many, 6, gzip)
+        assert _http_inflate(data, gzip, 1000) == many
+        res = errorOf(-> _http_inflate(data, gzip, 999))
+        assert res == "the body is too large", res
+
+test "the client closes its connection when it has the answer":
+    server = io.Socket.listen(null)
+    ["Content-Length: 2\r\n\r\nhi", "Content-Length: nope\r\n\r\nhi"].each: answer ->
+        bg = !(
+            conn = server.accept
+            conn.find("\r\n\r\n")
+            conn.write("HTTP/1.1 200 OK\r\n$answer")
+            conn.read
+            conn.close
+            "closed"
+        )
+        # held, so it is not the last reference that closes it
+        res = try(http.send("GET", "http://localhost:$(server.port)/"), "threw")
+        assert bg.value == "closed", res
+    server.close
+
+test "a body that is wrong throws the same error again":
+    twice = req ->
+        errors = [1, 2].map(n -> errorOf(-> req.body))
+        req.write("$(errors[1] == errors[2]) $(errors[1])")
+    res = serving(twice, (url ->
+        conn = io.Socket.open("localhost", Number(url.split(":")[-1]))
+        conn.write("POST / HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 3\r\n\r\n{a}")
+        conn.readString))
+    assert res.find("true parse error"), res
 
 # a frame as a client sends it, masked
 frame = first, payload(="") ->
@@ -249,3 +340,21 @@ test "WebSocket.close":
             conn.write(frame(0x81, "last"), bye)
             assert conn.read == Bytes()))
     assert seen.toList == ["threw", ["last", null]], seen
+
+test "WebSocket.close does not wait for ever":
+    # one client never answers, the other does not even read, with a write waiting for it
+    run = work -> socketing((ws -> work(ws)), (conn -> Task.sleep(2.6); conn.close))
+    seen = List.mutable
+    silent = ws -> ws.close; seen.add(ws.read)
+    deaf = ws ->
+        writer = !(
+            catch: e -> return "threw"
+            loop: ws.write("x".times(100_000))
+        )
+        Task.sleep(0.1)
+        ws.close
+        seen.add(writer.value)
+    start = time()
+    Task.waitAll(!run(silent), !run(deaf))
+    assert seen.size == 2 and seen.toSet == [|null, "threw"|], seen
+    assert time() - start < 5

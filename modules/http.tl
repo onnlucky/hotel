@@ -27,10 +27,13 @@ endedEarly = -> Error("the connection ended in the middle of the body").throw
 
 # the body of a request or response. `more(want, into)` of the classes below adds at most `want` bytes to the
 # buffer `into`, or without `want` as many as it likes, and returns null when there are no more. They are
-# classes, as a function that can see its own name is a cycle, which keeps the connection open for longer
-mutable class BodyStream():
+# classes, as a function that can see its own name is a cycle, which keeps the connection open for longer.
+# Closing it closes `conn`, unless that has to stay for the answer of a server
+mutable class BodyStream(conn, keep):
     buf = Buffer.new
+    var closed = false
     fill = len ->
+        if closed: return null
         while not len or buf.size < len:
             if this.more(len and len - buf.size, buf) == null: return
             if buf.size > MAX_BODY: Error("the body is too large").throw
@@ -44,25 +47,30 @@ mutable class BodyStream():
         fill(len)
         if not len: return String(buf.read)
         if buf.size == 0: return null
-        text = buf.readString(len)
-        # the buffer keeps a character that is cut short, but no more of it comes
-        { text.size > 0 }: text
-        {               }: String(buf.read(len))
+        # the buffer keeps a character that is cut short: read the rest of it, if that comes
+        var size = len
+        loop:
+            text = buf.readString(size)
+            if text.size > 0: return text
+            size += 1
+            fill(size)
+            if buf.size < size: return String(buf.read)
     readByte = ->
         fill(1)
         buf.readByte
-    # skip what is left
     close = ->
-        while this.read(64 * 1024) != null: buf.clear
+        closed = true
+        buf.clear
+        if not keep: conn.close
         null
 
 contentLength = text ->
-    digits = text.trim
-    if not Regex("^[0-9]{1,18}$").match(digits): Error("not a Content-Length: $(repr(text[:40]))").throw
-    Number(digits)
+    m = Regex("^[ \t]*([0-9]{1,18})[ \t]*$").match(text)
+    if not m: Error("not a Content-Length: $(repr(text[:40]))").throw
+    Number(m[1])
 
-mutable class SizedBody(conn, var left):
-    extend BodyStream()
+mutable class SizedBody(local conn, local keep, var left):
+    extend BodyStream(conn, keep)
     more = want, into ->
         if left == 0: return null
         if (want or left) > MAX_BODY: Error("the body is too large: $left bytes").throw
@@ -79,14 +87,16 @@ chunkLine = conn ->
     line = List.mutable
     loop:
         b = conn.readByte
-        if b == 10: return line.toChar.trim
+        if b == 10:
+            if line.size > 0 and line[-1] == 13: line.pop
+            return line.toChar
         if b == null: endedEarly()
         if line.size > MAX_CHUNK_LINE: Error("not a chunk: its first line is too long").throw
         line.add(b)
 
 CHUNK_SIZE = Regex("^([0-9a-fA-F]{1,15})[ \t]*(;.*)?$")
-mutable class ChunkedBody(conn):
-    extend BodyStream()
+mutable class ChunkedBody(local conn, local keep):
+    extend BodyStream(conn, keep)
     var left = 0 # of the current chunk
     var done = false
     more = want, into ->
@@ -107,8 +117,8 @@ mutable class ChunkedBody(conn):
                     if trailers > MAX_HEADERS: Error("Headers too long").throw
                 done = true
                 return null
-        n = min(left, want or left)
-        if n > MAX_BODY: Error("the body is too large").throw
+        if (want or left) > MAX_BODY: Error("the body is too large").throw
+        n = min(left, want or left, PIECE)
         # with the new line after it, if this is all of the chunk
         size = { n == left }: n + 2
                {           }: n
@@ -118,15 +128,16 @@ mutable class ChunkedBody(conn):
         left -= n
         into.write(data[:n])
 
-InflateStream = stream, gzip ->
-    {
-        read = ->
-            data = stream.read
-            { data and data.size > 0 }: zlib.inflate(data, gzip)
-            {                        }: Bytes()
-        readString = ->
-            String(this.read)
-    }
+mutable class InflateBody(stream, gzip):
+    extend BodyStream(stream, false)
+    var done = false
+    # all of it at once
+    more = want, into ->
+        if done: return null
+        done = true
+        data = stream.read
+        if data and data.size > 0: into.write(_http_inflate(data, gzip, MAX_BODY))
+        0
 
 getHeader = headers, name ->
     v = headers[name]
@@ -139,7 +150,8 @@ getHeader = headers, name ->
 
 # TODO read text encoding and not assume utf8
 # TODO allow more control over decoding of type
-bodyFromConnection = conn, headers, stream, expect ->
+# client: this is an answer, so without a length it goes on to the end, and closing it closes the connection
+bodyFromConnection = conn, headers, stream, client ->
     length = getHeader(headers, "Content-Length")
     transfer = getHeader(headers, "Transfer-Encoding")
     encoding = getHeader(headers, "Content-Encoding")
@@ -147,15 +159,15 @@ bodyFromConnection = conn, headers, stream, expect ->
     chunked = transfer and transfer.trim.lower == "chunked"
     size = { length and not transfer }: contentLength(length)
            {                         }: null
-    body = { chunked       }: ChunkedBody(conn)
+    body = { chunked       }: ChunkedBody(conn, not client)
            { transfer      }: Error("unknown transfer encoding: $(repr(transfer[:40]))").throw
-           { size != null  }: SizedBody(conn, size)
-           { not expect    }: Buffer.new
+           { size != null  }: SizedBody(conn, not client, size)
+           { not client    }: SizedBody(conn, true, 0)
            {               }: conn
     encoding = encoding and encoding.trim.lower
     body = { size == 0 or not encoding or encoding == "identity" }: body
-           { encoding == "gzip"    }: InflateStream(body, true)
-           { encoding == "deflate" }: InflateStream(body)
+           { encoding == "gzip"    }: InflateBody(body, true)
+           { encoding == "deflate" }: InflateBody(body, false)
            {                       }: Error("unknown encoding: $(repr(encoding[:40]))").throw
 
     if stream: return body
@@ -184,6 +196,23 @@ WS_CLOSE = 8
 WS_PING = 9
 WS_PONG = 10
 
+LINGER = 2 # seconds for the other side to end a connection too
+
+# closes the socket when saying goodbye takes too long. An object of its own, as a task that waits for the other
+# side can hold the lock of the reader or the writer
+mutable class Goodbye(socket):
+    var timer = null
+    var over = false
+    start = ->
+        if timer or over: return null
+        conn = socket
+        timer = !(Task.sleep(LINGER); conn.close)
+        null
+    stop = ->
+        over = true
+        if timer: timer.abort
+        null
+
 # Reading and writing have a lock each, that of these two objects, so a task can write while another waits for a
 # message. The reader writes too (pong), the writer never reads.
 mutable class FrameWriter(socket):
@@ -201,7 +230,7 @@ mutable class FrameWriter(socket):
         if not closed: this.write(WS_CLOSE, code)
         null
 
-mutable class FrameReader(socket, writer, maxSize):
+mutable class FrameReader(socket, writer, goodbye, maxSize):
     var done = false
     # n bytes, or null if the connection ended before
     take = n ->
@@ -209,13 +238,18 @@ mutable class FrameReader(socket, writer, maxSize):
         data = (catch: e ->
                     # the other side is gone without a goodbye
                     if not "$e".find("Connection reset"): throw e
-                    return null
+                    null
                 socket.read(n))
-        if not data or data.size < n: done = true; return null
+        if not data or data.size < n: done = true; goodbye.stop; return null
         data
-    fail = code, message ->
+    # nothing is read after this; the other side can be gone already
+    end = code ->
         done = true
-        try(writer.close(Bytes(code >> 8, code & 0xFF)))
+        goodbye.start
+        try(writer.close(code))
+        goodbye.stop
+    fail = code, message ->
+        end(Bytes(code >> 8, code & 0xFF))
         Error("WebSocket: $message").throw
 
     read = ->
@@ -247,9 +281,8 @@ mutable class FrameReader(socket, writer, maxSize):
                    {        }: raw
 
             { opcode == WS_CLOSE }:
-                done = true
-                # answer with the same code, if there is one; the other side can be gone already
-                try(writer.close(if(data.size < 2, Bytes(), data[1:2])))
+                # answer with the same code, if there is one
+                end(if(data.size < 2, Bytes(), data[1:2]))
                 return null
             { opcode == WS_PING }:
                 try(writer.write(WS_PONG, data))
@@ -271,7 +304,8 @@ mutable class FrameReader(socket, writer, maxSize):
 #. WebSocket.read: wait for the next message, a string or `Bytes`; null when the connection has ended
 #. more than 64 MB throws; for another limit: `request.upgrade(s, r -> http.WebSocket(s, r, maxSize=1000))`
 #. WebSocket.write(message): send a message: a string, or `Bytes` or a buffer as a binary one
-#. WebSocket.close: say goodbye; writing throws from then on, and `read` returns null once the other side is done
+#. WebSocket.close: say goodbye; writing throws from then on, and `read` returns null once the other side is done,
+#. which gets 2 seconds for that
 class WebSocket(socket, local req, local maxSize(=64 * 1024 * 1024)):
     local key = getHeader(req.headers, "Sec-WebSocket-Key")
     if not key: Error("no Sec-WebSocket-Key header found; cannot upgrade").throw
@@ -285,20 +319,23 @@ class WebSocket(socket, local req, local maxSize(=64 * 1024 * 1024)):
         "\r\n"
     )
     _writer = FrameWriter(socket)
-    _reader = FrameReader(socket, _writer, maxSize)
+    _goodbye = Goodbye(socket)
+    _reader = FrameReader(socket, _writer, _goodbye, maxSize)
 
     read = -> _reader.read
     write = msg ->
         { isString(msg) }: _writer.write(WS_TEXT, msg.toBytes)
         { isBytes(msg) or isMutableBytes(msg) or isBuffer(msg) }: _writer.write(WS_BINARY, Bytes(msg))
         { }: Error("a WebSocket sends a String or Bytes, not $(repr(msg))").throw
-    close = -> _writer.close(Bytes(1000 >> 8, 1000 & 0xFF))
+    close = ->
+        _goodbye.start
+        try(_writer.close(Bytes(1000 >> 8, 1000 & 0xFF)))
+        null
 
 # end a connection the server answered on. Closing it while something of the request is still unread
 # (the handler need not look at it) resets it, and the client can lose the answer. So say that the
 # answer is complete, read what is left until the client closes its side, and only then close; a client
 # that does not is given LINGER seconds
-LINGER = 2
 finish = conn -> io.effect(["finish", conn.id], ->
     late = !(Task.sleep(LINGER); conn.close)
     try((
@@ -321,6 +358,7 @@ HttpConnection = conn ->
         _req = null,
         _in = Buffer.new
         _didbody = false
+        _bodyerror = null
         _read = null
 
         _didhead = false,
@@ -348,6 +386,8 @@ HttpConnection = conn ->
         # read once; `stream=true` gives a stream to read it bit by bit
         body = ->
             if this._didbody: return this._read
+            if this._bodyerror: throw this._bodyerror[1]
+            catch: e -> this._bodyerror = [e]; throw e
             headers = this.req.headers
             # a client can wait for this before it sends a large body
             expect = getHeader(headers, "Expect")
@@ -377,8 +417,8 @@ HttpConnection = conn ->
             finish(conn)
 
         end = ->
-            this._didend = true
-            this.flush(true)
+            # after an upgrade it is no longer ours to write to
+            if not this._didend: this._didend = true; this.flush(true)
             # TODO don't always close
             finish(conn)
 
@@ -400,9 +440,10 @@ HttpConnection = conn ->
 
         _sendheaders = ending ->
             type = this.contentType and headerText(this.contentType)
+            status = headerText(this.status)
             this._didhead = true
             conn.buffer
-            conn.write("HTTP/1.0 $(this.status) Ok\r\n")
+            conn.write("HTTP/1.0 $status Ok\r\n")
             if type: conn.write("Content-Type: $type\r\n")
             this._headers.each: h -> conn.write("$(h[1]): $(h[2])\r\n")
             if ending: conn.write("Content-Length: $(this._body.size)\r\n")
@@ -465,10 +506,10 @@ readResponse = conn ->
         # 100 and the like: the answer is still to come
         if not res.status or res.status < 100 or res.status >= 200: return res
 
-# TODO take back the stream after body is done ...
 _send = method, url, body ->
     url = httpparser.url(url)
     conn = openstream(url)
+    catch: e -> try(conn.close); throw e
     conn.buffer
     conn.write(headerText(method) + " " + url.request + " HTTP/1.0\r\n")
     conn.write("Host: " + url.host + "\r\n")
@@ -488,9 +529,13 @@ _send = method, url, body ->
     conn.flush
 
     res = readResponse(conn)
-    # these never have a body, whatever their headers say
-    if method == "HEAD" or res.status == 204 or res.status == 304: return null, res
-    body = bodyFromConnection(conn, res.headers, args.get("stream", null), true)
+    stream = args.get("stream", null)
+    # some never have a body, whatever their headers say
+    empty = method == "HEAD" or res.status == 204 or res.status == 304
+    body = { empty }: null
+           {       }: bodyFromConnection(conn, res.headers, stream, true)
+    # not left to the last reference: the server waits for it
+    if empty or not stream: try(conn.close)
     return body, res
 
 #. get(url): get a page; returns the body and the response, as two results, see `send`

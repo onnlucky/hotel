@@ -178,7 +178,13 @@ parseHeader = in ->
 
 createmap = ls ->
     map = Map.mutable
-    ls.each: e -> map[e.key] = e.value
+    # the last one counts, but lengths that differ are joined, which is no number: the other side could take
+    # another one than we do
+    var length = null
+    ls.each: e ->
+        { e.key.lower != "content-length" }: map[e.key] = e.value
+        { length == null                  }: length = e.key; map[length] = e.value
+        { map[length] != e.value          }: map[length] = map[length] + ", " + e.value
     return map
 
 # not with the rules above, a form can be large
