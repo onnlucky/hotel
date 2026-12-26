@@ -20,7 +20,6 @@ pub fn install(vm: &mut Vm) {
         ("_Path_stat", path_stat),
         ("_bufferFromFile", buffer_from_file),
         ("_stringFromFile", string_from_file),
-        ("_bytesFromFile", bytes_from_file),
         ("time", time),
         ("_host_request", |vm, _| vm.host_next_request()),
         ("_host_reply", host_reply),
@@ -135,17 +134,6 @@ fn buffer_from_file(vm: &mut Vm, args: &Gc<Args>) -> Flow {
                 let buf = crate::heap::gc_opaque(Buffer::from_bytes(b));
                 Ok(Value::Opaque(buf))
             }
-            r => Err(reply_error(vm, r)),
-        }
-    })
-}
-
-fn bytes_from_file(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let Some(name) = str_arg(args, 0) else { return vm.fail("expected a file name") };
-    let path = vm.host_path(name.as_str());
-    vm.host_request(Op::ReadFile { path }, |vm, reply| -> Delivery {
-        match reply {
-            Reply::Bytes(b) => Ok(super::buffers::bytes_value(b)),
             r => Err(reply_error(vm, r)),
         }
     })

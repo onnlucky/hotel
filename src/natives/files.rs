@@ -50,6 +50,8 @@ pub struct Stream {
     write_error: RefCell<Option<String>>,
     /// closed while a write was still being done: the host closes it once that is done
     close_after_write: Cell<bool>,
+    /// the last bytes to write, given while a write was still being done
+    last: RefCell<Vec<u8>>,
     /// writer half-closed while a write was still being done
     shutdown_after_write: Cell<bool>,
     /// where its handle goes for the host to close when nothing refers to the stream any more; None for
@@ -140,6 +142,7 @@ fn new_file(handle: u64, kind: StreamKind, is_file: bool, unused: Option<Unused>
         write_msgs: RefCell::new(vec![]),
         write_error: RefCell::new(None),
         close_after_write: Cell::new(false),
+        last: RefCell::new(vec![]),
         shutdown_after_write: Cell::new(false),
         unused,
     });
@@ -181,6 +184,12 @@ pub fn stream_done(vm: &mut Vm, s: &Gc<Stream>, read: bool, reply: Reply) {
         }
     } else {
         s.writing.set(0);
+        let last = std::mem::take(&mut *s.last.borrow_mut());
+        if !last.is_empty() && !matches!(reply, Reply::Error(_)) {
+            s.writing.set(vm.host_stream(Op::Write { handle: s.handle, bytes: last }, s.clone(), false));
+            s.write_msgs.borrow().iter().for_each(|m| awaits(m, s.writing.get()));
+            return;
+        }
         if s.close_after_write.replace(false) {
             vm.host_send(Op::Close { handle: s.handle });
         } else if s.shutdown_after_write.replace(false) {
@@ -270,6 +279,10 @@ fn writer_write(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     let bytes = buf.take(buf.size());
     let len = bytes.len() as i64;
+    host_write(vm, &s, bytes);
+    Value::Int(len).into()
+}
+fn host_write(vm: &mut Vm, s: &Gc<Stream>, bytes: Vec<u8>) {
     if s.handle == 1 {
         vm.out.extend_from_slice(&bytes);
         if vm.out.len() > 4096 {
@@ -278,22 +291,40 @@ fn writer_write(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     } else {
         s.writing.set(vm.host_stream(Op::Write { handle: s.handle, bytes }, s.clone(), false));
     }
-    Value::Int(len).into()
 }
-/// writer.isBusy: whether the host is still writing what it was given; not when it was closed meanwhile
+/// writer.last(buf): write what is in buf before the stream is closed, without waiting: after a write that is
+/// still going on. Not what another task is in the middle of writing, nor after a write that failed
+fn writer_last(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
+    let Some(buf) = buffer_arg(args) else { return vm.fail("expected a Buffer") };
+    let s = w.0.clone();
+    let others = !buf.lock.is_free() && !buf.lock.owned_by(&vm.task);
+    if others || buf.size() == 0 || s.closed.get() || s.wclosed.get() || s.write_error.borrow().is_some() {
+        return Value::Null.into();
+    }
+    let bytes = buf.take(buf.size());
+    if s.writing.get() != 0 {
+        s.last.borrow_mut().extend_from_slice(&bytes);
+    } else {
+        host_write(vm, &s, bytes);
+    }
+    Value::Null.into()
+}
+/// writer.isBusy: whether the host is still writing to a file; not when it was closed meanwhile, and not for a
+/// connection or pipe: who reads the other end may first want this program to read
 fn writer_is_busy(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
-    Value::Bool(w.0.writing.get() != 0 && !w.0.closed.get()).into()
+    Value::Bool(w.0.is_file && w.0.writing.get() != 0 && !w.0.closed.get()).into()
 }
-/// writer.check: throws the error of an earlier write that nobody was told about yet; once it is closed only
-/// that of a file, a connection may be gone by then
+/// writer.check: throws the error of an earlier write to a file that nobody was told about yet; that of a
+/// connection or pipe is for the next write
 fn writer_check(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
     let s = &w.0;
-    let error = s.write_error.borrow_mut().take();
+    let error = if s.is_file { s.write_error.borrow_mut().take() } else { None };
     match error {
-        Some(e) if s.is_file || !s.closed.get() => vm.fail(format!("{}: write: failed: {}", s.handle, e)),
-        _ => Value::Null.into(),
+        Some(e) => vm.fail(format!("{}: write: failed: {}", s.handle, e)),
+        None => Value::Null.into(),
     }
 }
 fn writer_is_closed(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -423,12 +454,12 @@ fn io_waitwrite(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Null.into()
 }
-/// _io_close(file, msg): close it, and reply once the host is done writing; who else waits for it goes on at once
+/// _io_close(file, msg): close it, and reply, for a file once the host is done writing; who else waits for it goes on at once
 fn io_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = file_of(args.get(0)) else { return vm.fail("expected a File") };
     let Some(msg) = args.get(1).cloned() else { return vm.fail("expect a Msg") };
     close_stream(vm, &f.stream);
-    if f.stream.writing.get() != 0 {
+    if f.stream.is_file && f.stream.writing.get() != 0 {
         awaits(&msg, f.stream.writing.get());
         f.stream.write_msgs.borrow_mut().push(msg);
     } else {
@@ -912,6 +943,7 @@ pub fn install(vm: &mut Vm) {
         ("isClosed", Some(writer_is_closed)),
         ("isBusy", Some(writer_is_busy)),
         ("check", Some(writer_check)),
+        ("last", Some(writer_last)),
         ("close", Some(writer_close)),
     ]);
     super::kinds::install_kind(vm, "Dir", &[("read", Some(dir_read)), ("each", Some(dir_each)), ("close", Some(dir_close))]);

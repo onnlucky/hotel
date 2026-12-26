@@ -255,3 +255,121 @@ test "reading is replayed from a tape":
     assert Task.new(tape=tape, journal=_journal_new()).run(read).value == first
     assert f.read(1) == null
     io.Path(name).unlink
+
+# a program with pipes to its input and from its output
+launch = cmd ->
+    child = _io_launch("/tmp", cmd, true, true, false, true, null, false)
+    return io.Stream.new(child.in), io.Stream.new(child.out)
+# more than the system holds for a socket or pipe
+much = "0123456789".times(500_000)
+
+test "write a lot, close, then read the answer, of a program":
+    input, output = launch(["cat"])
+    input.write(much)
+    input.flush
+    input.close
+    assert output.readString == much
+
+test "write a lot, close for writing, then read the answer, of a server":
+    a, b = pair()
+    !(
+        buf = Buffer.new
+        while b.readInto(buf) > 0: b.write(buf)
+        b.close
+    )
+    a.write(much)
+    a.flush
+    a.writeclose
+    assert a.readString == much
+
+test "flush, writeclose and close do not wait for who does not read":
+    a, b = pair()
+    a.write(much)
+    start = time()
+    a.flush
+    a.writeclose
+    a.close
+    assert time() - start < 0.5
+    assert b.readString == much
+
+test "a program that ended: the next write throws, writeclose and close do not":
+    input, output = launch(["true"])
+    output.read
+    input.write(much)
+    Task.sleep(0.05)
+    input.flush
+    assert fails(-> input.write("x")).find("write: failed")
+    input.write(much)
+    Task.sleep(0.05)
+    input.writeclose
+    input.close
+
+test "a file that is the input of the program is read from its start to its end":
+    script = name + ".tl"
+    io.File(script).write("print io.File('/dev/stdin').readString.size")
+    io.File(name).write(much)
+    out = io.shell('"$0" "$1" < "$2"', system.exe, script, name)
+    io.Path(script).unlink
+    io.Path(name).unlink
+    assert out == "$(much.size)\n"
+
+test "readString(size) decodes only the first character when it has to look further":
+    f = streamOf([0xE2, 0x82, 0xF0, 0x9F, 0x98, 0x80, "abc"])
+    assert List.fill(6, _ -> f.readString(1) or "end").join("|") == "\u{FFFD}|\u{1F600}|a|b|c|end"
+    f = streamOf([0xE2, 0x82, 0x0A, "b"])
+    assert [f.readString(1), f.readString(1), f.readString(1)] == ["\u{FFFD}", "\n", "b"]
+    io.Path(name).unlink
+
+test "readString(size) does not wait for more after an invalid character":
+    a, b = pair()
+    a.write(0xE2, 0x82, 0xF0, 0x9F, 0x98, 0x80)
+    assert b.readString(1) == "\u{FFFD}"
+    assert b.readString(1) == "\u{1F600}"
+
+test "size and readClosed do not wait for a task that reads":
+    a, b = pair()
+    reading = [!b.readInto(Buffer.new), !b.readLine]
+    Task.sleep(0.01)
+    late = !(Task.sleep(1); a.close)
+    start = time()
+    assert b.size == 0
+    assert not b.readClosed
+    assert time() - start < 0.5
+    late.abort
+    a.close
+    assert Task.waitAll(reading) == [0, null]
+
+test "close and writeclose send what buffer held back":
+    f = io.File(name).open(create=true, truncate=true)
+    f.buffer
+    f.write("abc")
+    f.close
+    assert io.File(name).readString == "abc"
+    f = io.File(name).open(create=true, truncate=true)
+    f.buffer
+    f.write("defg")
+    f.writeclose
+    assert io.File(name).readString == "defg"
+    io.Path(name).unlink
+
+test "held back bytes go out after a write that is still going on":
+    [(s -> s.close), (s -> s.writeclose)].each: end ->
+        a, b = pair()
+        a.write(much)
+        a.buffer
+        a.write("the end")
+        start = time()
+        end(a)
+        assert time() - start < 0.5
+        assert b.readString == much + "the end"
+
+test "closing while others write, flush and read keeps no streams":
+    seen = WeakMap.new
+    20.times:
+        a, b = pair()
+        seen.set(a.wbuf, true)
+        tasks = [!try(a.write(much), 0), !try(a.flush, 0), !try(a.writeclose, 0), !a.close, !b.read]
+        Task.waitAll(tasks)
+        b.close
+    Task.sleep(0.05)
+    assert seen.size <= 2

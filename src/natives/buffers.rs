@@ -695,6 +695,16 @@ fn cut_short(d: &[u8]) -> usize {
     }
     0
 }
+/// how many bytes the first character of d is, or the invalid part it starts with; None when the rest of it is
+/// not there yet
+fn first_size(d: &[u8]) -> Option<usize> {
+    let valid = match std::str::from_utf8(d) {
+        Ok(s) => s,
+        Err(e) if e.valid_up_to() == 0 => return e.error_len(),
+        Err(e) => std::str::from_utf8(&d[..e.valid_up_to()]).unwrap(),
+    };
+    valid.chars().next().map(char::len_utf8)
+}
 /// bytes read as utf8, each invalid part as U+FFFD
 pub fn text_value(d: &[u8]) -> Value {
     Value::Str(crate::value::Str::new(&String::from_utf8_lossy(d)))
@@ -816,9 +826,7 @@ pub fn buffer_text(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         if end && len == size {
             keep = len;
         } else if keep == 0 && len > 0 {
-            // the first character, of at most 4 bytes, when it is all there
-            let start = &rest[..size.min(4)];
-            keep = (len + 1..=start.len()).find(|n| cut_short(&start[..*n]) == 0).unwrap_or(if end { size } else { 0 });
+            keep = first_size(&rest[..size.min(4)]).unwrap_or(if end { size } else { 0 });
         }
         (text_value(&rest[..keep]), keep)
     };
@@ -835,6 +843,24 @@ pub fn buffer_line(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let text = text_value(&b.data.borrow()[r..at]);
     b.did_read(at + 1 - r);
     text.into()
+}
+/// Buffer._all: all bytes as Bytes, without a copy when nothing was read before; they cannot be rewound
+pub fn buffer_all(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let b = buf!(vm, args);
+    b.compact();
+    let data = std::mem::take(&mut *b.data.borrow_mut());
+    b.clear();
+    bytes_value(data).into()
+}
+/// _buffer_size(buffer): its size, also while another task holds its lock
+pub fn buffer_size_now(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    match args.get(0) {
+        Some(Value::Opaque(o)) => match downcast_opaque::<Buffer>(o) {
+            Some(b) => Value::Int(b.size() as i64).into(),
+            None => vm.fail("expected a Buffer"),
+        },
+        _ => vm.fail("expected a Buffer"),
+    }
 }
 //. Buffer.readByte: remove the first byte and return it as a number, or null if the buffer is empty
 pub fn read_byte(vm: &mut Vm, args: &Gc<Args>) -> Flow {

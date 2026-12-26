@@ -31,6 +31,15 @@ const SKIP = {
   "streams - closing while another task writes to who does not read": "no sockets",
   "streams - Server.serve returns when the server is closed": "no sockets",
   "streams - reading what is no file on disk": "no /dev",
+  "streams - write a lot, close, then read the answer, of a program": "no processes",
+  "streams - write a lot, close for writing, then read the answer, of a server": "no sockets",
+  "streams - flush, writeclose and close do not wait for who does not read": "no sockets",
+  "streams - a program that ended: the next write throws, writeclose and close do not": "no processes",
+  "streams - a file that is the input of the program is read from its start to its end": "no processes",
+  "streams - readString(size) does not wait for more after an invalid character": "no sockets",
+  "streams - size and readClosed do not wait for a task that reads": "no sockets",
+  "streams - held back bytes go out after a write that is still going on": "no sockets",
+  "streams - closing while others write, flush and read keeps no streams": "no sockets",
   "string - print writes values as toString does": "no processes",
 }
 const SECONDS = 60 // for one file

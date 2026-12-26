@@ -77,6 +77,7 @@ pub fn install(vm: &mut Vm) {
     vm.native("_json_text", json::json_text);
     vm.native("_xml_parse", crate::parser::xml_parse);
     vm.native("_bytes_text", buffers::bytes_text);
+    vm.native("_buffer_size", buffers::buffer_size_now);
     vm.native("_names_of", maps::names_of);
     if vm.get_global("Debugger").is_none() {
         vm.global("Debugger", Value::Object(Vm::methods(&[("new", Some(todo))])));
