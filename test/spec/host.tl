@@ -99,3 +99,47 @@ test "a socket an aborted task was reading is closed, once the cycle its error m
         print openFiles() <= before + ends.size + 1
         ''')
     assert out == "true\n"
+
+test "each task that waits on one socket gets its turn, also when others are aborted":
+    server = listen()
+    ts = List.fill(5): !server.accept
+    Task.sleep(0.01)
+    ts[1].abort; ts[3].abort
+    cs = List.fill(3): connect(server)
+    ss = Task.waitAll(ts[2], ts[4], ts[5])
+    assert ss.size == 3
+    # the first that waits is aborted when there is something for it already
+    rs = List.fill(2): !cs[1].readLine
+    Task.sleep(0.01)
+    at, peer = ss.find(s -> s.port == cs[1].local_port)
+    peer.write("one\n")
+    rs[1].abort
+    peer.write("two\n")
+    assert rs[2].value.size == 3
+    [cs, ss].each: xs -> xs.each: x -> x.close
+    server.close
+
+test "a task that keeps busy does not keep others from their sockets":
+    [(-> io.Path("/tmp").exists), (-> Task.yield)].each: work ->
+        server = listen()
+        c = connect(server)
+        s = server.accept
+        start = time()
+        t = !(s.readLine; time() - start)
+        busy = !(while time() - start < 0.5 and not t.isDone: work())
+        Task.sleep(0.02)
+        c.write("hi\n")
+        assert t.value < 0.3
+        busy.value
+        c.close; s.close; server.close
+
+test "opening our own stdout, stderr or stdin by path leaves them as they are":
+    path = "/tmp/tl-host-spec-$(_unique())-$(io.pid).tl"
+    # what reads is slow, so the pipe is full
+    size = code -> io.File(path).write(code); io.shell("($(system.exe) $path 2>&1; echo end) | (sleep 0.1; wc -c)").trim
+    assert size("io.File(\"/dev/stdout\").write(\"head\\n\")\nprint \"x\".times(200_000)") == "200010"
+    assert size("io.File(\"/dev/stderr\").write(\"head\\n\")\nprint \"x\".times(200_000)") == "200010"
+    assert size("io.File(\"/dev/stdout\").write(\"x\".times(200_000)); null") == "200004"
+    io.File(path).write("print io.File(\"/dev/stdin\").open(readonly=true).readLine")
+    assert io.shell("(echo one; sleep 0.1; echo two) | ($(system.exe) $path; cat)") == "one\ntwo\n"
+    io.Path(path).unlink

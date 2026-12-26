@@ -13,6 +13,22 @@ use crate::posix::Platform;
 #[cfg(not(unix))]
 use sync::Platform;
 
+/// how many seconds tasks run, or do commands that are done at once, before the host looks for events
+const MOST_BUSY: f64 = 0.005;
+
+/// write all bytes to stdout, also when another program made it non blocking
+pub fn write_stdout(bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return crate::posix::write_std(1, bytes);
+    #[cfg(not(unix))]
+    {
+        use std::io::Write;
+        let mut o = std::io::stdout();
+        o.write_all(bytes)?;
+        o.flush()
+    }
+}
+
 impl Vm {
     /// run until the main task is done, doing what the host is asked to here
     pub fn run_blocking(&mut self) -> Delivery {
@@ -21,8 +37,10 @@ impl Vm {
         }
         self.host.info = host_info();
         let mut platform = Platform::new();
+        // when it last asked for events
+        let mut asked = (self.clock)();
         loop {
-            match self.run(f64::INFINITY) {
+            match self.run(MOST_BUSY) {
                 RunState::Done => {
                     // what nobody waits for: writes and closes
                     for c in self.take_commands() {
@@ -30,9 +48,12 @@ impl Vm {
                     }
                     return self.result().unwrap_or(Ok(Value::Null));
                 }
-                RunState::Ready => {}
-                RunState::Wait(due) => {
-                    let mut replied = false;
+                state => {
+                    // tasks that always have something to do may not keep the others from their events
+                    let (mut replied, due) = match state {
+                        RunState::Wait(due) => (false, due),
+                        _ => (true, None),
+                    };
                     for c in self.take_commands() {
                         if let Op::Write { handle: 2, .. } = c.op {
                             self.flush(); // stdout first
@@ -42,13 +63,14 @@ impl Vm {
                             replied = true;
                         }
                     }
-                    if replied {
+                    if replied && (self.clock)() - asked < MOST_BUSY {
                         continue;
                     }
-                    let timeout = due.map(|due| Duration::from_secs_f64((due - (self.clock)()).clamp(0.0, 86400.0)));
+                    let timeout = if replied { Some(Duration::ZERO) } else { due.map(|due| Duration::from_secs_f64((due - (self.clock)()).clamp(0.0, 86400.0))) };
                     for (id, reply) in platform.wait(timeout) {
                         self.complete(id, reply);
                     }
+                    asked = (self.clock)();
                 }
             }
         }
@@ -114,6 +136,7 @@ pub fn execute_path(op: &Op) -> Reply {
         | Op::Read { .. }
         | Op::Write { .. }
         | Op::CancelRead { .. }
+        | Op::Cancel { .. }
         | Op::Close { .. }
         | Op::ShutdownWrite { .. }
         | Op::Resolve { .. }
@@ -285,6 +308,12 @@ mod sync {
                 }
                 Op::Resolve { host } => {
                     self.resolver.resolve(id, host)
+                }
+                Op::Cancel { command } => {
+                    if self.resolver.cancel(command) {
+                        self.done.push((command, Reply::Cancelled));
+                    }
+                    None
                 }
                 Op::Connect { address, port } => {
                     let s = match net::connect_tcp(&address, port) {

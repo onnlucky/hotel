@@ -3514,14 +3514,11 @@ impl Vm {
     }
     pub fn flush(&mut self) {
         // in the browser the host takes the output (take_output): there is no stdout
-        if cfg!(target_arch = "wasm32") {
-            return;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = crate::native_host::write_stdout(&self.out);
+            self.out.clear();
         }
-        use std::io::Write;
-        let mut o = std::io::stdout();
-        let _ = o.write_all(&self.out);
-        let _ = o.flush();
-        self.out.clear();
     }
 }
 

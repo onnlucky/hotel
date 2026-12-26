@@ -1,6 +1,6 @@
 // Cross-platform socket helpers for the native host (POSIX and Windows), built on mio::net.
 
-use std::collections::VecDeque;
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
@@ -10,23 +10,24 @@ use mio::net::{TcpListener, TcpStream, UdpSocket};
 use crate::host::Reply;
 use crate::native_host::reason;
 
-/// looks up host names in threads of its own, a few at a time: getaddrinfo blocks
+/// looks up host names in threads of its own, so many at a time: getaddrinfo blocks
 #[derive(Clone)]
 pub struct Resolver {
     state: Arc<Mutex<Lookups>>,
     reply: Arc<dyn Fn(u64, Reply) + Send + Sync>,
 }
 struct Lookups {
-    queue: VecDeque<(u64, String)>,
+    /// by the id of the command, so in the order they were asked
+    queue: BTreeMap<u64, String>,
     threads: usize,
 }
 
 impl Resolver {
-    const MOST_THREADS: usize = 16;
+    const MOST_THREADS: usize = 128;
 
     /// reply is called in a thread, with the id of the command
     pub fn new(reply: impl Fn(u64, Reply) + Send + Sync + 'static) -> Resolver {
-        Resolver { state: Arc::new(Mutex::new(Lookups { queue: VecDeque::new(), threads: 0 })), reply: Arc::new(reply) }
+        Resolver { state: Arc::new(Mutex::new(Lookups { queue: BTreeMap::new(), threads: 0 })), reply: Arc::new(reply) }
     }
 
     /// look up host for command id: a reply when that is known at once
@@ -35,13 +36,13 @@ impl Resolver {
             return Some(Reply::Link(Some(host)));
         }
         let mut state = self.state.lock().unwrap();
-        state.queue.push_back((id, host));
+        state.queue.insert(id, host);
         if state.threads < Resolver::MOST_THREADS {
             let this = self.clone();
             match std::thread::Builder::new().spawn(move || this.work()) {
                 Ok(_) => state.threads += 1,
                 Err(e) if state.threads == 0 => {
-                    state.queue.pop_back();
+                    state.queue.remove(&id);
                     return Some(Reply::Error(reason(&e)));
                 }
                 // one that runs gets to it
@@ -51,12 +52,17 @@ impl Resolver {
         None
     }
 
+    /// nobody needs what command id looks up: whether it was still in the queue, and gets no reply
+    pub fn cancel(&self, id: u64) -> bool {
+        self.state.lock().unwrap().queue.remove(&id).is_some()
+    }
+
     /// a thread: goes on until there is nothing left to look up
     fn work(&self) {
         loop {
             let (id, host) = {
                 let mut state = self.state.lock().unwrap();
-                let Some(next) = state.queue.pop_front() else {
+                let Some(next) = state.queue.pop_first() else {
                     state.threads -= 1;
                     return;
                 };
@@ -370,4 +376,20 @@ fn bind_udp_socket(addr: SocketAddr, _dual_stack: bool) -> Result<UdpSocket, Str
     let std_u = std::net::UdpSocket::bind(addr).map_err(|e| format!("bind failed: {}", reason(&e)))?;
     std_u.set_nonblocking(true).map_err(|e| reason(&e))?;
     Ok(UdpSocket::from_std(std_u))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lookup_in_the_queue_can_be_cancelled() {
+        let r = Resolver::new(|_, _| {});
+        // as if all threads are busy
+        r.state.lock().unwrap().threads = Resolver::MOST_THREADS;
+        assert!(r.resolve(1, "a.invalid".into()).is_none());
+        assert!(r.resolve(2, "b.invalid".into()).is_none());
+        assert!(r.cancel(1) && !r.cancel(1));
+        assert_eq!(r.state.lock().unwrap().queue.pop_first(), Some((2, "b.invalid".into())));
+    }
 }

@@ -53,9 +53,10 @@ enum Handle {
     File(File),
     /// a pipe (of a process, or a fifo), non blocking
     Pipe(OwnedFd),
-    /// a character device, such as /dev/tty, non blocking unless it is a copy of a descriptor (/dev/fd/0),
-    /// so read when ready says so
-    Device(OwnedFd),
+    /// a pipe, device or socket that is not non blocking and shared with others: a copy of a descriptor
+    /// (/dev/stdout, /dev/fd/3). Making it non blocking would do so for all of them, so it is read and
+    /// written when ready says so
+    Shared(OwnedFd),
     /// a connected TCP socket (mio)
     Tcp(TcpStream),
     /// a listening TCP socket (mio)
@@ -71,11 +72,22 @@ enum Handle {
 }
 
 impl Handle {
+    /// for a pipe, device or socket opened by its path
+    fn special(f: File) -> Handle {
+        // SAFETY: fcntl on an fd we own
+        let flags = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETFL) };
+        if flags & libc::O_NONBLOCK != 0 {
+            Handle::Pipe(f.into())
+        } else {
+            Handle::Shared(f.into())
+        }
+    }
+
     /// the file descriptor of what can be waited for
     fn fd(&self) -> Option<RawFd> {
         match self {
             Handle::Stdin => Some(0),
-            Handle::Pipe(fd) | Handle::Unix(fd) | Handle::Device(fd) => Some(fd.as_raw_fd()),
+            Handle::Pipe(fd) | Handle::Unix(fd) | Handle::Shared(fd) => Some(fd.as_raw_fd()),
             Handle::Tcp(s) => Some(s.as_raw_fd()),
             Handle::Listener(l) => Some(l.as_raw_fd()),
             Handle::Udp(u) => Some(u.as_raw_fd()),
@@ -179,6 +191,12 @@ impl Platform {
             }
             Op::Read { handle } => self.read(id, handle),
             Op::Write { handle, bytes } => self.write(id, handle, bytes),
+            Op::Cancel { command } => {
+                if self.resolver.cancel(command) {
+                    self.done.push((command, Reply::Cancelled));
+                }
+                None
+            }
             Op::CancelRead { handle } => {
                 if let Some(id) = self.waits.get_mut(&handle).and_then(|w| w.read.take()) {
                     self.done.push((id, Reply::Cancelled));
@@ -222,7 +240,7 @@ impl Platform {
                     0..=2 => Some(handle as RawFd),
                     h => match self.handles.get(&h) {
                         Some(Handle::File(f)) => Some(f.as_raw_fd()),
-                        Some(Handle::Pipe(fd)) | Some(Handle::Unix(fd)) | Some(Handle::Device(fd)) => Some(fd.as_raw_fd()),
+                        Some(Handle::Pipe(fd)) | Some(Handle::Unix(fd)) | Some(Handle::Shared(fd)) => Some(fd.as_raw_fd()),
                         _ => None,
                     },
                 };
@@ -266,13 +284,17 @@ impl Platform {
     }
 
     fn open(&mut self, id: u64, path: String, flags: i64) -> Option<Reply> {
-        let special = special(&path);
-        if let Special::Fifo = special {
-            return self.in_thread(move || Event::Opened(id, open(&path, flags, 0)));
+        match special(&path) {
+            Special::No => {}
+            Special::Fifo => return self.in_thread(move || Event::Opened(id, open_fifo(&path, flags))),
+            Special::Device => {
+                return Some(match open(&path, flags, libc::O_NONBLOCK) {
+                    Ok(f) => Reply::Handle(self.add(Handle::special(f))),
+                    Err(e) => Reply::Error(reason(&e)),
+                })
+            }
         }
-        let device = matches!(special, Special::Device);
-        Some(match open(&path, flags, if device { libc::O_NONBLOCK } else { 0 }) {
-            Ok(f) if device => Reply::Handle(self.add(Handle::Device(f.into()))),
+        Some(match open(&path, flags, 0) {
             Ok(f) => Reply::Handle(self.add(Handle::File(f))),
             Err(e) => Reply::Error(reason(&e)),
         })
@@ -390,8 +412,8 @@ impl Platform {
         let res = match self.handles.get_mut(&handle) {
             Some(Handle::Stdin) if !ready(0, libc::POLLIN) => return None,
             Some(Handle::Stdin) => read_fd(0, buf),
-            Some(Handle::Device(fd)) if !ready(fd.as_raw_fd(), libc::POLLIN) => return None,
-            Some(Handle::Pipe(fd) | Handle::Unix(fd) | Handle::Device(fd)) => read_fd(fd.as_raw_fd(), buf),
+            Some(Handle::Shared(fd)) if !ready(fd.as_raw_fd(), libc::POLLIN) => return None,
+            Some(Handle::Pipe(fd) | Handle::Unix(fd) | Handle::Shared(fd)) => read_fd(fd.as_raw_fd(), buf),
             Some(Handle::Tcp(s)) => read_fd(s.as_raw_fd(), buf),
             Some(Handle::File(f)) => read_fd(f.as_raw_fd(), buf),
             Some(Handle::Text(t)) => return Some(Reply::Bytes(std::mem::take(t))),
@@ -406,13 +428,13 @@ impl Platform {
 
     fn write(&mut self, id: u64, handle: u64, bytes: Vec<u8>) -> Option<Reply> {
         match self.handles.get_mut(&handle) {
-            None if handle == 1 => Some(done(write_all(&mut std::io::stdout(), &bytes))),
-            None if handle == 2 => Some(done(std::io::stderr().write_all(&bytes))),
+            None if handle == 1 => Some(done(write_std(1, &bytes))),
+            None if handle == 2 => Some(done(write_std(2, &bytes))),
             Some(Handle::Stdin) => Some(done(write_all_fd(0, &bytes))),
             None | Some(Handle::Listener(_)) | Some(Handle::Udp(_)) => Some(Reply::Error("Bad file descriptor".into())),
             Some(Handle::Null) | Some(Handle::Text(_)) => Some(Reply::Done),
             Some(Handle::File(f)) => Some(done(f.write_all(&bytes))),
-            Some(Handle::Tcp(_) | Handle::Pipe(_) | Handle::Unix(_) | Handle::Device(_)) => {
+            Some(Handle::Tcp(_) | Handle::Pipe(_) | Handle::Unix(_) | Handle::Shared(_)) => {
                 let reply = self.write_now(id, handle, bytes, 0);
                 if reply.is_none() {
                     self.register_handle(handle);
@@ -424,10 +446,13 @@ impl Platform {
 
     /// write what a handle takes now of bytes from at on; None when it has to wait to write the rest
     fn write_now(&mut self, id: u64, handle: u64, bytes: Vec<u8>, at: usize) -> Option<Reply> {
-        let Some(fd) = self.handles.get(&handle).and_then(Handle::fd) else {
-            return Some(Reply::Error("Bad file descriptor".into()));
+        let Some(h) = self.handles.get(&handle) else { return Some(Reply::Error("Bad file descriptor".into())) };
+        let Some(fd) = h.fd() else { return Some(Reply::Error("Bad file descriptor".into())) };
+        let written = match h {
+            Handle::Shared(_) => write_ready(fd, &bytes[at..]),
+            _ => write_some(fd, &bytes[at..]),
         };
-        match write_some(fd, &bytes[at..]) {
+        match written {
             Err(e) => Some(Reply::Error(reason(&e))),
             Ok(n) if at + n == bytes.len() => Some(Reply::Done),
             Ok(n) => {
@@ -690,8 +715,7 @@ impl Platform {
             match event {
                 Event::Reply(id, reply) => self.done.push((id, reply)),
                 Event::Opened(id, Ok(f)) => {
-                    nonblock(f.as_raw_fd());
-                    let handle = self.add(Handle::Pipe(f.into()));
+                    let handle = self.add(Handle::special(f));
                     self.done.push((id, Reply::Handle(handle)));
                 }
                 Event::Opened(id, Err(e)) => self.done.push((id, Reply::Error(reason(&e)))),
@@ -806,9 +830,16 @@ fn special(path: &str) -> Special {
     use std::os::unix::fs::FileTypeExt;
     match std::fs::metadata(path).map(|m| m.file_type()) {
         Ok(t) if t.is_fifo() => Special::Fifo,
-        Ok(t) if t.is_char_device() => Special::Device,
+        Ok(t) if t.is_char_device() || t.is_socket() => Special::Device,
         _ => Special::No,
     }
+}
+
+/// open a fifo, which takes until its other end is open; non blocking, unless it is a copy of a descriptor
+fn open_fifo(path: &str, flags: i64) -> std::io::Result<File> {
+    let f = open(path, flags, 0)?;
+    // the first one keeps the other end from seeing nobody meanwhile
+    Ok(open(path, flags, libc::O_NONBLOCK).unwrap_or(f))
 }
 
 fn open(path: &str, flags: i64, more: libc::c_int) -> std::io::Result<File> {
@@ -836,11 +867,6 @@ fn done(r: std::io::Result<()>) -> Reply {
         Ok(()) => Reply::Done,
         Err(e) => Reply::Error(reason(&e)),
     }
-}
-
-fn write_all(w: &mut impl Write, bytes: &[u8]) -> std::io::Result<()> {
-    w.write_all(bytes)?;
-    w.flush()
 }
 
 /// read what there is now of fd (std's stdin would buffer, which poll cannot see)
@@ -906,6 +932,27 @@ fn write_some(fd: RawFd, bytes: &[u8]) -> std::io::Result<usize> {
         at += n as usize;
     }
     Ok(at)
+}
+
+/// write to a blocking fd what it takes now: that is ready takes at least PIPE_BUF bytes
+fn write_ready(fd: RawFd, bytes: &[u8]) -> std::io::Result<usize> {
+    let mut at = 0;
+    while at < bytes.len() && ready(fd, libc::POLLOUT) {
+        let n = write_some(fd, &bytes[at..bytes.len().min(at + libc::PIPE_BUF)])?;
+        if n == 0 {
+            break;
+        }
+        at += n;
+    }
+    Ok(at)
+}
+
+/// write all to stdout or stderr, also when another program made it non blocking
+pub fn write_std(fd: RawFd, bytes: &[u8]) -> std::io::Result<()> {
+    if fd == 1 {
+        std::io::stdout().flush()?;
+    }
+    write_all_fd(fd, bytes)
 }
 
 fn write_all_fd(fd: RawFd, bytes: &[u8]) -> std::io::Result<()> {

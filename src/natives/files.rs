@@ -39,7 +39,8 @@ pub struct Stream {
     /// the id of the command that reads, 0 when there is none
     reading: Cell<u64>,
     rclosed: Cell<bool>,
-    read_msg: RefCell<Option<Value>>,
+    /// who waits to read, longest first
+    read_msgs: RefCell<Vec<Value>>,
     read_error: RefCell<Option<String>>,
     // writing
     /// the id of the command that writes, 0 when there is none
@@ -77,12 +78,12 @@ impl Stream {
     /// the message of task when it waits to read (or write), which it does no more
     pub fn take_message(&self, task: &Gc<crate::task::Task>, read: bool) -> Option<Value> {
         let ours = |m: &Value| tasks::message_sender(m).is_some_and(|t| Gc::ptr_eq(&t, task));
-        if read {
-            return self.read_msg.borrow_mut().take_if(|m| ours(m));
-        }
-        let mut waiting = self.write_msgs.borrow_mut();
+        let mut waiting = if read { &self.read_msgs } else { &self.write_msgs }.borrow_mut();
         let at = waiting.iter().position(ours)?;
         Some(waiting.remove(at))
+    }
+    pub fn has_readers(&self) -> bool {
+        !self.read_msgs.borrow().is_empty()
     }
 }
 
@@ -135,7 +136,7 @@ fn new_file(handle: u64, kind: StreamKind, is_file: bool, unused: Option<Unused>
         eof: Cell::new(false),
         reading: Cell::new(0),
         rclosed: Cell::new(false),
-        read_msg: RefCell::new(None),
+        read_msgs: RefCell::new(vec![]),
         read_error: RefCell::new(None),
         writing: Cell::new(0),
         wclosed: Cell::new(false),
@@ -170,7 +171,7 @@ pub fn stream_done(vm: &mut Vm, s: &Gc<Stream>, read: bool, reply: Reply) {
         s.reading.set(0);
         match reply {
             // somebody else may wait to read since
-            Reply::Cancelled if s.read_msg.borrow().is_some() && !s.closed.get() => return start_read(vm, s),
+            Reply::Cancelled if s.has_readers() && !s.closed.get() => return start_read(vm, s),
             Reply::Cancelled => {}
             Reply::Bytes(b) if b.is_empty() => s.eof.set(true),
             Reply::Bytes(b) => s.inbox.borrow_mut().extend_from_slice(&b),
@@ -179,9 +180,7 @@ pub fn stream_done(vm: &mut Vm, s: &Gc<Stream>, read: bool, reply: Reply) {
             Reply::Error(e) => *s.read_error.borrow_mut() = Some(e),
             _ => s.eof.set(true),
         }
-        if let Some(m) = s.read_msg.borrow_mut().take() {
-            tasks::reply_message(vm, &m, Ok(Value::Null));
-        }
+        go_on(vm, &s.read_msgs);
     } else {
         s.writing.set(0);
         let last = std::mem::take(&mut *s.last.borrow_mut());
@@ -198,11 +197,13 @@ pub fn stream_done(vm: &mut Vm, s: &Gc<Stream>, read: bool, reply: Reply) {
         if let Reply::Error(e) = reply {
             *s.write_error.borrow_mut() = Some(e);
         }
-        write_waiters_go_on(vm, s);
+        go_on(vm, &s.write_msgs);
     }
 }
-fn write_waiters_go_on(vm: &mut Vm, s: &Stream) {
-    let waiting = std::mem::take(&mut *s.write_msgs.borrow_mut());
+/// all that wait try again, in the order they came. Those that find nothing wait again: waking only the
+/// first could lose what came, when that one is aborted before it runs
+fn go_on(vm: &mut Vm, waiting: &RefCell<Vec<Value>>) {
+    let waiting = std::mem::take(&mut *waiting.borrow_mut());
     for m in waiting {
         tasks::reply_message(vm, &m, Ok(Value::Null));
     }
@@ -373,11 +374,8 @@ fn close_stream(vm: &mut Vm, s: &Gc<Stream>) {
     } else {
         vm.host_send(Op::Close { handle: s.handle });
     }
-    let reading = s.read_msg.borrow_mut().take();
-    if let Some(m) = reading {
-        tasks::reply_message(vm, &m, Ok(Value::Null));
-    }
-    write_waiters_go_on(vm, s);
+    go_on(vm, &s.read_msgs);
+    go_on(vm, &s.write_msgs);
 }
 fn file_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = file_of(args.this()) else { return vm.fail("expected a File") };
@@ -411,16 +409,16 @@ fn io_waitread(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         tasks::reply_message(vm, &msg, Ok(Value::Null));
         return Value::Null.into();
     }
-    *s.read_msg.borrow_mut() = Some(msg);
+    awaits(&msg, s.reading.get());
+    s.read_msgs.borrow_mut().push(msg);
     if s.reading.get() == 0 {
         start_read(vm, &s);
     } else {
         vm.host_await(s.reading.get());
-        s.read_msg.borrow().iter().for_each(|m| awaits(m, s.reading.get()));
     }
     Value::Null.into()
 }
-/// have the host read for the message that waits
+/// have the host read for the messages that wait
 fn start_read(vm: &mut Vm, s: &Gc<Stream>) {
     let op = match s.kind {
         StreamKind::Byte => Op::Read { handle: s.handle },
@@ -428,7 +426,7 @@ fn start_read(vm: &mut Vm, s: &Gc<Stream>) {
         StreamKind::Udp => Op::RecvFrom { handle: s.handle },
     };
     s.reading.set(vm.host_stream(op, s.clone(), true));
-    s.read_msg.borrow().iter().for_each(|m| awaits(m, s.reading.get()));
+    s.read_msgs.borrow().iter().for_each(|m| awaits(m, s.reading.get()));
 }
 /// the sender of a message waits for command id
 fn awaits(msg: &Value, id: u64) {
@@ -958,7 +956,7 @@ impl crate::heap::Trace for Dir {
 }
 impl crate::heap::Trace for Stream {
     fn trace(&self, t: &mut crate::heap::Tracer) {
-        if let Ok(v) = self.read_msg.try_borrow() {
+        if let Ok(v) = self.read_msgs.try_borrow() {
             t.values(v.iter())
         }
         if let Ok(v) = self.write_msgs.try_borrow() {
@@ -966,8 +964,8 @@ impl crate::heap::Trace for Stream {
         }
     }
     fn clear_cells(&self) {
-        if let Ok(mut v) = self.read_msg.try_borrow_mut() {
-            *v = None;
+        if let Ok(mut v) = self.read_msgs.try_borrow_mut() {
+            v.clear();
         }
         if let Ok(mut v) = self.write_msgs.try_borrow_mut() {
             v.clear();

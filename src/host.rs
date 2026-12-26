@@ -70,6 +70,9 @@ pub enum Op {
     /// nobody waits any more for the Read, Accept or RecvFrom of a handle: when it is still waiting, it
     /// gets Reply::Cancelled. A host that cannot take it back does nothing, its reply comes later
     CancelRead { handle: u64 },
+    /// nobody waits any more for the reply of a command: when it was not started yet (a Resolve in the
+    /// queue) it gets Reply::Cancelled. A host may do nothing
+    Cancel { command: u64 },
     /// close a handle; nobody waits for the reply
     Close { handle: u64 },
     /// the names in a directory: Reply::Names
@@ -172,7 +175,7 @@ pub enum Reply {
     Bool(bool),
     /// terminal dimensions (cols, rows)
     TtySize { cols: i64, rows: i64 },
-    /// a read ended by CancelRead, that took nothing
+    /// a read ended by CancelRead that took nothing, or a command that was not started
     Cancelled,
     /// this host cannot do that
     Unsupported,
@@ -636,11 +639,12 @@ impl Vm {
                     *waiter = Waiter::Nobody;
                     self.event_done(counted);
                     self.ready_aborted(task);
+                    self.host_send(Op::Cancel { command: id });
                 }
                 Waiter::Stream(s, read) => {
                     let (s, read) = (s.clone(), *read);
                     let Some(message) = s.take_message(task, read) else { return };
-                    if read {
+                    if read && !s.has_readers() {
                         let counted = std::mem::replace(counts, false);
                         self.event_done(counted);
                         self.host_send(Op::CancelRead { handle: s.handle });
