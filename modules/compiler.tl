@@ -296,13 +296,15 @@ compile = (text, ast(=null) ->
             return {type="global",{name,pos}}
     }
     # cache the position to line information for a little bit
+    # (in bytes, as the parser counts pos and the VM reads them)
     lines = (
+        bytes = text.toBytes
         var $at = 0
         lines = List.mutable
         loop:
-            $at = text.find('\n', $at + 1)
+            $at = bytes.find('\n', $at + 1)
             if not $at:
-                lines.add(text.size)
+                lines.add(bytes.size)
                 break
             if $at: lines.add($at)
         lines.toList

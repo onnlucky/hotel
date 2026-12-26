@@ -69,6 +69,8 @@ test "changing a name that is not a var is a compile error that says so":
     assert errorOf("x = 1\nf = -> x += 1\n".eval).startsWith("cannot change 'x' on line 2: it is not a var")
     assert errorOf("x = 1\nx += 1\n".eval).startsWith("cannot change 'x' on line 2: it is not a var")
     assert errorOf("x = 1\n\n\"\$true\"\n".eval).find("in a string on line 3")
+    # characters of more than a byte above it do not move the line
+    assert errorOf("x = \"é€😀éééé\"\ny = \"ééééééé\"\nx += 1\nz = 1\n".eval).startsWith("cannot change 'x' on line 3:")
     assert errorOf("n += 1\n".eval).startsWith("cannot change 'n' on line 1: it is not defined")
     assert errorOf("class P(x):\n    inc = -> x += 1\n".eval).startsWith("cannot change 'x' on line 2: it is a field")
 
