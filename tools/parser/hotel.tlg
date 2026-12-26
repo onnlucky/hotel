@@ -300,7 +300,9 @@ contline: opnl (orkw | xorkw | andkw | isakw)
 // ---- STATEMENTS ----
 
 // we do not allow { object }: because {{ key }} -> { key=key }
-   guard: "{".. !"{" cond=expr .."}".":".. pos=pos body=bodynl
+// (`{ x = 3 }: a` meant `==` too: `{ x = 3 }` is an object, but that takes no block)
+   guard: "{".. &(setref "=" (!("{"|"}"|nl) _)* "}" .":") nocmp
+        | "{".. !"{" cond=expr .."}".":".. pos=pos body=bodynl
         | "{"..                  "}".":".. pos=pos body=bodynl
    glist: setindent g=guard gs=(.. indent guard)*           -> prepend(gs, g)
   guards: pos=pos guards=glist type=<guards>
@@ -311,15 +313,22 @@ contline: opnl (orkw | xorkw | andkw | isakw)
 // TODO keep track of indent
 // `if(c, a, b)` with something after it, `if(c, 1, 2) + 1`, is a call in an expression: see mexpr2
   ifcall*: ifkw "(".. !selfref CI arg ..",".. arg
-  ifexpr: &ifkw e=mcall &eostm                                             -> e
-        | !ifcall pos=pos ifkw. c=expr . b=block &eostm els=elifexpr               -> process_if(c, b, els, pos)
+// a condition is no place to assign: `if x = 3` meant `==`. In ( ) it can, `while (line = next()):`,
+// but only a var or a field, a new name would be gone after the `)` (see "scope" in modules/compiler.tl)
+  setref: (notkw.)* ref ("." name | "[".. garg .."]")* . &("=" !"=")
+   nocmp: setref @"`==` to compare, as `=` assigns" "=="
+    cond: nocmp
+        | e=expr                                                           -> e
+  ifexpr: (ifkw|whilekw) " ". nocmp
+        | &ifkw e=mcall &eostm                                             -> e
+        | !ifcall pos=pos ifkw. c=cond . b=block &eostm els=elifexpr               -> process_if(c, b, els, pos)
 // `while (n > 0) and more:` has a condition as if has, it is not `while(n > 0) and ...`
-        | &whilekw e=mbcall &eostm                                         -> e
-        | pos=pos whilekw. c=expr . b=block &eostm                         -> process_while(c, b, pos)
-        | e=mexpr2 pos=pos.ifkw. c=expr &eostm                             -> process_postif(c, e, pos)
-        | e=mexpr2 pos=pos.unlesskw. c=expr &eostm                         -> process_unless(c, e, pos)
+        | &whilekw !(whilekw ."(".. setref) e=mbcall &eostm                                         -> e
+        | pos=pos whilekw. c=cond . b=block &eostm                         -> process_while(c, b, pos)
+        | e=mexpr2 pos=pos.ifkw. c=cond &eostm                             -> process_postif(c, e, pos)
+        | e=mexpr2 pos=pos.unlesskw. c=cond &eostm                         -> process_unless(c, e, pos)
 // an `else` belongs to the `if` of the block it is in: not to one in a block that is indented deeper
-elifexpr: ..elseind elsekw. pos=pos ifkw. c=expr . b=block &eostm els=elifexpr     -> process_elif(c, b, els, pos)
+elifexpr: ..elseind elsekw. pos=pos ifkw. c=cond . b=block &eostm els=elifexpr     -> process_elif(c, b, els, pos)
         | elsepxr
  elsepxr: ..elseind elsekw. b=block &eostm                                 -> b
         | !(..elseind elsekw)
@@ -343,7 +352,7 @@ selfref*: pos=pos !opname !reserved name=("return"|"goto"|"break"|"continue") !l
   retarg: v=guards
         | v=retif
         | !retargs v=vparen &eostm
-   retif: !ifcall pos=pos ifkw. c=expr . b=block &eostm els=elifexpr               -> process_if(c, b, els, pos)
+   retif: !ifcall pos=pos ifkw. c=cond . b=block &eostm els=elifexpr               -> process_if(c, b, els, pos)
   assign: localvar
         | newvar
         | field
@@ -353,8 +362,8 @@ selfref*: pos=pos !opname !reserved name=("return"|"goto"|"break"|"continue") !l
 // `return (a + b) * 2` and `return (x).size` return all of that, they do not call return with (a + b)
         | pos=pos value=retref .!retargs &"(" e=garg es=(.","..garg)* &eostm -> process_tail(value, process_call(prepend(es, e), tlNull, pos))
  retargs*: "(".. ")" | "(".. !"{" !selfref CI arg ..","
-   mexpr: e=retexpr pos=pos.ifkw. c=expr &eostm                              -> process_postif(c, e, pos)
-        | e=retexpr pos=pos.unlesskw. c=expr &eostm                          -> process_unless(c, e, pos)
+   mexpr: e=retexpr pos=pos.ifkw. c=cond &eostm                              -> process_postif(c, e, pos)
+        | e=retexpr pos=pos.unlesskw. c=cond &eostm                          -> process_unless(c, e, pos)
         | e=retexpr !(.postif)                                               -> e
         | guards
         | ifexpr

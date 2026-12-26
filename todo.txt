@@ -40,7 +40,6 @@ done, the other modules not.
 Spread a list into a call, `f(a, *xs)`, and into a `return`.
 Chained comparisons `1 <= x <= 10`: support them or give a clear error.
 A `match` that switches on a value, next to guards.
-`if x = find(): ...` binds x for the block.
 `defer` runs cleanup when its scope ends, also when it throws.
 
 `[3, 1, 2].sort(a, b -> b - a)`, as in JavaScript, gives `[2, 1, 3]` without an error: the function
@@ -65,7 +64,6 @@ Errors for what people know from other languages:
   `input()`, `console.log`: only "not known". `suggest_name` (src/vm.rs) has a list of names hotel
   had before, words of other languages could go there: "use `xs.each: f -> ...`".
 - the same for members: `length` (size), `push` `append` (add), `toUpperCase` (upper), `sortBy`.
-- `if age = 12: ...`: "12 is not a function, it cannot be called", say `==`.
 - `{zoe=1}["zoe"]`: "has no 'get'", say `.zoe`, or a Map `["zoe"=1]`; `["zoe"=1].zoe`: say `["zoe"]`.
 - `function f(x) { }`, `c ? a : b`, `{a: 1}`, `(x, y=2) -> x`, `x = if c: 1 else: 2` on
   one line, `&&`: the parse error does not say what hotel writes instead.
@@ -78,6 +76,18 @@ Canvas text in the native tl: ligatures, right to left and color emoji (src/rast
 
 Types: `x(@Number)` checks nothing now, make annotations into asserts.
 A linter that warns, never errors, on shadowing, `assert (x) == 2` and such.
-More for it: `total = total + n` in a block when total is outside it (makes a local, total stays as it
-was), `!x` where a boolean is wanted (starts a task, always true), `xs.add(3)` of a List as a statement
+It needs one pass over the parse tree of the whole file (the live editor and the repl compile a statement
+at a time) that collects the assignments and reads of each name. A comment that names the warning, on the
+line or the one above (`# ok: number`), silences it. Its first warnings:
+- shadowing: a block or function assigns a name that exists outside it and is no var, and never reads the
+  new one: `total = total + n` in an `each`. `local total = ...` says it is meant.
+- a number as a condition, `if n % 2:`, `while (n = n - 1):`: "true for any number, 0 too; did you mean
+  `!= 0`?". 0 stays true: `stock["figs"] or 10` has to give 0 when there are 0 figs. When:
+  - the condition (or a side of an `and`, `or`, `not` in one) is arithmetic or a `.size` itself, also when
+    it could be undefined, `if xs[i] % 2:`: an undefined check is written `if xs[i]:`.
+  - it is a name that only gets numbers: literals, arithmetic, `n -= 1`, `.size`. `var n = 10` then
+    `while n:` never ends. A parameter, lookup or call can be anything: no warning, so none for
+    `var next = 0` then `while (next = queue.pop):`.
+  - never for the value of an `or`: `price = m[k] * 2 or 0` is a default, undefined passes through the `*`.
+More for it: `!x` where a boolean is wanted (starts a task, always true), `xs.add(3)` of a List as a statement
 (the new list is lost), `2 ^ 3` (xor, `**` is power).

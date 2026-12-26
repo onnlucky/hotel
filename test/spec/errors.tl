@@ -113,3 +113,48 @@ test "isa of errors":
     assert Error("x") isa Error and UndefinedError("x") isa Error and UndefinedError("x") isa UndefinedError
     dead = (!(Task.current.value)).result
     assert dead isa DeadlockError and dead isa Error
+
+test "a condition does not assign, it compares":
+    said = code -> (found = parsehint.explain(code); [found.line, found.col, found.label])
+    want = "did you mean `==`?"
+    assert said("if a = 3: 1") == [1, 6, want] and said("while a = 3: 1") == [1, 9, want]
+    assert said("1 if a = 3") == [1, 8, want] and said("1 unless a = 3") == [1, 12, want]
+    assert said("if b: 1\nelse if a = 3: 1") == [2, 11, want]
+    assert said("x = if a = 3: 1") == [1, 10, want] and said("f = ->\n    return if a = 3\n    1") == [2, 17, want]
+    assert said("if not a = 3: 1") == [1, 10, want] and said("if b and a = 3: 1") == [1, 12, want]
+    assert said("if a[1] = 3: 1") == [1, 9, want] and said("if a.b = 3: 1") == [1, 8, want]
+    assert said("{ b }: 1\n{ a = 3 }: 2") == [2, 5, want]
+    assert ["f(a) = 3", "x 3 = 4"].map(code -> said(code)[3]) == ["unexpected `=`", "unexpected `=`"]
+    assigns = "did you mean `==` in the assert on line 1? `a = ...` does not compare"
+    assert errorOf("assert a = 3".eval) == assigns and errorOf('assert a = 3, "why"'.eval) == assigns
+    # with another mistake next to it, there is no one fix
+    assert said("if a = 3\n    1")[3] == "expected `==` to compare, as `=` assigns"
+
+test "in ( ) only a var or a field can be set, a new name would be gone":
+    said = name -> "did you mean `==` on line 1? An assignment in ( ) can only set a var, '$name' is a new name"
+    assert errorOf("(a = 3)".eval) == said("a") and errorOf("a = 1; if (a = 3): 1".eval) == said("a")
+    assert errorOf("(var a = 3)".eval) == said("a") and errorOf("(a, b = 3)".eval) == said("a")
+    assert errorOf('"$(a = 3)"'.eval) == said("a")
+    # a var
+    q = [3, 2, 1].mutable
+    seen = List.mutable
+    var x = 0
+    while (x = q.pop): seen.add(x)
+    assert seen.toList == [1, 2, 3]
+    q.add(5)
+    while(x = q.pop): seen.add(x)
+    assert seen[-1] == 5
+    if (x = 7) > 6: seen.add(x)
+    assert x == 7 and seen[-1] == 7
+    # a var field
+    mutable class C(var n):
+        change = v -> (if (n = v): "set $n")
+    c = C(1)
+    assert c.change(4) == "set 4"
+    assert (c.n = 6) == 6 and c.n == 6
+    # a scope with more in it, a map, an object, and a name for a function or class
+    v = (y = 3; y + 1)
+    assert v == 4 and [a = 5].size == 1 and {b = 1}.b == 1
+    r = (f = z -> z + 1)(2)
+    p = (class P(p))(2)
+    assert r == 3 and p.p == 2

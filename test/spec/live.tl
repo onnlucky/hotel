@@ -87,6 +87,10 @@ test "guards below each other are one statement":
     assert shows(code, "restart") == ["5", "\"five\"", "6"]
     assert shows(code.replace("x = 5", "x = 2")) == ["2", "\"many\"", "3"]
 
+test "a var of a statement above can be set in a condition, a new name can not":
+    assert shows("var n = 3\nif (n = 5): n\nn", "restart") == ["3", "5", "5"]
+    assert shows("n = 3\nif (n = 5): n", "restart")[2] == "did you mean `==` on line 2? An assignment in ( ) can only set a var, 'n' is a new name"
+
 test "a parse error says what is wrong in the words of the command line":
     assert shows("x = )", "restart") == ["parse error: expected a value"]
     assert shows("x 3 = 4", "restart") == ["parse error: unexpected `=`"]

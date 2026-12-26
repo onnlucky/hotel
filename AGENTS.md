@@ -373,6 +373,9 @@ loop:                             # infinite loop, exit with break or return
     if done: break
 while n < 10:
     n += 1
+while (line = next()): print line # `if line = next():` is a parse error ("did you mean `==`?"): in ( ) an
+                                  # assignment is a value, but only of a var or a var field; a new name there
+                                  # (`x = (y = 3)`) is a compile error (`checkBinding` in the compiler)
 
 # guards: the idiomatic multi-way conditional, also usable as an expression
 kind = { x == 1 }: "one"

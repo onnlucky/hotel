@@ -88,7 +88,7 @@ parseErrorAt = msg ->
 # what the parser said (the message parseErrorAt gives) in words: "expected a value"
 inWords = msg ->
     said = msg["parse error: ".size + 1:]
-    { said.startsWith("a ") or said.startsWith("an ") }: "expected $said"
+    { said.startsWith("a ") or said.startsWith("an ") or said.startsWith("`==`") }: "expected $said"
     { said == "end of expression"                    }: "expected the end of the expression"
     {                                                }: said
 
@@ -98,6 +98,8 @@ inWords = msg ->
 # space it needs, ` ->`) goes before
 # column col of line (both from 1, in the statement; col past the end of the line is at its end)
 CLOSING = Regex("a closing '(.)'")
+# the start of a condition, before a `=` in it
+CONDITION = Regex("(^|[^$$@a-zA-Z0-9_])(if|while|unless|assert|and|or|not) |[{]")
 parses = text ->
     catch: e -> return false
     compiler.parse(text)
@@ -128,6 +130,11 @@ repairHint = text, at, msg ->
     # after the token at the error position
     var $after = $ecol
     while $after <= line.size and line[$after] != ' ' and line[$after] != ',' and line[$after] != ')' and line[$after] != ']' and line[$after] != '}': $after += 1
+    # a `=` in a condition, which compares: `if a and b = 3`
+    if line[$ecol] == "=" and CONDITION.find(line[:$ecol - 1]):
+        changed = lines.mutable
+        changed[$eline] = line[:$ecol - 1] + "=" + line[$ecol:]
+        if parses(changed.join("\n")): return {line=$eline, col=$ecol, insert="=", label="did you mean `==`?"}
     tries = List.mutable()
     m = isString(msg) and CLOSING.match(msg)
     want = { m                                           }: m[1]

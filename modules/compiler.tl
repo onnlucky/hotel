@@ -400,6 +400,10 @@ compile = (text, ast(=null) ->
     # The check keeps both sides of a comparison, so a failing assert shows them, each evaluated once.
     COMPARISONS = [|"==", "!=", "<", "<=", ">", ">="|]
     assertCall = scope, term ->
+        # `assert a = 3` reads as a named argument, that nothing would check
+        (term?args or []).each: a ->
+            if a?n and a.n != "string" and a.n != "condition":
+                failAt(term.pos, "did you mean `==` in the assert on line ", "? `$(a.n) = ...` does not compare")
         given = (term?args or []).filter(a -> not a?n)
         code = (term?args or []).find(a -> a?n == "string")
         if term?block or given.isEmpty or not code: return null
@@ -527,6 +531,23 @@ compile = (text, ast(=null) ->
         { term?synthetic }: null
         {                }: [skip + 1, size]
 
+    # `(x = 3)`: a ( ) with nothing but an assignment. Setting a var or a field gives its value,
+    # `while (line = next()):`; a new name would be gone after the `)`, so it is likely a `==`
+    checkBinding = scope, term ->
+        if term.body.size != 1: return null
+        stm = term.body[1]
+        # `(name = x -> ...)` and a class get their name this way, and nobody compares with one
+        if stm?value?type == "class" or stm?value?type == "function": return null
+        targets = { stm?type == "assign"      }: [stm.to]
+                  { stm?type == "multiassign" }: stm.multi
+                  {                           }: return null
+        isNew = to ->
+            { to.type == "local" }: not isVarName(scope, to.name)
+            {                    }: to.type != "field"
+        if not targets.all(isNew): return null
+        to = targets[1]
+        failAt(to.pos, "did you mean `==` on line ", "? An assignment in ( ) can only set a var, '$(to.name)' is a new name")
+
     lextop = scope, term, linkframe ->
         frame = { isFrame(linkframe) }: linkframe
                 {                    }: null
@@ -546,6 +567,7 @@ compile = (text, ast(=null) ->
             stmts = sourceStatements(term, defaults.size, body.size)
             {type="block",{scope,args,body,stmts},locals=scope.locals.toList,pos=term.pos}
         { term.type == "scope" }:
+            checkBinding(scope, term)
             args = (term?as or []).map(arg, n -> scope.addarg(plainArg(arg).name, arg.pos); argspec(arg))
             defaults = argdefaults(scope, term?as or [])
             body = defaults + term.body.map(stm -> lex(scope, stm))

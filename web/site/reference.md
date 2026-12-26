@@ -159,6 +159,10 @@ xs.each: x, i -> print "$i: $x"
 while n < 10:
     n += 1
 
+var line = null
+while (line = input.readLine):          # in ( ) a var can be set in a condition
+    print line
+
 loop:
     line = input.readLine
     if not line: break
