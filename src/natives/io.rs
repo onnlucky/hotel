@@ -256,11 +256,12 @@ fn buffer_bytes(v: Option<&Value>) -> Option<Vec<u8>> {
     }
 }
 
-/// _Module_new(buffer, name): load compiled code
+/// _Module_new(buffer, name, link): load compiled code; link is the frame it was compiled to continue from
 fn module_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(bytes) = buffer_bytes(args.get(0)) else { return vm.fail("require a buffer as args[1]") };
     let name = str_arg(args, 1).unwrap_or_else(Str::empty);
-    match crate::code::load_module(&bytes, name) {
+    let link = super::frames::frame_of(args.get(2));
+    match crate::code::load_module(&bytes, name, link.as_ref().map(|f| &*f.closure.code)) {
         Ok(m) => {
             vm.modules.push(m.clone());
             Value::Module(m).into()

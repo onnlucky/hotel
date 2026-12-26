@@ -120,7 +120,7 @@ fn checkout_modules() -> Option<String> {
 
 /// boot init (a compiled module) with args, as tl does
 fn run(init: &[u8], name: &str, compiler: Vec<u8>, module_path: Option<String>, script_args: &[String]) {
-    let module = match load_module(init, Str::new(name)) {
+    let module = match load_module(init, Str::new(name), None) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("error loading init: {}", e);
@@ -187,7 +187,7 @@ fn tool(mode: &str, file: &str) {
         eprintln!("unable to load: {}: {}", file, e);
         exit(1)
     });
-    let module = match load_module(&buf, Str::new(file)) {
+    let module = match load_module(&buf, Str::new(file), None) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("error loading: {}", e);

@@ -185,7 +185,7 @@ pub unsafe extern "C" fn hotel_boot(args: *mut u8, args_len: usize) -> i32 {
             s.out = b"no /modules/init.tlb".to_vec();
             return -1;
         };
-        let module = match load_module(&init, Str::new("/modules/init.tlb")) {
+        let module = match load_module(&init, Str::new("/modules/init.tlb"), None) {
             Ok(m) => m,
             Err(e) => {
                 s.out = format!("error loading init: {}", e).into_bytes();

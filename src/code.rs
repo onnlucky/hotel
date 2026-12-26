@@ -277,6 +277,7 @@ pub struct Lazy {
 struct Reader<'a> {
     buf: &'a [u8],
     at: usize,
+    link: Option<&'a Code>,
 }
 
 type LoadResult<T> = Result<T, String>;
@@ -400,6 +401,13 @@ impl<'a> Reader<'a> {
                 Value::Object(o) => o.get_str(k),
                 _ => None,
             }
+        };
+        let (localnames, localvars) = match get(&debuginfo, "base") {
+            Some(Value::Int(base)) => match self.link {
+                Some(link) if link.localnames.items.len() as i64 == base => after(link, &localnames, localvars.as_ref()),
+                _ => return Err("this code continues from another frame".into()),
+            },
+            _ => (localnames, localvars),
         };
         let lst = |v: Option<Value>| match v {
             Some(Value::List(l)) => l,
@@ -589,11 +597,26 @@ fn scan(ops: &[u8]) -> LoadResult<(usize, Vec<usize>)> {
     Ok((maxdepth, stmts))
 }
 
+/// the names of the locals of code that continues from a frame of link, and which are vars
+fn after(link: &Code, names: &Gc<List>, vars: Option<&Gc<List>>) -> (Gc<List>, Option<Gc<List>>) {
+    let base = link.localnames.items.len();
+    let all = link.localnames.items.iter().chain(names.items.iter()).cloned().collect();
+    let is_var = |l: Option<&Gc<List>>, i: usize| l.is_some_and(|l| l.items.get(i).is_some_and(|v| v.truthy()));
+    let all_vars = (0..base).map(|i| is_var(link.localvars.as_ref(), i)).chain((0..names.items.len()).map(|i| is_var(vars, i)));
+    let list = |v: Value| match v {
+        Value::List(l) => l,
+        _ => empty_list(),
+    };
+    let any = link.localvars.is_some() || vars.is_some();
+    (list(Value::list(all)), any.then(|| list(Value::list(all_vars.map(Value::Bool).collect()))))
+}
+
 /// the code a module's loader made, to point at the module once it is made
 type Codes = RefCell<Vec<Gc<Code>>>;
 
 /// load a module from the bytes of a .tlb file; its globals are linked to Unknown
-pub fn load_module(buf: &[u8], name: Str) -> LoadResult<Gc<Module>> {
+/// link is the code of the frame it was compiled to continue from: the first locals of its main code
+pub fn load_module(buf: &[u8], name: Str, link: Option<&Code>) -> LoadResult<Gc<Module>> {
     if buf.len() < 4 || &buf[..4] != b"tl01" {
         return Err("not a module".into());
     }
@@ -601,7 +624,7 @@ pub fn load_module(buf: &[u8], name: Str) -> LoadResult<Gc<Module>> {
     let codes: Codes = RefCell::new(vec![]);
     let module = {
         let weak = &codes;
-        let mut r = Reader { buf, at: 4 };
+        let mut r = Reader { buf, at: 4, link };
         let mut data: Vec<Value> = vec![];
         let res: LoadResult<()> = (|| {
             let b1 = r.byte()?;

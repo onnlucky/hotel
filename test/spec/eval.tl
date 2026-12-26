@@ -64,3 +64,24 @@ test "reading a local whose assignment threw gives null":
     h = "q = (-> p)".eval(frame=f, {})
     h.run
     assert "q()".eval(frame=h, {}).run == null
+
+test "code that continues from a frame is not larger when that has many names":
+    first = (1.to(1000).map(i -> "x$i = $i").join("\n") + "\nvar n = 1").eval(frame=true)
+    first.run
+    code = compiler.compile("y = x7 + x1000; n += y; x7 = 5; f = -> x7 + x8", null, link=first)
+    assert code.size < 500
+    next = compiler.load(code, link=first, _env).frame(link=first)
+    next.run
+    assert next.size == 1004
+    _, name, type = next.get(1001)
+    assert toString(name) == "n" and type == "var"
+    last = "[n, y, x7, x8, f()]".eval(frame=next)
+    assert last.run == [1008, 1007, 5, 8, 13]
+
+test "code that continues from a frame does not load without it":
+    first = "x = 1; y = 2".eval(frame=true)
+    first.run
+    code = compiler.compile("x + y", null, link=first)
+    assert not try(compiler.load(code, _env), null)
+    assert not try(compiler.load(code, link="x = 1".eval(frame=true), _env), null)
+    assert compiler.load(code, link=first, _env).frame(link=first).run == 3

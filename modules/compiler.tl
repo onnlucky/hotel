@@ -201,7 +201,7 @@ compile = (text, ast(=null) ->
                 # otherwise create the name now
                 type = "local"
                 _, id = ids.add({{name,type},at=List.mutable(pos)})
-                _, at = this.locals.add(name)
+                at = this.addLocal(name)
                 this.names[name] = {arg=false,{at,id,fn,type}}
             return fn
         addOpenClass = class, name ->
@@ -213,9 +213,24 @@ compile = (text, ast(=null) ->
                 ref = this.names[name]
                 return ref.at, ref.id
             _, id = ids.add({{name,type},at=List.mutable(pos)})
-            _, at = this.locals.add(name)
+            at = this.addLocal(name)
             this.names[name] = {arg=false,{at,id,type}}
             return at, id
+        # the names of the link frame come first
+        addLocal = name ->
+            _, at = this.locals.add(name)
+            at + this.base
+        # a name of the link frame; they are looked up when used: a repl may have thousands
+        linkedName = name ->
+            at, type, value = _frame_find(this.frame, name)
+            if not at: return null
+            type = type or "local"
+            _, id = ids.add({{name,type},at=List.mutable(null)})
+            linked.add(id)
+            # a class from before: its members, for the classes that extend it
+            if isUserClass(value): ids[id] = Object.set(ids[id], "members", _class_members(value).toMap)
+            this.names[name] = {arg=false,{at,id,type}}
+            this.names[name]
         close = ->
             this.names.each(name, ref ->
                 if functions[ref?fn]?open: closefn(ref.fn)
@@ -249,7 +264,9 @@ compile = (text, ast(=null) ->
             if name == "break": return this.gbreak(0, pos, [])
             if name == "continue": return this.gcontinue(0, pos, [])
             # a constructor argument that is a field is that field in functions and blocks inside it
-            found = this.names[name]
+            own = this.names[name]
+            found = { own or not this.frame }: own
+                    {                       }: this.linkedName(name)
             ref = { found?field and level }: null
                   {                       }: found
             if used and ref and not args["peek"] and linked.has(ref.id): used.add(name)
@@ -299,9 +316,11 @@ compile = (text, ast(=null) ->
 
     # block: args and this are those of the parent; returns: return ends this scope (a function,
     # or a ( ) scope, which is a block otherwise)
-    Scope = parent, block(=null), returns(=null), ctor -> {
+    # frame: the frame the main code continues from, which has the first base locals
+    Scope = parent, block(=null), returns(=null), ctor, frame(=null) -> {
         class = ScopeClass
-        {parent, block, returns}
+        {parent, block, returns, frame}
+        base = frame?size or 0
         parentVisible = parent?locals.size or 0
         block = block or false
         returns = returns or false
@@ -500,16 +519,9 @@ compile = (text, ast(=null) ->
         {                }: [skip + 1, size]
 
     lextop = scope, term, linkframe ->
-        scope = Scope(scope, term.type != "function", term.type == "scope")
-        if isFrame(linkframe):
-            var $at = 0
-            loop:
-                value, name, type, pos = linkframe.get(($at += 1))
-                if not name: break
-                _, id = scope.add(name, pos, type=type)
-                linked.add(id)
-                # a class from before: its members, for the classes that extend it
-                if isUserClass(value): ids[id] = Object.set(ids[id], "members", _class_members(value).toMap)
+        frame = { isFrame(linkframe) }: linkframe
+                {                    }: null
+        scope = Scope(scope, term.type != "function", term.type == "scope", false, frame)
         { term.type == "function" }:
             args = (term?as or []).map(arg, n -> scope.addarg(plainArg(arg).name, arg.pos); argspec(arg))
             defaults = argdefaults(scope, term?as or [])
@@ -1225,7 +1237,10 @@ compile = (text, ast(=null) ->
     main = lextop(Scope(null), ast or parse(text), args.get("link", null))
     # TODO wait until stable? as closing functions might produce new functions ...
     3.times: functions.each: fn, n -> if fn.open: closefn(n)
-    writeCode(main, "<main>", {line=lineFromPos(main.pos),text="",offset=0,lines=lines})
+    var info = {line=lineFromPos(main.pos),text="",offset=0,lines=lines}
+    # base: how many locals of the link frame come before its own; load adds their names
+    if main.scope.base > 0: info = Object.set(info, {base=main.scope.base})
+    writeCode(main, "<main>", info)
     buf = Buffer.new
     # the literals, then the globals, then main
     buf.write("tl01", encodeInt(datas.size + 1), datas[:-2], encodeList(globalNames), datas[-1])
@@ -1294,7 +1309,7 @@ load = bytes ->
                                  buf = compile(bytes, ast, buffer=true, link=args.get("link", null))
                                  #print "compiled", args["name"], (time() - start)
                                  buf
-    m = _Module_new(bytes, args["name"] or "")
+    m = _Module_new(bytes, args["name"] or "", args.get("link", null))
 
     envs = args[2:]
     m = { envs.size > 0 }: links = _module_links(m).map(name -> name_from(envs, name))

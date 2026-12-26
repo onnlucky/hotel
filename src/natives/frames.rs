@@ -20,6 +20,13 @@ pub struct FrameValue {
     pub ran: Cell<bool>,
 }
 
+impl FrameValue {
+    /// whether the local at is a var
+    pub fn is_var(&self, at: usize) -> bool {
+        self.closure.code.localvars.as_ref().is_some_and(|l| l.items.get(at).is_some_and(|v| v.truthy()))
+    }
+}
+
 impl Opaque for FrameValue {
     fn kind_name(&self) -> &'static str {
         "Frame"
@@ -53,10 +60,26 @@ fn code_of(v: Option<&Value>) -> Option<Gc<Code>> {
 pub fn install(vm: &mut Vm) {
     vm.natives(&[
         ("_module_frame", module_frame),
+        ("_frame_find", frame_find),
         ("_module_codes", module_codes),
         ("_module_code_at", module_code_at),
         ("_closure_with_code", closure_with_code),
     ]);
+}
+
+/// _frame_find(frame, name): where the last local called name is in frame, its type ("var" or null) and
+/// value; null when it has none
+fn frame_find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(f) = frame_of(args.get(0)) else { return vm.fail("expected a frame") };
+    let Some(Value::Str(name)) = args.get(1) else { return vm.fail("expected a name") };
+    let names = f.env.names();
+    let Some(at) = names.iter().rposition(|n| matches!(n, Value::Str(s) if s.ptr_eq(name) || s.as_str() == name.as_str()))
+    else {
+        return Value::Null.into();
+    };
+    let ty = if f.is_var(at) { Value::sym("var") } else { Value::Null };
+    let value = f.env.get_var(at).unwrap_or(Value::Null);
+    Value::Result(gc(vec![Value::Int(at as i64 + 1), ty, value])).into()
 }
 
 /// _module_frame(module, args, link): a frame that runs the body of module, continuing from frame
@@ -130,8 +153,7 @@ pub fn frame_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(at) = super::kinds::at_offset(args.get(0), f.env.size()) else { return Value::undef().into() };
     let value = f.env.get_var(at).unwrap_or(Value::Null);
     let name = f.env.names().get(at).cloned().unwrap_or(Value::Null);
-    let var = f.closure.code.localvars.as_ref().is_some_and(|l| l.items.get(at).is_some_and(|v| v.truthy()));
-    let ty = if var { Value::sym("var") } else { Value::Null };
+    let ty = if f.is_var(at) { Value::sym("var") } else { Value::Null };
     Value::Result(gc(vec![value, name, ty, Value::Null])).into()
 }
 
