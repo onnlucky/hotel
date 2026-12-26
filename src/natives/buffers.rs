@@ -248,7 +248,7 @@ fn write_one(out: &mut Vec<u8>, v: &Value) -> Result<(), String> {
                 return Ok(());
             }
             if let Some(from) = downcast_opaque::<Buffer>(o) {
-                out.extend_from_slice(&from.bytes());
+                out.extend_from_slice(&from.data.borrow()[*from.read.borrow()..]);
                 from.did_read(from.size());
                 return Ok(());
             }
@@ -596,14 +596,50 @@ impl Buffer {
     pub fn did_read(&self, n: usize) {
         *self.read.borrow_mut() += n;
     }
-    /// writing drops what was read (it can no longer be rewound)
+    /// writing drops what was read (it can no longer be rewound); its memory is used again once it is
+    /// half of all, so that many small reads and writes do not move the rest each time
     pub fn write(&self, b: &[u8]) {
-        self.compact();
+        let read = *self.read.borrow();
+        self.floor.set(read);
+        if read * 2 >= self.data.borrow().len() {
+            self.compact();
+        }
         self.data.borrow_mut().extend_from_slice(b);
     }
     pub fn compact(&self) {
         let r = std::mem::take(&mut *self.read.borrow_mut());
         self.data.borrow_mut().drain(..r);
+        self.floor.set(0);
+        if let Some(l) = self.looked.borrow_mut().as_mut() {
+            l.from = l.from.saturating_sub(r);
+            l.to = l.to.saturating_sub(r);
+        }
+    }
+    pub fn clear(&self) {
+        self.data.borrow_mut().clear();
+        *self.read.borrow_mut() = 0;
+        self.floor.set(0);
+        *self.looked.borrow_mut() = None;
+    }
+    /// where needle first starts in data, from position from and ending before upto (positions in data).
+    /// Remembers where it is not, for a stream that looks again each time more bytes came
+    fn position(&self, needle: &[u8], from: usize, upto: usize) -> Option<usize> {
+        let data = self.data.borrow();
+        let mut looked = self.looked.borrow_mut();
+        let known = looked.as_ref().filter(|l| l.needle == needle && l.from <= from && from <= l.to);
+        let (first, start) = known.map_or((from, from), |l| (l.from, l.to));
+        if start < upto {
+            if let Some(at) = find_bytes(&data[start..upto], needle) {
+                return Some(start + at);
+            }
+        }
+        // the last positions had no room for all of needle
+        let to = (upto + 1).saturating_sub(needle.len()).max(start);
+        match looked.as_mut().filter(|l| l.needle == needle) {
+            Some(l) => (l.from, l.to) = (first, to),
+            None => *looked = Some(Looked { needle: needle.to_vec(), from: first, to }),
+        }
+        None
     }
     /// take at most max bytes from the front
     pub fn take(&self, max: usize) -> Vec<u8> {
@@ -613,6 +649,55 @@ impl Buffer {
         self.did_read(n);
         b
     }
+}
+
+/// needle does not start at any of the positions from up to (not including) to of a Buffer's data
+pub struct Looked {
+    needle: Vec<u8>,
+    from: usize,
+    to: usize,
+}
+
+/// the position of a byte; looks at a block at a time, which compiles to vector instructions
+fn find_byte(d: &[u8], byte: u8) -> Option<usize> {
+    let mut at = 0;
+    for block in d.chunks_exact(64) {
+        if block.iter().fold(false, |found, b| found | (*b == byte)) {
+            break;
+        }
+        at += 64;
+    }
+    d[at..].iter().position(|b| *b == byte).map(|i| at + i)
+}
+/// the position where needle (not empty) first starts in d
+fn find_bytes(d: &[u8], needle: &[u8]) -> Option<usize> {
+    let (&first, rest) = needle.split_first()?;
+    let mut at = 0;
+    while at + needle.len() <= d.len() {
+        at += find_byte(&d[at..=d.len() - needle.len()], first)?;
+        if d[at + 1..].starts_with(rest) {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
+
+/// how many bytes at the end of d are the start of a character that is cut short, 0 to 3
+fn cut_short(d: &[u8]) -> usize {
+    for n in 1..=d.len().min(3) {
+        if d[d.len() - n] & 0xC0 != 0x80 {
+            return match std::str::from_utf8(&d[d.len() - n..]) {
+                Err(e) if e.valid_up_to() == 0 && e.error_len().is_none() => n,
+                _ => 0,
+            };
+        }
+    }
+    0
+}
+/// bytes read as utf8, each invalid part as U+FFFD
+pub fn text_value(d: &[u8]) -> Value {
+    Value::Str(crate::value::Str::new(&String::from_utf8_lossy(d)))
 }
 
 pub fn buffer_value(b: Buffer) -> Value {
@@ -683,14 +768,13 @@ pub fn compact(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. Buffer.clear: remove all bytes, read or not
 pub fn clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = buf!(vm, args);
-    b.data.borrow_mut().clear();
-    *b.read.borrow_mut() = 0;
+    b.clear();
     args.target.clone().unwrap().into()
 }
 //. Buffer.rewind: make the bytes already read available again; not possible after a `write`
 pub fn rewind(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = buf!(vm, args);
-    *b.read.borrow_mut() = 0;
+    *b.read.borrow_mut() = b.floor.get();
     args.target.clone().unwrap().into()
 }
 //. Buffer.read(max): remove at most `max` bytes from the front and return them as `Bytes`; without `max` all of them
@@ -702,28 +786,55 @@ pub fn read(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 //. Buffer.readString(max): like `read`, but returns a string, reading the bytes as utf8
 //. a character cut short at the end stays in the buffer; any other invalid bytes become U+FFFD
-/// readString(len): bytes that are no valid utf8 become U+FFFD; a character cut short at the end
-/// stays unread, the rest of it may come later
 pub fn read_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = buf!(vm, args);
     let max = b.size() as i64;
     let len = int_or(args.get(0), max).clamp(0, max) as usize;
     let r = *b.read.borrow();
-    let bytes = b.data.borrow()[r..r + len].to_vec();
-    let mut keep = bytes.len();
-    // a character cut short at the end: an incomplete but so far valid sequence
-    if let Err(e) = std::str::from_utf8(&bytes) {
-        if e.error_len().is_none() {
-            keep = e.valid_up_to();
-            let tail = &bytes[keep..];
-            if tail.is_empty() {
-                keep = bytes.len();
-            }
-        }
-    }
-    let s = String::from_utf8_lossy(&bytes[..keep]).into_owned();
+    let (text, keep) = {
+        let data = b.data.borrow();
+        let part = &data[r..r + len];
+        let keep = len - cut_short(part);
+        (text_value(&part[..keep]), keep)
+    };
     b.did_read(keep);
-    Value::string(s).into()
+    text.into()
+}
+/// Buffer._text(max, end): readString for a stream: when not even one character fits in max bytes, that
+/// one character, or "" when the rest of it has to come yet. At the end of the stream (end is true)
+/// nothing more comes, and a character cut short becomes U+FFFD
+pub fn buffer_text(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let b = buf!(vm, args);
+    let size = b.size();
+    let len = int_or(args.get(0), size as i64).clamp(0, size as i64) as usize;
+    let end = args.get(1).is_some_and(|v| v.truthy());
+    let r = *b.read.borrow();
+    let (text, keep) = {
+        let data = b.data.borrow();
+        let rest = &data[r..];
+        let mut keep = len - cut_short(&rest[..len]);
+        if end && len == size {
+            keep = len;
+        } else if keep == 0 && len > 0 {
+            // the first character, of at most 4 bytes, when it is all there
+            let start = &rest[..size.min(4)];
+            keep = (len + 1..=start.len()).find(|n| cut_short(&start[..*n]) == 0).unwrap_or(if end { size } else { 0 });
+        }
+        (text_value(&rest[..keep]), keep)
+    };
+    b.did_read(keep);
+    text.into()
+}
+/// Buffer._line: take the next line and return it without its new line, or null (and take nothing) when
+/// there is no new line yet
+pub fn buffer_line(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let b = buf!(vm, args);
+    let r = *b.read.borrow();
+    let size = b.data.borrow().len();
+    let Some(at) = b.position(b"\n", r, size) else { return Value::Null.into() };
+    let text = text_value(&b.data.borrow()[r..at]);
+    b.did_read(at + 1 - r);
+    text.into()
 }
 //. Buffer.readByte: remove the first byte and return it as a number, or null if the buffer is empty
 pub fn read_byte(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -731,7 +842,9 @@ pub fn read_byte(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if b.size() == 0 {
         return Value::Null.into();
     }
-    Value::Int(b.take(1)[0] as i64).into()
+    let byte = b.data.borrow()[*b.read.borrow()];
+    b.did_read(1);
+    Value::Int(byte as i64).into()
 }
 //. Buffer.write(*values): add the bytes of the values at the end; returns how many bytes that were
 //. [values] numbers from 0 to 255, strings (as utf8), `Bytes`, buffers (which are read), or lists of those
@@ -777,8 +890,6 @@ pub fn find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if from >= upto {
         return Value::Null.into();
     }
-    let data = b.bytes();
-    let hay = &data[from..upto];
     let needle: Vec<u8> = match &what {
         Value::Str(s) => s.as_str().as_bytes().to_vec(),
         Value::Opaque(o) if downcast_opaque::<Bytes>(o).is_some() => downcast_opaque::<Bytes>(o).unwrap().0.to_vec(),
@@ -789,8 +900,9 @@ pub fn find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if needle.is_empty() {
         return Value::Int(from as i64 + 1).into();
     }
-    match hay.windows(needle.len()).position(|w| w == needle.as_slice()) {
-        Some(i) => Value::Int((from + i + 1) as i64).into(),
+    let r = *b.read.borrow();
+    match b.position(&needle, r + from, r + upto) {
+        Some(at) => Value::Int((at - r + 1) as i64).into(),
         None => Value::Null.into(),
     }
 }
@@ -807,8 +919,10 @@ pub fn starts_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         },
     };
     let s = start.as_str().as_bytes();
-    let data = b.bytes();
-    Value::Bool(size - from >= s.len() && &data[from..from + s.len()] == s).into()
+    let data = b.data.borrow();
+    let starts = data[*b.read.borrow() + from..].starts_with(s);
+    drop(data);
+    Value::Bool(starts).into()
 }
 //. Bytes.toString: the bytes written as code, like `Bytes(0x01, "text")`; use `String(bytes)` to read them as text
 pub fn bytes_to_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {

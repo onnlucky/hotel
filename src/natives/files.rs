@@ -28,6 +28,8 @@ pub enum StreamKind {
 pub struct Stream {
     pub handle: u64,
     pub kind: StreamKind,
+    /// opened by its path: losing a write to it is an error, also when it is closed
+    is_file: bool,
     closed: Cell<bool>,
     // reading
     inbox: RefCell<Vec<u8>>,
@@ -41,7 +43,8 @@ pub struct Stream {
     // writing
     writing: Cell<bool>,
     wclosed: Cell<bool>,
-    write_msg: RefCell<Option<Value>>,
+    /// who waits until the write is done: the task writing, and the ones that close it
+    write_msgs: RefCell<Vec<Value>>,
     write_error: RefCell<Option<String>>,
     /// closed while a write was still being done: the host closes it once that is done
     close_after_write: Cell<bool>,
@@ -100,13 +103,14 @@ pub fn file_value(vm: &Vm, handle: u64) -> Value {
 }
 
 fn file_value_kind(vm: &Vm, handle: u64, kind: StreamKind) -> Value {
-    new_file(handle, kind, Some(vm.host.unused.clone()))
+    new_file(handle, kind, false, Some(vm.host.unused.clone()))
 }
 
-fn new_file(handle: u64, kind: StreamKind, unused: Option<Unused>) -> Value {
+fn new_file(handle: u64, kind: StreamKind, is_file: bool, unused: Option<Unused>) -> Value {
     let stream = gc(Stream {
         handle,
         kind,
+        is_file,
         closed: Cell::new(false),
         inbox: RefCell::new(vec![]),
         accepted: RefCell::new(VecDeque::new()),
@@ -118,7 +122,7 @@ fn new_file(handle: u64, kind: StreamKind, unused: Option<Unused>) -> Value {
         read_error: RefCell::new(None),
         writing: Cell::new(false),
         wclosed: Cell::new(false),
-        write_msg: RefCell::new(None),
+        write_msgs: RefCell::new(vec![]),
         write_error: RefCell::new(None),
         close_after_write: Cell::new(false),
         shutdown_after_write: Cell::new(false),
@@ -167,9 +171,13 @@ pub fn stream_done(vm: &mut Vm, s: &Gc<Stream>, read: bool, reply: Reply) {
         if let Reply::Error(e) = reply {
             *s.write_error.borrow_mut() = Some(e);
         }
-        if let Some(m) = s.write_msg.borrow_mut().take() {
-            tasks::reply_message(vm, &m, Ok(Value::Null));
-        }
+        write_waiters_go_on(vm, s);
+    }
+}
+fn write_waiters_go_on(vm: &mut Vm, s: &Stream) {
+    let waiting = std::mem::take(&mut *s.write_msgs.borrow_mut());
+    for m in waiting {
+        tasks::reply_message(vm, &m, Ok(Value::Null));
     }
 }
 
@@ -255,6 +263,22 @@ fn writer_write(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Int(len).into()
 }
+/// writer.isBusy: whether the host is still writing what it was given; not when it was closed meanwhile
+fn writer_is_busy(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
+    Value::Bool(w.0.writing.get() && !w.0.closed.get()).into()
+}
+/// writer.check: throws the error of an earlier write that nobody was told about yet; once it is closed only
+/// that of a file, a connection may be gone by then
+fn writer_check(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
+    let s = &w.0;
+    let error = s.write_error.borrow_mut().take();
+    match error {
+        Some(e) if s.is_file || !s.closed.get() => vm.fail(format!("{}: write: failed: {}", s.handle, e)),
+        _ => Value::Null.into(),
+    }
+}
 fn writer_is_closed(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
     Value::Bool(w.0.closed.get() || w.0.wclosed.get()).into()
@@ -301,9 +325,11 @@ fn close_stream(vm: &mut Vm, s: &Gc<Stream>) {
     } else {
         vm.host_send(Op::Close { handle: s.handle });
     }
-    for m in [s.read_msg.borrow_mut().take(), s.write_msg.borrow_mut().take()].into_iter().flatten() {
+    let reading = s.read_msg.borrow_mut().take();
+    if let Some(m) = reading {
         tasks::reply_message(vm, &m, Ok(Value::Null));
     }
+    write_waiters_go_on(vm, s);
 }
 fn file_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = file_of(args.this()) else { return vm.fail("expected a File") };
@@ -318,7 +344,12 @@ fn io_waitread(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(msg) = args.get(1).cloned() else { return vm.fail("expect a Msg") };
     let s = r.0.clone();
     if s.closed.get() {
-        return vm.fail("file is closed");
+        if s.kind == StreamKind::Udp {
+            return vm.fail("file is closed");
+        }
+        // closed just before this: reading again gives the end
+        tasks::reply_message(vm, &msg, Ok(Value::Null));
+        return Value::Null.into();
     }
     let has_data = match s.kind {
         StreamKind::Byte => !s.inbox.borrow().is_empty(),
@@ -351,13 +382,20 @@ fn io_waitwrite(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if !s.writing.get() {
         tasks::reply_message(vm, &msg, Ok(Value::Null));
     } else {
-        *s.write_msg.borrow_mut() = Some(msg);
+        s.write_msgs.borrow_mut().push(msg);
     }
     Value::Null.into()
 }
+/// _io_close(file, msg): close it, and reply once the host is done writing; who else waits for it goes on at once
 fn io_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = file_of(args.get(0)) else { return vm.fail("expected a File") };
+    let Some(msg) = args.get(1).cloned() else { return vm.fail("expect a Msg") };
     close_stream(vm, &f.stream);
+    if f.stream.writing.get() {
+        f.stream.write_msgs.borrow_mut().push(msg);
+    } else {
+        tasks::reply_message(vm, &msg, Ok(Value::Null));
+    }
     Value::Null.into()
 }
 
@@ -524,7 +562,7 @@ fn file_open(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let path = vm.host_path(&name);
     vm.host_request(Op::Open { path, flags }, move |vm, reply| -> Delivery {
         match reply {
-            Reply::Handle(h) => Ok(file_value(vm, h)),
+            Reply::Handle(h) => Ok(new_file(h, StreamKind::Byte, true, Some(vm.host.unused.clone()))),
             Reply::Error(e) => Err(vm.error(format!("open: failed: {} file: '{}'", e, name))),
             r => Err(reply_fail(vm, "open", r)),
         }
@@ -532,7 +570,7 @@ fn file_open(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 fn file_from(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match args.get(0) {
-        Some(Value::Int(fd)) if *fd >= 0 => new_file(*fd as u64, StreamKind::Byte, None).into(),
+        Some(Value::Int(fd)) if *fd >= 0 => new_file(*fd as u64, StreamKind::Byte, false, None).into(),
         _ => vm.fail("espected a file descriptor"),
     }
 }
@@ -834,6 +872,8 @@ pub fn install(vm: &mut Vm) {
     super::kinds::install_kind(vm, "Writer", &[
         ("write", Some(writer_write)),
         ("isClosed", Some(writer_is_closed)),
+        ("isBusy", Some(writer_is_busy)),
+        ("check", Some(writer_check)),
         ("close", Some(writer_close)),
     ]);
     super::kinds::install_kind(vm, "Dir", &[("read", Some(dir_read)), ("each", Some(dir_each)), ("close", Some(dir_close))]);
@@ -848,17 +888,19 @@ impl crate::heap::Trace for Dir {
 }
 impl crate::heap::Trace for Stream {
     fn trace(&self, t: &mut crate::heap::Tracer) {
-        for c in [&self.read_msg, &self.write_msg] {
-            if let Ok(v) = c.try_borrow() {
-                t.values(v.iter())
-            }
+        if let Ok(v) = self.read_msg.try_borrow() {
+            t.values(v.iter())
+        }
+        if let Ok(v) = self.write_msgs.try_borrow() {
+            t.values(v.iter())
         }
     }
     fn clear_cells(&self) {
-        for c in [&self.read_msg, &self.write_msg] {
-            if let Ok(mut v) = c.try_borrow_mut() {
-                *v = None;
-            }
+        if let Ok(mut v) = self.read_msg.try_borrow_mut() {
+            *v = None;
+        }
+        if let Ok(mut v) = self.write_msgs.try_borrow_mut() {
+            v.clear();
         }
     }
 }

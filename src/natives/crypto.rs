@@ -381,8 +381,7 @@ impl NativeFrame for AddAll {
             }
             if let Value::Opaque(o) = &self.buf {
                 if let Some(b) = downcast_opaque::<Buffer>(o) {
-                    b.data.borrow_mut().clear();
-                    *b.read.borrow_mut() = 0;
+                    b.clear();
                 }
             }
             // readInto gives how many bytes it read: 0 (or nothing) at the end

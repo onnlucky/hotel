@@ -1,7 +1,7 @@
 // The methods of the VM's kinds of values: String, List, Map, Set, Args, the mutables, numbers,
 // and the globals that make them (Object, MutableList, MutableMap, Env, Int).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 
 use crate::args::Args;
@@ -16,18 +16,23 @@ use crate::vm::{Class, Flow, NativeFn, Opaque, Vm};
 
 pub struct Buffer {
     pub data: RefCell<Vec<u8>>,
+    /// how many bytes at the front of data were read
     pub read: RefCell<usize>,
+    /// how far rewind goes back: what was read before a write is gone, also while it is still in data
+    pub floor: Cell<usize>,
+    /// where the last find looked in vain, so the next one can go on from there
+    pub looked: RefCell<Option<super::buffers::Looked>>,
     pub lock: crate::task::Lock,
 }
 impl Buffer {
     pub fn from_bytes(b: Vec<u8>) -> Buffer {
-        Buffer { data: RefCell::new(b), read: RefCell::new(0), lock: Default::default() }
+        Buffer { data: RefCell::new(b), read: RefCell::new(0), floor: Cell::new(0), looked: RefCell::new(None), lock: Default::default() }
     }
     pub fn bytes(&self) -> Vec<u8> {
         self.data.borrow()[*self.read.borrow()..].to_vec()
     }
     pub fn take_string(&self) -> String {
-        let s = String::from_utf8_lossy(&self.bytes()).into_owned();
+        let s = String::from_utf8_lossy(&self.data.borrow()[*self.read.borrow()..]).into_owned();
         *self.read.borrow_mut() = self.data.borrow().len();
         s
     }
@@ -809,7 +814,7 @@ pub fn buffer_read_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 //. Buffer.size: how many bytes there are left to read
 pub fn buffer_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    Value::Int(buffer_of(args).map_or(0, |b| b.bytes().len()) as i64).into()
+    Value::Int(buffer_of(args).map_or(0, |b| b.size()) as i64).into()
 }
 
 //. Buffer.dump: print the bytes not read yet as text, without reading them; for debugging

@@ -18,7 +18,7 @@ ioloop = failed(=null) ->
             { msg.name == "waitread"  }: _io_waitread msg[1], msg
             { msg.name == "waitwrite" }: _io_waitwrite msg[1], msg
             { msg.name == "wait"      }: _io_wait msg[1], msg
-            { msg.name == "close"     }: _io_close msg[1]; msg.reply
+            { msg.name == "close"     }: _io_close msg[1], msg
             { msg.name == "launch"    }:
                 msg.reply(_io_launch(
                     msg[1], msg[2],
@@ -40,6 +40,7 @@ keyOf = v ->
 #. [key] what identifies it: when a statement runs again with the same key, it gets the earlier result instead
 #. > page = io.effect(["fetch", url], -> http.get(url))
 effect = key, work ->
+    if _untaped(): return work()
     key = keyOf(key)
     hit = _tape_get(key)
     if hit == true: return work()
@@ -77,6 +78,11 @@ writeFull = writer, buf ->
         if len: written += len
         if not len: _io.waitwrite(writer)
 
+# wait until all that was written is, and throw when that failed
+writeDone = writer ->
+    while writer.isBusy: _io.waitwrite(writer)
+    writer.check
+
 #. object Stream: a connection to read bytes from and write them to: a file, a socket or the output of a program
 Stream = {
     # TODO optimize the read/write buffer usage
@@ -94,6 +100,11 @@ Stream = {
         _readFull = ->
             reader = this.file.reader
             _with_lock(reader, this.rbuf): readFull(reader, this.rbuf)
+        # wait until there are len bytes; returns true if the end came first
+        _fill = len ->
+            while this.rbuf.size < len:
+                if this._readSome == 0: return true
+            false
         _write = val ->
             writer = this.file.writer
             if isBuffer(val):
@@ -109,12 +120,19 @@ Stream = {
         #. size: how many bytes are here to read without waiting
         size = -> effect(["size", this.id], -> this._size)
         #. readByte: the next byte as a number, or null at the end
-        readByte = -> effect(["readByte", this.id], -> this._readByte)
-        #. readString(size): like `read`, but as a string
+        readByte = ->
+            if _untaped(): return this._readByte
+            effect(["readByte", this.id], -> this._readByte)
+        #. readString(size): like `read`, but as a string, reading the bytes as utf8
+        #. a character of which only a part fits in `size` bytes is left for the next time, unless it is the first
+        #. invalid bytes, and a character cut short by the end, become U+FFFD
         readString = len(=null) -> effect(["readString", this.id, len], -> this._readString(len))
         #. readLine: wait for the next line and return it without its new line, or null at the end
-        readLine = -> effect(["readLine", this.id], -> this._readLine)
-        #. read(size): wait for exactly `size` bytes and return them; without `size`, all until the end
+        readLine = ->
+            if _untaped(): return this._readLine
+            effect(["readLine", this.id], -> this._readLine)
+        #. read(size): wait for `size` bytes and return them; without `size`, all until the end
+        #. returns fewer when the end comes first, and null when nothing is left
         read = len(=null) -> effect(["read", this.id, len], -> this._read(len))
         #. readInto(buffer): add the next bytes to a buffer, as many as there are; returns how many, 0 at the end
         readInto = buf ->
@@ -134,8 +152,9 @@ Stream = {
             values = args[1:]
             effect(["write", this.id, values], -> this._write_(values))
         #. writeclose: say that no more will be written; reading goes on
+        #. waits until all is written, and throws when that failed
         writeclose = -> effect(["writeclose", this.id], -> this._writeclose)
-        #. close: end the connection
+        #. close: end the connection, or close the file, once all is written; throws when writing the file failed
         close = -> effect(["close", this.id], -> this._close)
 
         _readClosed = ->
@@ -147,23 +166,32 @@ Stream = {
             return this.rbuf.readByte
         _readString = len ->
             if len:
-                while this.rbuf.size < len: this._readSome
-                return this.rbuf.readString(len)
+                _with_lock(this.file.reader, this.rbuf):
+                    var ended = this._fill(len)
+                    loop:
+                        text = this.rbuf._text(len, ended)
+                        if text != "" or len <= 0: return text
+                        if ended: return null
+                        # only a part of the first character is here
+                        ended = this._readSome == 0
             this._readFull
-            return this.rbuf.readString
+            return this.rbuf._text(null, true)
         _readLine = ->
-            len = this._find("\n")
-            if not len:
-                if this.rbuf.size == 0: return null
-                return this.rbuf.readString
-            res = this.rbuf.readString(len - 1)
-            this._readByte
-            return res
+            line = this.rbuf._line
+            if line != null: return line
+            _with_lock(this.file.reader, this.rbuf):
+                loop:
+                    line = this.rbuf._line
+                    if line != null: return line
+                    if this._readSome == 0:
+                        if this.rbuf.size == 0: return null
+                        return this.rbuf._text(null, true)
         _read = len ->
             if len:
                 assert len >= 0 and len <= 1000_000_000
-                while this.rbuf.size < len: this._readSome
-                return this.rbuf.read(len)
+                _with_lock(this.file.reader, this.rbuf):
+                    if this._fill(len) and this.rbuf.size == 0: return null
+                    return this.rbuf.read(len)
             this._readFull
             return this.rbuf.read
         _readInto = buf ->
@@ -182,23 +210,30 @@ Stream = {
         buffer = ->
             this._buffering.set(true)
         #. flush: send what was held back since `buffer`, and stop holding back; returns how many bytes that were
+        #. waits until all is written, and throws when that failed
         _flush = ->
             this._buffering.set(false)
-            this._write(null)
+            writer = this.file.writer
+            _with_lock(writer):
+                len = this._write(null)
+                writeDone(writer)
+                len
         #. write(*values): send bytes; returns how many, or null when they are held back, see `buffer`
+        #. it does not wait until they are written: when that fails, the next `write`, `flush` or `close` throws
         #. [values] strings (as utf8), `Bytes`, buffers, numbers from 0 to 255, or lists of those
         _write_ = values ->
             if this._buffering.get: this.wbuf.write(values); return null
             if values.size == 1 and isBuffer(values[1]): return this._write(values[1])
             this._write(values)
         _writeclose = ->
-            this._flush
-            if this.file.isClosed: return
             writer = this.file.writer
+            catch: e -> writer.close; throw e
+            this._flush
             _with_lock(writer): writer.close
         _close = ->
             if this.file.isClosed: return
             _io.close(this.file)
+            this.file.writer.check
     }
 }
 
@@ -225,10 +260,14 @@ Server = {
             block = args["block"] or fn; if not block: throw "serve expects a block"
             loop:
                 client = this.accept
+                if not client: return
                 block(client)
         )
     }
 }
+
+# as much as the host reads at once from an open file
+LARGE = 64 * 1024
 
 #. object File: a file, by its path; it is only opened when you use it
 #. > lines = io.File("input.txt").readString.split("\n", keepempty=false)
@@ -244,23 +283,33 @@ File = {
             if not bin: return null
             buf.write(bin)
             return buf
+        # read the first of the file into buf; true if it is a large file on disk, all of which
+        # the host can read at once
+        _start = reader, buf ->
+            readSome(reader, buf)
+            if buf.size < LARGE: return false
+            stat = _Path_stat(this.name)
+            stat.mode & _Stat_IFMT == _Stat_IFREG and stat.size > LARGE
         _read = ->
             reader = _File_open(this.name, _File_RDONLY).reader
             buf = Buffer.new
             _with_lock(reader, buf):
-                len = readFull(reader, buf)
-                if len == 0: return null
+                if this._start(reader, buf): return _bytesFromFile(this.name)
+                readFull(reader, buf)
+                if buf.size == 0: return null
                 return buf.read
 
         #. readString: all of the file as a string
         readString = -> effect(["File.readString", this.name], ->
             buf = Buffer.new
             reader = _File_open(this.name, _File_RDONLY).reader
-            _with_lock(reader, buf): readFull(reader, buf)
-            buf.readString
+            _with_lock(reader, buf):
+                if this._start(reader, buf): _stringFromFile(this.name)
+                else: readFull(reader, buf); buf._text(null, true)
         )
 
         #. write(*values): replace what is in the file, or make a new one; returns how many bytes were written
+        #. throws when it cannot write all of it, like when the disk is full
         #. [values] strings (as utf8), `Bytes`, buffers, numbers from 0 to 255, or lists of those
         write = v ->
             values = args[1:]
@@ -268,11 +317,13 @@ File = {
         _write = values ->
             writer = _File_open(this.name, _File_WRONLY+_File_TRUNC+_File_CREAT).writer
             if values.size == 1 and isBuffer(values[1]):
-                _with_lock(writer, values[1]):
-                    return writeFull(writer, values[1])
-            buf = Buffer.new(values)
+                return this._writeAll(writer, values[1])
+            this._writeAll(writer, Buffer.new(values))
+        _writeAll = writer, buf ->
             _with_lock(writer, buf):
-                return writeFull(writer, buf)
+                len = writeFull(writer, buf)
+                writeDone(writer)
+                len
 
         #. open(create=false, truncate=false, readonly=false): the file as a `Stream`, to read or write it bit by bit
         #. [create] true to make the file if it does not exist

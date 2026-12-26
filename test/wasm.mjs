@@ -19,6 +19,14 @@ const SKIP = {
   "dir - io.mkdir with parents=true creates nested directories and is idempotent": "no processes",
   "modules - a program that is started does not keep our sockets": "no sockets",
   "losttasks": "no processes",
+  "streams - a character that comes in two parts": "no sockets",
+  "streams - two tasks reading lines each get a whole one": "no sockets",
+  "streams - closing ends the reading of other tasks": "no sockets",
+  "streams - errors of writing a file are thrown": "a file in memory opened readonly can be written",
+  "streams - closing a connection the other side dropped does not throw": "no sockets",
+  "streams - closing while another task writes to who does not read": "no sockets",
+  "streams - Server.serve returns when the server is closed": "no sockets",
+  "streams - reading what is no file on disk": "no /dev",
   "string - print writes values as toString does": "no processes",
 }
 const SECONDS = 60 // for one file

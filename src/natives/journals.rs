@@ -26,6 +26,7 @@ pub fn install(vm: &mut Vm) {
         ("_tape_new", tape_new),
         ("_tape_get", tape_get),
         ("_tape_put", tape_put),
+        ("_untaped", untaped),
         ("_mutable_version", mutable_version),
     ]);
 }
@@ -380,6 +381,12 @@ fn tape_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(Hit::Just) => Value::Bool(true).into(),
         Ok(Hit::Record) => Value::undef().into(),
     }
+}
+
+// _untaped(): whether outside effects are just done, so there is no need to make a key for #_tape_get:
+// this task has no tape, or is inside another recorded effect
+fn untaped(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
+    Value::Bool(!vm.readonly() && (vm.tape.is_none() || vm.taping > 0)).into()
 }
 
 // _tape_put(key, result): record the result of an effect, after #_tape_get returned undefined

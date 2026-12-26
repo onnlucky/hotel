@@ -204,6 +204,8 @@ pub const K_BUFFER: &[(&str, Option<NativeFn>)] = &[
     ("read", Some(buffers::read)),
     ("readString", Some(buffers::read_string)),
     ("readByte", Some(buffers::read_byte)),
+    ("_text", Some(buffers::buffer_text)),
+    ("_line", Some(buffers::buffer_line)),
     ("find", Some(buffers::find)),
     ("write", Some(buffers::write)),
     ("startsWith", Some(buffers::starts_with)),
