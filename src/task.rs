@@ -310,10 +310,9 @@ impl Task {
         let p = match task.owner_slot(at) {
             Some(p) => p,
             None => {
-                let b = Box::new(LockOwner::default());
-                let p = &*b as *const LockOwner as usize;
-                task.more_owners.borrow_mut().push(b);
-                p
+                let mut more = task.more_owners.borrow_mut();
+                more.push(Box::new(LockOwner::default()));
+                &**more.last().unwrap() as *const LockOwner as usize
             }
         };
         task.owners_used.set(used + 1);

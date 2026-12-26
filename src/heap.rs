@@ -68,12 +68,12 @@ pub struct Tracer<'a> {
 impl<'a> Tracer<'a> {
     #[inline]
     pub fn gc<T>(&mut self, g: &Gc<T>) {
-        self.header(g.header())
+        self.header(g.header_ptr())
     }
     #[inline]
-    fn header(&mut self, h: &Header) {
-        if h.may_cycle() {
-            self.out.push(NonNull::from(h));
+    fn header(&mut self, h: NonNull<Header>) {
+        if unsafe { h.as_ref() }.may_cycle() {
+            self.out.push(h);
         }
     }
     #[inline]
@@ -84,7 +84,7 @@ impl<'a> Tracer<'a> {
     }
     #[inline]
     pub fn value(&mut self, v: &crate::value::Value) {
-        if let Some(h) = v.header() {
+        if let Some(h) = v.header_ptr() {
             self.header(h)
         }
     }
@@ -425,10 +425,16 @@ impl<T: Trace> Gc<T> {
 }
 
 impl<T> Gc<T> {
+    /// raw pointer to the header, keeping the full GcBox provenance for the collector
+    #[inline(always)]
+    pub fn header_ptr(&self) -> NonNull<Header> {
+        self.ptr.cast()
+    }
+
     #[inline]
     pub fn header(&self) -> &Header {
         // the header is at the start of the box
-        unsafe { &*self.ptr.as_ptr().cast::<Header>() }
+        unsafe { self.header_ptr().as_ref() }
     }
 
     #[inline]
@@ -519,6 +525,10 @@ pub struct AnyOpaque(Gc<Hidden>);
 struct Hidden;
 
 impl AnyOpaque {
+    #[inline(always)]
+    pub fn header_ptr(&self) -> NonNull<Header> {
+        self.0.header_ptr()
+    }
     #[inline]
     pub fn header(&self) -> &Header {
         self.0.header()

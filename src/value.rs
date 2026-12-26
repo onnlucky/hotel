@@ -8,6 +8,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::fmt;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::ptr::NonNull;
 
 use num_bigint::BigInt;
 
@@ -328,37 +329,43 @@ impl Clone for Value {
 }
 
 impl Value {
-    /// the header of its box in the heap; None for a plain value
+    /// raw pointer to the header of its box in the heap, keeping full GcBox provenance; None for a plain value
     #[inline(always)]
-    pub fn header(&self) -> Option<&Header> {
+    pub fn header_ptr(&self) -> Option<NonNull<Header>> {
         use Value::*;
         Some(match self {
             Null | Bool(_) | Int(_) | Float(_) | Unknown => return None,
-            Str(g) => g.0.header(),
-            Undef(g) => g.0.header(),
-            Big(g) => g.header(),
-            Dec(g) => g.header(),
-            List(g) => g.header(),
-            Object(g) => g.header(),
-            Map(g) => g.header(),
-            Set(g) => g.header(),
-            MList(g) => g.header(),
-            MMap(g) => g.header(),
-            MSet(g) => g.header(),
-            Args(g) => g.header(),
-            Result(g) => g.header(),
-            Closure(g) => g.header(),
-            Lazy(g) => g.header(),
-            LazyData(g) => g.header(),
-            Native(g) => g.header(),
-            Class(g) => g.header(),
-            Env(g) => g.header(),
-            Code(g) => g.header(),
-            Module(g) => g.header(),
-            UClass(g) => g.header(),
-            UObject(g) => g.header(),
-            Opaque(g) => g.header(),
+            Str(g) => g.0.header_ptr(),
+            Undef(g) => g.0.header_ptr(),
+            Big(g) => g.header_ptr(),
+            Dec(g) => g.header_ptr(),
+            List(g) => g.header_ptr(),
+            Object(g) => g.header_ptr(),
+            Map(g) => g.header_ptr(),
+            Set(g) => g.header_ptr(),
+            MList(g) => g.header_ptr(),
+            MMap(g) => g.header_ptr(),
+            MSet(g) => g.header_ptr(),
+            Args(g) => g.header_ptr(),
+            Result(g) => g.header_ptr(),
+            Closure(g) => g.header_ptr(),
+            Lazy(g) => g.header_ptr(),
+            LazyData(g) => g.header_ptr(),
+            Native(g) => g.header_ptr(),
+            Class(g) => g.header_ptr(),
+            Env(g) => g.header_ptr(),
+            Code(g) => g.header_ptr(),
+            Module(g) => g.header_ptr(),
+            UClass(g) => g.header_ptr(),
+            UObject(g) => g.header_ptr(),
+            Opaque(g) => g.header_ptr(),
         })
+    }
+
+    /// the header of its box in the heap; None for a plain value
+    #[inline(always)]
+    pub fn header(&self) -> Option<&Header> {
+        self.header_ptr().map(|h| unsafe { &*h.as_ptr() })
     }
 
     /// can this value never be part of a cycle (see heap.rs)

@@ -210,12 +210,11 @@ impl crate::heap::Trace for Child {
     }
 }
 
-// ---- what the process is: host and domain name, resource use, exec ----
+// ---- what the process is: host name, resource use, exec ----
 
 pub fn install_system(vm: &mut Vm) {
     vm.natives(&[
         ("_io_gethostname", io_gethostname),
-        ("_io_getdomainname", io_getdomainname),
         ("_io_getrusage", io_getrusage),
         ("_io_exec", io_exec),
     ]);
@@ -244,26 +243,6 @@ fn io_gethostname(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     };
     #[cfg(not(any(unix, windows)))]
     return vm.fail("gethostname: not on this platform");
-}
-
-#[cfg(unix)]
-extern "C" {
-    // in the C library on macOS and Linux, not declared by the libc crate for all of them
-    fn getdomainname(name: *mut libc::c_char, len: libc::c_int) -> libc::c_int;
-}
-
-fn io_getdomainname(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
-    #[cfg(unix)]
-    {
-        let mut buf = [0u8; 256];
-        if unsafe { getdomainname(buf.as_mut_ptr() as *mut libc::c_char, buf.len() as libc::c_int) } != 0 {
-            return vm.fail(format!("getdomainname '{}'", std::io::Error::last_os_error()));
-        }
-        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        Value::string(String::from_utf8_lossy(&buf[..end]).into_owned()).into()
-    }
-    #[cfg(not(unix))]
-    return vm.fail("getdomainname: not on this platform");
 }
 
 /// _io_getrusage: {cpu, mem, pid, gcs, gcmem}: cpu seconds, the most memory used (as getrusage
