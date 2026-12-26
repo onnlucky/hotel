@@ -43,7 +43,8 @@ pub fn execute(fd: std::os::fd::RawFd, op: &TtyOp) -> Reply {
             raw.c_lflag &= !(libc::ECHO | libc::ICANON | libc::IEXTEN | libc::ISIG);
             raw.c_cc[libc::VMIN] = 1;
             raw.c_cc[libc::VTIME] = 0;
-            if unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &raw) } < 0 {
+            // (not TCSAFLUSH, that drops what was typed ahead)
+            if unsafe { libc::tcsetattr(fd, libc::TCSADRAIN, &raw) } < 0 {
                 return Reply::Bool(false);
             }
             let mut guard = RAW_ORIG.lock().unwrap();
@@ -74,7 +75,7 @@ pub fn execute(fd: std::os::fd::RawFd, op: &TtyOp) -> Reply {
                         if flags >= 0 {
                             libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
                         }
-                        libc::tcsetattr(fd, libc::TCSAFLUSH, &orig);
+                        libc::tcsetattr(fd, libc::TCSADRAIN, &orig);
                     }
                 }
             }
@@ -104,7 +105,7 @@ pub fn execute(fd: std::os::fd::RawFd, op: &TtyOp) -> Reply {
             if let Some((saved_fd, orig)) = *guard {
                 if saved_fd == fd {
                     *guard = None;
-                    unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &orig) };
+                    unsafe { libc::tcsetattr(fd, libc::TCSADRAIN, &orig) };
                 }
             }
             Reply::Done
