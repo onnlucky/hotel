@@ -177,6 +177,12 @@ pub struct DebugInfo {
     pub pos: Gc<List>,   // byte positions of OP_GLOBAL and calls in the source
 }
 
+/// what main code takes from the frame it continues from, which has base names: the locals (slot, index there)
+pub struct Imports {
+    pub base: usize,
+    pub slots: Vec<(usize, usize)>,
+}
+
 pub struct Code {
     /// set once the module is made; a module holds its code, and its code it (both kept for good)
     pub module: std::cell::OnceCell<Gc<Module>>,
@@ -186,6 +192,8 @@ pub struct Code {
     pub has_lazy: bool,
     pub localnames: Gc<List>,
     pub localvars: Option<Gc<List>>,
+    /// for main code that continues from an earlier frame
+    pub imports: Option<Box<Imports>>,
     pub locals: usize,
     pub calldepth: Cell<usize>,
     pub ops: Box<[u8]>,
@@ -277,7 +285,6 @@ pub struct Lazy {
 struct Reader<'a> {
     buf: &'a [u8],
     at: usize,
-    link: Option<&'a Code>,
 }
 
 type LoadResult<T> = Result<T, String>;
@@ -402,12 +409,24 @@ impl<'a> Reader<'a> {
                 _ => None,
             }
         };
-        let (localnames, localvars) = match get(&debuginfo, "base") {
-            Some(Value::Int(base)) => match self.link {
-                Some(link) if link.localnames.items.len() as i64 == base => after(link, &localnames, localvars.as_ref()),
-                _ => return Err("this code continues from another frame".into()),
-            },
-            _ => (localnames, localvars),
+        let imports = match (get(&debuginfo, "base"), get(&debuginfo, "imports")) {
+            (Some(Value::Int(base)), Some(Value::List(l))) => {
+                let at = |v: &Value| match v {
+                    Value::Int(n) if *n >= 1 => Ok(*n as usize - 1),
+                    _ => Err("bad imports".to_string()),
+                };
+                let mut slots = vec![];
+                for p in l.items.chunks(2) {
+                    let [slot, from] = p else { return Err("bad imports".into()) };
+                    let (slot, from) = (at(slot)?, at(from)?);
+                    if slot >= localnames.items.len() || from as i64 >= base {
+                        return Err("bad imports".into());
+                    }
+                    slots.push((slot, from));
+                }
+                Some(Box::new(Imports { base: base.max(0) as usize, slots }))
+            }
+            _ => None,
         };
         let lst = |v: Option<Value>| match v {
             Some(Value::List(l)) => l,
@@ -458,6 +477,7 @@ impl<'a> Reader<'a> {
             has_lazy,
             localnames,
             localvars,
+            imports,
             locals,
             calldepth: Cell::new(calldepth),
             ops,
@@ -597,26 +617,11 @@ fn scan(ops: &[u8]) -> LoadResult<(usize, Vec<usize>)> {
     Ok((maxdepth, stmts))
 }
 
-/// the names of the locals of code that continues from a frame of link, and which are vars
-fn after(link: &Code, names: &Gc<List>, vars: Option<&Gc<List>>) -> (Gc<List>, Option<Gc<List>>) {
-    let base = link.localnames.items.len();
-    let all = link.localnames.items.iter().chain(names.items.iter()).cloned().collect();
-    let is_var = |l: Option<&Gc<List>>, i: usize| l.is_some_and(|l| l.items.get(i).is_some_and(|v| v.truthy()));
-    let all_vars = (0..base).map(|i| is_var(link.localvars.as_ref(), i)).chain((0..names.items.len()).map(|i| is_var(vars, i)));
-    let list = |v: Value| match v {
-        Value::List(l) => l,
-        _ => empty_list(),
-    };
-    let any = link.localvars.is_some() || vars.is_some();
-    (list(Value::list(all)), any.then(|| list(Value::list(all_vars.map(Value::Bool).collect()))))
-}
-
 /// the code a module's loader made, to point at the module once it is made
 type Codes = RefCell<Vec<Gc<Code>>>;
 
 /// load a module from the bytes of a .tlb file; its globals are linked to Unknown
-/// link is the code of the frame it was compiled to continue from: the first locals of its main code
-pub fn load_module(buf: &[u8], name: Str, link: Option<&Code>) -> LoadResult<Gc<Module>> {
+pub fn load_module(buf: &[u8], name: Str) -> LoadResult<Gc<Module>> {
     if buf.len() < 4 || &buf[..4] != b"tl01" {
         return Err("not a module".into());
     }
@@ -624,7 +629,7 @@ pub fn load_module(buf: &[u8], name: Str, link: Option<&Code>) -> LoadResult<Gc<
     let codes: Codes = RefCell::new(vec![]);
     let module = {
         let weak = &codes;
-        let mut r = Reader { buf, at: 4, link };
+        let mut r = Reader { buf, at: 4 };
         let mut data: Vec<Value> = vec![];
         let res: LoadResult<()> = (|| {
             let b1 = r.byte()?;
@@ -685,6 +690,7 @@ fn empty_code(codes: &Codes) -> Gc<Code> {
         has_lazy: false,
         localnames: empty_list(),
         localvars: None,
+        imports: None,
         locals: 0,
         calldepth: Cell::new(0),
         ops: Box::new([OP_END]),

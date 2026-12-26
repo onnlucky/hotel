@@ -1030,12 +1030,9 @@ pub fn stacktrace_frame(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         let m = crate::collections::MMap::new();
         {
             let mut tbl = m.table.borrow_mut();
-            for (i, name) in code.localnames.items.iter().enumerate() {
-                if !name.is_str() {
-                    continue;
-                }
-                if let Some(v) = env.get_var(i) {
-                    tbl.set(name.clone(), v);
+            for (name, v) in env.scope() {
+                if let (true, Some(v)) = (name.is_str(), v) {
+                    tbl.set(name, v);
                 }
             }
         }

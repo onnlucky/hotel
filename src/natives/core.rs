@@ -552,8 +552,8 @@ impl NativeFrame for WithLockFrame {
 /// (other tasks cannot run before the write); one that runs hotel code runs holding the lock of the
 /// env, so another task's op-assign or store on it waits until the write is done
 fn opassign(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let Some(Value::Env(env)) = args.get(0).cloned() else { return vm.fail("_opassign: expected an env") };
-    let at = number::to_i64(&arg(args, 1)).max(0) as usize;
+    let Some(Value::Env(env)) = args.get(0) else { return vm.fail("_opassign: expected an env") };
+    let (env, at) = env.var_target(number::to_i64(&arg(args, 1)).max(0) as usize);
     let op = arg(args, 2);
     let value = arg(args, 3);
     if !env.lock.is_free() && !env.lock.owned_by(&vm.task) {
@@ -851,9 +851,9 @@ pub fn env_local_object(vm: &Vm, env: &Gc<Env>) -> Gc<Object> {
         Some(p) => p.1 = v,
         None => pairs.push((k, v)),
     };
-    for (i, name) in env.names().iter().enumerate() {
+    for (name, v) in env.scope() {
         let Some(name) = name.as_sym() else { continue };
-        if let Some(v) = env.get(i) {
+        if let Some(v) = v {
             put(name, v);
         }
     }

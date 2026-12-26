@@ -201,7 +201,7 @@ compile = (text, ast(=null) ->
                 # otherwise create the name now
                 type = "local"
                 _, id = ids.add({{name,type},at=List.mutable(pos)})
-                at = this.addLocal(name)
+                _, at = this.locals.add(name)
                 this.names[name] = {arg=false,{at,id,fn,type}}
             return fn
         addOpenClass = class, name ->
@@ -209,21 +209,23 @@ compile = (text, ast(=null) ->
             this.open[name] = class
         add = name, pos, type ->
             type = type or "local"
-            if this.locals[-1] == name and this.names[name]?fn:
-                ref = this.names[name]
-                return ref.at, ref.id
+            ref = this.names[name]
+            if ref?fn and ref.at == this.lastOwn: return ref.at, ref.id
             _, id = ids.add({{name,type},at=List.mutable(pos)})
-            at = this.addLocal(name)
+            _, at = this.locals.add(name)
             this.names[name] = {arg=false,{at,id,type}}
             return at, id
-        # the names of the link frame come first
-        addLocal = name ->
-            _, at = this.locals.add(name)
-            at + this.base
-        # a name of the link frame; they are looked up when used: a repl may have thousands
+        # where the last local is that is not from the link frame
+        lastOwn = ->
+            var $at = this.locals.size
+            while this.imports and this.imports.has($at): $at -= 1
+            $at
+        # a name of the link frame: it gets a local here when it is used, a repl may have thousands
         linkedName = name ->
-            at, type, value = _frame_find(this.frame, name)
-            if not at: return null
+            from, type, value = _frame_find(this.frame, name)
+            if not from: return null
+            _, at = this.locals.add(name)
+            this.imports[at] = from
             type = type or "local"
             _, id = ids.add({{name,type},at=List.mutable(null)})
             linked.add(id)
@@ -316,11 +318,11 @@ compile = (text, ast(=null) ->
 
     # block: args and this are those of the parent; returns: return ends this scope (a function,
     # or a ( ) scope, which is a block otherwise)
-    # frame: the frame the main code continues from, which has the first base locals
+    # frame: the frame the main code continues from; imports: the locals that are names of it -> their index there
     Scope = parent, block(=null), returns(=null), ctor, frame(=null) -> {
         class = ScopeClass
         {parent, block, returns, frame}
-        base = frame?size or 0
+        imports = frame and Map.mutable()
         parentVisible = parent?locals.size or 0
         block = block or false
         returns = returns or false
@@ -1238,9 +1240,12 @@ compile = (text, ast(=null) ->
     # TODO wait until stable? as closing functions might produce new functions ...
     3.times: functions.each: fn, n -> if fn.open: closefn(n)
     var info = {line=lineFromPos(main.pos),text="",offset=0,lines=lines}
-    # base: how many locals of the link frame come before its own; load adds their names
-    if main.scope.base > 0: info = Object.set(info, {base=main.scope.base})
-    writeCode(main, "<main>", info)
+    # what the frame needs that runs it: how many names the frame before it has, and the locals from there
+    if main.scope.frame:
+        imports = main.scope.imports.toList.flatten
+        info = Object.set(info, {base=main.scope.frame.size, imports=imports})
+    # (closing the functions may have added some)
+    writeCode(Object.set(main, {locals=main.scope.locals.toList}), "<main>", info)
     buf = Buffer.new
     # the literals, then the globals, then main
     buf.write("tl01", encodeInt(datas.size + 1), datas[:-2], encodeList(globalNames), datas[-1])

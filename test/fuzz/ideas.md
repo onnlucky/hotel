@@ -94,7 +94,7 @@ io loop), `Path.exists` 4x. Sockets, timers, processes and whole files are about
 - [ ] known and left: closing the body stream of an http answer waits for a task that reads it; of two tasks that flush and close a failing file one gets the error
 - [ ] https: large bodies, connections cut in the middle
 - [x] terminal: the REPL in a pty: utf8, long pastes, escape sequences cut in two, no width
-- [x] terminal: a session of 2000 statements (was 10 s, now 0.2 s); what a statement keeps still grows with their number
+- [x] terminal: a session of 2000 statements (was 10 s, now 0.2 s, in 15 MB; 20000 functions take 12 s, a name is searched in all frames before)
 - [ ] terminal: ctrl-c while a program runs, resizing while editing a line over several rows
 - [ ] the live editor's tape with sockets and files that changed
 - [ ] memory mapping: not in hotel; a `Bytes` on a mapped file would make reading parts of large files cheap

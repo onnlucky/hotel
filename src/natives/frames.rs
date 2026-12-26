@@ -18,13 +18,51 @@ pub struct FrameValue {
     pub args: Gc<Args>,
     pub env: Gc<Env>,
     pub ran: Cell<bool>,
+    /// the last frame before it that has names of its own, and how many names there are up to that one
+    pub prev: Option<Gc<FrameValue>>,
+    pub base: usize,
+    /// its own names: the slots in env that are not imports
+    pub own: Vec<usize>,
 }
 
 impl FrameValue {
-    /// whether the local at is a var
+    /// whether the local in slot at is a var
     pub fn is_var(&self, at: usize) -> bool {
         self.closure.code.localvars.as_ref().is_some_and(|l| l.items.get(at).is_some_and(|v| v.truthy()))
     }
+
+    /// how many names there are, with those of the frames before
+    pub fn size(&self) -> usize {
+        self.base + self.own.len()
+    }
+
+    /// this frame and those before it, the last one first
+    fn chain(&self) -> impl Iterator<Item = &FrameValue> {
+        std::iter::successors(Some(self), |f| f.prev.as_deref())
+    }
+
+    /// the frame that has name index (from 0, of all), and its slot there
+    pub fn local(&self, index: usize) -> Option<(&FrameValue, usize)> {
+        let f = self.chain().find(|f| index >= f.base)?;
+        f.own.get(index - f.base).map(|at| (f, *at))
+    }
+
+    /// all names with their values, in order
+    pub fn all(&self) -> Vec<(Value, Option<Value>)> {
+        let mut frames: Vec<&FrameValue> = self.chain().collect();
+        frames.reverse();
+        let mut res = Vec::with_capacity(self.size());
+        for f in frames {
+            let names = f.env.names();
+            res.extend(f.own.iter().map(|&at| (names[at].clone(), f.env.get(at))));
+        }
+        res
+    }
+}
+
+/// whether the main code of m can continue from link: it was compiled for a frame with as many names, or for none
+pub fn continues(m: &Module, link: Option<&FrameValue>) -> bool {
+    m.body.imports.as_ref().is_none_or(|i| link.is_some_and(|f| f.size() == i.base))
 }
 
 impl Opaque for FrameValue {
@@ -72,20 +110,27 @@ pub fn install(vm: &mut Vm) {
 fn frame_find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = frame_of(args.get(0)) else { return vm.fail("expected a frame") };
     let Some(Value::Str(name)) = args.get(1) else { return vm.fail("expected a name") };
-    let names = f.env.names();
-    let Some(at) = names.iter().rposition(|n| matches!(n, Value::Str(s) if s.ptr_eq(name) || s.as_str() == name.as_str()))
-    else {
-        return Value::Null.into();
-    };
-    let ty = if f.is_var(at) { Value::sym("var") } else { Value::Null };
-    let value = f.env.get_var(at).unwrap_or(Value::Null);
-    Value::Result(gc(vec![Value::Int(at as i64 + 1), ty, value])).into()
+    let named = |n: &Value| matches!(n, Value::Str(s) if s.ptr_eq(name) || s.as_str() == name.as_str());
+    for f in f.chain() {
+        let names = f.env.names();
+        if let Some(i) = f.own.iter().rposition(|&at| named(&names[at])) {
+            let at = f.own[i];
+            let ty = if f.is_var(at) { Value::sym("var") } else { Value::Null };
+            let value = f.env.get(at).unwrap_or(Value::Null);
+            return Value::Result(gc(vec![Value::Int((f.base + i) as i64 + 1), ty, value])).into();
+        }
+    }
+    Value::Null.into()
 }
 
 /// _module_frame(module, args, link): a frame that runs the body of module, continuing from frame
-/// link (taking its values) when given
+/// link when given
 fn module_frame(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = module_of(args.get(0)) else { return vm.fail("run requires a module") };
+    let link = frame_of(args.get(2));
+    if !continues(&m, link.as_deref()) {
+        return vm.fail("this code continues from another frame");
+    }
     let mut call = match args.get(1) {
         None | Some(Value::Null) => Args::new(Value::Null, vec![]),
         Some(Value::Args(a)) => (**a).clone(),
@@ -97,10 +142,15 @@ fn module_frame(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     call.method = None;
     let call = gc(call);
     let env = Env::new(m.body.localnames.items.len(), None, Some(call.clone()));
-    if let Some(link) = frame_of(args.get(2)) {
-        env.link_to(&link.env, m.body.localvars.as_ref());
+    let imports: &[(usize, usize)] = m.body.imports.as_ref().map_or(&[], |i| &i.slots);
+    let base = link.as_ref().map_or(0, |l| l.size());
+    // (a statement that defines nothing is not kept)
+    let prev = link.and_then(|l| if l.own.is_empty() { l.prev.clone() } else { Some(l) });
+    if let Some(p) = &prev {
+        env.link_to(p.clone(), imports);
     }
-    let f = FrameValue { closure, args: call, env, ran: Cell::new(false) };
+    let own = (0..m.body.localnames.items.len()).filter(|i| !imports.iter().any(|(slot, _)| slot == i)).collect();
+    let f = FrameValue { closure, args: call, env, ran: Cell::new(false), prev, base, own };
     Value::Opaque(crate::heap::gc_opaque(f)).into()
 }
 
@@ -129,13 +179,12 @@ pub fn frame_run(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. > f = "x = 10".eval(frame=true); f.run; f.locals.x == 10
 pub fn frame_locals(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = frame_of(args.target.as_ref()) else { return vm.fail("expected a frame") };
-    let mut pairs = vec![];
-    for (i, name) in f.env.names().iter().enumerate() {
-        let Some(n) = name.as_str().filter(|s| s.is_sym()) else { continue };
-        if let Some(v) = f.env.get_var(i) {
-            if !pairs.iter().any(|(k, _): &(crate::value::Sym, Value)| k.ptr_eq(n)) {
-                pairs.push((n.clone(), v));
-            }
+    let mut pairs: Vec<(crate::value::Sym, Value)> = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for (name, v) in f.all() {
+        let (Some(n), Some(v)) = (name.as_str().filter(|s| s.is_sym()), v) else { continue };
+        if seen.insert(n.as_str().to_string()) {
+            pairs.push((n.clone(), v));
         }
     }
     Value::Object(Object::from_pairs(pairs)).into()
@@ -144,14 +193,15 @@ pub fn frame_locals(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. Frame.size: how many values the frame holds
 pub fn frame_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = frame_of(args.target.as_ref()) else { return vm.fail("expected a frame") };
-    Value::Int(f.env.size() as i64).into()
+    Value::Int(f.size() as i64).into()
 }
 
 //. Frame.get(index): the value at `index`, and as further results its name, type and position
 pub fn frame_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = frame_of(args.target.as_ref()) else { return vm.fail("expected a frame") };
-    let Some(at) = super::kinds::at_offset(args.get(0), f.env.size()) else { return Value::undef().into() };
-    let value = f.env.get_var(at).unwrap_or(Value::Null);
+    let Some(at) = super::kinds::at_offset(args.get(0), f.size()) else { return Value::undef().into() };
+    let Some((f, at)) = f.local(at) else { return Value::undef().into() };
+    let value = f.env.get(at).unwrap_or(Value::Null);
     let name = f.env.names().get(at).cloned().unwrap_or(Value::Null);
     let ty = if f.is_var(at) { Value::sym("var") } else { Value::Null };
     Value::Result(gc(vec![value, name, ty, Value::Null])).into()
@@ -221,5 +271,6 @@ impl crate::heap::Trace for FrameValue {
         t.gc(&self.closure);
         t.gc(&self.args);
         t.gc(&self.env);
+        t.opt(&self.prev);
     }
 }

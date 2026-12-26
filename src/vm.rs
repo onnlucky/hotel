@@ -2453,12 +2453,31 @@ impl Vm {
         let at = *at as usize;
         let r = {
             let data = env.data.borrow();
-            fast_op(opn.op.get(), data.get(at)?.as_ref()?, val)?
+            match data.get(at)? {
+                Some(old) => fast_op(opn.op.get(), old, val)?,
+                None => return self.opassign_linked(env, at, opn.op.get(), val),
+            }
         };
         if !env.lock.is_free() || !self.tick_quick() {
             return None;
         }
         if let Some(e) = self.record_env(env) {
+            return Some(Err(e));
+        }
+        env.set(at, r.clone());
+        Some(Ok(r))
+    }
+
+    /// the same for a var of a frame before this one (see Link)
+    #[cold]
+    #[inline(never)]
+    fn opassign_linked(&mut self, env: &Gc<Env>, at: usize, op: u8, val: &Value) -> Option<Result<Value, Value>> {
+        let (env, at) = env.var_target_link(at)?;
+        let r = fast_op(op, env.data.borrow().get(at)?.as_ref()?, val)?;
+        if !env.lock.is_free() || !self.tick_quick() {
+            return None;
+        }
+        if let Some(e) = self.record_env(&env) {
             return Some(Err(e));
         }
         env.set(at, r.clone());
@@ -2982,7 +3001,7 @@ impl Vm {
                                         let Some(env) = env else { stop!(Step::Throw(self.error("no scope to store into"))) };
                                         let mut call = self.start_call(&f, &ins[at]);
                                         call.set_fn(global(&ins[at + 1]));
-                                        call.add(Value::Env(env.var_target(ins[at + 2].a as usize)));
+                                        call.add(Value::Env(env.clone()));
                                         call.add(Value::Int(ins[at + 3].a as i64));
                                         call.add(global(&ins[at + 4]));
                                         call.add(val);
@@ -3080,12 +3099,13 @@ impl Vm {
                                 }
                                 _ => stop!(Step::Throw(self.error("OP_BIND requires code"))),
                             },
-                            Op::VEnv => Value::Env(f.env.var_target(a)),
+                            // (_opassign finds the env that has the var)
+                            Op::VEnv => Value::Env(f.env.clone()),
                             Op::EVEnv => {
                                 let Some(parent) = f.env.parent.as_ref().and_then(|e| e.parent_at(d)) else {
                                     stop!(Step::Throw(self.error("no scope to store into")));
                                 };
-                                Value::Env(parent.var_target(a))
+                                Value::Env(parent.clone())
                             }
 
                             // ---- stores: v stays the value, unless nothing reads it (LAST_USE) ----
@@ -3103,8 +3123,14 @@ impl Vm {
                             }
                             Op::VStore | Op::VRStore => {
                                 let val = v.result(i.b as usize);
-                                let linked = f.env.var_target_link(a);
-                                let env = linked.as_ref().unwrap_or(&f.env);
+                                if let Some(target) = f.env.var_target_link(a) {
+                                    f.pc = pc;
+                                    match self.store_linked(target, val, take(&mut v)) {
+                                        Ok(v) => break 'value v,
+                                        Err(step) => stop!(step),
+                                    }
+                                }
+                                let env = &f.env;
                                 if self.locked_by_other(env) {
                                     f.pc = pc;
                                     stop!(self.store_waits(env, a, val, v));
@@ -3125,9 +3151,14 @@ impl Vm {
                                         return (f, Step::Throw(e));
                                     }
                                 }
-                                // (one of several results always went to the scope itself)
-                                let linked = if i.op == Op::EVStore { parent.var_target_link(a) } else { None };
-                                let env = linked.as_ref().unwrap_or(parent);
+                                if let Some(target) = parent.var_target_link(a) {
+                                    f.pc = pc;
+                                    match self.store_linked(target, val, take(&mut v)) {
+                                        Ok(v) => break 'value v,
+                                        Err(step) => stop!(step),
+                                    }
+                                }
+                                let env = parent;
                                 if self.locked_by_other(env) {
                                     f.pc = pc;
                                     stop!(self.store_waits(env, a, val, v));
@@ -3394,6 +3425,20 @@ impl Vm {
         Step::Call(gc(Args::new(f, vec![Value::Env(env.clone()), Value::Int(at as i64), val, v])))
     }
 
+    /// a store of val to a var of a frame before this one (see Link), v is what the store op gives
+    #[cold]
+    #[inline(never)]
+    fn store_linked(&mut self, (env, at): (Gc<Env>, usize), val: Value, v: Value) -> Result<Value, Step> {
+        if self.locked_by_other(&env) {
+            return Err(self.store_waits(&env, at, val, v));
+        }
+        if let Some(e) = self.record_env(&env) {
+            return Err(Step::Throw(e));
+        }
+        env.set(at, val);
+        Ok(v)
+    }
+
     /// store v in var at of env (that holds it: see Env::var_target), as OP_EVSTORE does
     pub fn store_var(&mut self, env: &Gc<Env>, at: usize, v: Value) -> Result<(), Value> {
         if v.is_undef() {
@@ -3478,8 +3523,8 @@ impl Vm {
         let mut s = crate::preview::Suggest::new(name.as_str());
         let mut env = Some(f.env.clone());
         while let Some(e) = env {
-            for n in e.names() {
-                s.add_value(n);
+            for (n, _) in e.scope() {
+                s.add_value(&n);
             }
             if let Some(a) = &e.args {
                 if let Some(code) = a.code() {
@@ -3490,7 +3535,7 @@ impl Vm {
                     }
                 }
             }
-            env = e.parent.clone().or_else(|| e.link.borrow().clone());
+            env = e.parent.clone();
         }
         let linked = f.module().linked.borrow();
         for (i, n) in f.module().links.iter().enumerate() {
@@ -3626,8 +3671,8 @@ pub fn class_resolve(cls: &Gc<Class>, name: &Sym) -> Option<Value> {
 fn store_slot(f: &CodeFrame, i: &Instr, target: Option<&Value>) -> Option<(Gc<Env>, usize)> {
     let target = target?;
     let at = i.a as usize;
-    let env = match i.op {
-        Op::Store => f.env.clone(),
+    let (env, at) = match i.op {
+        Op::Store => (f.env.clone(), at),
         Op::VStore => f.env.var_target(at),
         Op::EVStore => f.env.parent.as_ref()?.parent_at(i.d as usize)?.var_target(at),
         _ => return None,

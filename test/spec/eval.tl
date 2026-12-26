@@ -85,3 +85,42 @@ test "code that continues from a frame does not load without it":
     assert not try(compiler.load(code, _env), null)
     assert not try(compiler.load(code, link="x = 1".eval(frame=true), _env), null)
     assert compiler.load(code, link=first, _env).frame(link=first).run == 3
+
+# run each code on top of the ones before it, gives the last frame
+frames = codes ->
+    var last = true
+    codes.each: code ->
+        last = code.eval(frame=last, {})
+        last.run
+    last
+
+test "frames share the names before them":
+    f = frames(["a = 1; var n = 1", "1 + a", "f = -> n += a", "a = 2", "b = a + n"])
+    assert f.size == 5
+    assert 1.to(5).map(i -> (_, name = f.get(i); toString(name))) == ["a", "n", "f", "a", "b"]
+    assert 1.to(5).map(i -> (_, _, type = f.get(i); type)) == [null, "var", null, null, null]
+    assert "f(); f(); [n, a, b]".eval(frame=f).run == [3, 2, 3]
+    assert f[2] == 3
+    assert f.locals.a == 1 and f.locals.n == 3 and f.locals.b == 3
+
+test "two codes continue from the same frame":
+    f = frames(["var n = 1", "x = 1"])
+    g = "x = 2; n += 1".eval(frame=f, {})
+    h = "y = 3; n += 1".eval(frame=f, {})
+    g.run
+    h.run
+    assert "[n, x]".eval(frame=g).run == [3, 2]
+    assert "[n, x, y]".eval(frame=h).run == [3, 1, 3]
+    assert g.size == 3 and h.size == 3 and f.size == 2
+
+test "a function in a later frame sets a var with one of several results":
+    f = frames(["var a = 1; var b = 2", "two = -> return 3, 4", "set = -> a, b = two()", "set()"])
+    assert "[a, b]".eval(frame=f).run == [3, 4]
+
+test "an error in a later frame knows the names before it":
+    f = frames(["banana = 5", "var n = 1", "n = 2"])
+    e = (catch: e -> e
+         "x = n; bananna".eval(frame=f, _env).run)
+    assert toString(e).find("did you mean 'banana'"), e
+    locals = e.stack.frame(1).locals
+    assert [locals["banana"], locals["n"], locals["x"]] == [5, 2, 2]

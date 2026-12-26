@@ -222,9 +222,8 @@ pub fn env_current(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
     let mut table = crate::collections::Table::new();
     let mut env = vm.stack.iter().rev().find_map(|f| f.as_code()).map(|f| f.env.clone());
     while let Some(e) = env {
-        for i in (0..e.names().len()).rev() {
-            let name = e.names()[i].clone();
-            let Some(v) = e.get(i) else { continue };
+        for (name, v) in e.scope().into_iter().rev() {
+            let Some(v) = v else { continue };
             if matches!(name, Value::Str(_)) && !table.has(&name) {
                 table.set(name, v);
             }
@@ -256,12 +255,13 @@ fn buffer_bytes(v: Option<&Value>) -> Option<Vec<u8>> {
     }
 }
 
-/// _Module_new(buffer, name, link): load compiled code; link is the frame it was compiled to continue from
+/// _Module_new(buffer, name, link): load compiled code; link is the frame it was compiled to continue from, if any
 fn module_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(bytes) = buffer_bytes(args.get(0)) else { return vm.fail("require a buffer as args[1]") };
     let name = str_arg(args, 1).unwrap_or_else(Str::empty);
     let link = super::frames::frame_of(args.get(2));
-    match crate::code::load_module(&bytes, name, link.as_ref().map(|f| &*f.closure.code)) {
+    match crate::code::load_module(&bytes, name) {
+        Ok(m) if !super::frames::continues(&m, link.as_deref()) => vm.fail("this code continues from another frame"),
         Ok(m) => {
             vm.modules.push(m.clone());
             Value::Module(m).into()
