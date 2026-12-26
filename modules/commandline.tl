@@ -15,7 +15,17 @@ cursorPosition = term ->
 
 term = io.stdin
 interactive = term.isTTY
-term.setRaw if interactive
+
+# the terminal as the line editor needs it: every key as it is typed, and marks around what is pasted
+rawTerminal = ->
+    term.setRaw
+    term.write(termkeys.PASTE_ON)
+# and as it was, for the code that runs
+restoreTerminal = ->
+    term.write(termkeys.PASTE_OFF)
+    term.restore
+
+rawTerminal() if interactive
 # what was typed and failed is no failure of tl, nor is a task it started
 _set_exitcode(0) if interactive
 
@@ -24,29 +34,27 @@ var $left = ""
 var $right = ""
 var $running = true
 var $last = { cursor=0, lines=0 }
+# the line changed since it was shown: it is shown again once all input there is has been handled
+var $dirty = false
 
+# show the line being edited, over what was shown of it before
 writeLine = prompt, left, right ->
-    width, height = term.measure
-    len = prompt.size + left.size + right.size
-    lines = len // width
-    cursor = (prompt.size + left.size) // width
-    curcol = prompt.size + left.size + 1 - width * cursor
+    $dirty = false
+    columns = term.measure
+    width = { columns > 0 }: columns
+            {             }: 80
+    cursor, column = termkeys.position(left, width, 0, prompt.size)
+    lines, end = termkeys.position(right, width, cursor, column)
 
-    # ensure we are at first line
     buf = Buffer.new
-    trail = $last.lines - lines
-    up = $last.cursor
-    if up > 0: buf.write(27, "[$(up)A")
-    # output line
-    buf.write(27, "[0G", prompt, left, right, 27, "[0K")
-    # clear trailing lines from previous long entry
-    if trail > 0:
-        buf.write(27, "[0G")
-        trail.times: buf.write(27, "[1B", 27, "[0K")
-        trail.times: buf.write(27, "[1A")
+    # to the first line, and clear what is there
+    if $last.cursor > 0: buf.write(27, "[$($last.cursor)A")
+    buf.write("\r", 27, "[J", prompt, left, right)
+    # after a line that is just full the cursor only goes to the next one with one more character
+    if end == 0: buf.write(" \r", 27, "[K")
     # move cursor back up to cursor position line and col
     if lines - cursor > 0: buf.write(27, "[$(lines - cursor)A")
-    buf.write(27, "[$(curcol)G")
+    buf.write(27, "[$(column + 1)G")
     $last = {{cursor,lines}}
     term.write(buf)
 
@@ -74,15 +82,18 @@ evalPrint = code ->
     env = frame
     if not frame.allStored and isDefined(res) and res != null: print(toString(res))
 
+# the text of an error, also of one whose own toString throws
+errorText = e -> try(toString(e), repr(e))
+
 runcode = code ->
-    term.restore
+    restoreTerminal()
     print ""
     (
-        catch: e -> print "error: $(toString(e))"
+        catch: e -> print "error: $(errorText(e))"
         evalPrint(code)
     )
     term.write(" ") # seems needed to flush print's and such
-    term.setRaw
+    rawTerminal()
 
 # ---- documentation and names, shared with the live editor (modules/completion.tl) ----
 
@@ -189,7 +200,7 @@ insertCompletion = partial, full ->
     $left = $left[:-(partial.size + 1)] + full
 
 completeLine = ->
-    catch: e -> showBelow("completion error: $(toString(e))")
+    catch: e -> showBelow("completion error: $(errorText(e))")
     line = $left
 
     # commands
@@ -202,7 +213,7 @@ completeLine = ->
 
     # find the expression being completed: `"str".par`, `10.par`, `a.b.par` or `par`
     var $base = null
-    var $value = undefined
+    var $value = null
     var $partial = ""
     sm = strRe.match(line)
     nm = numRe.match(line)
@@ -306,7 +317,9 @@ docCommand = arg ->
     dot = arg.find(".", backward=true)
     if dot:
         base = arg[:dot - 1]
-        v = try(resolvePath(base))
+        found = try(resolvePath(base))
+        v = { isDefined(found) }: found
+            {                  }: null
         return describe(arg, base, v, arg[dot + 1:], 1000)
     text = describe(arg, null, null, arg, 1000)
     if not text.endsWith("(no documentation)"): return text
@@ -328,12 +341,15 @@ commandText = line ->
     {                                                }: "unknown command: /$name (try /help)"
 
 runCommand = line ->
-    out = commandText(line)
-    term.restore
+    out = (
+        catch: e -> return "error: $(errorText(e))"
+        commandText(line)
+    )
+    restoreTerminal()
     print ""
     if out: print out
     term.write(" ")
-    term.setRaw
+    rawTerminal()
 
 # ---- history ----
 
@@ -359,7 +375,7 @@ editor = {
     setLine = line ->
         $left = line
         $right = ""
-        writeLine prompt, $left, $right
+        $dirty = true
     moveup = ->
         if newer.size == 0: readSharedHistory()
         if older.size == 0: return
@@ -369,46 +385,43 @@ editor = {
         if newer.size == 0: return
         older.add($left + $right)
         this.setLine(newer.remove(-1), $left.size)
-    movepageup = -> null
-    movepagedown = -> null
 
     moveleft = ->
         if $left.size == 0: return
         $right = $left[-1:] + $right
         $left = $left[:-2]
-        writeLine prompt, $left, $right
+        $dirty = true
     moveright = ->
         if $right.size == 0: return
         $left = $left + $right[:1]
         $right = $right[2:]
-        writeLine prompt, $left, $right
+        $dirty = true
     movelineend = ->
         $left = $left + $right
         $right = ""
-        writeLine prompt, $left, $right
+        $dirty = true
     movelinestart = ->
         $right = $left + $right
         $left = ""
-        writeLine prompt, $left, $right
+        $dirty = true
     deleteleft = ->
         if $left.size == 0: return
         $left = $left[:-2]
-        writeLine prompt, $left, $right
+        $dirty = true
     deleteright = ->
         if $right.size == 0: return
         $right = $right[2:]
-        writeLine prompt, $left, $right
+        $dirty = true
     input = str ->
         $left += str
-        writeLine prompt, $left, $right
-    complete = -> completeLine()
-    special = byte ->
-        { byte == 18 }: this.debug("RUN!")
-        {            }: this.debug("$byte")
-
-    debug = str -> null #term.write 27, "[s", 27, "[1;1H", 27, "[2K", str, 27, "[u"
+        $dirty = true
+    complete = ->
+        writeLine(prompt, $left, $right) if $dirty
+        completeLine()
     newline = ->
         line = $left + $right
+        # shown as typed, with the cursor at its end
+        if $dirty or $right.size > 0: writeLine prompt, line, ""
         if line.trim.size > 0: addHistory(line)
         { line.trim.startsWith("/") }: runCommand(line.trim)
         {                           }: runcode(line)
@@ -452,36 +465,47 @@ commandline = env ->
     externalenv = env or {}
     session = latelink.Session(externalenv)
     if not interactive: return piped()
-    inbuf = Buffer.new
+    catch: e -> restoreTerminal(); throw e
+    var $pasting = false
+    var $rest = Bytes() # the start of a character or escape sequence, until its other bytes arrive
     while $running:
-        term.readInto(inbuf)
-        while inbuf.size > 0:
-            c = inbuf.readByte
-            editor.debug("in: $(c)")
-            { c == 4   }: $running = false
-            { c == 3   }: $running = false
-            { c == 9   }: editor.complete
-            { c == 13  }: editor.newline
-            { c == 127 }: editor.deleteleft
-            { c == 27  }: # esc
-                c2 = inbuf.readByte # [
-                c3 = inbuf.readByte # A for up, etc
-                editor.debug("esc: $(c) $(c2) $(c3)")
-                if not c2: editor.special(c)
-                if c2 == 91:
-                    if c3 == 68: editor.moveleft
-                    if c3 == 67: editor.moveright
-                    if c3 == 65: editor.moveup
-                    if c3 == 66: editor.movedown
-                    if c3 == 70: editor.movelineend
-                    if c3 == 72: editor.movelinestart
-                    # these end with a ~ (always, or maybe they take params?)
-                    if c3 == 51: inbuf.readByte; editor.deleteright
-                    if c3 == 53: inbuf.readByte; editor.movepageup
-                    if c3 == 54: inbuf.readByte; editor.movepagedown
-            { c > 31 and c < 127 }: editor.input(c.toChar)
-            {                    }: editor.special(c)
+        inbuf = Buffer.new
+        waiting = time()
+        len = term.readInto(inbuf)
+        if len == 0: break
+        # the rest of an escape sequence arrives at once, so this was the escape key
+        late = time() - waiting > 1
+        if late and $rest.size > 0 and $rest[1] == 27 and not $pasting: $rest = Bytes()
+        bytes = $rest + inbuf.read
+        # all of a paste is read before its first line runs: the terminal drops what it still has then
+        if $pasting and not late and not bytes.find(termkeys.PASTE_END):
+            $rest = bytes
+            continue
+        var $at = 1
+        while $running and $at <= bytes.size:
+            key, after, text = termkeys.next(bytes, $at)
+            if key == null: break
+            $at = after
+            if key == "paste":
+                $pasting = true
+                if not bytes[$at:].find(termkeys.PASTE_END): break
+            { key == "text"      }: editor.input(text)
+            { key == "enter"     }: editor.newline
+            { key == "pasted"    }: $pasting = false
+            { key == "tab" and $pasting }: editor.input("    ")
+            { key == "tab"       }: editor.complete
+            { key == "backspace" }: editor.deleteleft
+            { key == "delete"    }: editor.deleteright
+            { key == "left"      }: editor.moveleft
+            { key == "right"     }: editor.moveright
+            { key == "up"        }: editor.moveup
+            { key == "down"      }: editor.movedown
+            { key == "home"      }: editor.movelinestart
+            { key == "end"       }: editor.movelineend
+            { key == "quit"      }: $running = false
+        $rest = bytes[$at:]
+        writeLine(prompt, $left, $right) if $dirty
 
-    term.restore
+    restoreTerminal()
     term.write("\n")
     null
