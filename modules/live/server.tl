@@ -534,6 +534,7 @@ leavesOf = ts(=null) ->
         { isList(t) }: t.each: x -> walk(x)
         { not isObject(t) }: out.add(t)
         { t?type == "patternarg" }: walk(t.pattern)
+        { t?type == "optional" }: walk(t.part)
         { t?type == "listpattern" }: walk(t.items)
         { t?type == "mappattern" }: t.map.each: e -> walk(e.v)
         { t?type == "objectpattern" }: t.fields.each: e -> walk(e?names or e.v)

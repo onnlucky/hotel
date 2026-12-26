@@ -185,6 +185,8 @@ q, r = 7 // 2                         # what a function returns with `return 3, 
 {{name, age}} = person                # fields; {name=n} gives one another name
 ["host"=h] = config                   # keys of a map
 pairs.each: [k, v] -> print k, v      # also as a parameter
+{{name, age(=0)}} = person            # a default for what may be missing
+[x, y, z(=0)] = point                 # two or three elements
 
 a, b = ..xs                           # the elements as values; too few leaves b undefined
 [0, ..xs, 9]                          # in a list or set
@@ -192,7 +194,7 @@ a, b = ..xs                           # the elements as values; too few leaves b
 ```
 
 A pattern throws when the value does not fit: `[x, y]` takes a list of exactly two, a field or key
-has to be there. `_` is a name for what you don't need.
+has to be there, unless it has a default. A null is there: it takes no default. `_` is a name for what you don't need.
 
 ## Functions and blocks
 

@@ -83,10 +83,10 @@ test "an error of the compiler names the line in the script in focus too":
     run({source=code, mode="all"})
 
 test "values inside a function show the names its patterns and ..rest took apart":
-    r = run({source="f = [a, {{x}}], ..more ->\n    b, [c] = a, more\n    c\nf([1, {x=2}], 3)", mode="restart"})
+    r = run({source="f = [a, {{x, d(=7)}}], ..more ->\n    b, [c, e(=8)] = a, more\n    c\nf([1, {x=2}], 3)", mode="restart"})
     assert r.results[2].value == "3"
     text = json.toString(r)
-    ["a", "x", "more", "b", "c"].each: name -> assert text.find("\"name\":\"$name\""), name
+    ["a", "x", "d", "more", "b", "c", "e"].each: name -> assert text.find("\"name\":\"$name\""), name
 
 test "what another language writes gets a hint":
     assert shows("f(...xs)", "restart")[1].startsWith("parse error: did you mean `..`?")

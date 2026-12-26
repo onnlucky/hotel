@@ -382,14 +382,18 @@ a, ..rest = ..xs                  # `..xs` gives its elements as values, not str
 {{name, age}} = p;  {name=n} = p  # members of an object, read as `p.name`
 ["host"=h, port=p] = m            # keys of a Map; one it does not have throws
 xs[1], o.f, var n = 1, 2, 3       # targets: names, `var`, elements, fields, patterns
-pairs.each: [k, v] -> ...         # patterns as parameters of functions and blocks (names only, no
-f = [a, b], {{x}}, c(=1) -> ...   # default); not of a class, there `[a, b] = v` in the body declares fields
+pairs.each: [k, v] -> ...         # patterns as parameters of functions and blocks (names only); not of a
+f = [a, b], {{x}}, c(=1) -> ...   # class, there `[a, b] = v` in the body declares fields
+{{name, port(=80)}} = p           # a default makes a part optional: a name or a nested pattern
+[x, y(=x), ..r] = v               # (`{pos=[x, y](=[0, 0])}`), for what is missing, not for null; in a list
+a, b(=2) = f()                    # the last ones; evaluated when needed, it sees the names before it
 ```
 Spreading null, a number or a String throws; a mutable value another task is in a call on is waited for. An assignment of several values has no value and takes no
 postfix `if`. How it works: ordinary calls and assignments compile as before; with a `..` or a pattern the
 compiler calls the natives in `src/natives/spread.rs` (`_call_spread`, `_send_spread`, `_object_spread`,
 `_map_spread`, `_values`, `_args_rest`, and `_unpack`, which gets the pattern as data and gives all its
-leaves in order as several values). Spec: `test/spec/patterns.tl`.
+leaves in order as several values; a part with a default comes as undefined when it is missing, the compiler
+fills those in, see `lexers["multiassign"]`). Spec: `test/spec/patterns.tl`.
 
 ### Control flow
 ```hotel

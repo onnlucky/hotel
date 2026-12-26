@@ -171,6 +171,17 @@ assignedNames = code ->
     while $i <= code.size:
         c = code[$i]
         if $after and (c == "[" or c == "{"): return []
+        # a default, `b(=2)`
+        if c == "(":
+            if code[$i + 1] != "=": return []
+            var $open = 1
+            while $open > 0:
+                $i += 1
+                if $i > code.size: return []
+                if code[$i] == "(": $open += 1
+                if code[$i] == ")": $open -= 1
+            $i += 1
+            continue
         if c == "," or c == "=": $after = false
         { c == "[" or c == "{" }: $depth += 1; $i += 1
         { c == "]" or c == "}" }: $depth -= 1; $i += 1

@@ -547,14 +547,37 @@ compile = (text, ast(=null) ->
     patternLeaves = t ->
         { t.type == "listpattern"         }: t.items.map(e -> patternLeaves(e)).flatten
         { t.type == "mappattern"          }: t.map.map(e -> patternLeaves(e.v)).flatten
-        { t.type == "objectpattern"       }: t.fields.map(e -> (if e?names: return e.names
+        { t.type == "optional"            }: patternLeaves(t.part)
+        { t.type == "objectpattern"       }: t.fields.map(e -> (if e?names: return patternLeaves({type="listpattern",items=e.names})
                                                                 patternLeaves(e.v))).flatten
         { t.type == "rest" and not t?name }: []
         { t.type == "rest"                }: [Object.set(t, "type", "local")]
         {                                 }: [t]
 
+    # what _unpack gives values for, in order: the leaves, but a part with a default as it is, that
+    # gets one value, undefined when it is missing (see lexers["multiassign"])
+    patternSlots = t ->
+        { t.type == "listpattern"         }: t.items.map(e -> patternSlots(e)).flatten
+        { t.type == "mappattern"          }: t.map.map(e -> patternSlots(e.v)).flatten
+        { t.type == "objectpattern"       }: t.fields.map(e -> (if e?names: return e.names
+                                                                patternSlots(e.v))).flatten
+        { t.type == "optional"            }: [t]
+        {                                 }: patternLeaves(t)
+
+    # a default is for a name or a pattern, in a list for the last ones
+    checkOptional = items ->
+        items.each: e, n ->
+            if e.type != "optional": continue
+            if e.part.type == "field" or e.part.type == "element":
+                failAt(e.pos, "`$(patternText(e.part))` on line ", " cannot have a default, only a name or a pattern can")
+            # (only a `..rest` at the end)
+            if items.any(x, m -> m > n and x.type != "optional" and (x.type != "rest" or m < items.size)): failAt(e.pos, "`$(patternText(e))` on line ", " has a default, so what comes after it needs one too")
+            if items[:n].any(x -> x.type == "rest"):
+                failAt(e.pos, "`$(patternText(e))` on line ", " has a default, that cannot come after `..`")
+
     # a pattern as data for _unpack
     patternData = t ->
+        { t.type == "optional"      }: true
         { t.type == "listpattern"   }: listData("[", t.items)
         { t.type == "mappattern"    }: keyedData("=", t.map)
         { t.type == "objectpattern" }: keyedData("{", t.fields)
@@ -564,22 +587,26 @@ compile = (text, ast(=null) ->
     listData = kind, items ->
         rests = items.filter(e -> e.type == "rest")
         if rests.size > 1: failAt(rests[2].pos, "a second `..` on line ", ": only one part can take the rest")
+        checkOptional(items)
         out = [kind, items.find(e -> e.type == "rest") or 0].mutable
         items.each: e -> out.add(patternData(e))
         out.toList
     keyedData = kind, entries ->
         out = [kind].mutable
         entries.each: e ->
-            { e?names }: e.names.each: n -> out.add(n.name, null)
+            { e?names }: e.names.each: n -> out.add(patternLeaves(n)[1].name, patternData(n))
             {         }: out.add(e.n, patternData(e.v))
         out.toList
 
     patternText = t ->
         entry = e ->
-            if e?names: return "{" + e.names.map(n -> n.name).join(", ") + "}"
+            if e?names: return "{" + e.names.map(n -> patternText(n)).join(", ") + "}"
             key = { isString(e.n) }: e.n
                   {               }: repr(e.n)
             "$key=" + patternText(e.v)
+        { t.type == "optional"      }:
+            isConst, value = constOf(t.d)
+            patternText(t.part) + "(=" + bool(isConst, repr(value), "...") + ")"
         { t.type == "listpattern"   }: "[" + t.items.map(e -> patternText(e)).join(", ") + "]"
         { t.type == "mappattern"    }: "[" + t.map.map(entry).join(", ") + "]"
         { t.type == "objectpattern" }: "{" + t.fields.map(entry).join(", ") + "}"
@@ -594,9 +621,11 @@ compile = (text, ast(=null) ->
     multiValues = scope, multi, value, pos ->
         several = value?type == "values"
         fixed = multi.count(t -> t.type != "rest")
+        needed = multi.count(t -> t.type != "rest" and t.type != "optional")
+        checkOptional(multi)
         if several and not value.items.any(e -> e?type == "spread"):
             n = value.items.size
-            if n < fixed or (n > fixed and fixed == multi.size):
+            if n < needed or (n > fixed and fixed == multi.size):
                 failAt(value.pos, "$fixed $(bool(fixed == 1, "name", "names")) but $n $(bool(n == 1, "value", "values")) on line ", bool(n > fixed, ": take the others with `..rest`", ""))
         if not several and multi.size > 1 and (value?type == "list" or value?type == "set"):
             failAt(pos, "did you mean `= ..[` on line ", "? A list is one value, `..` in front of it gives its elements")
@@ -660,6 +689,11 @@ compile = (text, ast(=null) ->
         if lazy: return [arg.name, value, true]
         [arg.name, value]
 
+    # the value of ref, or that of d when it is undefined
+    orDefault = ref, d, pos ->
+        missing = {type="call",target={type="ref",name="isUndefined",pos=pos},args=[{v=ref}],pos=pos}
+        {type="guards",pos=pos,guards=[{cond=missing,body=[d],pos=pos}, {body=[ref],pos=pos}]}
+
     # the defaults that are expressions: `x = (if isUndefined(x): default else: x)` as a new local
     # that hides the argument, so `y(=x * 2)` sees the arguments before it; isField tells which
     # arguments of a constructor are fields, the local then is that field in functions inside it
@@ -667,10 +701,13 @@ compile = (text, ast(=null) ->
     # also what a pattern takes apart, and `rest` of `..rest`
     argdefault = scope, arg, isField ->
         if arg?type == "patternarg":
+            ref = {type="ref",name=arg.name,pos=arg.pos}
+            value = { hasDefault(arg) }: orDefault(ref, arg.d, arg.pos)
+                    {                 }: ref
             patternLeaves(arg.pattern).each: t ->
                 if t.type == "field" or t.type == "element":
                     failAt(arg.pos, "a parameter cannot set `$(patternText(t))` on line ", ": a pattern here has names only")
-            return [lex(scope, {type="multiassign",multi=[arg.pattern],value={type="ref",name=arg.name,pos=arg.pos},pos=arg.pos})]
+            return [lex(scope, {type="multiassign",multi=[arg.pattern],value=value,pos=arg.pos})]
         if arg?rest:
             local, id = scope.add(arg.rest, arg.pos)
             if isField and isField(arg): scope.names[arg.rest] = Object.set(scope.names[arg.rest], "field", true)
@@ -684,8 +721,7 @@ compile = (text, ast(=null) ->
         given = lex(scope, {type="ref",name=arg.name,pos=pos})
         hidden, hid = scope.add(".$(arg.name)", pos)
         ref = {type="ref",name=".$(arg.name)",pos=pos}
-        missing = {type="call",target={type="ref",name="isUndefined",pos=pos},args=[{v=ref}],pos=pos}
-        value = lex(scope, {type="guards",pos=pos,guards=[{cond=missing,body=[arg.d],pos=pos}, {body=[ref],pos=pos}]})
+        value = lex(scope, orDefault(ref, arg.d, pos))
         local, id = scope.add(arg.name, pos)
         if isField and isField(arg): scope.names[arg.name] = Object.set(scope.names[arg.name], "field", true)
         [{type="assign",to={type="local",name=".$(arg.name)",pos=pos,at=hidden,id=hid},value=given}
@@ -905,11 +941,7 @@ compile = (text, ast(=null) ->
                 # a field, or a var field
                 return setfield(bscope, stm.to.name, lex(bscope, stm?value), stm.to.pos)
             { stm?type == "multiassign" }:
-                leaves = stm.multi.map(t -> patternLeaves(t)).flatten.map: to ->
-                    { to.type == "local" and to.name == "_" }: Object.set(to, "type", "localdecl")
-                    { to.type == "local" or to.type == "newvar" }: Object.set(to, "type", "declfield")
-                    {                                           }: to
-                return lex(bscope, Object.set(stm, {leaves=leaves}))
+                return lex(bscope, Object.set(stm, {declare=true}))
             { }: null
 
             # otherwise just a constructor statement
@@ -1014,8 +1046,27 @@ compile = (text, ast(=null) ->
     lexers["multiassign"] = scope, term, name, pos ->
         # TODO perhaps function defined this way must stay open?
         value = multiValues(scope, term.multi, term.value, term.pos)
-        targets = term?leaves or term.multi.map(t -> patternLeaves(t)).flatten
+        # (declare: at the top of a class body, where names are fields)
+        declared = to ->
+            { not term?declare                          }: to
+            { to.type == "local" and to.name == "_"     }: Object.set(to, "type", "localdecl")
+            { to.type == "local" or to.type == "newvar" }: Object.set(to, "type", "declfield")
+            {                                           }: to
+        targets = term.multi.map(t -> patternSlots(t)).flatten.map(to -> declared(to))
+        # the values are stored in locals, then those with a default get that, in order: a default sees
+        # the names before it, so names are known from their turn on
+        fills = List.mutable
         locals = targets.map(to ->
+            { to.type == "optional" }:
+                hidden = ".default$(to.pos)"
+                at = scope.add(hidden, to.pos)
+                value = orDefault({type="ref",name=hidden,pos=to.pos}, to.d, to.pos)
+                part = declared(to.part)
+                fill = { isPattern(part)          }: lex(scope, {type="multiassign",multi=[part],{value},pos=to.pos,declare=term?declare})
+                       { part.type == "declfield" }: setfield(scope, part.name, lex(scope, value), part.pos)
+                       {                          }: lex(scope, {type="assign",to=part,{value},pos=to.pos})
+                fills.add(fill)
+                return at
             { to.type == "local" }:
                 ref = scope.ref(to.name, peek=true)
                 if ref?type == "member" and ref.var:
@@ -1038,8 +1089,12 @@ compile = (text, ast(=null) ->
                 line, char = lineFromPos(to.pos)
                 throw "assigning to '$(to.name)' is not yet supported"
         )
+        var $fill = 0
         assigns = locals.map(l, n ->
             to = targets[n]
+            if to.type == "optional":
+                $fill += 1
+                return fills[$fill]
             value = {type="local", at=locals[n]}
             if to.type == "element":
                 target = settable(lex(scope, to.target), to.pos)
@@ -1057,7 +1112,16 @@ compile = (text, ast(=null) ->
                 {type="method",target=target,method="_set",args=[name,value],pos=to?pos}
             {                     }: assert false # TODO this.x, this.y = ...
         )
-        {type="multiassign",{value,locals,assigns}}
+        if fills.isEmpty: return {type="multiassign",{value,locals,assigns}}
+        # its values are those of the names, with the defaults
+        valueOf = to ->
+            { to.type == "field" or to.type == "element" }: "null"
+            {                                            }: lex(scope, {type="ref",name=to.name,pos=to.pos})
+        results = targets.map(to, n ->
+            if isNumber(locals[n]) and to.type != "optional": return [{type="local",at=locals[n]}]
+            patternLeaves(to).map(leaf -> valueOf(leaf))
+        ).flatten
+        {type="multiassign",value=value,locals=locals,assigns=assigns.toList + [global("_values", results, term.pos)]}
     lexers["call"] = scope, term, name, pos ->
         target = lex(scope, term.target)
         spread = (term?args or []).map(arg -> isSpread(arg))

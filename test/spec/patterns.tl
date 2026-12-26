@@ -277,6 +277,105 @@ test "a parameter pattern has names, no elements or fields":
     assert fails("f = [xs[1]] -> 1").startsWith("a parameter cannot set `xs[...]` on line 1")
     assert fails("f = [a, o.x] -> 1").startsWith("a parameter cannot set `o.x` on line 1")
 
+test "a default is for what is missing, not for null":
+    {{x, y(=0)}} = {x=1}
+    assert x == 1 and y == 0
+    {{n(=5)}} = {n=null}
+    assert n == null
+    {host=h(="localhost")} = {port=1}
+    assert h == "localhost"
+    ["port"=p(=80), size=s] = [size=2]
+    assert p == 80 and s == 2
+    class G(v):
+        len = -> v * 2
+    {{len(=0), wide(=1)}} = G(4)
+    assert len == 8 and wide == 1
+    assert fails("{{x(=1)}} = null").startsWith("cannot take null apart")
+
+test "defaults in a list make it shorter, not longer":
+    [x, y, z(=0)] = [1, 2]
+    assert [x, y, z] == [1, 2, 0]
+    [a, b(=2), c(=3), ..r] = [7, 8]
+    assert [a, b, c, r] == [7, 8, 3, []]
+    [d, e(=2), ..q] = [7, 8, 9]
+    assert [d, e, q] == [7, 8, [9]]
+    assert fails("[x, y, z(=0)] = [1]") == "cannot take [1] apart as `[x, y, z(=0)]`: it has 1 element, not 2 to 3"
+    assert fails("[x, z(=0)] = [1, 2, 3]").find("it has 3 elements, not 1 to 2")
+
+test "a default is evaluated when needed, and sees the names before it":
+    n = List.mutable
+    v = i -> n.add(i); i
+    [a, b(=v(1)), c(=v(2) + b)] = [1, 5]
+    assert c == 7 and n.toList == [2]
+    {{w, h(=w)}} = {w=3}
+    assert h == 3
+    k = 9
+    {{i(=k), k}} = {k=1}
+    assert i == 9 and k == 1
+    [f(=x -> x + 1)] = []
+    assert f(4) == 5
+    [g, o(={ g == 1 }: "one")] = [1]
+    assert o == "one"
+
+test "a default for a nested pattern":
+    {pos=[x, y(=x + 1)](=[7])} = {a=1}
+    assert x == 7 and y == 8
+    {pos=[x2, y2](=[7, 8])} = {pos=[1, 2]}
+    assert x2 == 1 and y2 == 2
+
+test "defaults of several values":
+    a, b(=2) = (-> 1)()
+    assert a == 1 and b == 2
+    f = -> return 1, 5
+    c, d(=2) = f()
+    assert d == 5
+    e, g, h(=g) = 1, 2
+    assert h == 2
+    x, y(=3), ..r = ..[1]
+    assert [x, y, r] == [1, 3, []]
+    var s = 1; var t = 2
+    s, t(=9) = t, s
+    assert s == 2 and t == 1
+
+test "defaults in parameters":
+    f = {{h, port(=80)}}, [x, y](=[0, 1]), ..r -> [h, port, x, y, r]
+    assert f({h=1}) == [1, 80, 0, 1, []]
+    assert f({h=1, port=2}, [3, 4], 5) == [1, 2, 3, 4, [5]]
+    assert [[1], [2, 3]].map([a, b(=0)] -> a + b) == [1, 5]
+    g = a, [x](=[a]) -> (-> x)()
+    assert g(4) == 4
+
+test "defaults for vars and the fields of a class":
+    var n = 0
+    [a, n(=5)] = [1]
+    assert n == 5
+    ([_, n(=6)] = [1])
+    assert n == 6
+    [_, var m(=1)] = [1]
+    m += 1
+    assert m == 2
+    mutable class D(local v):
+        [x, var y(=x + 1)] = v
+        {{z(=y)}} = {a=1}
+        reset = -> [y(=10)] = []
+    d = D([1])
+    assert d.x == 1 and d.y == 2 and d.z == 2
+    d.reset
+    assert d.y == 10
+
+test "all values of an assignment with defaults":
+    f = -> [a, b(=2), c(=3)] = [1]
+    x, y, z = f()
+    assert [x, y, z] == [1, 2, 3]
+
+test "misplaced defaults are errors":
+    assert fails("[a(=1), b] = [1]").startsWith("`a(=1)` on line 1 has a default, so what comes after it needs one too")
+    assert fails("[a, b(=2), .., c] = [1]").startsWith("`b(=2)` on line 1 has a default")
+    assert fails("[a, .., b(=2)] = [1]") == "`b(=2)` on line 1 has a default, that cannot come after `..`"
+    assert fails("a(=1), b = 1, 2").startsWith("`a(=1)` on line 1 has a default")
+    assert fails("[xs[1](=2)] = []").find("cannot have a default")
+    assert fails("[o.x(=2)] = []").find("cannot have a default")
+
 test "patterns in a class body declare fields":
     mutable class C(local v):
         [x, var y] = v
@@ -310,11 +409,13 @@ test "what other languages write gets a hint":
     assert hint("(a, b) = f()") == "a pattern is written with `[ ]`: did you mean `[a, b]`?"
     assert hint("{a, b} = o").startsWith("did you mean `{{a, b}}`?")
     assert hint("x = 1, 2").startsWith("one name takes one value")
+    assert hint("[a, b = 2] = xs") == "a default is written `b(=2)`"
 
 test "completion finds the names a pattern assigns":
     tops = code -> completion.definitions(code).tops
     assert tops("[a, {{x, y}}, ..rest] = v") == [|"a", "x", "y", "rest"|]
     assert tops("{k=z} = o") == [|"z"|]
+    assert tops("[a, b(=f(2))] = v") == [|"a", "b"|]
     assert tops("xs[1] = 2") == [||]
     f = completion.definitions("f = [a, b], ..c -> 1").defs[1]
     assert f.kind == "function" and f.sig == "([a, b], ..c)"

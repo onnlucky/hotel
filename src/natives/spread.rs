@@ -294,7 +294,8 @@ fn args_rest(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 // ---- patterns ----
 
 // _unpack(pattern, text, value): the values for the names in a pattern, in the order they are written, as
-// several values. pattern is null for a name, false for nothing, or a list: what it is, and its parts
+// several values. pattern is null for a name, true for a part with a default (undefined when it is
+// missing, the compiler fills it in), false for nothing, or a list: what it is, and its parts
 //   "[", rest, part...        a list of as many elements; rest: which part takes the rest, or 0
 //   ",", rest, part...        as "[", for `a, ..b = f()`: with fewer values the last names get undefined
 //   "{", field, part, ...     an object: `o.field` for each
@@ -310,6 +311,11 @@ fn unpack(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         }
         _ => unreachable!("Unpack::run gives nothing else"),
     }
+}
+
+/// what a part with a default gets when the value has none for it
+fn missing() -> Value {
+    Value::undef_cause(Cause::Value(1, 0, false))
 }
 
 enum Todo {
@@ -338,7 +344,13 @@ impl Unpack {
             let (pattern, v) = match todo {
                 Todo::Match(p, v) => (p, v),
                 Todo::Field(o, name, p) => {
-                    let Some(m) = vm.resolve(&o, &name) else { return Step::Throw(vm.no_member_error(&o, &name)) };
+                    let Some(m) = vm.resolve(&o, &name) else {
+                        if matches!(p, Value::Bool(true)) {
+                            self.out.push(missing());
+                            continue;
+                        }
+                        return Step::Throw(vm.no_member_error(&o, &name));
+                    };
                     if !vm.is_field(&o, &m) {
                         self.waiting = Some(p);
                         return Step::Call(gc(Args::method_call(o, name, m, vec![])));
@@ -385,6 +397,10 @@ impl Unpack {
                             Value::MMap(m) => m.table.borrow().get(&kv[0]).cloned(),
                             _ => return self.fail(vm, &v, "it is no map".into()),
                         };
+                        if e.is_none() && matches!(kv[1], Value::Bool(true)) {
+                            found.push(Todo::Match(Value::Null, missing()));
+                            continue;
+                        }
                         let Some(e) = e else {
                             let k = vm.preview(&kv[0]);
                             return self.fail(vm, &v, format!("it has no key {}", k));
@@ -406,10 +422,16 @@ impl Unpack {
             _ => return Some(self.fail(vm, &v, "it is no list".into())),
         };
         let (size, fixed) = (items.len(), parts.len() - (rest > 0) as usize);
-        if !lenient && (size < fixed || (rest == 0 && size > fixed)) {
-            let more = if rest > 0 { " or more" } else { "" };
+        // (those with a default come last, only a `..rest` after them)
+        let needed = fixed - parts.iter().filter(|p| matches!(p, Value::Bool(true))).count();
+        if !lenient && (size < needed || (rest == 0 && size > fixed)) {
+            let more = match rest {
+                0 if needed < fixed => format!(" to {}", fixed),
+                0 => String::new(),
+                _ => " or more".into(),
+            };
             let s = if size == 1 { "" } else { "s" };
-            return Some(self.fail(vm, &v, format!("it has {} element{}, not {}{}", size, s, fixed, more)));
+            return Some(self.fail(vm, &v, format!("it has {} element{}, not {}{}", size, s, needed, more)));
         }
         let mut todo = Vec::with_capacity(parts.len());
         let mut at = 0;

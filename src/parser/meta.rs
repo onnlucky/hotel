@@ -657,6 +657,14 @@ pub fn m_prepend(list: Value, element: Value) -> Value {
     Value::list(l)
 }
 
+/// a part of a pattern, with its default if it has one: {type="optional", part, d, pos}
+pub fn m_optional(part: Value, d: Value, pos: Value) -> Value {
+    if d.is_null() {
+        return part;
+    }
+    obj([("type", sym("optional")), ("part", part), ("d", d), ("pos", pos)])
+}
+
 /// two lists as one
 pub fn m_concat(a: Value, b: Value) -> Value {
     let mut l = items(a);

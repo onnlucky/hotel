@@ -547,11 +547,17 @@ var hotelEdits = (() => {
     }
     return ts.map((t, k) => (L === "javascript" ? isOp(t, "...") : isOp(t, ["*", "**"]) && k + 1 < ts.length) && starts(k) ? { ...H("..", t.sp), dict: t.v === "**" } : t)
   }
-  // what takes a value apart: `[a, b]`, `(a, b)` and in javascript `{a, b: x}`, as the hotel pattern;
-  // null when hotel has none for it (defaults)
+  // what takes a value apart: `[a, b]`, `(a, b)` and in javascript `{a, b: x = 1}`, as the hotel pattern;
+  // null when hotel has none for it
   function pattern(ts, ctx) {
     ts = noNl(ts).filter(t => !isId(t, "mut") && !isId(t, "ref"))
     while (ctx.lang === "rust" && isOp(ts[0], "&")) ts = ts.slice(1)
+    // `a = 1`: a default, `a(=1)`
+    const eq = ctx.lang === "javascript" ? findTop(ts, t => isOp(t, "=")) : -1
+    if (eq > 0) {
+      const to = pattern(ts.slice(0, eq), ctx)
+      return to && [...to, H("(="), ...withSp(expr(ts.slice(eq + 1), ctx), false), H(")")]
+    }
     if (!ts.length || findTop(ts, t => isOp(t, ["=", ":"])) >= 0) return null
     if (isOp(ts[0], ["...", "*"]) && ts.length === 2) return [H(".."), H(ts[1].v)]
     if (!isOp(ts[0], ["[", "(", "{"]) || closeOf(ts, 0) !== ts.length - 1) return expr(ts, ctx)
@@ -564,11 +570,14 @@ var hotelEdits = (() => {
       return ps.includes(null) ? null : [H("["), ...withSp(joinList(ps), false), H("]")]
     }
     if (ctx.lang !== "javascript") return null
-    if (parts.every(p => p.length === 1 && p[0].k === "id")) return [H("{{"), ...withSp(joinList(parts), false), H("}}")]
+    if (parts.every(p => p[0].k === "id" && (p.length === 1 || isOp(p[1], "=")))) {
+      const ps = parts.map(p => pattern(p, ctx))
+      return ps.includes(null) ? null : [H("{{"), ...withSp(joinList(ps), false), H("}}")]
+    }
     const fs = parts.map(p => {
       const key = p[0]
-      if (key.k !== "id" || (p.length > 1 && !isOp(p[1], ":"))) return null
-      const to = p.length === 1 ? [H(key.v)] : pattern(p.slice(2), ctx)
+      if (key.k !== "id" || (p.length > 1 && !isOp(p[1], [":", "="]))) return null
+      const to = pattern(isOp(p[1], ":") ? p.slice(2) : p, ctx)
       return to && [H(key.v + "="), ...withSp(to, false)]
     })
     return fs.includes(null) ? null : [H("{"), ...withSp(joinList(fs), false), H("}")]
@@ -1236,7 +1245,7 @@ var hotelEdits = (() => {
     names = names.filter(t => !isId(t, "mut"))
     let target
     // destructuring: [a, b] = x, (a, b) = x and {a, b} = o are patterns in hotel too; with what those
-    // do not have (defaults), {a, b} = o becomes `a = o.a` ...
+    // do not have ({[key]: a}), {a, b} = o becomes `a = o.a` ...
     if (names.length && eq >= 0 && isOp(names[0], ["[", "(", "{"]) && closeOf(names, 0) === names.length - 1) {
       const value = noNl(d.slice(eq + 1))
       const s = isOp(value[0], names[0].v) && !isOp(value[0], "{") && closeOf(value, 0) === value.length - 1 && several(names.slice(1, -1), value.slice(1, -1), ctx)
