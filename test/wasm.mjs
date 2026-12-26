@@ -39,6 +39,8 @@ const SKIP = {
   "streams - readString(size) does not wait for more after an invalid character": "no sockets",
   "streams - size and readClosed do not wait for a task that reads": "no sockets",
   "streams - held back bytes go out after a write that is still going on": "no sockets",
+  "streams - close sends what was held back when another task waits to write": "no sockets",
+  "streams - a buffered write after close throws": "no sockets",
   "streams - closing while others write, flush and read keeps no streams": "no sockets",
   "string - print writes values as toString does": "no processes",
 }

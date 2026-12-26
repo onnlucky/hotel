@@ -433,3 +433,28 @@ test "an aborted task in line passes the lock on":
     last.value
     try(aborted.value, null)
     assert o.order.toList == [1, 3]
+
+test "a lock that went on to another task: waiting for one still in line for it is no deadlock":
+    a = List.mutable
+    var last = null
+    first = !(
+        _with_lock(a): Task.yield; Task.yield; Task.yield
+        last.value
+    )
+    Task.yield
+    second = !_with_lock(a): Task.sleep(0.01)
+    last = !_with_lock(a): "last"
+    assert first.value == "last"
+    second.value
+
+test "a lock that went on to another task, which waits for one still in line for it: a deadlock error":
+    a = List.mutable
+    var last = null
+    first = !_with_lock(a): Task.sleep(0.01)
+    Task.yield
+    second = !_with_lock(a): last.value
+    Task.yield
+    last = !_with_lock(a): "last"
+    assert try(second.value, "deadlock") == "deadlock"
+    assert last.value == "last"
+    first.value

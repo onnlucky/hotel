@@ -70,13 +70,11 @@ readFull = reader, buf ->
         _io.waitread(reader)
 
 writeFull = writer, buf ->
-    var written = 0
+    total = buf.size
     loop:
-        if buf.size == 0: return written
-        len = writer.write(buf)
-        if len == 0: return null # TODO throw exception instead?
-        if len: written += len
-        if not len: _io.waitwrite(writer)
+        # (also when a task that closes the stream wrote it, see writer.last)
+        if buf.size == 0: return total
+        if not writer.write(buf): _io.waitwrite(writer)
 
 # wait until all that was written to a file is, and throw when that failed; not for a socket or pipe, the other
 # side may not read before this program does
@@ -233,15 +231,19 @@ Stream = {
         #. it does not wait until they are written: when that fails, the next `write` throws, and for a file `flush` and `close`
         #. [values] strings (as utf8), `Bytes`, buffers, numbers from 0 to 255, or lists of those
         _write_ = values ->
-            if this._buffering.get: this.wbuf.write(values); return null
+            if this._buffering.get:
+                this.wbuf.write(values)
+                # closed, maybe while this waited for its turn, and not in time for close to send it
+                if this.file.writer.isClosed and _buffer_size(this.wbuf) > 0:
+                    throw "write: already closed"
+                return null
             if values.size == 1 and isBuffer(values[1]): return this._write(values[1])
             this._write(values)
         _writeclose = ->
             writer = this.file.writer
             _with_lock(writer, this.wbuf):
                 this._buffering.set(false)
-                writer.last(this.wbuf)
-                writer.close
+                writer.close(this.wbuf)
                 writeDone(writer)
         _close = ->
             if this.file.isClosed: return

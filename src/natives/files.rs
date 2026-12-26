@@ -293,22 +293,25 @@ fn host_write(vm: &mut Vm, s: &Gc<Stream>, bytes: Vec<u8>) {
         s.writing.set(vm.host_stream(Op::Write { handle: s.handle, bytes }, s.clone(), false));
     }
 }
-/// writer.last(buf): write what is in buf before the stream is closed, without waiting: after a write that is
-/// still going on. Not what another task is in the middle of writing, nor after a write that failed
-fn writer_last(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
-    let Some(buf) = buffer_arg(args) else { return vm.fail("expected a Buffer") };
-    let s = w.0.clone();
-    let others = !buf.lock.is_free() && !buf.lock.owned_by(&vm.task);
-    if others || buf.size() == 0 || s.closed.get() || s.wclosed.get() || s.write_error.borrow().is_some() {
-        return Value::Null.into();
+/// what is in buf goes out before the stream is closed, without waiting: after a write that is still going on.
+/// Also what another task is in the middle of writing: each write is in buf as a whole. Not after one that failed
+fn write_last(vm: &mut Vm, s: &Gc<Stream>, buf: &Buffer) {
+    if buf.size() == 0 || s.closed.get() || s.wclosed.get() || s.write_error.borrow().is_some() {
+        return;
     }
     let bytes = buf.take(buf.size());
     if s.writing.get() != 0 {
         s.last.borrow_mut().extend_from_slice(&bytes);
     } else {
-        host_write(vm, &s, bytes);
+        host_write(vm, s, bytes);
     }
+}
+/// writer.last(buf): write what is in buf, and take no more, as the stream is about to be closed
+fn writer_last(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
+    let Some(buf) = buffer_arg(args) else { return vm.fail("expected a Buffer") };
+    write_last(vm, &w.0, &buf);
+    w.0.wclosed.set(true);
     Value::Null.into()
 }
 /// writer.isBusy: whether the host is still writing to a file; not when it was closed meanwhile, and not for a
@@ -332,9 +335,13 @@ fn writer_is_closed(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
     Value::Bool(w.0.closed.get() || w.0.wclosed.get()).into()
 }
+/// writer.close(buf): say that no more will be written, after what is in buf
 fn writer_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
     let s = &w.0;
+    if let Some(buf) = buffer_arg(args) {
+        write_last(vm, s, &buf);
+    }
     if !s.wclosed.replace(true) && !s.closed.get() {
         if s.writing.get() != 0 {
             s.shutdown_after_write.set(true);

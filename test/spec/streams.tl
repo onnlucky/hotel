@@ -363,6 +363,34 @@ test "held back bytes go out after a write that is still going on":
         assert time() - start < 0.5
         assert b.readString == much + "the end"
 
+test "close sends what was held back when another task waits to write":
+    [(s -> s.close), (s -> s.writeclose)].each: end ->
+        a, b = pair()
+        a.write(much)
+        a.buffer
+        a.write("held")
+        flushing = !a.flush
+        Task.sleep(0.01)
+        a.buffer
+        closing = !(a.write(" end"); end(a))
+        Task.yield
+        late = !try((a.write("late"); "sent"), "threw")
+        text = b.readString
+        flushing.value
+        closing.value
+        assert text == much + "held end" + ({ late.value == "sent" }: "late"
+                                            {                      }: "")
+
+test "a buffered write after close throws":
+    [(s -> s.close), (s -> s.writeclose)].each: end ->
+        a, b = pair()
+        a.buffer
+        a.write("abc")
+        end(a)
+        a.buffer
+        2.times: assert try((a.write("lost"); "sent"), "threw") == "threw"
+        assert b.readString == "abc"
+
 test "closing while others write, flush and read keeps no streams":
     seen = WeakMap.new
     20.times:

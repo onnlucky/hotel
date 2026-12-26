@@ -1,0 +1,2 @@
+flush 4 write END + close null write Z throws
+got 3000007 aaHELDEND

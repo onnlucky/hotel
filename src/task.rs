@@ -933,7 +933,13 @@ impl Vm {
                     break;
                 }
                 chain.push(t.clone());
-                at = t.inner.borrow().wait_for.clone();
+                let i = t.inner.borrow();
+                // a lock may have gone to another task since t got in line for it
+                let lock = i.waits_on.as_ref().and_then(lock_of);
+                at = match lock {
+                    Some(l) if i.wait_for.is_some() => l.owner(),
+                    _ => i.wait_for.clone(),
+                };
             }
         }
         {
