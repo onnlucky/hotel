@@ -45,6 +45,7 @@ const SKIP = {
   "streams - writes of several tasks to one stream stay whole and in the order of each": "no sockets",
   "streams - small writes to who does not read wait": "no sockets",
   "streams - small writes throw when the other side is gone": "no sockets",
+  "streams - readLine waits for a line, also mixed with other reads": "no sockets",
   "string - print writes values as toString does": "no processes",
 }
 const SECONDS = 60 // for one file

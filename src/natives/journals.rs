@@ -386,7 +386,10 @@ fn tape_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 // _untaped(): whether outside effects are just done, so there is no need to make a key for #_tape_get:
 // this task has no tape, or is inside another recorded effect
 fn untaped(vm: &mut Vm, _args: &Gc<Args>) -> Flow {
-    Value::Bool(!vm.readonly() && (vm.tape.is_none() || vm.taping > 0)).into()
+    Value::Bool(is_untaped(vm)).into()
+}
+pub fn is_untaped(vm: &Vm) -> bool {
+    !vm.readonly() && (vm.tape.is_none() || vm.taping > 0)
 }
 
 // _tape_put(key, result): record the result of an effect, after #_tape_get returned undefined

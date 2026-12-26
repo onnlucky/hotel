@@ -707,7 +707,10 @@ fn first_size(d: &[u8]) -> Option<usize> {
 }
 /// bytes read as utf8, each invalid part as U+FFFD
 pub fn text_value(d: &[u8]) -> Value {
-    Value::Str(crate::value::Str::new(&String::from_utf8_lossy(d)))
+    Value::Str(match std::str::from_utf8(d) {
+        Ok(s) => crate::value::Str::new(s),
+        Err(_) => crate::value::Str::new(&String::from_utf8_lossy(d)),
+    })
 }
 
 pub fn buffer_value(b: Buffer) -> Value {
@@ -834,15 +837,36 @@ pub fn buffer_text(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     text.into()
 }
 /// Buffer._line: take the next line and return it without its new line, or null (and take nothing) when
-/// there is no new line yet
+/// there is no new line yet, or when that has to be an effect (see _untaped)
 pub fn buffer_line(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let b = buf!(vm, args);
+    line_of(vm, &b).unwrap_or(Value::Null).into()
+}
+fn line_of(vm: &Vm, b: &Buffer) -> Option<Value> {
+    if !super::journals::is_untaped(vm) {
+        return None;
+    }
     let r = *b.read.borrow();
     let size = b.data.borrow().len();
-    let Some(at) = b.position(b"\n", r, size) else { return Value::Null.into() };
+    let at = b.position(b"\n", r, size)?;
     let text = text_value(&b.data.borrow()[r..at]);
     b.did_read(at + 1 - r);
-    text.into()
+    Some(text)
+}
+/// _stream_line: Stream.readLine of io.tl: the next line when it is in this.rbuf already, as most are; else
+/// this._waitLine
+pub fn stream_line(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(target @ Value::Object(o)) = args.this() else { return vm.fail("expected a Stream") };
+    if let Some(b) = o.get(&vm.syms.rbuf).as_ref().and_then(crate::vm::opaque::<Buffer>) {
+        if b.lock.is_free() || b.lock.owned_by(&vm.task) {
+            if let Some(line) = line_of(vm, b) {
+                return line.into();
+            }
+        }
+    }
+    let name = crate::value::Str::sym("_waitLine");
+    let Some(f) = vm.resolve(target, &name) else { return vm.fail("expected a Stream") };
+    Flow::Call(crate::heap::gc(Args::from(args, f, Some(name), Some(target.clone()))))
 }
 /// Buffer._all: all bytes as Bytes, without a copy when nothing was read before; they cannot be rewound
 pub fn buffer_all(vm: &mut Vm, args: &Gc<Args>) -> Flow {

@@ -127,9 +127,8 @@ Stream = {
         #. invalid bytes, and a character cut short by the end, become U+FFFD
         readString = len(=null) -> effect(["readString", this.id, len], -> this._readString(len))
         #. readLine: wait for the next line and return it without its new line, or null at the end
-        readLine = ->
-            if _untaped(): return this._readLine
-            effect(["readLine", this.id], -> this._readLine)
+        readLine = _stream_line
+        _waitLine = -> effect(["readLine", this.id], -> this._readLine)
         #. read(size): wait for `size` bytes and return them; without `size`, all until the end
         #. returns fewer when the end comes first, and null when nothing is left
         read = len(=null) -> effect(["read", this.id, len], -> this._read(len))

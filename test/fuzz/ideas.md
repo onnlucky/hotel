@@ -70,7 +70,7 @@ those first. What is here:
 `io/typing.py` and `io/paste.py` type in the REPL through a pty. Run them under load too (a `cargo build` next to
 them): `io.run` waited for ever about once in 1500 times, only then.
 
-Where hotel costs more than Python (2026-12-26): reading lines 3x, `Path.exists` 4x. Sockets, timers,
+Where hotel costs more than Python (2026-12-26): reading lines 1.5x, `Path.exists` 4x. Sockets, timers,
 processes and whole files are about even. Many small writes cost half of Python's: those the host did not take yet go
 out as one, up to 64 kB.
 - [x] reading: a file whole, by line, by part, 1M lines, one line of 50 MB, 500 MB, past the end

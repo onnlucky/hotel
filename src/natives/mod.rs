@@ -78,6 +78,7 @@ pub fn install(vm: &mut Vm) {
     vm.native("_xml_parse", crate::parser::xml_parse);
     vm.native("_bytes_text", buffers::bytes_text);
     vm.native("_buffer_size", buffers::buffer_size_now);
+    vm.native("_stream_line", buffers::stream_line);
     vm.native("_names_of", maps::names_of);
     if vm.get_global("Debugger").is_none() {
         vm.global("Debugger", Value::Object(Vm::methods(&[("new", Some(todo))])));
@@ -103,7 +104,7 @@ fn mark_leafs(vm: &mut Vm) {
         "isNumber", "isString", "isList", "isObject", "isFunction", "isSet", "isMap", "isBytes", "isMutableBytes",
         "isMutableList", "isMutableMap", "isMutableSet", "isBuffer", "isRegex", "_settable", "_setindexop", "_same",
         "_type_name", "_setfield", "_seal", "_isa", "isUserClass", "_is_user_object", "isMutableObject",
-        "_entry_cmp", "_plain_text", "_sum_plain", "_flatten_plain", "_json_text", "_json_number",
+        "_entry_cmp", "_plain_text", "_sum_plain", "_flatten_plain", "_json_text", "_json_number", "_stream_line",
     ] {
         if let Some(Value::Native(n)) = vm.get_global(name) {
             n.leaf.set(true);
@@ -124,6 +125,7 @@ fn mark_leafs(vm: &mut Vm) {
         ("MutableSet", &["size", "has", "add", "del", "toList", "toSet", "isEmpty", "indexOf", "min", "max"]),
         ("String", &["size", "byteSize", "get", "call", "code", "startsWith", "endsWith", "find", "slice", "cat", "lower",
                      "upper", "trim", "isEmpty", "split", "replace"]),
+        ("Buffer", &["size", "readByte", "_line"]),
         ("Args", &["size", "get", "call", "block", "has", "slice", "isEmpty"]),
         ("Int", &["abs", "toChar", "toString", "floor", "round", "ceil", "trunc"]),
         ("Decimal", &["abs", "floor", "round", "ceil", "trunc"]),

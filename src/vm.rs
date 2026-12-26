@@ -576,6 +576,7 @@ pub struct Syms {
     pub set: Sym,
     /// the methods `get` and `set` (x[k] and x[k] = v)
     pub get_m: Sym,
+    pub rbuf: Sym,
     pub set_m: Sym,
     pub this: Sym,
     pub block: Sym,
@@ -611,6 +612,7 @@ impl Vm {
             get: s("_get"),
             set: s("_set"),
             get_m: s("get"),
+            rbuf: s("rbuf"),
             set_m: s("set"),
             this: s("this"),
             block: s("block"),

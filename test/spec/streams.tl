@@ -448,3 +448,35 @@ test "small writes throw when the other side is gone":
     task.abort
     assert failed.get
     a.close
+
+test "readLine: empty lines, characters past ascii, invalid bytes, and a last line without new line":
+    io.File(name).write("a\n\n€é\n", Bytes(0xFF, "x"), "\nb\r\n", "y".times(100_000), "\nend")
+    f = io.File(name).open
+    lines = List.mutable
+    loop:
+        line = f.readLine
+        if line == null: break
+        lines.add(line)
+    assert lines.toList == ["a", "", "€é", "\u{FFFD}x", "b\r", "y".times(100_000), "end"]
+    assert f.readLine == null
+    f.close
+    io.Path(name).unlink
+
+test "readLine waits for a line, also mixed with other reads":
+    a, b = pair()
+    first = !b.readLine
+    a.write("on")
+    Task.sleep(0.01)
+    a.write("e\ntwo\n12345three\n")
+    assert first.value == "one"
+    assert b.readLine == "two"
+    assert b.readString(5) == "12345"
+    second = !b.readLine
+    third = !b.readLine
+    assert second.value == "three"
+    a.write("four\n")
+    assert third.value == "four"
+    last = !b.readLine
+    Task.yield
+    a.close
+    assert last.value == null
