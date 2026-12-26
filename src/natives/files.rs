@@ -36,12 +36,14 @@ pub struct Stream {
     accepted: RefCell<VecDeque<u64>>,
     datagrams: RefCell<VecDeque<(Vec<u8>, String, u16)>>,
     eof: Cell<bool>,
-    reading: Cell<bool>,
+    /// the id of the command that reads, 0 when there is none
+    reading: Cell<u64>,
     rclosed: Cell<bool>,
     read_msg: RefCell<Option<Value>>,
     read_error: RefCell<Option<String>>,
     // writing
-    writing: Cell<bool>,
+    /// the id of the command that writes, 0 when there is none
+    writing: Cell<u64>,
     wclosed: Cell<bool>,
     /// who waits until the write is done: the task writing, and the ones that close it
     write_msgs: RefCell<Vec<Value>>,
@@ -66,6 +68,19 @@ impl Drop for Stream {
         if !self.closed.get() {
             unused.push(self.handle);
         }
+    }
+}
+
+impl Stream {
+    /// the message of task when it waits to read (or write), which it does no more
+    pub fn take_message(&self, task: &Gc<crate::task::Task>, read: bool) -> Option<Value> {
+        let ours = |m: &Value| tasks::message_sender(m).is_some_and(|t| Gc::ptr_eq(&t, task));
+        if read {
+            return self.read_msg.borrow_mut().take_if(|m| ours(m));
+        }
+        let mut waiting = self.write_msgs.borrow_mut();
+        let at = waiting.iter().position(ours)?;
+        Some(waiting.remove(at))
     }
 }
 
@@ -116,11 +131,11 @@ fn new_file(handle: u64, kind: StreamKind, is_file: bool, unused: Option<Unused>
         accepted: RefCell::new(VecDeque::new()),
         datagrams: RefCell::new(VecDeque::new()),
         eof: Cell::new(false),
-        reading: Cell::new(false),
+        reading: Cell::new(0),
         rclosed: Cell::new(false),
         read_msg: RefCell::new(None),
         read_error: RefCell::new(None),
-        writing: Cell::new(false),
+        writing: Cell::new(0),
         wclosed: Cell::new(false),
         write_msgs: RefCell::new(vec![]),
         write_error: RefCell::new(None),
@@ -149,8 +164,11 @@ fn buffer_arg(args: &Args) -> Option<Gc<Buffer>> {
 /// the reply to a Read, Accept, RecvFrom or Write of a stream
 pub fn stream_done(vm: &mut Vm, s: &Gc<Stream>, read: bool, reply: Reply) {
     if read {
-        s.reading.set(false);
+        s.reading.set(0);
         match reply {
+            // somebody else may wait to read since
+            Reply::Cancelled if s.read_msg.borrow().is_some() && !s.closed.get() => return start_read(vm, s),
+            Reply::Cancelled => {}
             Reply::Bytes(b) if b.is_empty() => s.eof.set(true),
             Reply::Bytes(b) => s.inbox.borrow_mut().extend_from_slice(&b),
             Reply::Handle(h) => s.accepted.borrow_mut().push_back(h),
@@ -162,7 +180,7 @@ pub fn stream_done(vm: &mut Vm, s: &Gc<Stream>, read: bool, reply: Reply) {
             tasks::reply_message(vm, &m, Ok(Value::Null));
         }
     } else {
-        s.writing.set(false);
+        s.writing.set(0);
         if s.close_after_write.replace(false) {
             vm.host_send(Op::Close { handle: s.handle });
         } else if s.shutdown_after_write.replace(false) {
@@ -247,7 +265,7 @@ fn writer_write(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if buf.size() == 0 {
         return vm.fail("write: failed: buffer empty");
     }
-    if s.writing.get() {
+    if s.writing.get() != 0 {
         return Value::Null.into();
     }
     let bytes = buf.take(buf.size());
@@ -258,15 +276,14 @@ fn writer_write(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             vm.flush();
         }
     } else {
-        s.writing.set(true);
-        vm.host_stream(Op::Write { handle: s.handle, bytes }, s.clone(), false);
+        s.writing.set(vm.host_stream(Op::Write { handle: s.handle, bytes }, s.clone(), false));
     }
     Value::Int(len).into()
 }
 /// writer.isBusy: whether the host is still writing what it was given; not when it was closed meanwhile
 fn writer_is_busy(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
-    Value::Bool(w.0.writing.get() && !w.0.closed.get()).into()
+    Value::Bool(w.0.writing.get() != 0 && !w.0.closed.get()).into()
 }
 /// writer.check: throws the error of an earlier write that nobody was told about yet; once it is closed only
 /// that of a file, a connection may be gone by then
@@ -287,7 +304,7 @@ fn writer_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
     let s = &w.0;
     if !s.wclosed.replace(true) && !s.closed.get() {
-        if s.writing.get() {
+        if s.writing.get() != 0 {
             s.shutdown_after_write.set(true);
         } else {
             vm.host_send(Op::ShutdownWrite { handle: s.handle });
@@ -320,7 +337,7 @@ fn close_stream(vm: &mut Vm, s: &Gc<Stream>) {
         return;
     }
     s.closed.set(true);
-    if s.writing.get() {
+    if s.writing.get() != 0 {
         s.close_after_write.set(true);
     } else {
         vm.host_send(Op::Close { handle: s.handle });
@@ -342,6 +359,9 @@ fn file_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 fn io_waitread(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(r) = of::<Reader>(args.get(0)) else { return vm.fail("expected a Reader") };
     let Some(msg) = args.get(1).cloned() else { return vm.fail("expect a Msg") };
+    if vm.refuse_aborted(&msg) {
+        return Value::Null.into();
+    }
     let s = r.0.clone();
     if s.closed.get() {
         if s.kind == StreamKind::Udp {
@@ -361,27 +381,44 @@ fn io_waitread(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         return Value::Null.into();
     }
     *s.read_msg.borrow_mut() = Some(msg);
-    if !s.reading.get() {
-        s.reading.set(true);
-        let op = match s.kind {
-            StreamKind::Byte => Op::Read { handle: s.handle },
-            StreamKind::Listener => Op::Accept { handle: s.handle },
-            StreamKind::Udp => Op::RecvFrom { handle: s.handle },
-        };
-        vm.host_stream(op, s.clone(), true);
+    if s.reading.get() == 0 {
+        start_read(vm, &s);
+    } else {
+        vm.host_await(s.reading.get());
+        s.read_msg.borrow().iter().for_each(|m| awaits(m, s.reading.get()));
     }
     Value::Null.into()
+}
+/// have the host read for the message that waits
+fn start_read(vm: &mut Vm, s: &Gc<Stream>) {
+    let op = match s.kind {
+        StreamKind::Byte => Op::Read { handle: s.handle },
+        StreamKind::Listener => Op::Accept { handle: s.handle },
+        StreamKind::Udp => Op::RecvFrom { handle: s.handle },
+    };
+    s.reading.set(vm.host_stream(op, s.clone(), true));
+    s.read_msg.borrow().iter().for_each(|m| awaits(m, s.reading.get()));
+}
+/// the sender of a message waits for command id
+fn awaits(msg: &Value, id: u64) {
+    if let Some(task) = tasks::message_sender(msg) {
+        task.awaits.set(id);
+    }
 }
 fn io_waitwrite(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(w) = of::<Writer>(args.get(0)) else { return vm.fail("expected a Writer") };
     let Some(msg) = args.get(1).cloned() else { return vm.fail("expect a Msg") };
+    if vm.refuse_aborted(&msg) {
+        return Value::Null.into();
+    }
     let s = w.0.clone();
     if s.closed.get() {
         return vm.fail("file is closed");
     }
-    if !s.writing.get() {
+    if s.writing.get() == 0 {
         tasks::reply_message(vm, &msg, Ok(Value::Null));
     } else {
+        awaits(&msg, s.writing.get());
         s.write_msgs.borrow_mut().push(msg);
     }
     Value::Null.into()
@@ -391,7 +428,8 @@ fn io_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = file_of(args.get(0)) else { return vm.fail("expected a File") };
     let Some(msg) = args.get(1).cloned() else { return vm.fail("expect a Msg") };
     close_stream(vm, &f.stream);
-    if f.stream.writing.get() {
+    if f.stream.writing.get() != 0 {
+        awaits(&msg, f.stream.writing.get());
         f.stream.write_msgs.borrow_mut().push(msg);
     } else {
         tasks::reply_message(vm, &msg, Ok(Value::Null));

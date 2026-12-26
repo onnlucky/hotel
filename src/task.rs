@@ -59,6 +59,8 @@ pub struct Task {
     pub stacks: Cell<i32>,
     /// currently parked in a journal's parked list (skip scheduler_after_run while paused)
     pub journal_parked: Cell<bool>,
+    /// the id of the timer or command of the host it waits for, or did the last time (Vm::cancel_wait)
+    pub awaits: Cell<u64>,
     /// its places in the lines of locks, one per lock it holds or waits for (see LockOwner); the
     /// first ones in the task, more boxed in a list that only grows, so none of them ever moves
     owners: [LockOwner; INLINE_OWNERS],
@@ -616,6 +618,7 @@ impl Task {
             seen: Cell::new(false),
             stacks: Cell::new(0),
             journal_parked: Cell::new(false),
+            awaits: Cell::new(0),
             inner: RefCell::new(TaskInner {
                 start: None,
                 resume: None,
@@ -1263,7 +1266,7 @@ impl Vm {
         self.suspend = true;
     }
 
-    /// abort a task: it throws "Out of quota" on its next call, and cancels any active wait timer
+    /// abort a task: it throws "Out of quota" on its next call, at once when it waits for a timer or the host
     pub fn abort_task(&mut self, task: &Gc<Task>) -> bool {
         if task.is_done() {
             return false;
@@ -1276,7 +1279,7 @@ impl Vm {
             inner.aborted = true;
             inner.limit = 1;
         }
-        self.cancel_timers_for(task);
+        self.cancel_wait(task);
         true
     }
 

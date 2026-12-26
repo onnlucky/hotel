@@ -22,6 +22,31 @@ pub struct Child {
     exit: Cell<Option<i64>>,
     /// the tasks in wait, and whether each counts as an event
     waiters: RefCell<Vec<(Gc<Task>, bool)>>,
+    /// the command that waits for its end
+    wait_id: Cell<u64>,
+}
+
+impl Child {
+    /// task does not wait for the end any more; whether it counted as an event, None when it did not wait
+    pub fn stop_waiting(&self, task: &Gc<Task>) -> Option<bool> {
+        let mut waiters = self.waiters.borrow_mut();
+        let at = waiters.iter().position(|(t, _)| Gc::ptr_eq(t, task))?;
+        Some(waiters.remove(at).1)
+    }
+}
+
+/// the end of a process: the tasks in wait go on
+pub fn child_ended(vm: &mut Vm, c: &Child, reply: Reply) {
+    let code = match reply {
+        Reply::Exit(code) => code,
+        _ => -1,
+    };
+    c.exit.set(Some(code));
+    let waiters: Vec<(Gc<Task>, bool)> = c.waiters.borrow_mut().drain(..).collect();
+    for (t, counted) in waiters {
+        vm.event_done(counted);
+        vm.ready(&t, Ok(Value::Int(code)));
+    }
 }
 
 impl Opaque for Child {
@@ -121,21 +146,10 @@ pub fn io_launch(vm: &mut Vm, args: &Gc<Args>) -> Flow {
                 stderr: file_value(vm, stderr),
                 exit: Cell::new(None),
                 waiters: RefCell::new(vec![]),
+                wait_id: Cell::new(0),
             });
             // its end, whether anybody waits for it or not (isRunning)
-            let c = child.clone();
-            vm.host_callback(Op::Wait { process }, move |vm, reply| {
-                let code = match reply {
-                    Reply::Exit(code) => code,
-                    _ => -1,
-                };
-                c.exit.set(Some(code));
-                let waiters: Vec<(Gc<Task>, bool)> = c.waiters.borrow_mut().drain(..).collect();
-                for (t, counted) in waiters {
-                    vm.event_done(counted);
-                    vm.ready(&t, Ok(Value::Int(code)));
-                }
-            });
+            child.wait_id.set(vm.host_process(process, child.clone()));
             Ok(Value::Opaque(child.into_opaque()))
         }
         Reply::Unsupported => Err(vm.error("cannot run processes here: this platform has none")),
@@ -155,6 +169,7 @@ pub fn child_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     let counted = vm.event_wait();
     c.waiters.borrow_mut().push((vm.task.clone(), counted));
+    vm.task.awaits.set(c.wait_id.get());
     let _ = vm.wait_for(None);
     Flow::Wait
 }

@@ -67,6 +67,9 @@ fn io_getenv(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 fn io_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(msg) = args.get(1).cloned() else { return vm.fail("expect a Message") };
     let Some(sender) = tasks::message_sender(&msg) else { return vm.fail("expect a Message") };
+    if vm.refuse_aborted(&msg) {
+        return Value::Null.into();
+    }
     let s = match args.get(0) {
         Some(v @ (Value::Int(_) | Value::Float(_) | Value::Dec(_) | Value::Big(_))) => number::to_f64(v),
         _ => 1.0,

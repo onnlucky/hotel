@@ -12,6 +12,7 @@ const SKIP = {
   "canvas": "no canvas in node",
   "couchdb": "no sockets",
   "files": "no files the system keeps open",
+  "host": "no sockets",
   "http": "no sockets",
   "exitcode": "no processes",
   "live": "no processes",

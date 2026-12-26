@@ -30,7 +30,7 @@
 // whose _io_wait sets a timer here and whose _io_block hands control to the host when it has
 // nothing else to do.
 
-use std::collections::HashMap;
+use std::collections::{BinaryHeap, HashMap};
 
 use crate::heap::Gc;
 use crate::task::{Task, TaskState};
@@ -67,6 +67,9 @@ pub enum Op {
     Read { handle: u64 },
     /// write all bytes to a handle: Reply::Done
     Write { handle: u64, bytes: Vec<u8> },
+    /// nobody waits any more for the Read, Accept or RecvFrom of a handle: when it is still waiting, it
+    /// gets Reply::Cancelled. A host that cannot take it back does nothing, its reply comes later
+    CancelRead { handle: u64 },
     /// close a handle; nobody waits for the reply
     Close { handle: u64 },
     /// the names in a directory: Reply::Names
@@ -169,6 +172,8 @@ pub enum Reply {
     Bool(bool),
     /// terminal dimensions (cols, rows)
     TtySize { cols: i64, rows: i64 },
+    /// a read ended by CancelRead, that took nothing
+    Cancelled,
     /// this host cannot do that
     Unsupported,
 }
@@ -211,30 +216,95 @@ pub struct StatInfo {
 /// turns the reply of a command into what the waiting task gets
 pub type Convert = Box<dyn FnOnce(&mut Vm, Reply) -> Delivery>;
 
-/// a native's continuation, called with the reply
-pub type Callback = Box<dyn FnOnce(&mut Vm, Reply)>;
-
 enum Waiter {
     /// a task that waits in a native
     Task(Gc<Task>, Convert),
-    /// a message of io.tl's io loop, replied to with null
-    Message(Value),
+    /// the end of a process
+    Process(Gc<crate::natives::process::Child>),
+    /// nobody any more, its task was aborted: what the reply opened is closed
+    Nobody,
     /// a read (true) or write of a stream (natives/files.rs)
     Stream(Gc<crate::natives::files::Stream>, bool),
-    /// a native's own continuation, that no task waits for
-    Callback(Callback),
 }
 
+/// a message of io.tl's io loop to reply to with null when its time comes
 struct Timer {
-    due: f64,
-    seq: u64,
-    waiter: Waiter,
+    message: Value,
     counts: bool,
+}
+
+/// when a timer is due; the first in a heap is the one due first, of those the one set first
+struct Due(f64, u64);
+
+impl Ord for Due {
+    fn cmp(&self, o: &Due) -> std::cmp::Ordering {
+        o.0.total_cmp(&self.0).then(o.1.cmp(&self.1))
+    }
+}
+impl PartialOrd for Due {
+    fn partial_cmp(&self, o: &Due) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl PartialEq for Due {
+    fn eq(&self, o: &Due) -> bool {
+        self.cmp(o).is_eq()
+    }
+}
+impl Eq for Due {}
+
+/// timers by id. One that is cancelled leaves its Due in the heap; the first of the heap is always a
+/// timer that is there
+struct Timers<T> {
+    heap: BinaryHeap<Due>,
+    timers: HashMap<u64, T>,
+}
+
+impl<T> Default for Timers<T> {
+    fn default() -> Timers<T> {
+        Timers { heap: BinaryHeap::new(), timers: HashMap::new() }
+    }
+}
+
+impl<T> Timers<T> {
+    fn is_empty(&self) -> bool {
+        self.timers.is_empty()
+    }
+    fn add(&mut self, due: f64, id: u64, timer: T) {
+        self.heap.push(Due(due, id));
+        self.timers.insert(id, timer);
+    }
+    fn next(&self) -> Option<f64> {
+        self.heap.peek().map(|d| d.0)
+    }
+    /// take the first timer that is due
+    fn pop(&mut self, now: f64) -> Option<T> {
+        if self.next()? > now {
+            return None;
+        }
+        let timer = self.heap.pop().and_then(|d| self.timers.remove(&d.1));
+        self.settle();
+        timer
+    }
+    fn cancel(&mut self, id: u64) -> Option<T> {
+        let timer = self.timers.remove(&id)?;
+        if self.heap.len() > 2 * self.timers.len() + 64 {
+            let timers = &self.timers;
+            self.heap.retain(|d| timers.contains_key(&d.1));
+        }
+        self.settle();
+        Some(timer)
+    }
+    fn settle(&mut self) {
+        while self.heap.peek().is_some_and(|d| !self.timers.contains_key(&d.1)) {
+            self.heap.pop();
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct HostState {
-    timers: Vec<Timer>,
+    timers: Timers<Timer>,
     commands: Vec<Command>,
     pending: HashMap<u64, (Waiter, bool)>,
     next_id: u64,
@@ -264,12 +334,13 @@ impl Vm {
     /// run tasks for at most budget seconds (of the clock), see RunState
     pub fn run(&mut self, budget: f64) -> RunState {
         let start = (self.clock)();
+        let mut now = start;
         loop {
             let Some(main) = self.main.clone() else { return RunState::Done };
             if main.is_done() {
                 return RunState::Done;
             }
-            self.fire_timers();
+            self.fire_timers(now);
             if !self.host.failed.is_empty() {
                 self.find_lost();
             }
@@ -287,8 +358,11 @@ impl Vm {
             self.run_task_now(task);
             // between tasks no Rust code holds a borrow of a value's cells: free garbage cycles
             crate::heap::collect_if_due();
-            if (self.clock)() - start >= budget {
-                return RunState::Ready;
+            if budget < f64::INFINITY || !self.host.timers.is_empty() {
+                now = (self.clock)();
+                if now - start >= budget {
+                    return RunState::Ready;
+                }
             }
         }
     }
@@ -361,9 +435,18 @@ impl Vm {
                 let d = convert(self, reply);
                 self.ready(&task, d);
             }
-            Waiter::Message(m) => crate::natives::tasks::reply_message(self, &m, Ok(Value::Null)),
             Waiter::Stream(s, read) => crate::natives::files::stream_done(self, &s, read, reply),
-            Waiter::Callback(f) => f(self, reply),
+            Waiter::Process(child) => crate::natives::process::child_ended(self, &child, reply),
+            Waiter::Nobody => match reply {
+                Reply::Handle(handle) => self.host_send(Op::Close { handle }),
+                Reply::Launched { process, stdin, stdout, stderr, .. } => {
+                    for handle in [stdin, stdout, stderr] {
+                        self.host_send(Op::Close { handle });
+                    }
+                    self.host_send(Op::Wait { process });
+                }
+                _ => {}
+            },
         }
         self.wake_io();
     }
@@ -413,7 +496,7 @@ impl Vm {
 
     /// the clock time the next timer is due, if any
     pub fn next_timer(&self) -> Option<f64> {
-        self.host.timers.iter().map(|t| t.due).reduce(f64::min)
+        self.host.timers.next()
     }
 
     /// a native that needs the host: the current task waits for the reply, which convert turns
@@ -430,26 +513,37 @@ impl Vm {
         }
         self.host.pending.insert(id, (Waiter::Task(self.task.clone(), Box::new(convert)), counts));
         self.host.commands.push(Command { id, op });
+        self.task.awaits.set(id);
         let _ = self.wait_for(None);
         crate::vm::Flow::Wait
     }
 
-    /// a command for a stream: its reply goes to files::stream_done
-    pub fn host_stream(&mut self, op: Op, stream: Gc<crate::natives::files::Stream>, read: bool) {
+    /// a command for a stream: its reply goes to files::stream_done; the id of the command
+    pub fn host_stream(&mut self, op: Op, stream: Gc<crate::natives::files::Stream>, read: bool) -> u64 {
         self.host.next_id += 1;
         let id = self.host.next_id;
         self.host.events += 1;
         self.host.pending.insert(id, (Waiter::Stream(stream, read), true));
         self.host.commands.push(Command { id, op });
+        id
     }
 
-    /// a command whose reply f handles; no task waits for it, and it does not keep the io loop
-    /// going
-    pub fn host_callback(&mut self, op: Op, f: impl FnOnce(&mut Vm, Reply) + 'static) {
+    /// a task waits again for a command whose task was aborted
+    pub fn host_await(&mut self, id: u64) {
+        if let Some((_, counts @ false)) = self.host.pending.get_mut(&id) {
+            *counts = true;
+            self.host.events += 1;
+        }
+    }
+
+    /// wait for the end of a process, which goes to process::child_ended; this does not keep the io loop
+    /// going. The id of the command
+    pub fn host_process(&mut self, process: u64, child: Gc<crate::natives::process::Child>) -> u64 {
         self.host.next_id += 1;
         let id = self.host.next_id;
-        self.host.pending.insert(id, (Waiter::Callback(Box::new(f)), false));
-        self.host.commands.push(Command { id, op });
+        self.host.pending.insert(id, (Waiter::Process(child), false));
+        self.host.commands.push(Command { id, op: Op::Wait { process } });
+        id
     }
 
     /// the current task waits for an event a native keeps track of itself (a process to end): it
@@ -483,7 +577,10 @@ impl Vm {
         if !background {
             self.host.events += 1;
         }
-        self.host.timers.push(Timer { due, seq: self.host.next_id, waiter: Waiter::Message(msg), counts: !background });
+        if let Some(task) = crate::natives::tasks::message_sender(&msg) {
+            task.awaits.set(self.host.next_id);
+        }
+        self.host.timers.add(due, self.host.next_id, Timer { message: msg, counts: !background });
     }
 
     /// _io_block: false when the io loop should go on, true when nothing is left for it to do,
@@ -502,7 +599,6 @@ impl Vm {
             return Some(true);
         }
         if running > 1 {
-            self.fire_timers();
             return Some(false);
         }
         self.host.io_task = Some(self.task.clone());
@@ -511,73 +607,81 @@ impl Vm {
     }
 
     /// reply to the timers that are due
-    fn fire_timers(&mut self) {
-        if self.host.timers.is_empty() {
-            return;
+    #[inline]
+    fn fire_timers(&mut self, now: f64) {
+        if self.host.timers.next().is_some_and(|due| due <= now) {
+            self.fire_due(now);
         }
-        let now = (self.clock)();
-        let mut due: Vec<Timer> = vec![];
-        let mut i = 0;
-        while i < self.host.timers.len() {
-            if self.host.timers[i].due <= now {
-                due.push(self.host.timers.swap_remove(i));
-            } else {
-                i += 1;
-            }
-        }
-        if due.is_empty() {
-            return;
-        }
-        due.sort_by(|a, b| a.due.total_cmp(&b.due).then(a.seq.cmp(&b.seq)));
-        for t in due {
-            if t.counts {
-                self.host.events -= 1;
-            }
-            match t.waiter {
-                Waiter::Message(m) => crate::natives::tasks::reply_message(self, &m, Ok(Value::Null)),
-                Waiter::Task(task, convert) => {
-                    let d = convert(self, Reply::Done);
-                    self.ready(&task, d);
-                }
-                Waiter::Stream(s, read) => crate::natives::files::stream_done(self, &s, read, Reply::Done),
-                Waiter::Callback(f) => f(self, Reply::Done),
-            }
+    }
+    fn fire_due(&mut self, now: f64) {
+        while let Some(t) = self.host.timers.pop(now) {
+            self.event_done(t.counts);
+            crate::natives::tasks::reply_message(self, &t.message, Ok(Value::Null));
         }
         self.wake_io();
     }
 
-    /// cancel any wait() timers owned by task, replying with an error so the task unwinds at once
-    pub fn cancel_timers_for(&mut self, task: &Gc<Task>) {
-        let mut cancelled = vec![];
-        let mut i = 0;
-        while i < self.host.timers.len() {
-            let matches = match &self.host.timers[i].waiter {
-                Waiter::Message(m) => crate::natives::tasks::message_sender(m)
-                    .is_some_and(|s| Gc::ptr_eq(&s, task)),
-                Waiter::Task(t, _) => Gc::ptr_eq(t, task),
-                _ => false,
-            };
-            if matches {
-                cancelled.push(self.host.timers.swap_remove(i));
-            } else {
-                i += 1;
+    /// what an aborted task waits for from the host is over: it gets an error, so it unwinds at once,
+    /// and what nobody waits for any more does not keep the io loop going. A command that was sent is
+    /// done all the same: a write to its end, and what a read got is there for the next one who reads.
+    pub fn cancel_wait(&mut self, task: &Gc<Task>) {
+        let id = task.awaits.replace(0);
+        if let Some(t) = self.host.timers.cancel(id) {
+            self.event_done(t.counts);
+            self.refuse_message(&t.message);
+        } else if let Some((waiter, counts)) = self.host.pending.get_mut(&id) {
+            match waiter {
+                Waiter::Task(..) => {
+                    let counted = std::mem::replace(counts, false);
+                    *waiter = Waiter::Nobody;
+                    self.event_done(counted);
+                    self.ready_aborted(task);
+                }
+                Waiter::Stream(s, read) => {
+                    let (s, read) = (s.clone(), *read);
+                    let Some(message) = s.take_message(task, read) else { return };
+                    if read {
+                        let counted = std::mem::replace(counts, false);
+                        self.event_done(counted);
+                        self.host_send(Op::CancelRead { handle: s.handle });
+                    }
+                    self.refuse_message(&message);
+                }
+                Waiter::Process(child) => {
+                    let Some(counted) = child.stop_waiting(task) else { return };
+                    self.event_done(counted);
+                    self.ready_aborted(task);
+                }
+                Waiter::Nobody => return,
             }
-        }
-        if cancelled.is_empty() {
+        } else if self.host.request_waiter.as_ref().is_some_and(|(t, _)| Gc::ptr_eq(t, task)) {
+            let counted = self.host.request_waiter.take().is_some_and(|w| w.1);
+            self.event_done(counted);
+            self.ready_aborted(task);
+        } else {
             return;
         }
-        let err = self.error("Out of quota");
-        for t in cancelled {
-            if t.counts {
-                self.host.events -= 1;
-            }
-            match t.waiter {
-                Waiter::Message(m) => crate::natives::tasks::reply_message(self, &m, Err(err.clone())),
-                Waiter::Task(t, _) => self.ready(&t, Err(err.clone())),
-                _ => {}
-            }
-        }
         self.wake_io();
+    }
+    fn ready_aborted(&mut self, task: &Gc<Task>) {
+        let err = self.error("Out of quota");
+        self.ready(task, Err(err));
+    }
+    fn refuse_message(&mut self, m: &Value) {
+        let err = self.error("Out of quota");
+        crate::natives::tasks::reply_message(self, m, Err(err));
+    }
+    /// a message the io loop only gets to now that its sender was aborted: there is nothing to wait for
+    pub fn refuse_aborted(&mut self, m: &Value) -> bool {
+        let Some(task) = crate::natives::tasks::message_sender(m) else { return false };
+        if task.is_done() {
+            return true;
+        }
+        let aborted = task.inner.borrow().aborted;
+        if aborted {
+            self.refuse_message(m);
+        }
+        aborted
     }
 
     /// an event happened: the io loop goes on
@@ -626,4 +730,38 @@ pub fn is_abs_path(p: &str) -> bool {
         return true;
     }
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Timers;
+
+    #[test]
+    fn timers_go_in_order() {
+        let mut t = Timers::default();
+        for (id, due) in [(1, 3.0), (2, 1.0), (3, 2.0), (4, 1.0), (5, 0.5)] {
+            t.add(due, id, id);
+        }
+        assert_eq!(t.cancel(5), Some(5));
+        assert_eq!(t.cancel(5), None);
+        assert_eq!(t.next(), Some(1.0));
+        assert_eq!(t.pop(0.9), None);
+        let order: Vec<_> = std::iter::from_fn(|| t.pop(2.0)).collect();
+        assert_eq!(order, [2, 4, 3]);
+        assert_eq!(t.next(), Some(3.0));
+        assert_eq!(t.pop(3.0), Some(1));
+        assert!(t.is_empty() && t.next().is_none());
+    }
+
+    #[test]
+    fn cancelled_timers_do_not_pile_up() {
+        let mut t = Timers::default();
+        t.add(0.0, 0, 0);
+        for id in 1..10_000 {
+            t.add(id as f64, id, id);
+            assert_eq!(t.cancel(id), Some(id));
+        }
+        assert!(t.heap.len() < 100);
+        assert_eq!(t.next(), Some(0.0));
+    }
 }

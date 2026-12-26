@@ -45,7 +45,7 @@ impl Vm {
                     if replied {
                         continue;
                     }
-                    let timeout = due.map(|due| Duration::from_secs_f64((due - (self.clock)()).max(0.0)));
+                    let timeout = due.map(|due| Duration::from_secs_f64((due - (self.clock)()).clamp(0.0, 86400.0)));
                     for (id, reply) in platform.wait(timeout) {
                         self.complete(id, reply);
                     }
@@ -113,6 +113,7 @@ pub fn execute_path(op: &Op) -> Reply {
         Op::Open { .. }
         | Op::Read { .. }
         | Op::Write { .. }
+        | Op::CancelRead { .. }
         | Op::Close { .. }
         | Op::ShutdownWrite { .. }
         | Op::Resolve { .. }
@@ -209,6 +210,7 @@ mod sync {
         poll: Poll,
         waker: Arc<Waker>,
         async_done: Arc<Mutex<Vec<(u64, Reply)>>>,
+        resolver: net::Resolver,
         proc_exits: Arc<Mutex<Vec<(u64, i64)>>>,
         events: Events,
         handles: HashMap<u64, Handle>,
@@ -222,10 +224,19 @@ mod sync {
         pub fn new() -> Platform {
             let poll = Poll::new().expect("cannot make an event loop");
             let waker = Arc::new(Waker::new(poll.registry(), Token(WAKER_TOKEN)).expect("cannot make a waker"));
+            let async_done = Arc::new(Mutex::new(vec![]));
+            let resolver = {
+                let (async_done, waker) = (async_done.clone(), waker.clone());
+                net::Resolver::new(move |id, reply| {
+                    async_done.lock().unwrap().push((id, reply));
+                    let _ = waker.wake();
+                })
+            };
             Platform {
                 poll,
                 waker,
-                async_done: Arc::new(Mutex::new(vec![])),
+                async_done,
+                resolver,
                 proc_exits: Arc::new(Mutex::new(vec![])),
                 events: Events::with_capacity(64),
                 handles: HashMap::new(),
@@ -273,17 +284,7 @@ mod sync {
                     Some(Reply::Done)
                 }
                 Op::Resolve { host } => {
-                    if host.parse::<std::net::IpAddr>().is_ok() {
-                        return Some(Reply::Link(Some(host)));
-                    }
-                    let q = self.async_done.clone();
-                    let waker = self.waker.clone();
-                    std::thread::spawn(move || {
-                        let reply = net::resolve_sync(&host);
-                        q.lock().unwrap().push((id, reply));
-                        let _ = waker.wake();
-                    });
-                    None
+                    self.resolver.resolve(id, host)
                 }
                 Op::Connect { address, port } => {
                     let s = match net::connect_tcp(&address, port) {
