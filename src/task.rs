@@ -55,6 +55,8 @@ pub struct Task {
     pub peeks: Cell<bool>,
     /// somebody got its result, or the error it threw
     pub seen: Cell<bool>,
+    /// registered in HostState::failed so Drop / clear_cells can report or unlink it
+    pub failed_tracked: Cell<bool>,
     /// how many StackTraces refer to it (that of its own error does)
     pub stacks: Cell<i32>,
     /// currently parked in a journal's parked list (skip scheduler_after_run while paused)
@@ -517,7 +519,10 @@ impl Vm {
         let me = self.task.clone();
         if l.join(&me) {
             // free after all: it holds the lock, and runs again right away
-            me.inner.borrow_mut().wait_for = None;
+            let mut inner = me.inner.borrow_mut();
+            inner.wait_for = None;
+            inner.waits_on = None;
+            drop(inner);
             self.requeue(&me);
         }
         Ok(())
@@ -557,7 +562,10 @@ impl Vm {
     pub fn unlock(&mut self, v: &Value) {
         let Some(l) = lock_of(v) else { return };
         if let Some(t) = l.release() {
-            t.inner.borrow_mut().wait_for = None;
+            let mut inner = t.inner.borrow_mut();
+            inner.wait_for = None;
+            inner.waits_on = None;
+            drop(inner);
             self.requeue(&t);
         }
     }
@@ -615,6 +623,7 @@ impl Task {
             state: Cell::new(TaskState::Init),
             peeks: Cell::new(false),
             seen: Cell::new(false),
+            failed_tracked: Cell::new(false),
             stacks: Cell::new(0),
             journal_parked: Cell::new(false),
             awaits: Cell::new(0),
@@ -861,6 +870,7 @@ impl Vm {
             let mut t = task.inner.borrow_mut();
             t.resume = Some(resume);
             t.wait_for = None;
+            t.waits_on = None;
             let has = if Gc::ptr_eq(task, &self.task) { self.scheduler.is_some() } else { t.scheduler.is_some() };
             if has {
                 if t.step_granted {
@@ -1300,10 +1310,14 @@ impl Vm {
             t.result = Some(d.clone());
             (std::mem::take(&mut t.waiters), t.error_stack.clone())
         };
+        if self.tr.trapped_task.as_ref().is_some_and(|t| Gc::ptr_eq(t, task)) {
+            self.tr.trapped_task = None;
+        }
         if !waiters.is_empty() {
             task.seen.set(true);
         } else if d.is_err() {
-            self.host.failed.push_back(task.clone());
+            task.failed_tracked.set(true);
+            self.host.failed.push_back((task.id, TaskWeak::from_live(task)));
         }
         for (w, passive) in waiters {
             if passive {
@@ -1361,6 +1375,9 @@ impl crate::heap::Trace for Task {
         trace_delivery(t, &i.result);
         i.waiters.iter().for_each(|(w, _)| t.gc(w));
         t.opt(&i.wait_for);
+        if let Some(v) = i.waits_on.as_ref() {
+            t.value(v);
+        }
         t.opt(&i.journal);
         t.opt(&i.tape);
         t.opt(&i.trace);
@@ -1377,6 +1394,21 @@ impl crate::heap::Trace for Task {
         }
     }
     fn clear_cells(&self) {
+        if self.failed_tracked.replace(false) {
+            let msg = if self.reports() {
+                self.seen.set(true);
+                self.inner
+                    .try_borrow()
+                    .ok()
+                    .and_then(|i| match &i.result {
+                        Some(Err(e)) => Some(crate::print::tl_str(e)),
+                        _ => None,
+                    })
+            } else {
+                None
+            };
+            record_dead_failed(self.id, msg);
+        }
         let Ok(mut i) = self.inner.try_borrow_mut() else { return };
         i.start = None;
         i.resume = None;
@@ -1387,6 +1419,7 @@ impl crate::heap::Trace for Task {
         i.result = None;
         i.waiters.clear();
         i.wait_for = None;
+        i.waits_on = None;
         i.journal = None;
         i.tape = None;
         i.trace = None;
@@ -1400,9 +1433,76 @@ impl crate::heap::Trace for Task {
     }
 }
 
+impl Drop for Task {
+    fn drop(&mut self) {
+        if self.failed_tracked.replace(false) {
+            let msg = if self.reports() {
+                self.seen.set(true);
+                self.inner
+                    .try_borrow()
+                    .ok()
+                    .and_then(|i| match &i.result {
+                        Some(Err(e)) => Some(crate::print::tl_str(e)),
+                        _ => None,
+                    })
+            } else {
+                None
+            };
+            record_dead_failed(self.id, msg);
+        }
+    }
+}
+
+/// non-owning reference to a failed Task in HostState::failed so cycles can still be collected
+pub struct TaskWeak(std::mem::ManuallyDrop<Gc<Task>>);
+
+impl TaskWeak {
+    pub fn from_live(task: &Gc<Task>) -> TaskWeak {
+        // SAFETY: TaskWeak is ManuallyDrop and only dereferenced when take_dead_failed(id) is None
+        TaskWeak(std::mem::ManuallyDrop::new(unsafe { std::ptr::read(task) }))
+    }
+    /// clone as a live Gc<Task> (caller must first confirm take_dead_failed(id) is None)
+    pub fn upgrade(&self) -> Option<Gc<Task>> {
+        if Gc::strong_count(&self.0) > 0 {
+            Some((*self.0).clone())
+        } else {
+            None
+        }
+    }
+}
+
+thread_local! {
+    /// failed tasks that were freed or cycle-collected while in HostState::failed: task id -> optional error text
+    static DEAD_FAILED: RefCell<std::collections::HashMap<u64, Option<String>>> = Default::default();
+}
+
+fn record_dead_failed(id: u64, msg: Option<String>) {
+    let _ = DEAD_FAILED.try_with(|d| {
+        d.borrow_mut().insert(id, msg);
+    });
+}
+
+pub fn take_dead_failed(id: u64) -> Option<Option<String>> {
+    DEAD_FAILED.try_with(|d| d.borrow_mut().remove(&id)).ok().flatten()
+}
+
+/// extract `[error, stack]` from a failed task
+pub fn task_lost_entry(task: &Task) -> (Value, Value) {
+    let t = task.inner.borrow();
+    let error = match &t.result {
+        Some(Ok(v) | Err(v)) => v.clone(),
+        None => Value::Null,
+    };
+    let stack = t.error_stack.clone().map_or(Value::Null, |s| Value::Opaque(s.into_opaque()));
+    (error, stack)
+}
+
 impl crate::heap::Trace for crate::vm::Swaps {
     fn trace(&self, t: &mut crate::heap::Tracer) {
-        self.iter().for_each(|(_, v)| t.value(v));
+        self.iter().for_each(|(c, v)| {
+            t.gc(c);
+            t.value(v);
+        });
     }
 }
 

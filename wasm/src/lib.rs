@@ -118,7 +118,7 @@ unsafe fn bytes(ptr: *mut u8, len: usize) -> Vec<u8> {
     if len == 0 {
         return vec![];
     }
-    Vec::from_raw_parts(ptr, len, len)
+    Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)).into_vec()
 }
 unsafe fn text(ptr: *mut u8, len: usize) -> String {
     String::from_utf8_lossy(&bytes(ptr, len)).into_owned()
@@ -127,10 +127,10 @@ unsafe fn text(ptr: *mut u8, len: usize) -> String {
 /// room for len bytes, which the call it is passed to takes over
 #[no_mangle]
 pub extern "C" fn hotel_alloc(len: usize) -> *mut u8 {
-    let mut v = Vec::<u8>::with_capacity(len.max(1));
-    let p = v.as_mut_ptr();
-    std::mem::forget(v);
-    p
+    if len == 0 {
+        return std::ptr::NonNull::<u8>::dangling().as_ptr();
+    }
+    Box::into_raw(vec![0u8; len].into_boxed_slice()) as *mut u8
 }
 
 #[no_mangle]

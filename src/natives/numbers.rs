@@ -200,6 +200,11 @@ impl NativeFrame for SettingFrame {
     fn unwound(&mut self, vm: &mut Vm) {
         self.restore(vm);
     }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        if let Some(b) = &self.block {
+            t.value(b);
+        }
+    }
 }
 
 fn setting_run(block: Value, old: number::NumCtx, rounding: bool) -> Flow {

@@ -560,7 +560,7 @@ pub fn args_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             missing_argument(&v.unwrap_or(Value::Int(1))).into()
         }
         Some(Value::Str(s)) => {
-            if let Some(r) = a.get_named(&s.intern()) {
+            if let Some(r) = s.find_sym().and_then(|sym| a.get_named(&sym)) {
                 return r.clone().into();
             }
             if args.size() > 1 {
@@ -617,7 +617,7 @@ pub fn args_has(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             let at = at_offset(args.get(0), a.size());
             Value::Bool(at.and_then(|at| a.get(at)).is_some()).into()
         }
-        Some(Value::Str(s)) => Value::Bool(a.get_named(&s.intern()).is_some()).into(),
+        Some(Value::Str(s)) => Value::Bool(s.find_sym().is_some_and(|sym| a.get_named(&sym).is_some())).into(),
         Some(_) => vm.fail("Expected an index or name"),
     }
 }
@@ -855,7 +855,7 @@ pub fn buffer_hexdump(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn object_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let Some(Value::Str(k)) = args.get(1) else { return vm.fail("Expected a String") };
-    o.get(&k.intern()).unwrap_or_else(|| Value::undef_cause(Cause::Field(k.clone()))).into()
+    k.find_sym().and_then(|sym| o.get(&sym)).unwrap_or_else(|| Value::undef_cause(Cause::Field(k.clone()))).into()
 }
 //. Object.set(object, *changes): a new object with fields added or replaced
 //. [changes] objects to take the fields from, or a name and a value, and more of those
@@ -890,8 +890,9 @@ pub fn object_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     for i in 1..args.size() {
         match args.arg(i) {
             Value::Str(k) => {
-                let k = k.intern();
-                pairs.retain(|(n, _)| !n.ptr_eq(&k));
+                if let Some(k) = k.find_sym() {
+                    pairs.retain(|(n, _)| !n.ptr_eq(&k));
+                }
             }
             a if !a.truthy() => {}
             a => return vm.fail(format!("Expected a String key or falsy value, not '{}'", crate::print::repr(&a))),
@@ -964,7 +965,7 @@ pub fn object_values(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn object_has(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let Some(Value::Str(k)) = args.get(1) else { return vm.fail("Expected a String") };
-    Value::Bool(o.get(&k.intern()).is_some()).into()
+    Value::Bool(k.find_sym().is_some_and(|sym| o.get(&sym).is_some())).into()
 }
 //. Object.size(object): how many fields the object has
 pub fn object_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {

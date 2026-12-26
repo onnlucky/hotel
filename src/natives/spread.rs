@@ -472,10 +472,21 @@ impl NativeFrame for Unpack {
     }
     fn trace(&self, t: &mut Tracer) {
         t.opt(&self.first);
+        if let Some(w) = &self.waiting {
+            t.value(w);
+        }
         t.values(&self.out);
         for todo in &self.todo {
-            let (Todo::Match(_, v) | Todo::Field(v, ..)) = todo;
-            t.value(v);
+            match todo {
+                Todo::Match(pattern, v) => {
+                    t.value(pattern);
+                    t.value(v);
+                }
+                Todo::Field(v, _, pattern) => {
+                    t.value(v);
+                    t.value(pattern);
+                }
+            }
         }
     }
 }

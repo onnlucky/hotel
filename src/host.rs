@@ -325,12 +325,24 @@ pub struct HostState {
     request_waiter: Option<(Gc<Task>, bool)>,
     replies: Vec<(u64, String)>,
     next_request: u64,
-    /// tasks that threw while nobody waited for them: somebody may still ask for their result
-    pub failed: std::collections::VecDeque<Gc<Task>>,
-    /// those nobody can ask any more: the io loop prints their errors (_lost_tasks)
-    lost: Vec<Gc<Task>>,
+    /// tasks that threw while nobody waited for them (non-owning, so cycles can still be collected)
+    pub failed: std::collections::VecDeque<(u64, crate::task::TaskWeak)>,
+    /// errors of tasks nobody can ask any more: the io loop prints them (_lost_tasks)
+    lost: Vec<(Value, Value)>,
     /// what streams that are gone leave to be closed
     pub unused: crate::natives::files::Unused,
+}
+
+impl Drop for HostState {
+    fn drop(&mut self) {
+        for (id, w) in self.failed.drain(..) {
+            if crate::task::take_dead_failed(id).is_none() {
+                if let Some(task) = w.upgrade() {
+                    task.failed_tracked.set(false);
+                }
+            }
+        }
+    }
 }
 
 impl Vm {
@@ -361,6 +373,7 @@ impl Vm {
             self.run_task_now(task);
             // between tasks no Rust code holds a borrow of a value's cells: free garbage cycles
             crate::heap::collect_if_due();
+            crate::natives::canvas::release_dropped(self);
             if budget < f64::INFINITY || !self.host.timers.is_empty() {
                 now = (self.clock)();
                 if now - start >= budget {
@@ -376,27 +389,54 @@ impl Vm {
     fn find_lost(&mut self) {
         const MOST: usize = 16;
         for _ in 0..self.host.failed.len().min(MOST) {
-            let Some(task) = self.host.failed.pop_front() else { break };
-            if !task.reports() {
+            let Some((id, w)) = self.host.failed.pop_front() else { break };
+            if let Some(dead) = crate::task::take_dead_failed(id) {
+                if let Some(msg) = dead {
+                    self.host.lost.push((Value::string(msg), Value::Null));
+                }
                 continue;
             }
-            // the references of this list, of the VM to the task that ran last, and of stacks
+            let Some(task) = w.upgrade() else {
+                self.host.failed.push_back((id, w));
+                continue;
+            };
+            if !task.reports() {
+                task.failed_tracked.set(false);
+                continue;
+            }
+            // the references of our local upgrade, of the VM to the task that ran last, and of stacks
             let ours = 1 + Gc::ptr_eq(&task, &self.task) as usize + task.stacks.get() as usize;
             if Gc::strong_count(&task) > ours {
-                self.host.failed.push_back(task);
+                self.host.failed.push_back((id, w));
             } else {
-                self.host.lost.push(task);
+                task.failed_tracked.set(false);
+                task.seen.set(true);
+                self.host.lost.push(crate::task::task_lost_entry(&task));
             }
         }
         if !self.host.lost.is_empty() {
             self.wake_io();
         }
     }
-    /// the tasks whose error nobody got; all: also of those somebody still has
-    pub fn take_lost(&mut self, all: bool) -> Vec<Gc<Task>> {
+    /// the errors of tasks whose error nobody got; all: also of those somebody still has
+    pub fn take_lost(&mut self, all: bool) -> Vec<(Value, Value)> {
         let mut lost = std::mem::take(&mut self.host.lost);
         if all {
-            lost.extend(std::mem::take(&mut self.host.failed).into_iter().filter(|t| t.reports()));
+            for (id, w) in std::mem::take(&mut self.host.failed) {
+                if let Some(dead) = crate::task::take_dead_failed(id) {
+                    if let Some(msg) = dead {
+                        lost.push((Value::string(msg), Value::Null));
+                    }
+                    continue;
+                }
+                if let Some(task) = w.upgrade() {
+                    task.failed_tracked.set(false);
+                    if task.reports() {
+                        task.seen.set(true);
+                        lost.push(crate::task::task_lost_entry(&task));
+                    }
+                }
+            }
         }
         lost
     }

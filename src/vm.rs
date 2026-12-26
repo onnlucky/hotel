@@ -236,7 +236,7 @@ pub trait NativeFrame {
         false
     }
     /// the values it holds, for the cycle collector (heap.rs): one left out only leaks
-    fn trace(&self, _t: &mut crate::heap::Tracer) {}
+    fn trace(&self, t: &mut crate::heap::Tracer);
     /// left out of stack traces (a frame the VM adds, not a call)
     fn hidden(&self) -> bool {
         false
@@ -346,8 +346,8 @@ impl CodeFrame {
     pub fn args(&self) -> &Gc<Args> {
         self.env.args.as_ref().expect("a frame without args")
     }
-    #[inline]
-    pub fn module(&self) -> &Gc<Module> {
+    #[inline(always)]
+    pub fn module(&self) -> std::cell::Ref<'_, crate::code::Module> {
         self.code.module_ref()
     }
 }
@@ -524,10 +524,6 @@ pub struct Vm {
     pub print_fallback: Option<Value>,
     /// the boot module: _install_global also sets its link of that name
     pub init_module: Option<Gc<Module>>,
-    /// the modules loaded by _Module_new: their code refers to them weakly, and a function of a
-    /// module may outlive any value holding it (a garbage collector would keep it); kept until
-    /// the cycle collector can do this
-    pub modules: Vec<Gc<Module>>,
     /// the compiled compiler (modules/compiler.tlb), for _vm_get_compiler
     pub compiler: Option<std::rc::Rc<[u8]>>,
     /// seconds since the epoch, for time() (the clock above only measures)
@@ -685,7 +681,6 @@ impl Vm {
             print_fallback: None,
             init_module: None,
             main: None,
-            modules: vec![],
             compiler: None,
             wall_clock: crate::task::wall_clock,
             entropy: crate::natives::crypto::entropy,
@@ -1476,9 +1471,12 @@ impl Vm {
     /// frame then, on the stack above the one it was
     #[inline(always)]
     fn enter_block(&mut self, f: &mut Box<CodeFrame>, at: usize) {
-        let Some(Value::Code(code)) = f.module().data.get(at) else { unreachable!("a Bind without code") };
-        let mut callee = self.take_frame(code);
-        let call = self.args_for(Value::Code(code.clone()), []);
+        let code = match f.module().data.get(at) {
+            Some(Value::Code(code)) => code.clone(),
+            _ => unreachable!("a Bind without code"),
+        };
+        let mut callee = self.take_frame(&code);
+        let call = self.args_for(Value::Code(code), []);
         self.enter_in(&mut callee, Some(f.env.clone()), call, f.depth + 1);
         self.stack.push(Frame::Code(std::mem::replace(f, callee)));
     }
@@ -2402,8 +2400,10 @@ impl Vm {
         if !self.may_call_now(list) || self.under_goto(f, &ins[after]) {
             return None;
         }
-        let Some(Value::Str(name)) = f.module().data.get(ins[member].a as usize) else { return None };
+        let m = f.module();
+        let Some(Value::Str(name)) = m.data.get(ins[member].a as usize) else { return None };
         let Some(Value::Native(method)) = self.resolve(list, name) else { return None };
+        drop(m);
         // (a statement that follows does not look at the value)
         let unused = ins[after].op == Op::Stmt && self.trace.is_none();
         let (first, n) = self.operand_value(f, ins, member + 1)?;
@@ -2691,6 +2691,7 @@ impl Vm {
             // below, where this loop starts again with another f. (Counting it instead costs as much
             // as a tenth of a small call)
             let code: &Code = unsafe { &*(&*f.code as *const Code) };
+            let module = code.module_ref();
             let ins: &[Instr] = code.instrs();
             let mut pc = f.pc;
             // the value of the statement so far, for the op that uses it next (Op::uses_value) or the
@@ -2790,7 +2791,7 @@ impl Vm {
                                 f.pc = pc;
                                 pc += 1;
                                 let fn_ = if g.op == Op::Global {
-                                    code.module_ref().linked.borrow()[g.a as usize].clone()
+                                    module.linked.borrow()[g.a as usize].clone()
                                 } else {
                                     self.simple_value(&f, g, g.op as u8)
                                 };
@@ -2926,7 +2927,7 @@ impl Vm {
                                 }
                                 // the call as it is
                                 let mut call = self.start_call(&f, &ins[invoke.b as usize]);
-                                call.set_fn(code.module_ref().linked.borrow()[invoke.a as usize].clone());
+                                call.set_fn(module.linked.borrow()[invoke.a as usize].clone());
                                 call.add(cond);
                                 if call.flags & ENTRY_LAZY != 0 {
                                     pc = add_lazy(self, &mut call, &f.env, ins, pc);
@@ -2949,7 +2950,7 @@ impl Vm {
                                 }
                                 let start = &ins[i.b as usize];
                                 let mut call = self.start_call(&f, start);
-                                call.set_fn(code.module_ref().linked.borrow()[a].clone());
+                                call.set_fn(module.linked.borrow()[a].clone());
                                 call.add(Value::Int(d as i64));
                                 if start.a == 2 {
                                     call.add(val);
@@ -2965,7 +2966,7 @@ impl Vm {
                                 let val = take(&mut v).first();
                                 let start = i.b as usize;
                                 if let (Some(Value::UObject(o)), Some(Value::Str(name))) =
-                                    (&f.args().target, code.module_ref().data.get(a))
+                                    (&f.args().target, module.data.get(a))
                                 {
                                     if self.op_of(&f, &ins[start + 1]) == OP_IS_SETFIELD
                                         && !self.under_goto(&f, &ins[pc])
@@ -2980,10 +2981,10 @@ impl Vm {
                                     }
                                 }
                                 let mut call = self.start_call(&f, &ins[start]);
-                                call.set_fn(code.module_ref().linked.borrow()[ins[start + 1].a as usize].clone());
+                                call.set_fn(module.linked.borrow()[ins[start + 1].a as usize].clone());
                                 let this = f.args().target.clone().unwrap_or_else(|| this_of(f.env.parent.as_deref()));
                                 call.add(this);
-                                call.add(code.module_ref().data.get(a).cloned().unwrap_or(Value::Null));
+                                call.add(module.data.get(a).cloned().unwrap_or(Value::Null));
                                 if val.is_undef() && !self.call_takes_undefined(&call) {
                                     stop!(self.undefined_argument(&call, &val));
                                 }
@@ -3006,7 +3007,7 @@ impl Vm {
                                     Some(r) if !self.under_goto(&f, &ins[next]) && self.tick_quick() => r,
                                     _ => {
                                         let mut call = self.start_call(&f, &ins[at]);
-                                        call.set_fn(code.module_ref().linked.borrow()[ins[at + 1].a as usize].clone());
+                                        call.set_fn(module.linked.borrow()[ins[at + 1].a as usize].clone());
                                         call.add(left);
                                         call.add(right);
                                         break 'invoke call;
@@ -3025,7 +3026,7 @@ impl Vm {
                                     Some(Ok(r)) => r,
                                     Some(Err(e)) => return (f, Step::Throw(e)),
                                     None => {
-                                        let global = |i: &Instr| code.module_ref().linked.borrow()[i.a as usize].clone();
+                                        let global = |i: &Instr| module.linked.borrow()[i.a as usize].clone();
                                         let env = match (ins[at + 2].op, ins[at + 2].d as usize) {
                                             (Op::VEnv, _) => Some(&f.env),
                                             (_, depth) => f.env.parent.as_ref().and_then(|e| e.parent_at(depth)),
@@ -3043,7 +3044,7 @@ impl Vm {
                             }
                             Op::Member => {
                                 let c = &ins[i.b as usize];
-                                let Some(Value::Str(name)) = code.module_ref().data.get(a) else {
+                                let Some(Value::Str(name)) = module.data.get(a) else {
                                     unreachable!("a Member without a name")
                                 };
                                 let target = take(&mut v).first();
@@ -3107,7 +3108,7 @@ impl Vm {
                             Op::EVGet => self.simple_value(&f, i, Op::EVGet as u8),
                             Op::EnvArg => self.simple_value(&f, i, Op::EnvArg as u8),
                             Op::Global => {
-                                let g = code.module_ref().linked.borrow()[a].clone();
+                                let g = module.linked.borrow()[a].clone();
                                 if let Value::Unknown = g {
                                     f.pc = pc;
                                     stop!(self.unknown_global(&f, a));
@@ -3125,7 +3126,7 @@ impl Vm {
                             },
                             Op::EnvThis => this_of(f.env.parent.as_deref().and_then(|e| e.parent_ref(d))),
                             Op::System => Value::Object(crate::natives::core::env_local_object(self, &f.env)),
-                            Op::Bind => match code.module_ref().data.get(a) {
+                            Op::Bind => match module.data.get(a) {
                                 Some(Value::Code(c)) => {
                                     Value::Closure(gc(Closure { code: c.clone(), env: Some(f.env.clone()) }))
                                 }
@@ -3569,8 +3570,9 @@ impl Vm {
             }
             env = e.parent.clone();
         }
-        let linked = f.module().linked.borrow();
-        for (i, n) in f.module().links.iter().enumerate() {
+        let m = f.module();
+        let linked = m.linked.borrow();
+        for (i, n) in m.links.iter().enumerate() {
             if !matches!(linked[i], Value::Unknown) {
                 s.add(n.as_str());
             }
@@ -3843,6 +3845,7 @@ pub fn stack_trace_of(stack: &[Frame], skip: usize, task: Value) -> Gc<StackTrac
 pub fn trace_frame(f: &Frame, t: &mut crate::heap::Tracer) {
     match f {
         Frame::Code(c) => {
+            t.gc(&c.code);
             t.gc(&c.env);
             t.values(c.handler.iter());
             for e in &c.calls {
@@ -3869,7 +3872,8 @@ impl crate::heap::Trace for Kind {
 impl crate::heap::Trace for StackTrace {
     fn trace(&self, t: &mut crate::heap::Tracer) {
         for e in &self.entries {
-            if let TraceEntry::Code { env, args, .. } = e {
+            if let TraceEntry::Code { code, env, args, .. } = e {
+                t.gc(code);
                 t.gc(env);
                 t.gc(args);
             }

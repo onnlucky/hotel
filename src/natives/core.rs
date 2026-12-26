@@ -429,6 +429,9 @@ impl crate::vm::NativeFrame for ReturnFrame {
         vm.tr.return_resumed = true;
         crate::vm::Step::TailCall(self.args.take().unwrap())
     }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.opt(&self.args);
+    }
 }
 
 //. goto(call): end this function with the result of `call`, without using up the stack: a tail call

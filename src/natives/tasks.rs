@@ -335,15 +335,7 @@ fn task_error_stack(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 /// can any more; with all also those somebody still could, as the program ends
 fn lost_tasks(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let all = args.arg(0).truthy();
-    let lost = vm.take_lost(all).into_iter().map(|task| {
-        let t = task.inner.borrow();
-        let error = match &t.result {
-            Some(Ok(v) | Err(v)) => v.clone(),
-            None => Value::Null,
-        };
-        let stack = t.error_stack.clone().map_or(Value::Null, |s| Value::Opaque(s.into_opaque()));
-        Value::list(vec![error, stack])
-    });
+    let lost = vm.take_lost(all).into_iter().map(|(error, stack)| Value::list(vec![error, stack]));
     Value::list(lost.collect()).into()
 }
 

@@ -140,6 +140,9 @@ impl Undef {
 impl crate::heap::Trace for UndefData {
     fn trace(&self, t: &mut crate::heap::Tracer) {
         t.opt(&self.prev);
+        if let Some(s) = &self.step {
+            t.gc(&s.code);
+        }
         t.opt(&self.origin);
         if let Some(Cause::Argument(v) | Cause::Index(v, ..) | Cause::Key(Some(v))) = &self.cause {
             t.value(v);

@@ -420,6 +420,14 @@ pub fn flush(vm: &mut Vm) {
     }
 }
 
+/// tell the canvas host to free any surfaces whose Canvas handle was dropped
+pub fn release_dropped(vm: &mut Vm) {
+    if vm.canvas.is_none() || RELEASED.with(|r| r.borrow().is_empty()) {
+        return;
+    }
+    let _ = host(vm);
+}
+
 fn reset_command(width: u32, height: u32) -> Vec<u8> {
     let mut w = Writer::default();
     w.u8(enc::RESET);

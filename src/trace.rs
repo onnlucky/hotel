@@ -783,6 +783,7 @@ fn trace_trap(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         _ => None,
     };
     vm.tr.trapped = None;
+    vm.tr.trapped_task = None;
     Value::Null.into()
 }
 
@@ -1001,6 +1002,11 @@ impl NativeFrame for ValuesOfFrame {
             };
         }
         Step::Done(values_list(&value))
+    }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        if let Some(l) = &self.lazy {
+            t.value(l);
+        }
     }
 }
 

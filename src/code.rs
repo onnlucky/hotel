@@ -184,8 +184,8 @@ pub struct Imports {
 }
 
 pub struct Code {
-    /// set once the module is made; a module holds its code, and its code it (both kept for good)
-    pub module: std::cell::OnceCell<Gc<Module>>,
+    /// set once the module is made; cleared by the cycle collector when the module becomes garbage
+    pub module: RefCell<Option<Gc<Module>>>,
     pub debug: DebugInfo,
     pub argspec: Gc<List>,
     pub args: Vec<ArgSpec>,
@@ -204,11 +204,11 @@ pub struct Code {
 
 impl Code {
     pub fn module(&self) -> Gc<Module> {
-        self.module_ref().clone()
+        self.module.borrow().as_ref().expect("code without module").clone()
     }
-    #[inline]
-    pub fn module_ref(&self) -> &Gc<Module> {
-        self.module.get().expect("code without module")
+    #[inline(always)]
+    pub fn module_ref(&self) -> std::cell::Ref<'_, Module> {
+        std::cell::Ref::map(self.module.borrow(), |m| &**m.as_ref().expect("code without module"))
     }
     pub fn name(&self) -> Option<&Str> {
         self.debug.name.as_ref()
@@ -246,7 +246,7 @@ impl Code {
     }
     /// file, function and line at pc
     pub fn info_at(&self, pc: usize) -> (Str, Str, Value) {
-        let module = self.module.get().cloned();
+        let module = self.module.borrow().clone();
         let file = module.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| Str::new("<unknown>"));
         let function = self.debug.name.clone().unwrap_or_else(|| Str::new("<anon>"));
         let mut line = self.debug.line.clone();
@@ -665,13 +665,13 @@ pub fn load_module(buf: &[u8], name: Str) -> LoadResult<Gc<Module>> {
         let linked = RefCell::new(vec![Value::Unknown; links.len()]);
         gc(Module { name, data, links, linked, body })
     };
+    if let Some(e) = err {
+        return Err(e);
+    }
     for c in codes.into_inner() {
-        let _ = c.module.set(module.clone());
+        *c.module.borrow_mut() = Some(module.clone());
     }
-    match err {
-        Some(e) => Err(e),
-        None => Ok(module),
-    }
+    Ok(module)
 }
 
 fn empty_code(codes: &Codes) -> Gc<Code> {
@@ -780,7 +780,7 @@ pub fn disasm(code: &Code) -> String {
 
 impl Gc<Code> {
     pub fn is_module_body(&self) -> bool {
-        self.module.get().is_some_and(|m| Gc::ptr_eq(&m.body, self))
+        self.module.borrow().as_ref().is_some_and(|m| Gc::ptr_eq(&m.body, self))
     }
 }
 
@@ -788,7 +788,8 @@ impl Gc<Code> {
 
 impl crate::heap::Trace for Closure {
     fn trace(&self, t: &mut crate::heap::Tracer) {
-        t.opt(&self.env)
+        t.gc(&self.code);
+        t.opt(&self.env);
     }
 }
 impl crate::heap::Trace for Lazy {
@@ -796,11 +797,91 @@ impl crate::heap::Trace for Lazy {
         t.gc(&self.env)
     }
 }
-/// a module and its code refer to each other, and the VM keeps modules for good: neither is ever
-/// part of a cycle that can become garbage
 impl crate::heap::Trace for Code {
-    const MAY_CYCLE: bool = false;
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        if let Ok(m) = self.module.try_borrow() {
+            t.opt(&m);
+        }
+        t.value(&self.debug.line);
+        t.value(&self.debug.offset);
+        t.value(&self.debug.text);
+        t.gc(&self.debug.lines);
+        t.gc(&self.debug.pos);
+        t.gc(&self.argspec);
+        for a in &self.args {
+            if let Some(d) = &a.default {
+                t.value(d);
+            }
+        }
+        t.gc(&self.localnames);
+        t.opt(&self.localvars);
+        if let Ok(tr) = self.trace.try_borrow() {
+            if let Some(info) = tr.as_ref() {
+                if let Some(body) = &info.body {
+                    t.value(body);
+                }
+            }
+        }
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut m) = self.module.try_borrow_mut() {
+            *m = None;
+        }
+        if let Ok(mut tr) = self.trace.try_borrow_mut() {
+            *tr = None;
+        }
+    }
 }
 impl crate::heap::Trace for Module {
-    const MAY_CYCLE: bool = false;
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.values(&self.data);
+        if let Ok(linked) = self.linked.try_borrow() {
+            t.values(linked.iter());
+        }
+        t.gc(&self.body);
+    }
+    fn clear_cells(&self) {
+        if let Ok(mut linked) = self.linked.try_borrow_mut() {
+            linked.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::heap::{collect, gc_opaque, Trace};
+    use crate::vm::Opaque;
+
+    struct DropFlag(Rc<Cell<bool>>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+    impl Opaque for DropFlag {
+        fn kind_name(&self) -> &'static str {
+            "DropFlag"
+        }
+        fn to_text(&self, _: &Value) -> String {
+            "<DropFlag>".into()
+        }
+    }
+    impl Trace for DropFlag {
+        const MAY_CYCLE: bool = false;
+    }
+
+    #[test]
+    fn loaded_module_is_collected_when_dropped() {
+        let dropped = Rc::new(Cell::new(false));
+        {
+            let m = load_module(include_bytes!("boot/init.tlb"), Str::new("<test>")).unwrap();
+            m.linked.borrow_mut().push(Value::Opaque(gc_opaque(DropFlag(dropped.clone()))));
+        }
+        collect();
+        assert!(dropped.get(), "Module/Code cycle leaked after drop + collect()");
+    }
 }

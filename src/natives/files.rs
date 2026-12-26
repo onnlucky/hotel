@@ -769,6 +769,10 @@ impl NativeFrame for DirEach {
         }
         Step::Pass(error)
     }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.dir);
+        t.value(&self.block);
+    }
 }
 
 /// a file system operation that gives null: mkdir, rmdir, unlink

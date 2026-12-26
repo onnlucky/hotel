@@ -262,10 +262,7 @@ fn module_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let link = super::frames::frame_of(args.get(2));
     match crate::code::load_module(&bytes, name) {
         Ok(m) if !super::frames::continues(&m, link.as_deref()) => vm.fail("this code continues from another frame"),
-        Ok(m) => {
-            vm.modules.push(m.clone());
-            Value::Module(m).into()
-        }
+        Ok(m) => Value::Module(m).into(),
         Err(e) => vm.fail(format!("invalid bytecode: {}", e)),
     }
 }
@@ -330,5 +327,49 @@ fn module_run(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             Value::Null.into()
         }
         Some(_) => vm.fail("expected a Task"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::heap::{collect, gc_opaque, Trace};
+    use crate::vm::Opaque;
+
+    struct DropFlag(Rc<Cell<bool>>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+    impl Opaque for DropFlag {
+        fn kind_name(&self) -> &'static str {
+            "DropFlag"
+        }
+        fn to_text(&self, _: &Value) -> String {
+            "<DropFlag>".into()
+        }
+    }
+    impl Trace for DropFlag {
+        const MAY_CYCLE: bool = false;
+    }
+
+    #[test]
+    fn module_new_does_not_leak_modules_on_vm() {
+        let mut vm = Vm::new();
+        let dropped = Rc::new(Cell::new(false));
+        {
+            let buf = super::super::buffers::buffer_value(Buffer::from_bytes(include_bytes!("../boot/init.tlb").to_vec()));
+            let args = gc(Args::new(Value::Null, vec![buf, Value::str("<eval>")]));
+            let Flow::Value(Value::Module(m)) = module_new(&mut vm, &args) else {
+                panic!("expected Module from _Module_new");
+            };
+            m.linked.borrow_mut().push(Value::Opaque(gc_opaque(DropFlag(dropped.clone()))));
+        }
+        collect();
+        assert!(dropped.get(), "module loaded via _Module_new was pinned by Vm and leaked");
     }
 }

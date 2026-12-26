@@ -332,6 +332,13 @@ impl NativeFrame for DefaultFrame {
         self.map.table.borrow_mut().set(self.key.clone(), v.clone());
         Step::Done(v)
     }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.map);
+        t.value(&self.key);
+        if let Some(f) = &self.factory {
+            t.value(f);
+        }
+    }
 }
 
 /// each(block): block(key, value, at) for each entry, as they are when it starts
@@ -371,6 +378,13 @@ impl NativeFrame for EachFrame {
             return Step::Done(Value::Null);
         }
         Step::Pass(error)
+    }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.value(&self.block);
+        for (k, v) in &self.entries {
+            t.value(k);
+            t.value(v);
+        }
     }
 }
 

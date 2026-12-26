@@ -5,9 +5,10 @@
 // String (one per text), compared by identity where the VM uses names (object keys, methods).
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 
 use num_bigint::BigInt;
@@ -49,49 +50,119 @@ pub struct Str(Gc<StrData>);
 pub type Sym = Str;
 
 thread_local! {
-    static SYMBOLS: RefCell<HashSet<SymText, BuildHasherDefault<TextHasher>>> = Default::default();
+    static SYMBOLS: RefCell<HashMap<u32, SymBucket, BuildHasherDefault<HashKeyHasher>>> = Default::default();
     static EMPTY: Str = Str::new("");
 }
 
-/// a symbol in the table of all symbols, found by its text
-struct SymText(Str);
-impl std::borrow::Borrow<str> for SymText {
-    fn borrow(&self) -> &str {
-        self.0.as_str()
+/// a non-owning reference to an interned Str in SYMBOLS; StrData::drop removes it when freed
+struct SymWeak(ManuallyDrop<Str>);
+
+impl SymWeak {
+    fn from_live(s: &Str) -> SymWeak {
+        // SAFETY: Str is a single Gc<StrData>; SymWeak is ManuallyDrop and never dropped,
+        // and StrData::drop removes this entry by pointer address before the GcBox is freed.
+        SymWeak(ManuallyDrop::new(unsafe { std::ptr::read(s) }))
+    }
+    #[inline]
+    fn data_addr(&self) -> usize {
+        self.0.0.data_ptr() as usize
+    }
+    #[inline]
+    fn upgrade_if_eq(&self, s: &str) -> Option<Sym> {
+        if Gc::strong_count(&self.0.0) > 0 && self.0.as_str() == s {
+            Some((*self.0).clone())
+        } else {
+            None
+        }
     }
 }
-impl PartialEq for SymText {
-    fn eq(&self, other: &SymText) -> bool {
-        self.0.as_str() == other.0.as_str()
+
+enum SymBucket {
+    One(SymWeak),
+    Many(Vec<SymWeak>),
+}
+
+impl SymBucket {
+    fn find(&self, s: &str) -> Option<Sym> {
+        match self {
+            SymBucket::One(e) => e.upgrade_if_eq(s),
+            SymBucket::Many(v) => v.iter().find_map(|e| e.upgrade_if_eq(s)),
+        }
+    }
+    fn push(&mut self, entry: SymWeak) {
+        match self {
+            SymBucket::Many(v) => v.push(entry),
+            SymBucket::One(_) => {
+                let SymBucket::One(first) = std::mem::replace(self, SymBucket::Many(Vec::new())) else {
+                    unreachable!()
+                };
+                *self = SymBucket::Many(vec![first, entry]);
+            }
+        }
+    }
+    /// remove the entry at addr; returns true if the bucket is now empty
+    fn remove(&mut self, addr: usize) -> bool {
+        match self {
+            SymBucket::One(e) => e.data_addr() == addr,
+            SymBucket::Many(v) => {
+                if let Some(i) = v.iter().position(|e| e.data_addr() == addr) {
+                    v.swap_remove(i);
+                }
+                v.is_empty()
+            }
+        }
     }
 }
-impl Eq for SymText {}
-impl Hash for SymText {
-    fn hash<H: Hasher>(&self, h: &mut H) {
-        self.0.as_str().hash(h) // as the str it is found by
-    }
-}
-/// the hasher of one text
+
+/// identity/mixer hasher for already-hashed u32 symbol keys
 #[derive(Default)]
-struct TextHasher(u64);
-impl Hasher for TextHasher {
+struct HashKeyHasher(u64);
+impl Hasher for HashKeyHasher {
     fn finish(&self) -> u64 {
         self.0
     }
     fn write(&mut self, bytes: &[u8]) {
         self.0 ^= hash_bytes(bytes);
     }
-    fn write_u8(&mut self, _: u8) {} // the end of a str
+    fn write_u32(&mut self, n: u32) {
+        let h = (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = h ^ (h >> 32);
+    }
+}
+
+#[inline]
+fn sym_hash(s: &str) -> u32 {
+    (hash_bytes(s.as_bytes()) as u32).max(1)
+}
+
+impl Drop for StrData {
+    fn drop(&mut self) {
+        if !self.interned {
+            return;
+        }
+        let h = self.hash.get();
+        let addr = self as *const StrData as usize;
+        let _ = SYMBOLS.try_with(|syms| {
+            let mut syms = syms.borrow_mut();
+            let empty = syms.get_mut(&h).is_some_and(|b| b.remove(addr));
+            if empty {
+                syms.remove(&h);
+                if syms.capacity() > 1024 && syms.len() * 4 < syms.capacity() {
+                    syms.shrink_to_fit();
+                }
+            }
+        });
+    }
 }
 
 impl Str {
-    fn make(s: &str, interned: bool) -> Str {
+    fn make(s: &str, interned: bool, hash: u32) -> Str {
         let chars = if s.is_ascii() { s.len() } else { s.chars().count() };
-        let data = StrData { byte_len: s.len(), chars, hash: Cell::new(0), interned, index: OnceCell::new() };
+        let data = StrData { byte_len: s.len(), chars, hash: Cell::new(hash), interned, index: OnceCell::new() };
         Str(Gc::with_bytes(data, s.as_bytes()))
     }
     pub fn new(s: &str) -> Str {
-        Str::make(s, false)
+        Str::make(s, false, 0)
     }
     /// the String of one character; for ascii always the same one
     pub fn of_char(c: char) -> Str {
@@ -109,15 +180,30 @@ impl Str {
     pub fn empty() -> Str {
         EMPTY.with(|e| e.clone())
     }
+    /// the symbol of a text, only if it is already interned (does not allocate or insert)
+    pub fn find_sym(&self) -> Option<Sym> {
+        if self.0.interned {
+            return Some(self.clone());
+        }
+        let s = self.as_str();
+        let h = self.text_hash();
+        SYMBOLS.with(|syms| syms.borrow().get(&h).and_then(|b| b.find(s)))
+    }
     /// the symbol of a text: the one interned String for it
     pub fn sym(s: &str) -> Sym {
+        let h = sym_hash(s);
         SYMBOLS.with(|syms| {
             let mut syms = syms.borrow_mut();
-            if let Some(v) = syms.get(s) {
-                return v.0.clone();
+            if let Some(bucket) = syms.get_mut(&h) {
+                if let Some(v) = bucket.find(s) {
+                    return v;
+                }
+                let v = Str::make(s, true, h);
+                bucket.push(SymWeak::from_live(&v));
+                return v;
             }
-            let v = Str::make(s, true);
-            syms.insert(SymText(v.clone()));
+            let v = Str::make(s, true, h);
+            syms.insert(h, SymBucket::One(SymWeak::from_live(&v)));
             v
         })
     }
@@ -680,5 +766,26 @@ impl crate::heap::Trace for StrData {
     #[inline]
     fn bytes(&self) -> usize {
         self.byte_len
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn symbols_are_freed_when_dropped() {
+        let names: Vec<String> = (0..1000).map(|i| format!("__leak_test_sym_{}", i)).collect();
+        let syms: Vec<Sym> = names.iter().map(|s| Str::sym(s)).collect();
+        SYMBOLS.with(|t| {
+            let t = t.borrow();
+            assert!(names.iter().all(|s| t.get(&sym_hash(s)).and_then(|b| b.find(s)).is_some()));
+        });
+        drop(syms);
+        SYMBOLS.with(|t| {
+            let t = t.borrow();
+            let remaining = names.iter().filter(|s| t.get(&sym_hash(s)).and_then(|b| b.find(s)).is_some()).count();
+            assert_eq!(remaining, 0, "{} symbols leaked in SYMBOLS after drop", remaining);
+        });
     }
 }

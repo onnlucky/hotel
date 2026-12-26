@@ -123,8 +123,12 @@ struct Found {
 
 /// a font in use
 pub struct Loaded {
-    face: Face<'static>,
+    data: Rc<[u8]>,
+    index: u32,
+    variation: Option<f32>,
     em: f64,
+    ascender: i16,
+    descender: i16,
     /// bold or italic the font does not have, made from its glyphs
     bolder: bool,
     slant: bool,
@@ -138,8 +142,8 @@ pub struct Fonts {
     /// by the name of the family in lower case, once looked for
     found: Option<HashMap<String, Vec<Found>>>,
     loaded: HashMap<(PathBuf, u32, u16, bool), Option<Rc<Loaded>>>,
-    /// the bytes of the files in use: they stay
-    files: HashMap<PathBuf, Option<&'static [u8]>>,
+    /// the bytes of the font files in use (freed when Fonts is dropped)
+    files: HashMap<PathBuf, Option<Rc<[u8]>>>,
 }
 
 fn dirs() -> Vec<PathBuf> {
@@ -300,15 +304,22 @@ impl Fonts {
         if let Some(l) = self.loaded.get(&key) {
             return l.clone();
         }
-        let data = *self.files.entry(best.path.clone()).or_insert_with(|| std::fs::read(&best.path).ok().map(|b| &*b.leak()));
+        let data = self
+            .files
+            .entry(best.path.clone())
+            .or_insert_with(|| std::fs::read(&best.path).ok().map(|b| Rc::from(b.into_boxed_slice())))
+            .clone();
         let loaded = data.and_then(|data| {
-            let mut face = Face::parse(data, best.index).ok()?;
-            if best.weights.is_some() {
-                face.set_variation(Tag::from_bytes(b"wght"), weight as f32);
+            let mut face = Face::parse(&data, best.index).ok()?;
+            let variation = best.weights.is_some().then_some(weight as f32);
+            if let Some(w) = variation {
+                face.set_variation(Tag::from_bytes(b"wght"), w);
             }
             let em = face.units_per_em() as f64;
+            let ascender = face.ascender();
+            let descender = face.descender();
             let kerning = kerning_lookups(&face);
-            Some(Rc::new(Loaded { face, em, bolder, slant, taller, kerning }))
+            Some(Rc::new(Loaded { data, index: best.index, variation, em, ascender, descender, bolder, slant, taller, kerning }))
         });
         self.loaded.insert(key, loaded.clone());
         loaded
@@ -346,7 +357,7 @@ impl Fonts {
                 line.width += bf.kern(*bg, g) as f64 * scale;
             }
             let at = line.width;
-            line.width += f.face.glyph_hor_advance(g).unwrap_or(0) as f64 * scale + spacing.letter;
+            line.width += f.face().glyph_hor_advance(g).unwrap_or(0) as f64 * scale + spacing.letter;
             if c == ' ' || c == '\u{a0}' {
                 line.width += spacing.word;
             }
@@ -358,16 +369,16 @@ impl Fonts {
     }
 
     fn glyph(&mut self, c: char, font: &Font, first: &Rc<Loaded>) -> (Rc<Loaded>, GlyphId) {
-        if let Some(g) = first.face.glyph_index(c) {
+        if let Some(g) = first.face().glyph_index(c) {
             return (first.clone(), g);
         }
         for n in &font.families {
-            if let Some((f, g)) = self.family(n, font).and_then(|f| f.face.glyph_index(c).map(|g| (f.clone(), g))) {
+            if let Some((f, g)) = self.family(n, font).and_then(|f| f.face().glyph_index(c).map(|g| (f.clone(), g))) {
                 return (f, g);
             }
         }
         for n in FALLBACK {
-            if let Some((f, g)) = self.load(n, font).and_then(|f| f.face.glyph_index(c).map(|g| (f.clone(), g))) {
+            if let Some((f, g)) = self.load(n, font).and_then(|f| f.face().glyph_index(c).map(|g| (f.clone(), g))) {
                 return (f, g);
             }
         }
@@ -398,9 +409,18 @@ fn kerning_lookups(face: &Face) -> Vec<u16> {
 }
 
 impl Loaded {
+    fn face(&self) -> Face<'_> {
+        let mut face = Face::parse(&self.data, self.index).expect("validated font");
+        if let Some(w) = self.variation {
+            face.set_variation(Tag::from_bytes(b"wght"), w);
+        }
+        face
+    }
+
     fn kern(&self, a: GlyphId, b: GlyphId) -> i16 {
         use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
-        let t = self.face.tables();
+        let face = self.face();
+        let t = face.tables();
         if let Some(gpos) = t.gpos.filter(|_| !self.kerning.is_empty()) {
             let mut sum = 0;
             for l in self.kerning.iter().filter_map(|i| gpos.lookups.get(*i)) {
@@ -491,7 +511,7 @@ impl Line {
             let s = self.size / f.em;
             let slant = if f.slant { s * 0.25 } else { 0.0 };
             let mut glyph = Shape::default();
-            f.face.outline_glyph(*g, &mut Outline { out: &mut glyph, m: Matrix::new(s, 0.0, slant, -s, 0.0, 0.0) });
+            f.face().outline_glyph(*g, &mut Outline { out: &mut glyph, m: Matrix::new(s, 0.0, slant, -s, 0.0, 0.0) });
             let at = at(*x);
             if f.bolder {
                 // as Skia makes a font bold: wider by a 24th of its size, a 32nd for large ones
@@ -517,7 +537,7 @@ impl Line {
     /// how far the font goes above and below the baseline, in whole pixels as browsers have it
     pub fn ascent_descent(&self) -> (f64, f64) {
         let s = self.size / self.font.em;
-        let (above, below) = ((self.font.face.ascender() as f64 * s).round(), (-self.font.face.descender() as f64 * s).round());
+        let (above, below) = ((self.font.ascender as f64 * s).round(), (-self.font.descender as f64 * s).round());
         (if self.font.taller { above + ((above + below) * 0.15 + 0.5).floor() } else { above }, below)
     }
 }

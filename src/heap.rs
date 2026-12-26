@@ -431,6 +431,12 @@ impl<T> Gc<T> {
         self.ptr.cast()
     }
 
+    /// raw pointer to the value in the box, without creating a reference
+    #[inline(always)]
+    pub fn data_ptr(&self) -> *const T {
+        unsafe { ptr::addr_of!((*self.ptr.as_ptr()).value) }
+    }
+
     #[inline]
     pub fn header(&self) -> &Header {
         // the header is at the start of the box
