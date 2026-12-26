@@ -94,6 +94,47 @@ test "two tasks reading lines each get a whole one":
     a.write("one\ntwo\n")
     assert Task.waitAll(lines).sort == ["one", "two"]
 
+test "several readers of one stream take whole pieces":
+    a, b = pair()
+    lines = List.fill(400): i -> "line $i"
+    readers = List.fill(8): !(
+        got = List.mutable
+        loop:
+            line = b.readLine
+            if line == null: break
+            got.add(line)
+            Task.yield
+        got.toList
+    )
+    # in small parts, that end anywhere
+    text = lines.join("\n") + "\n"
+    1.to(text.size // 7 + 1): i ->
+        a.write(text[(i - 1) * 7 + 1:min(i * 7, text.size)])
+        if i % 5 == 0: Task.sleep(0)
+    a.close
+    assert Task.waitAll(readers).flatten.toSet == lines.toSet
+    assert Task.waitAll(readers).flatten.size == 400
+
+test "several readers of a number of bytes":
+    a, b = pair()
+    reads = List.fill(50): i -> { i % 2 == 0 }: !b.read(4)
+                                { }: !Bytes(b.readString(4))
+    all = !b.readString
+    1.to(50): i -> a.write("<$(i + 9)"); Task.yield; a.write(">")
+    assert Task.waitAll(reads).toSet == List.fill(50, i -> Bytes("<$(i + 9)>")).toSet
+    a.close
+    assert all.value == ""
+
+test "waiting to read does not keep writes and close waiting":
+    a, b = pair()
+    waiting = [!a.readLine, !a.read(10), !a.find("x"), !a.readByte]
+    Task.sleep(0.01)
+    a.write("one\n")
+    a.flush
+    assert b.readLine == "one"
+    a.close
+    assert Task.waitAll(waiting) == [null, null, null, null]
+
 test "closing ends the reading of other tasks":
     a, b = pair()
     reads = [!a.read(10), !a.readString(10), !a.readLine, !a.readByte]

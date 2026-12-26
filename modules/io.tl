@@ -161,9 +161,14 @@ Stream = {
             return this.rbuf.size == 0 and this.file.reader.isClosed
         _size = ->
             return this.rbuf.size
+        # several tasks may read from one stream: taking what is there is one call on rbuf, and to wait for more
+        # and then take it a task holds the lock of the reader and rbuf (writing and closing do not need those)
         _readByte = ->
-            if this.rbuf.size == 0: this._readSome
-            return this.rbuf.readByte
+            byte = this.rbuf.readByte
+            if byte != null: return byte
+            _with_lock(this.file.reader, this.rbuf):
+                if this.rbuf.size == 0: this._readSome
+                return this.rbuf.readByte
         _readString = len ->
             if len:
                 _with_lock(this.file.reader, this.rbuf):
@@ -174,8 +179,9 @@ Stream = {
                         if ended: return null
                         # only a part of the first character is here
                         ended = this._readSome == 0
-            this._readFull
-            return this.rbuf._text(null, true)
+            _with_lock(this.file.reader, this.rbuf):
+                this._readFull
+                return this.rbuf._text(null, true)
         _readLine = ->
             line = this.rbuf._line
             if line != null: return line
@@ -192,19 +198,22 @@ Stream = {
                 _with_lock(this.file.reader, this.rbuf):
                     if this._fill(len) and this.rbuf.size == 0: return null
                     return this.rbuf.read(len)
-            this._readFull
-            return this.rbuf.read
+            _with_lock(this.file.reader, this.rbuf):
+                this._readFull
+                return this.rbuf.read
         _readInto = buf ->
-            if this.rbuf.size > 0:
-                return buf.write(this.rbuf)
-            this._readSome(buf)
+            _with_lock(this.file.reader, this.rbuf):
+                if this.rbuf.size > 0:
+                    return buf.write(this.rbuf)
+                return this._readSome(buf)
         _find = what, from(=null), upto(=null) ->
-            loop:
-                r = this.rbuf.find(what, from, upto)
-                if r: return r
-                if upto and this.rbuf.size >= upto: return null
-                if this.file.reader.isClosed: return null
-                this._readSome
+            _with_lock(this.file.reader, this.rbuf):
+                loop:
+                    r = this.rbuf.find(what, from, upto)
+                    if r: return r
+                    if upto and this.rbuf.size >= upto: return null
+                    if this.file.reader.isClosed: return null
+                    this._readSome
 
         #. buffer: hold back what is written, until `flush` sends it all at once
         buffer = ->
