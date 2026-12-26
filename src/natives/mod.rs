@@ -17,6 +17,7 @@ pub mod journals;
 pub mod process;
 pub mod canvas;
 pub mod crypto;
+pub mod http;
 pub mod image;
 pub mod math;
 pub mod mutable;
@@ -48,6 +49,7 @@ pub fn install(vm: &mut Vm) {
     mutable::install(vm);
     canvas::install(vm);
     crypto::install(vm);
+    http::install(vm);
     #[cfg(not(target_arch = "wasm32"))]
     tls::install(vm);
     zlib::install(vm);

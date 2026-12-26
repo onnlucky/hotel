@@ -72,3 +72,180 @@ test "the client reads an answer in parts whole":
 test "an error after a part went out adds nothing to it":
     res = serving((req -> req.write("part"); req.flush; throw "on purpose"), (url -> http.get(url)))
     assert res == "part", res
+
+# what a server with this handler answers to exactly this request; nothing more is sent after it
+rawly = handler, request ->
+    serving(handler, (url ->
+        conn = io.Socket.open("localhost", Number(url.split(":")[-1]))
+        conn.write(request)
+        conn.writeclose
+        conn.readString))
+
+# what a handler sees of a body, or the error
+bodyOf = req -> (catch: e -> req.write("error: $(e.msg)"); return null
+                 req.write("body: $(repr(req.body))"))
+posted = headers, body -> rawly(bodyOf, Buffer.new("POST / HTTP/1.1\r\nContent-Type: text/plain\r\n$headers\r\n\r\n", body)).split("\r\n\r\n")[-1]
+
+# what the client makes of exactly this answer
+answered = answer, method(="GET") ->
+    server = io.Socket.listen(null)
+    bg = !(
+        conn = server.accept
+        conn.find("\r\n\r\n")
+        conn.write(answer)
+        conn.close
+    )
+    res = (catch: e -> return "error: $(e.msg)"
+           http.send(method, "http://localhost:$(server.port)/"))
+    server.close
+    res
+
+test "Content-Length is a number, not code":
+    assert posted("Content-Length: 2", "ab") == "body: \"ab\""
+    assert posted("content-length:  2 ", "abc") == "body: \"ab\""
+    ["(throw \"run\")", "1 + 1", "-1", "+2", "0x2", "2.0", "", "9".times(30)].each: length ->
+        res = posted("Content-Length: $length", "ab")
+        assert res.startsWith("error: not a Content-Length"), length, res
+
+test "a body that ends too early throws":
+    early = "error: the connection ended in the middle of the body"
+    assert posted("Content-Length: 100", "ab") == early
+    assert posted("Content-Length: 100", "") == early
+    ["", "5", "5\r\n", "5\r\nhel", "5\r\nhello", "5\r\nhello\r\n", "5\r\nhello\r\n0\r\n"].each: body ->
+        res = posted("Transfer-Encoding: chunked", body)
+        assert res == early, body, res
+    assert answered("HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 9\r\n\r\nab") == early
+
+test "a chunked body":
+    chunked = body -> posted("Transfer-Encoding: Chunked", body)
+    assert chunked("5;name=x\r\nhello\r\nA \r\n, chunked!\r\n0\r\nX-Trailer: 1\r\n\r\n") == "body: \"hello, chunked!\""
+    assert chunked("0\r\n\r\n") == "body: \"\""
+    assert chunked("zz\r\nhello\r\n0\r\n\r\n").startsWith("error: not the size of a chunk")
+    assert chunked("\r\nhello\r\n0\r\n\r\n").startsWith("error: not the size of a chunk")
+    assert chunked("3\r\nhello\r\n0\r\n\r\n").startsWith("error: a chunk is longer")
+
+test "a body read bit by bit ends once":
+    handler = req ->
+        body = req.body(stream=true)
+        req.write("$([body.read(4), body.readString(2), body.readByte, body.read(100), body.read(1), body.readString(1)])")
+    good = "[Bytes(\"hell\"), \"o \", 119, Bytes(\"orld\"), null, null]"
+    chunked = rawly(handler, "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nhel\r\n8\r\nlo world\r\n0\r\n\r\n3\r\nabc\r\n")
+    assert chunked.endsWith(good), chunked
+    sized = rawly(handler, "POST / HTTP/1.1\r\nContent-Length: 11\r\n\r\nhello worldabc")
+    assert sized.endsWith(good), sized
+
+test "a request without a length has no body, and a body can be asked for twice":
+    assert posted("X: 1", "") == "body: \"\""
+    twice = rawly((req -> req.write("$(req.body) $(req.body)")), "POST / HTTP/1.0\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nab")
+    assert twice.endsWith("\r\n\r\nab ab"), twice
+
+test "a form":
+    res = rawly((req -> req.write("$(req.body)")),
+        "POST / HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 15\r\n\r\na=b%20c&d&e=1=2")
+    assert res.endsWith("[a=\"b c\", d=\"\", e=\"1=2\"]"), res
+
+test "a client that waits for 100-continue gets it":
+    res = serving((req -> req.write(req.body)), (url ->
+        conn = io.Socket.open("localhost", Number(url.split(":")[-1]))
+        conn.write("POST / HTTP/1.1\r\nContent-Type: text/plain\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n")
+        first = conn.readString(conn.find("\r\n\r\n") + 3)
+        conn.write("ab")
+        [first, conn.readString]))
+    assert res[1] == "HTTP/1.1 100 Continue\r\n\r\n" and res[2].endsWith("\r\n\r\nab"), res
+
+test "the answer to HEAD has no body":
+    res = rawly((req -> if req.method == "HEAD": req.write("hello")), "HEAD / HTTP/1.0\r\n\r\n")
+    assert res.endsWith("\r\n\r\n"), res
+    assert answered("HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\n", "HEAD") == null
+    assert answered("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n") == null
+
+test "a header cannot start another one":
+    bad = fn -> rawly((req -> (catch: e -> req.write(e.msg); return null
+                               fn(req))), "GET / HTTP/1.0\r\n\r\n")
+    [(r -> r.setHeader("X", "a\r\nY: b")), (r -> r.setHeader("X\nY", "a")), (r -> r.setContentType("a\rb"))].each: fn ->
+        res = bad(fn)
+        assert res.find("a header cannot have a new line") and not res.find("\nY: b"), res
+    # a field set directly is looked at when it is sent, and what the handler said does not reach the error
+    res = rawly((req -> req.setHeader("Content-Encoding", "gzip"); req.contentType = "a\r\nY: b"), "GET / HTTP/1.0\r\n\r\n")
+    assert res.startsWith("HTTP/1.0 500") and not res.find("Y: b") and not res.find("gzip"), res
+    assert try(http.send("GET", "http://localhost:1/", contentType="a\r\nb"), "threw") == "threw"
+
+# a frame as a client sends it, masked
+frame = first, payload(="") ->
+    data = Bytes(payload)
+    mask = [1, 2, 3, 4]
+    size = { data.size < 126 }: [128 + data.size]
+           {                 }: [254, data.size >> 8, data.size & 0xFF]
+    Bytes(first, size, mask, data.map(b, n -> b ^ mask[1 + (n - 1) % 4]))
+
+# block(connection) of a client that has upgraded, to a server where handler gets the WebSocket
+socketing = handler, block ->
+    serving((req -> handler(req.upgrade(s, r -> http.WebSocket(s, r, maxSize=1000)))), (url ->
+        conn = io.Socket.open("localhost", Number(url.split(":")[-1]))
+        conn.write("GET / HTTP/1.1\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+        conn.readString(conn.find("\r\n\r\n") + 3)
+        block(conn)))
+
+# all that a server that sends each message back answers to these frames
+echoed = frames ->
+    echo = ws ->
+        loop:
+            message = ws.read
+            if message == null: return null
+            ws.write(message)
+    socketing(echo, (conn ->
+        conn.write(frames)
+        conn.writeclose
+        conn.read))
+
+CLOSED = Bytes(0x88, 2, 3, 232)
+bye = frame(0x88, Bytes(3, 232, "bye"))
+
+test "WebSocket messages, whole and in parts":
+    assert echoed([frame(0x81, "h€"), bye]) == Bytes(0x81, 4, "h€", CLOSED)
+    assert echoed([frame(0x81), bye]) == Bytes(0x81, 0, CLOSED)
+    assert echoed([frame(0x82, Bytes(0, 255)), bye]) == Bytes(0x82, 2, 0, 255, CLOSED)
+    long = "x".times(300)
+    assert echoed([frame(0x81, long), bye]) == Bytes(0x81, 126, 1, 44, long, CLOSED)
+    # a character over two frames, and a ping in between
+    assert echoed([frame(0x01, Bytes(0xE2)), frame(0x89, "hi"), frame(0x00, Bytes(0x82)), frame(0x80, Bytes(0xAC)), bye]) ==
+        Bytes(0x8A, 2, "hi", 0x81, 3, "€", CLOSED)
+
+test "WebSocket ping, pong and close":
+    assert echoed([frame(0x89, "a"), frame(0x8A, "b"), frame(0x88)]) == Bytes(0x8A, 1, "a", 0x88, 0)
+    assert echoed([bye, frame(0x81, "late")]) == CLOSED
+
+test "WebSocket.read gives null when the client is gone":
+    assert echoed([]) == Bytes()
+    assert echoed([frame(0x81, "hello")[:-3]]) == Bytes()
+
+test "WebSocket frames that are wrong end the connection":
+    [frame(0x80, "a"), Bytes(frame(0x01, "a"), frame(0x81, "b")), frame(0x83), frame(0xC1), frame(0x09), frame(0x89, "a".times(200))].each: wrong ->
+        assert echoed([wrong]) == Bytes(0x88, 2, 1002 >> 8, 1002 & 0xFF), wrong
+    tooLarge = Bytes(0x88, 2, 1009 >> 8, 1009 & 0xFF)
+    assert echoed([frame(0x81, "a".times(1001))]) == tooLarge
+    assert echoed([frame(0x01, "a".times(600)), frame(0x80, "a".times(600))]) == tooLarge
+    assert echoed([Bytes(0x81, 0xFF, 255, 255, 255, 255, 255, 255, 255, 255, 1, 2, 3, 4)]) == tooLarge
+
+test "a WebSocket can write while it waits for a message":
+    res = socketing((ws ->
+        message = !ws.read
+        Task.sleep(0.02)
+        ws.write("push")
+        ws.write("got $(message.value)")), (conn ->
+            pushed = conn.read(6)
+            conn.write(frame(0x81, "hi"))
+            [pushed, conn.read(8)]))
+    assert res == [Bytes(0x81, 4, "push"), Bytes(0x81, 6, "got hi")], res
+
+test "WebSocket.close":
+    seen = List.mutable
+    socketing((ws ->
+        ws.close
+        ws.close
+        seen.add(try(ws.write("more"), "threw"))
+        seen.add([ws.read, ws.read])), (conn ->
+            assert conn.read(4) == CLOSED
+            conn.write(frame(0x81, "last"), bye)
+            assert conn.read == Bytes()))
+    assert seen.toList == ["threw", ["last", null]], seen
