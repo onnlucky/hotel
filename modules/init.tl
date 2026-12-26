@@ -82,7 +82,7 @@ _sum = ->
 # is no value possible
 _defaultOf = as ->
     if as.size > 0: return as[1]
-    undefined
+    _undefined("there are no elements")
 
 #. List.mean(default=undefined): the average: the sum divided by how many there are, or `default` if the list is empty
 _mean = default ->

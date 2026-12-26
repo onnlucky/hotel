@@ -18,7 +18,7 @@ use crate::env::Env;
 use crate::heap::{addr, gc, same, AnyOpaque, Gc, Header};
 use crate::number::Decimal;
 use crate::ops::hash_bytes;
-use crate::undefined::Undef;
+use crate::undefined::{Cause, Kind, Undef};
 use crate::vm::{Class, Native};
 
 // ---- strings and symbols ----
@@ -409,7 +409,23 @@ impl Value {
         Value::Undef(Undef::new(None))
     }
     pub fn undef_msg(msg: &str) -> Value {
-        Value::Undef(Undef::new(Some(Str::new(msg))))
+        Value::undef_cause(Cause::Text(Str::new(msg)))
+    }
+    /// undefined, and why
+    pub fn undef_cause(cause: Cause) -> Value {
+        Value::Undef(Undef::new(Some(cause)))
+    }
+    /// what a lookup of an index gives that something of this size does not have
+    pub fn no_index(at: Option<&Value>, size: usize, kind: Kind) -> Value {
+        Value::undef_cause(Cause::Index(at.cloned().unwrap_or(Value::Null), size, kind))
+    }
+    /// what a lookup of a key gives that a map does not have
+    pub fn no_key(key: &Value) -> Value {
+        Value::undef_cause(Cause::Key(if crate::natives::weakmap::can_be_key(key) { None } else { Some(key.clone()) }))
+    }
+    /// what the first, last, largest, ... of something without elements gives
+    pub fn no_element(kind: Kind) -> Value {
+        Value::undef_cause(Cause::Empty(kind))
     }
 
     #[inline]

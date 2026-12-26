@@ -4,6 +4,7 @@ use crate::args::Args;
 use crate::heap::{gc, Gc};
 use crate::print;
 use crate::regex;
+use crate::undefined::Kind;
 use crate::value::{Str, Value};
 use crate::vm::{downcast_opaque, Flow, Opaque, Vm};
 
@@ -185,7 +186,7 @@ pub fn match_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. > m = Regex("([a-z]+)=([0-9]+)").match("a=1"); m[1] == "a" and m[2] == "1"
 pub fn match_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = match_of(args) else { return vm.fail("expected a Match") };
-    let Some(at) = super::kinds::at_offset(args.get(0), m.groups.len() - 1) else { return Value::undef().into() };
+    let Some(at) = super::kinds::at_offset(args.get(0), m.groups.len() - 1) else { return Value::no_index(args.get(0), m.groups.len() - 1, Kind::Match).into() };
     part(&m.string, m.groups[at + 1]).into()
 }
 
@@ -198,7 +199,7 @@ pub fn match_group(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     } else {
         match super::kinds::at_offset(args.get(0), m.groups.len() - 1) {
             Some(at) => at + 1,
-            None => return Value::undef().into(),
+            None => return Value::no_index(args.get(0), m.groups.len() - 1, Kind::Match).into(),
         }
     };
     let Some((b, e)) = m.groups[at] else { return Value::Null.into() };

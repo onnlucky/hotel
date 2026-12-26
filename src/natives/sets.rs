@@ -5,6 +5,7 @@ use crate::collections::{MSet, Set, Table};
 use crate::heap::{gc, Gc};
 use crate::ops::value_hash;
 use crate::print;
+use crate::undefined::Kind;
 use crate::value::Value;
 use crate::vm::{Flow, Vm};
 
@@ -138,7 +139,7 @@ fn get_at(vm: &mut Vm, args: &Args, table: &Table) -> Flow {
     }
     match at_offset(args.get(0), table.len()) {
         Some(at) => table.entries[at].0.clone().into(),
-        None => args.get(1).cloned().unwrap_or_else(Value::undef).into(),
+        None => args.get(1).cloned().unwrap_or_else(|| Value::no_index(args.get(0), table.len(), Kind::Set)).into(),
     }
 }
 fn slice_of(args: &Args, table: &Table) -> Value {

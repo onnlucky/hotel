@@ -6,6 +6,7 @@ use crate::heap::{gc, Gc};
 use crate::number;
 use crate::ops::{value_eq, value_hash};
 use crate::print;
+use crate::undefined::Kind;
 use crate::value::Value;
 use crate::vm::{Flow, Vm};
 
@@ -193,11 +194,11 @@ pub fn char_of(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 //. List.first: the first element, or undefined if the list is empty
 pub fn first(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    with_items(args, |items| items.first().cloned()).unwrap_or_else(Value::undef).into()
+    with_items(args, |items| items.first().cloned()).unwrap_or_else(|| Value::no_element(Kind::List)).into()
 }
 //. List.last: the last element, or undefined if the list is empty
 pub fn last(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    with_items(args, |items| items.last().cloned()).unwrap_or_else(Value::undef).into()
+    with_items(args, |items| items.last().cloned()).unwrap_or_else(|| Value::no_element(Kind::List)).into()
 }
 //. MutableList.clear: remove all elements; returns the list
 pub fn clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -356,6 +357,6 @@ pub fn mlist_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let at = if wrap { at_offset_wrap(args.get(0), items.len()) } else { at_offset(args.get(0), items.len()) };
     match at {
         Some(at) => items[at].clone().into(),
-        None => args.get(1).cloned().unwrap_or_else(Value::undef).into(),
+        None => args.get(1).cloned().unwrap_or_else(|| Value::no_index(args.get(0), items.len(), Kind::List)).into(),
     }
 }

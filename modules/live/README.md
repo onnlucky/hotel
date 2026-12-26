@@ -392,6 +392,10 @@ value (`→ too big: 10`):
 - A statement without a value of its own (a loop, an `if` with a block) shows an error only when it
   was thrown there (the loop itself failed); otherwise the block inside it shows it. `break` and
   `continue` are not errors.
+- An undefined is almost an error: a statement with that value says why in amber
+  (`→ undefined: no index 0, a list starts at 1`), and clicking it shows where it came from, as for an
+  error value. One made on purpose (`undefined`) has no cause and shows as any value. Inside functions and
+  blocks it shows plain, as the next line often handles it; its overlay says why.
 
 - A bar above the editor shows the error and the frames of its stack, from the statement (1) to
   where it threw (the highest number); frames in modules (`_map (<init>:70)`) show between them

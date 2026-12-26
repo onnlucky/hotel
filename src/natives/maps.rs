@@ -307,7 +307,7 @@ pub fn mmap_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         return d.clone().into();
     }
     match m.factory.clone() {
-        None => Value::undef().into(),
+        None => Value::no_key(&key).into(),
         Some(f) => Flow::Push(Box::new(DefaultFrame { map: m, key, factory: Some(f) })),
     }
 }

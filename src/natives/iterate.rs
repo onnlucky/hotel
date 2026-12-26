@@ -9,6 +9,7 @@ use crate::collections::{MList, MMap, Map, Table};
 use crate::heap::{gc, Gc, Tracer};
 use crate::number;
 use crate::ops::{total_cmp, value_eq};
+use crate::undefined::Kind;
 use crate::value::{Str, Value};
 use crate::vm::{Flow, NativeFrame, Step, Vm};
 
@@ -635,7 +636,11 @@ fn extreme(vm: &mut Vm, args: &Gc<Args>, side: i64) -> Flow {
         }
     }
     // there is no value possible for an empty one
-    best.cloned().or_else(|| args.get(0).cloned()).unwrap_or_else(Value::undef).into()
+    let kind = match this(args) {
+        Value::Set(_) | Value::MSet(_) => Kind::Set,
+        _ => Kind::List,
+    };
+    best.cloned().or_else(|| args.get(0).cloned()).unwrap_or_else(|| Value::no_element(kind)).into()
 }
 //. List.min(default=undefined): the smallest element, or `default` if the list is empty
 pub fn min(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -849,11 +854,11 @@ fn entry(e: Option<&(Value, Value)>) -> Option<Flow> {
 //. Map.first: the key that was added first and its value, as two results; undefined if the map is empty
 //. > key, value = [a=1, b=2].first; key == "a" and value == 1
 pub fn map_first(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    entry(entries(args).table.entries.first()).unwrap_or_else(|| Value::undef().into())
+    entry(entries(args).table.entries.first()).unwrap_or_else(|| Value::no_element(Kind::Map).into())
 }
 //. Map.last: the key that was added last and its value, as two results; undefined if the map is empty
 pub fn map_last(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    entry(entries(args).table.entries.last()).unwrap_or_else(|| Value::undef().into())
+    entry(entries(args).table.entries.last()).unwrap_or_else(|| Value::no_element(Kind::Map).into())
 }
 fn map_extreme(args: &Gc<Args>, side: i64) -> Flow {
     let map = entries(args);
@@ -863,7 +868,7 @@ fn map_extreme(args: &Gc<Args>, side: i64) -> Flow {
             best = Some(e);
         }
     }
-    entry(best).unwrap_or_else(|| args.get(0).cloned().unwrap_or_else(Value::undef).into())
+    entry(best).unwrap_or_else(|| args.get(0).cloned().unwrap_or_else(|| Value::no_element(Kind::Map)).into())
 }
 //. Map.min(default=undefined): the key with the smallest value, and that value, as two results
 //. [default] what to give when the map is empty

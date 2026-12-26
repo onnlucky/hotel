@@ -30,6 +30,7 @@ use crate::args::Args;
 use crate::collections::{Key, Table};
 use crate::heap::{gc, Gc};
 use crate::ops::{value_eq, value_hash};
+use crate::undefined::Cause;
 use crate::value::Value;
 use crate::vm::{downcast_opaque, opaque, Flow, Opaque, Vm};
 
@@ -296,7 +297,7 @@ struct KeyTable {
 }
 
 /// can v be a key: a value that is compared by identity
-fn can_be_key(v: &Value) -> bool {
+pub fn can_be_key(v: &Value) -> bool {
     match v {
         Value::MList(_) | Value::MMap(_) | Value::MSet(_) => true,
         Value::Closure(_) | Value::Native(_) | Value::Class(_) | Value::UClass(_) => true,
@@ -633,7 +634,7 @@ pub fn size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let m = ok!(peek(vm, args));
     let Some(key) = args.get(0) else { return vm.fail("expected a key") };
-    m.get(key).or_else(|| args.get(1).cloned()).unwrap_or_else(Value::undef).into()
+    m.get(key).or_else(|| args.get(1).cloned()).unwrap_or_else(|| Value::undef_cause(Cause::Key(None))).into()
 }
 
 //. WeakMap.has(key): true if `key` has a value

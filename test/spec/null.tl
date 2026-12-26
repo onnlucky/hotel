@@ -136,7 +136,8 @@ test "== compares undefined: any two are equal":
 test "comparing undefined, or values that do not compare, throws":
     u = [][1]
     assert throws(u < 1) and throws(1 <= u) and throws(u > u) and throws(u >= 1)
-    assert errorOf(u < 1) == "cannot compare undefined < 1"
+    assert errorOf(u < 1) == "cannot compare undefined < 1 (undefined: no index 1, the list is empty)"
+    assert errorOf(undefined < 1) == "cannot compare undefined < 1"
     assert throws(null < 1) and throws("a" < 1)
 
 test "a condition takes undefined as false":
@@ -167,7 +168,7 @@ test "a condition takes undefined as false":
     # assert does not: it throws, saying where the undefined came from
     e0 = (catch: e -> return e
           assert(u))
-    assert e0.msg == "Assertion Failed: u (undefined)" and isDefined(e0.origin)
+    assert e0.msg == "Assertion Failed: u (undefined: no index 1, the list is empty)" and isDefined(e0.origin)
 
 test "and and or take undefined: and passes it on, or gives its other side":
     u = [][1]
@@ -178,7 +179,7 @@ test "and and or take undefined: and passes it on, or gives its other side":
 test "a function given undefined throws, unless it takes it":
     u = [][1]
     f = x -> 1
-    assert errorOf(f(u)) == "cannot pass undefined to 'f'"
+    assert errorOf(f(u)) == "cannot pass undefined to 'f' (undefined: no index 1, the list is empty)"
     assert throws("abc".find(u)) and throws([1].map(u))
     # a lazy argument, or one with undefined as its default, takes it
     lazy = &x -> isUndefined(x())
@@ -200,7 +201,7 @@ test "an error caused by undefined tells where it came from":
     get = -> lookup("b")
     e = (catch: e -> return e
          get().abs)
-    assert e.msg == "undefined has no 'abs'"
+    assert e.msg == "undefined has no 'abs' (undefined: no key \"b\" in the map)"
     _, fn, line = e.origin.get(1)
     _, fn2 = e.origin.get(2)
     assert fn == "lookup" and fn2 == "get"
@@ -208,9 +209,31 @@ test "an error caused by undefined tells where it came from":
     e2 = (catch: e -> return e
           x = get() + 1
           [x])
-    assert e2.msg == "cannot pass undefined to '__list'"
+    assert e2.msg == "cannot pass undefined to '__list' (undefined: no key \"b\" in the map)"
     _, fn3 = e2.origin.get(1)
     assert fn3 == "lookup"
+
+test "an undefined knows why there is no value":
+    why = x(=undefined) ->
+        text, _ = _undefined_cause(x)
+        text
+    xs = [1, 2, 3]
+    assert why(xs[0]) == "no index 0, a list starts at 1" and why(xs.mutable[0]) == why(xs[0])
+    assert why(xs[4]) == "no index 4, the list has 3 elements" and why(xs[-4]) == "no index -4, the list has 3 elements"
+    assert why([5][2]) == "no index 2, the list has 1 element" and why([][1]) == "no index 1, the list is empty"
+    assert why(xs["a"]) == "no index \"a\", a list is indexed by a number"
+    assert why("abc"[7]) == "no index 7, the string has 3 characters" and why(Bytes(1)[2]) == "no index 2, the Bytes has 1 byte"
+    assert why(Regex("(a)").match("a")[2]) == "no index 2, the match has 1 group"
+    assert why([a=1]["zoe"]) == "no key \"zoe\" in the map" and why(Map.mutable[[1, 2]]) == "no key [1, 2] in the map"
+    assert why(Map.mutable[List.mutable]) == "no such key in the map"
+    assert why([].max) == "the list is empty" and why([||].min) == "the set is empty" and why([=].first) == "the map is empty"
+    assert why([].mean) == "there are no elements" and why(List.mutable.pop) == "the list is empty"
+    assert why(Object.get({x=1}, "y")) == "no field 'y' in the object"
+    # it stays with it, also passed on by an operator
+    x = xs[0] + 1
+    assert why(x) == "no index 0, a list starts at 1"
+    # one made on purpose has none, nor has a value
+    assert isNull(_undefined_cause(undefined)) and isNull(_undefined_cause(null)) and isNull(_undefined_cause(3))
 
 test "a task gives undefined with where it came from":
     t = !([a=1]["b"])

@@ -9,6 +9,7 @@ use crate::collections::{List, MList, MMap, Map, Object, Table};
 use crate::heap::{gc, Gc};
 use crate::number;
 use crate::ops::value_cmp;
+use crate::undefined::{Cause, Kind};
 use crate::value::{Str, Value};
 use crate::vm::{Class, Flow, NativeFn, Opaque, Vm};
 
@@ -232,9 +233,9 @@ pub fn string_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match at {
         Some(at) if at < s.len() => match s.as_str().get(s.byte_offset(at)..).and_then(|t| t.chars().next()) {
             Some(c) => Value::Str(Str::of_char(c)).into(),
-            None => Value::undef().into(),
+            None => Value::no_index(args.get(0), s.len(), Kind::Str).into(),
         },
-        _ => Value::undef().into(),
+        _ => Value::no_index(args.get(0), s.len(), Kind::Str).into(),
     }
 }
 //. String.slice(first, last): the part from index `first` up to and including `last`; `s[2:4]` does the same
@@ -287,7 +288,7 @@ pub fn string_code(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     };
     match at.and_then(|a| s.code_at(a)) {
         Some(c) => Value::Int(c as i64).into(),
-        None => Value::undef().into(),
+        None => Value::no_index(args.get(0), s.len(), Kind::Str).into(),
     }
 }
 pub fn string_upper(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -427,7 +428,7 @@ pub fn list_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let at = if wrap { at_offset_wrap(args.get(0), l.items.len()) } else { at_offset(args.get(0), l.items.len()) };
     match at {
         Some(at) => l.items[at].clone().into(),
-        None => args.get(1).cloned().unwrap_or_else(Value::undef).into(),
+        None => args.get(1).cloned().unwrap_or_else(|| Value::no_index(args.get(0), l.items.len(), Kind::List)).into(),
     }
 }
 fn slice_of(items: &[Value], args: &Args) -> Value {
@@ -442,10 +443,10 @@ pub fn list_slice(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     super::lists::with_items(args, |items| slice_of(items, args)).into()
 }
 pub fn list_first(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    super::lists::with_items(args, |items| items.first().cloned()).unwrap_or_else(Value::undef).into()
+    super::lists::with_items(args, |items| items.first().cloned()).unwrap_or_else(|| Value::no_element(Kind::List)).into()
 }
 pub fn list_last(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    super::lists::with_items(args, |items| items.last().cloned()).unwrap_or_else(Value::undef).into()
+    super::lists::with_items(args, |items| items.last().cloned()).unwrap_or_else(|| Value::no_element(Kind::List)).into()
 }
 /// the capacity of a list made by changing one: room to grow, for when it changes in place later
 fn grow(n: usize) -> usize {
@@ -515,7 +516,7 @@ pub fn map_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Value::Map(m) = this(args) else { return Value::undef().into() };
     match m.table.get(&args.arg(0)) {
         Some(v) => v.clone().into(),
-        None => args.get(1).cloned().unwrap_or_else(Value::undef).into(),
+        None => args.get(1).cloned().unwrap_or_else(|| Value::no_key(&args.arg(0))).into(),
     }
 }
 //. Map.has(key): true if the map has this key, also when its value is null
@@ -533,10 +534,7 @@ fn target_args(args: &Args) -> Gc<Args> {
     }
 }
 fn missing_argument(at: &Value) -> Value {
-    match at {
-        Value::Str(s) => Value::undef_msg(&format!("missing argument '{}'", s)),
-        v => Value::undef_msg(&format!("missing argument {}", crate::print::tl_str(v))),
-    }
+    Value::undef_cause(Cause::Argument(at.clone()))
 }
 //. Args.size: how many arguments there are, not counting named ones
 pub fn args_size(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -697,7 +695,7 @@ pub fn mlist_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let at = if wrap { at_offset_wrap(args.get(0), items.len()) } else { at_offset(args.get(0), items.len()) };
     match at {
         Some(at) => items[at].clone().into(),
-        None => args.get(1).cloned().unwrap_or_else(Value::undef).into(),
+        None => args.get(1).cloned().unwrap_or_else(|| Value::no_index(args.get(0), items.len(), Kind::List)).into(),
     }
 }
 //. MutableList.set(index, value): replace the element at `index`; `list[index] = value` does the same
@@ -743,7 +741,7 @@ pub fn mlist_pop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         return f;
     }
     let v = l.items.borrow_mut().pop();
-    v.unwrap_or_else(Value::undef).into()
+    v.unwrap_or_else(|| Value::no_element(Kind::List)).into()
 }
 //. MutableList.toList: an immutable copy of the list
 pub fn mlist_to_list(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -766,7 +764,7 @@ pub fn mmap_get(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let t = m.table.borrow();
     match t.get(&args.arg(0)) {
         Some(v) => v.clone().into(),
-        None => args.get(1).cloned().or_else(|| m.default.clone()).unwrap_or_else(Value::undef).into(),
+        None => args.get(1).cloned().or_else(|| m.default.clone()).unwrap_or_else(|| Value::no_key(&args.arg(0))).into(),
     }
 }
 //. MutableMap.set(key, value): add `key`, or replace its value; `map[key] = value` does the same; returns the value
@@ -857,7 +855,7 @@ pub fn buffer_hexdump(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn object_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
     let Some(Value::Str(k)) = args.get(1) else { return vm.fail("Expected a String") };
-    o.get(&k.intern()).unwrap_or_else(Value::undef).into()
+    o.get(&k.intern()).unwrap_or_else(|| Value::undef_cause(Cause::Field(k.clone()))).into()
 }
 //. Object.set(object, *changes): a new object with fields added or replaced
 //. [changes] objects to take the fields from, or a name and a value, and more of those

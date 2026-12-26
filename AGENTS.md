@@ -276,7 +276,11 @@ Buffer.new  Regex("[0-9]+")               # misc; a Buffer is a stream: write at
   (`x(=undefined)`), or is one it only has in `args` (more than it declares, like `print`); natives by their `undef` mask (`allow_undefineds` in `src/natives/core.rs`: operators,
   `print`, `repr`, `isX`, ...). How it works: an undefined records a step (frame, pc) where it is
   made and in each frame it is returned to (`Undef::step` in `src/undefined.rs`, hooks in `Vm::exec`),
-  and works out its origin only when an error needs it (`Vm::undefined_origin`). Spec: `test/spec/null.tl`.
+  and works out its origin only when an error needs it (`Vm::undefined_origin`). It also knows why there is no
+  value, which errors add: `cannot compare undefined < 3 (undefined: no index 0, a list starts at 1)`. That is
+  a `Cause`, what was asked for and not found, made words only when shown; a native that finds nothing gives
+  one (`Value::no_index`, `no_key`, `no_element`). `_undefined_cause(x)` gives the text and the StackTrace, null
+  for an undefined made on purpose. Spec: `test/spec/null.tl`.
 
 ### Operators
 `+ - * / // /. % ** << >> >>> & | ^ ~` · `== != < <= > >=` · `and or xor not` · `isa`

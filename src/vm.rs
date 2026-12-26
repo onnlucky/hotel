@@ -17,7 +17,7 @@ use crate::collections::{List, Object};
 use crate::env::Env;
 use crate::heap::{gc, AnyOpaque, Gc};
 use crate::number::NumCtx;
-use crate::undefined::Undef;
+use crate::undefined::{Cause, Undef};
 use crate::value::{Str, Sym, Value};
 
 // ---- natives, classes and other kinds of values ----
@@ -858,10 +858,14 @@ impl Vm {
     pub fn undefined_error(&mut self, msg: impl Into<String>, u: &Value) -> Value {
         let mut msg = msg.into();
         if let Value::Undef(u) = u {
-            if let Some(why) = u.msg() {
-                msg = format!("{} (undefined: {})", msg, why);
+            if let Some(why) = u.cause() {
+                msg = format!("{} (undefined: {})", msg, why.text());
             }
         }
+        self.undefined_error_as(msg, u)
+    }
+    /// the same with a message that has the cause of u already
+    pub fn undefined_error_as(&mut self, msg: String, u: &Value) -> Value {
         let err = self.error_object(&self.undefined_error_class.clone(), Value::string(msg));
         if let (Value::Object(o), Value::Undef(u)) = (&err, u) {
             let origin = self.undefined_origin(u);
@@ -3500,10 +3504,10 @@ impl Vm {
         }
         match &spec.default {
             Some(d) => d.clone(),
-            None => Value::undef_msg(&format!(
-                "missing argument '{}'",
-                spec.name.as_ref().map(|s| s.as_str()).unwrap_or("?")
-            )),
+            None => Value::undef_cause(Cause::Argument(match &spec.name {
+                Some(name) => Value::Str(name.clone()),
+                None => Value::str("?"),
+            })),
         }
     }
 

@@ -687,7 +687,7 @@ test "a failing assert shows the values it compared, each evaluated once":
     # undefined is an UndefinedError, that tells where it came from
     e = (catch: e -> return e
         assert a == 3 and xs[9], "why")
-    assert e.msg == "Assertion Failed: a == 3 and xs[9] (undefined)\n  why" and isDefined(e.origin)
+    assert e.msg == "Assertion Failed: a == 3 and xs[9] (undefined: no index 9, the list has 2 elements)\n  why" and isDefined(e.origin)
 
 test "assert with a condition as its message, or a text as its condition, does not compile":
     failed = code -> (catch: e -> return "$(isString(e) and e or e.msg)"

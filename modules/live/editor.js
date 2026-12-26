@@ -172,6 +172,11 @@ const branches = (doc, from, to) => {
   return first.to < to && /^\s*(\{|if(?![\w$]))/.test(first.text) && endsInBody(doc, first, doc.lineAt(to))
 }
 
+// an undefined that is the value of a statement is almost an error: it says why, and a click on it
+// shows where it came from. Inside functions and blocks it stays quiet, there it is often handled on
+// the next line (its overlay says why)
+const isAlmost = r => !!r.cause && !r.trace && !r.print && r.status === "ok"
+
 // traced: the lines that show a value from inside a statement; within(from, to, result): whether
 // one of those inside the statement shows its error, print or value
 function placement(state, from, to, result, traced, within) {
@@ -187,7 +192,7 @@ function placement(state, from, to, result, traced, within) {
   const inside = multiline && endsInBody(doc, first, last)
   if (inside && within(from, to, result)) return null
   const endAt = inside || (multiline && traced.has(last.number)) ? first.to : last.to
-  if (result.status !== "ok") return { at: endAt, kind: "end" } // errors, limits, passing asserts
+  if (result.status !== "ok" || isAlmost(result)) return { at: endAt, kind: "end" } // errors, limits, passing asserts
   if (!assignment && last.text.length <= SHORT_LINE) return { at: endAt, kind: "end" }
   if (assignment && multiline && isClosing(last.text)) return { at: last.to, kind: "end" }
   if (last.number < doc.lines) {
@@ -368,19 +373,20 @@ const valueLines = EditorView.decorations.compute([results, "doc", room], state 
     const jump = r.jump && !v.spec.stale && !focused && (r.jump.stop ? !stopped || stopped.from === r.jump.stop : !stopped) ? r.jump : null
     // an error of several lines (a deadlock: a line for each task) shows its first line here, all
     // of them when hovered
-    const text = (r.status === "error" || r.status === "paused") && !r.print && (r.value ?? "").includes("\n") ? r.value.split("\n")[0] + " \u2026" : r.value
+    const almost = isAlmost(r)
+    const text = almost ? `${r.value}: ${r.cause}` : (r.status === "error" || r.status === "paused") && !r.print && (r.value ?? "").includes("\n") ? r.value.split("\n")[0] + " \u2026" : r.value
     const value = r.values && p.kind === "end" ? fitValues(r.values, roomAfter(state.field(room), doc.lineAt(p.at))) : text ?? ""
     // several values: the ones after the first are dimmed (the `→  ` or `↳  ` before it is 3 wide)
     const multi = r.values?.length > 1 && !r.print && (p.kind === "end" || p.kind === "below") &&
       value.startsWith(r.values[0] + ", ")
     // what a function returns (a return, or the value of its last statement): its own sign
     const ret = r.ret && r.status === "ok" && !r.print && p.kind === "end"
-    const cls = `live-${p.kind} live-${status}${v.spec.stale ? " live-stale" : ""}${stack || jump || errVal ? " live-stack" : ""}${multi ? " live-multi" : ""}${ret ? " live-return" : ""}`
+    const cls = `live-${p.kind} live-${status}${v.spec.stale ? " live-stale" : ""}${stack || jump || errVal ? " live-stack" : ""}${multi ? " live-multi" : ""}${ret ? " live-return" : ""}${almost ? " live-almost" : ""}`
     const attributes = { "data-value": value }
     if (multi) attributes.style = `--first: ${3 + [...r.values[0]].length}ch`
     if (p.kind === "after") attributes.style = `--indent: ${r.col ?? 0}`
     if (stack) { attributes["data-stmt"] = String(r.from); attributes.title = "click to see what led to this error" }
-    else if (errVal && !jump) { attributes["data-error-id"] = String(r.id); attributes.title = "click to inspect this error's stack" }
+    else if (errVal && !jump) { attributes["data-error-id"] = String(r.id); attributes.title = almost ? "click to see where this undefined came from" : "click to inspect this error's stack" }
     if (r.trace && r.status === "error") {
       const what = r.origin ? "thrown here" : "the call here threw it"
       attributes.title = !jump ? what : jump.stop ? `${what}: click to see what led to it` : `${what}, and caught: click to focus on this run, to run it again`
@@ -762,7 +768,7 @@ function valuesFor(state, res) {
           col: v.col }, false).range(doc.line(v.line - 1).to, line.from))
         continue
       }
-      if (to > from) ranges.push(valueMark({ status: v.assert ? "pass" : "ok", value: v.value, id: v.id, open: v.open, errVal: !!v.errVal, trace: true, inline: !!b.inline, label, print: v.print ?? null, passive: v.passive,
+      if (to > from) ranges.push(valueMark({ status: v.assert ? "pass" : "ok", value: v.value, id: v.id, open: v.open, errVal: !!v.errVal, cause: v.cause ?? null, trace: true, inline: !!b.inline, label, print: v.print ?? null, passive: v.passive,
         values: v.values ?? null, ret: !!v.ret }, false).range(from, to))
     }
   })
@@ -988,7 +994,7 @@ function applyValueError(res, isOwner = true) {
   const taskIndex = tasks ? Math.max(0, tasks.findIndex(t => t.threw && t.stack?.some(f => f.inFile))) : -1
   const initialStack = (taskIndex >= 0 ? tasks[taskIndex].stack : null) ?? stack
   const k = topFrame(initialStack)
-  stopped = stopAt({ from, line, value: res.value, status: "error", stack: initialStack, caughtValue: true, showBar: isOwner, tasks, taskIndex }, k)
+  stopped = stopAt({ from, line, value: res.value, status: "error", stack: initialStack, caughtValue: true, undef: !!res.undef, showBar: isOwner, tasks, taskIndex }, k)
   showRuns()
   showStopBar()
   if (!session) {
@@ -1135,6 +1141,7 @@ function showStopBar() {
   const quota = !stopped && !focused ? shown?.res.quotaStop : null
   stopBar.hidden = !showStopped && !focused && !quota
   stopBar.classList.toggle("quota", !!quota)
+  stopBar.classList.toggle("almost", !!showStopped && !!stopped.undef && !focused)
   stopBar.hidden = stopBar.hidden && !paused
   stopBar.classList.toggle("paused", !!paused && !focused)
   // focused from a pause the bar keeps its height, so the code does not move
@@ -1144,8 +1151,8 @@ function showStopBar() {
   if (quota) return showQuotaBar(quota)
   if (!showStopped) return stopBar.replaceChildren()
   const firstLine = (stopped.value ?? "").split("\n")[0]
-  const parts = [el("span", "stop-msg", `\u2717 ${firstLine}`)]
-  parts[0].title = stopped.value?.includes("\n") ? stopped.value : "the code shows the values as they were when it threw; pick a frame to see its call"
+  const parts = [el("span", "stop-msg", stopped.undef ? firstLine : `\u2717 ${firstLine}`)]
+  parts[0].title = stopped.undef ? "the frames it came through, from the statement to where it was made" : stopped.value?.includes("\n") ? stopped.value : "the code shows the values as they were when it threw; pick a frame to see its call"
   if (stopped.tasks?.length > 1) {
     stopped.tasks.forEach((t, idx) => {
       if (!t.stack?.some(f => f.inFile)) return
@@ -2165,7 +2172,7 @@ class ValueOverlay {
     // that were open and its drawing have loaded (or after SWAP_WAIT ms), so on a rerun a pinned
     // overlay does not collapse to its first row and grow back, or show its drawing twice
     const pending = []
-    const content = this.node(null, r.value ?? "", r.open ? r.id : null, "", r.status, render, pending, r.errVal ? r.id : null)
+    const content = this.node(null, r.value ?? "", r.open ? r.id : null, "", r.status, render, pending, r.errVal ? r.id : null, r.cause)
     const holder = r.id && isDrawing(r.value) ? content.appendChild(el("div")) : null
     if (holder) pending.push(this.renderDrawing(r.id, render, holder))
     let shown = false
@@ -2286,7 +2293,7 @@ class ValueOverlay {
 
   // one row of the tree; containers open lazily, and reopen after a rerun if they were open (adding
   // that to pending, when given)
-  node(key, value, id, path, status, render, pending, errId = null) {
+  node(key, value, id, path, status, render, pending, errId = null, cause = null) {
     const wrap = el("div")
     const row = el("div", `row ${status ?? ""}`)
     const twisty = el("span", "tw", id ? "▸" : "")
@@ -2295,9 +2302,10 @@ class ValueOverlay {
     // an error of several lines: a row for each (a deadlock: a line for each task)
     const lines = (status === "error" || status === "paused") && !id && typeof value === "string" ? value.split("\n") : [value]
     row.append(el("span", "val", lines[0]))
+    if (cause) row.append(el("span", "cause", `: ${cause}`))
     if (errId) {
       const btn = el("button", "overlay-button overlay-stack", "stack")
-      btn.title = "inspect this error's stack in the editor"
+      btn.title = cause ? "show where this undefined came from" : "inspect this error's stack in the editor"
       btn.onmousedown = e => { e.preventDefault(); e.stopPropagation() }
       btn.onclick = e => { e.stopPropagation(); enterValueError(errId) }
       row.append(btn)
@@ -2571,7 +2579,7 @@ function fetchValue(key, url, req) {
   if (had) return had
   valueCache.set(key, LOADING)
   post(url, req).then(r => {
-    valueCache.set(key, r.found ? { status: r.status ?? "ok", value: r.value, id: r.id, open: r.open, errVal: !!r.errVal } : { status: "unrun", value: "not defined here" })
+    valueCache.set(key, r.found ? { status: r.status ?? "ok", value: r.value, id: r.id, open: r.open, errVal: !!r.errVal, cause: r.cause } : { status: "unrun", value: "not defined here" })
     view.plugin(overlays)?.refresh()
   }, () => valueCache.delete(key))
   return LOADING

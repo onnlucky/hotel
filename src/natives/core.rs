@@ -74,6 +74,7 @@ pub fn install(vm: &mut Vm) {
         ("identity", identity),
         ("_identity", identity),
         ("_undefined", undefined),
+        ("_undefined_cause", undefined_cause),
         ("assert", assert),
         ("_check", check),
         ("_check_value", check_value),
@@ -132,7 +133,7 @@ pub fn allow_undefineds(vm: &mut Vm) {
         "isBuffer", "isBytes", "isDecimal", "isFloat", "isFrame", "isFunction", "isInt", "isList",
         "isMap", "isMutableBytes", "isMutableList", "isMutableMap", "isMutableSet", "isNull", "isNumber",
         "isObject", "isRegex", "isSet", "isString", "isVar", "isMutableObject", "_is_user_object",
-        "_String_cat", "_names_of", "_fields_of", "_values_of", "out", "isUserClass", "not", "xor", "assert", "print", "show",
+        "_String_cat", "_names_of", "_fields_of", "_values_of", "_undefined_cause", "out", "isUserClass", "not", "xor", "assert", "print", "show",
         "_assert", "_check", "_check_value", "_check_isa", "_check_and", "_check_or",
     ] {
         allow_undefined(vm, name, !0);
@@ -260,6 +261,17 @@ fn undefined(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Some(Value::Str(s)) => Value::undef_msg(s.as_str()).into(),
         _ => Value::undef().into(),
     }
+}
+/// _undefined_cause(x): why x is undefined, `no index 0, a list starts at 1`, and the StackTrace of where
+/// it came from, as two results; null when it has a value, or was made undefined on purpose
+fn undefined_cause(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    if let Some(Value::Undef(u)) = args.get(0) {
+        if let Some(cause) = u.cause() {
+            let origin = vm.undefined_origin(u);
+            return Value::Result(gc(vec![Value::string(cause.text()), Value::Opaque(origin.into_opaque())])).into();
+        }
+    }
+    Value::Null.into()
 }
 
 //. break(): stop the `loop`, `while` or `each` this is in
@@ -1612,15 +1624,18 @@ struct AssertFrame {
 impl AssertFrame {
     fn failure(&self, vm: &mut Vm, message: &str) -> Value {
         let mut msg = format!("Assertion Failed: {}", self.code);
-        if self.undef.is_some() {
-            msg.push_str(" (undefined)");
+        if let Some(Value::Undef(u)) = &self.undef {
+            match u.cause() {
+                Some(why) => msg.push_str(&format!(" (undefined: {})", why.text())),
+                None => msg.push_str(" (undefined)"),
+            }
         }
         for line in self.shown.lines().chain(message.lines()) {
             msg.push_str("\n  ");
             msg.push_str(line);
         }
         match &self.undef {
-            Some(u) => vm.undefined_error(msg, u),
+            Some(u) => vm.undefined_error_as(msg, u),
             None => vm.error(msg),
         }
     }

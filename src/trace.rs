@@ -235,7 +235,8 @@ fn record_version(run: &Gc<MList>, point: Value, version: Value) {
     mmap_set(&versions, point, version);
 }
 
-/// record value v for point in run: an undefined value as -point -> true; several values (a Result)
+/// record value v for point in run: an undefined value as -point -> [undefined]
+/// (in a list, a map holds none; it knows its cause); several values (a Result)
 /// as a List of them, with -point -> how many; the version of a mutable value in the versions of run
 fn record(run: &Gc<MList>, point: i64, v: &Value) {
     let Value::MMap(values) = slot(run, RUN_VALUES) else { return };
@@ -259,7 +260,7 @@ fn record(run: &Gc<MList>, point: i64, v: &Value) {
     }
     let v = v.clone().first();
     if v.is_undef() {
-        mmap_set(&values, Value::Int(-point), Value::Bool(true));
+        mmap_set(&values, Value::Int(-point), Value::list(vec![v]));
     } else {
         if let Some(ver) = mutable_version(&v) {
             record_version(run, Value::Int(point), Value::Int(ver));

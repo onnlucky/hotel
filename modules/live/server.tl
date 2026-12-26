@@ -90,9 +90,22 @@ same = (a(=undefined), b(=undefined) ->
     {                    }: a == b)
 # undefined cannot be stored: the editor keeps this in its place (a statement's value, a traced
 # value), which shows as undefined
-NOVALUE = {novalue=true}
-storable = v(=undefined) -> bool(isUndefined(v), NOVALUE, v)
-unkept = v(=undefined) -> bool(isDefined(v) and sameFn(v, NOVALUE), undefined, v)
+# or, when it is known why there is no value, one with that: msg `no index 0, a list starts at 1` and
+# stack where it came from, as an error value has them (see isErrorValue)
+NOVALUE_MARK = List.mutable # by identity: no value of a script has it
+NOVALUE = {novalue=NOVALUE_MARK}
+isNovalue = v(=undefined) -> isObject(v) and Object.has(v, "novalue") and same(Object.get(v, "novalue"), NOVALUE_MARK)
+causeFn = vmNative("_undefined_cause")
+storable = v(=undefined) ->
+    if isDefined(v): return v
+    if isUndefined(causeFn): return NOVALUE
+    msg, stack = causeFn(v)
+    { msg }: {novalue=NOVALUE_MARK, msg=msg, stack=stack}
+    {     }: NOVALUE
+unkept = v(=undefined) -> bool(isNovalue(v), undefined, v)
+# why a kept value (see storable) is undefined, else null
+causeOf = kept(=undefined) -> { isNovalue(kept) and Object.has(kept, "msg") }: kept.msg
+                              {                                             }: null
 
 versionFn = vmNative("_mutable_version")
 mutableVersion = v(=undefined) -> { isDefined(versionFn) }: versionFn(v)
@@ -164,7 +177,7 @@ shapeOf = v(=undefined) ->
     { _fields_of(v).size > 0 }: return mutableMark(v) + _type_name(v) + "(", ")", true
     { }: return null
 
-isContainer = v(=undefined) -> isDefined(v) and v != null and not same(v, NOVALUE) and not blocked(v) and shapeOf(v) != null
+isContainer = v(=undefined) -> isDefined(v) and v != null and not isNovalue(v) and not blocked(v) and shapeOf(v) != null
 
 # the size a cut preview starts with: of strings and collections
 sizeOf = v(=undefined) ->
@@ -238,7 +251,7 @@ isHexChar = c -> (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f')
 
 # a value that is not a collection, as text
 atomText = v(=undefined), limit ->
-    { isUndefined(v) or same(v, NOVALUE) }: return "undefined"
+    { isUndefined(v) or isNovalue(v) }: return "undefined"
     { v == null      }: return "null"
     { isString(v)    }:
         # a long string is cut anyway, do not quote all of it
@@ -261,6 +274,7 @@ mayHaveToString = x(=undefined) ->
 
 # a value on one line in at most PREVIEW (or max) characters (see above); changed: starts with ~
 preview = v(=undefined), max(=null), changed(=null) ->
+    if isNovalue(v): return "undefined"
     limit = max or PREVIEW
     out = List.mutable
     var $size = 0
@@ -1183,7 +1197,7 @@ summarize = all ->
             run[1].each: key, x ->
                 # several values are kept as a list, with -point -> how many (see src/trace.rs)
                 if key < 0 and isNumber(x): continue
-                v = { key < 0 }: undefined
+                v = { key < 0 }: x[1]
                     {         }: x
                 # a mutable value shows its contents now, marked when it changed after it was traced
                 versions = run.get(8, null)
@@ -1191,7 +1205,7 @@ summarize = all ->
                 { key > 0 and isNumber(run[1].get(-key, null)) }:
                     previews = x.map(e, n -> preview(e, null, changedSince(e, recorded and recorded[n])))
                     shown.add({point=key, value=previews.join(", "), values=previews, id=keep(x), open=true})
-                {}: shown.add({point=key.abs, value=preview(v, null, changedSince(v, recorded)), id=keep(v, recorded), open=isContainer(v), errVal=isErrorValue(v)})
+                {}: shown.add({point=key.abs, value=preview(v, null, changedSince(v, recorded)), id=keep(v, recorded), open=isContainer(v), errVal=isErrorValue(v), cause=causeOf(storable(v))})
             # the errors that unwound the run, at the statements that threw them (or passed them on),
             # [error, origin, only]: only for a statement without a value of its own (see addSite)
             errors = Map.mutable
@@ -1217,6 +1231,7 @@ explainAssert = msg ->
     lines = msg.split("\n", trim=true, keepempty=false)
     shown = { lines.size > 1                   }: lines[2:].join("  ")
             { lines[1].endsWith("(undefined)") }: "undefined"
+            { lines[1].endsWith(")") and lines[1].find("(undefined: ") }: "undefined: " + lines[1].split("(undefined: ")[-1][:-2]
             {                                  }: "false"
     "✗ " + shown
 
@@ -1447,7 +1462,7 @@ finishTask = statement, prev, trace, shape, frame, all, t ->
         vs = res[3]
         previews = vs.map(e(=undefined) -> preview(e))
         return {source=statement.text, frame=frame, status="ok", value=previews.join(", "), values=previews, id=keep(vs), open=true, returned=returned}
-    {source=statement.text, frame=frame, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1]), errVal=isErrorValue(res[1]), returned=returned}
+    {source=statement.text, frame=frame, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1]), errVal=isErrorValue(res[1]), cause=causeOf(res[1]), returned=returned}
 
 # attach trace summaries, prints, shows and metadata to a statement result; stopTrace is false
 # when the statement paused on a limit so tracing continues seamlessly on resume
@@ -2441,7 +2456,7 @@ allResults = statements, extra(=null) ->
         # a deadlock: the summary, then a line for each task in it
         value = { res?deadlock }: try(deadlockText(res.value, res.deadlock, statements, entries), res.value)
                 {              }: messageAt(res, statements[n].from)
-        results.add({deadlock=(res?deadlock and true) or false, from=statements[n].from, line=statements[n].line, status=res.status, value=value, said=saidAt(res, statements[n].from), id=res.id, open=res?open or false, errVal=res?errVal or false, effects=res?effects or null, tasks=tasksOf(res?journal), print=res?print or null, shows=res?shows or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
+        results.add({deadlock=(res?deadlock and true) or false, from=statements[n].from, line=statements[n].line, status=res.status, value=value, said=saidAt(res, statements[n].from), id=res.id, open=res?open or false, errVal=res?errVal or false, cause=res?cause or null, effects=res?effects or null, tasks=tasksOf(res?journal), print=res?print or null, shows=res?shows or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
     # stopped at a statement that ran out of quota: where, and the quota it had
     what = { cache.size > 0 and cache[-1].value == "Out of time" }: "time"
            {                                                    }: "quota"
@@ -2539,7 +2554,7 @@ traced = statements, entries, focus ->
     # of them when there are several
     placeReturn = p, v ->
         previews = v?values or [v.value]
-        {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=null, hidden=false, ret=true, values=previews}
+        {line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, cause=v?cause or null, name=null, hidden=false, ret=true, values=previews}
     # the values of the names a multiple assignment assigned (`name, ins = parse(line)`), hidden: to
     # hover them, and to complete on them
     namesOf = run ->
@@ -2568,7 +2583,7 @@ traced = statements, entries, focus ->
                             {line=p.line, col=p.col, end=p.end, value=printPreview(e.text), id=keep(e.text), open=false, name=null, hidden=false, print={site=e.site, seq=e.seq}}
                         { p.assert }: {line=p.line, col=p.col, end=p.end, value="✓", id=null, open=false, name=null, hidden=false, assert=true}
                         # (returns: what a function returns, the value of its last statement)
-                        {}: {type=p.name and typeOf(handles.get(v.id, NOVALUE)), line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, name=p.name, hidden=p.hidden, param=p.param, passive=p.passive, values=v?values or null, ret=p?returns or false, after=p?after or false}
+                        {}: {type=p.name and typeOf(handles.get(v.id, NOVALUE)), line=p.line, col=p.col, end=p.end, value=v.value, id=v.id, open=v.open, cause=v?cause or null, name=p.name, hidden=p.hidden, param=p.param, passive=p.passive, values=v?values or null, ret=p?returns or false, after=p?after or false}
                     ).toList + namesOf(run), children=run.children.map(c -> {body=c.body, count=c.count, runs=c.runs.map(place)})}
     counts = Map.mutable(default=0)
     runs = Map.mutable: Map.mutable # body -> number -> run
@@ -2741,7 +2756,7 @@ rememberTops = ->
 lookup = scope, name ->
     if scope.locals.has(name):
         kept = scope.locals[name]
-        if not same(kept, NOVALUE): return known(unkept(kept), null)
+        if not isNovalue(kept): return known(unkept(kept), null)
         return lookupType(scope, name, scope.info[name])
     if scope.names.has(name): return known(unkept(scope.names[name]), null)
     if scope.found.tops.has(name): return lookupType(scope, name, null)
@@ -3196,9 +3211,9 @@ valueOf = req ->
         names = { req?id }: null
                 {       }: frameNames(req.source or "", req.line or 1)
         if names and not names.has(req?name or ""): return {found=false}
-        v = { req?id }: unkept(handles.get(req.id))
-            {       }: unkept(names[req.name])
-        {found=true, value=preview(v), id=keep(v), open=isContainer(v), errVal=isErrorValue(v)}
+        v = { req?id }: handles.get(req.id)
+            {       }: names[req.name]
+        {found=true, value=preview(v), id=keep(v), open=isContainer(v), errVal=isErrorValue(v), cause=causeOf(v)}
     )
     catch: e -> return {found=false, error=messageOf(e)}
     t.value
@@ -3242,12 +3257,13 @@ evalHover = req ->
         status = { isLimit(err) }: "limit"
                  {              }: "error"
         return {found=true, status=status, value=err}
-    {found=true, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1]), errVal=isErrorValue(res[1])}
+    {found=true, status="ok", value=res[2], id=keep(res[1]), open=isContainer(res[1]), errVal=isErrorValue(res[1]), cause=causeOf(res[1])}
 
-# debug info for an Error / DeadlockError value (caught, or from task.result):
-# req: {id, source}; returns {value, stack, from, line, deadlock, tasks, traced}
+# debug info for an Error / DeadlockError value (caught, or from task.result), or for an undefined with
+# a cause, where that came from (undef):
+# req: {id, source}; returns {value, stack, from, line, deadlock, undef, tasks, traced}
 errorValue = req ->
-    v = unkept(handles.get(req?id))
+    v = handles.get(req?id)
     if not isErrorValue(v): return {error="not an error with a stack"}
     statements = statementsOf(req.source or "")
     var $entries = cache.toList
@@ -3303,7 +3319,9 @@ errorValue = req ->
     stack, stmt = buildStack(v.stack)
     if not stack: return {error="this error has no frames in the script"}
     st = statements[stmt]
-    {value=messageOf(v), stack=stack, from=st.from, line=st.line, deadlock=false, tasks=null, traced=traced(statements, $entries, null)}
+    text = { isNovalue(v) }: "undefined: " + v.msg
+           {              }: messageOf(v)
+    {value=text, stack=stack, from=st.from, line=st.line, deadlock=false, undef=isNovalue(v), tasks=null, traced=traced(statements, $entries, null)}
 
 # the names the script defines at the top, those of the frame of the last statement that ran
 topNames = ->

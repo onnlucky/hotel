@@ -12,7 +12,7 @@ test "a missing member shows the value as code, and a close name":
     assert errorOf(xs.sizee) == "[1, 2, 3] has no 'sizee'; did you mean 'size'?"
     assert errorOf({x=1, y=2}.z) == "{x=1, y=2} has no 'z'"
     m = [a=1]
-    assert errorOf(m["b"].size) == "undefined has no 'size'"
+    assert errorOf(m["b"].size) == "undefined has no 'size' (undefined: no key \"b\" in the map)"
     assert errorOf(3.split(",")) == "3 has no 'split'"
 
 test "an object of a class shows its fields, a long value is cut off":

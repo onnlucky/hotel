@@ -72,10 +72,13 @@ test "a return records what it returns":
     assert returned[1].toMap == [21=[5, 0], -21=2]
     assert runs[7][3][1][12] == 1
 
-test "undefined is recorded as -point":
+test "undefined is recorded as -point, in a list, with its cause":
     f = traced("f = ->\n    [1][5]\nf", [4=[7, [11], [1], [11]]])
     _, runs = inTrace(-> f())
-    assert runs[7][2][1].toMap == [-11=true]
+    values = runs[7][2][1]
+    assert values.keys.toList == [-11] and isUndefined(values[-11][1])
+    why, _ = _undefined_cause(values[-11][1])
+    assert why == "no index 5, the list has 1 element"
 
 test "an error that unwinds a run is recorded at the statement it was at":
     source = "f = n ->\n    if n > 3: throw \"big: \$n\"\n    n\ng = n ->\n    f(n) + 1\n[f, g]"

@@ -6,6 +6,7 @@ use crate::args::Args;
 use crate::heap::Gc;
 use crate::number;
 use crate::print;
+use crate::undefined::Kind;
 use crate::value::Value;
 use crate::vm::{downcast_opaque, Flow, Opaque, Vm};
 
@@ -347,7 +348,8 @@ pub fn bytes_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             if args.size() > 1 {
                 return args.get(1).cloned().unwrap_or_else(Value::undef).into();
             }
-            Value::undef().into()
+            let size = args.target.as_ref().and_then(|v| with_bytes(v, |d: &[u8]| d.len())).unwrap_or(0);
+            Value::no_index(args.get(0), size, Kind::Bytes).into()
         }
     }
 }
@@ -524,7 +526,7 @@ pub fn mb_remove(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         return vm.fail("remove(at) needs a position");
     }
     let size = m.data.borrow().len();
-    let Some(at) = super::kinds::at_offset(args.get(0), size) else { return Value::undef().into() };
+    let Some(at) = super::kinds::at_offset(args.get(0), size) else { return Value::no_index(args.get(0), size, Kind::Bytes).into() };
     if let Some(f) = vm.change(&m) {
         return f;
     }
@@ -561,7 +563,7 @@ pub fn mb_pop(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = m.data.borrow_mut().pop();
     match v {
         Some(b) => Value::Int(b as i64).into(),
-        None => Value::undef().into(),
+        None => Value::no_element(Kind::Bytes).into(),
     }
 }
 //. MutableBytes.clear: remove all bytes; returns these `MutableBytes`

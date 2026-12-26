@@ -93,4 +93,25 @@ test "a parse error says what is wrong in the words of the command line":
     assert shows("x = 1 +", "restart") == ["parse error: missing a value"]
     assert shows("x = (1", "restart") == ["parse error: missing `)`?"]
 
+test "an undefined says why there is no value, and where it came from":
+    code = "xs = [1, 2]\nf = i ->\n    v = xs[i]\n    v\ny = f(0)\ny\nxs[0] or 4\nundefined"
+    res = run({source=code, mode="restart"})
+    rs = res.results
+    why = "no index 0, a list starts at 1"
+    assert rs.map(r -> r.value)[3:] == ["undefined", "undefined", "4", "undefined"]
+    assert rs.map(r -> r.cause)[3:] == [why, why, null, null]
+    assert rs.map(r -> r.errVal)[3:] == [true, true, false, false]
+    # in the function too, for its overlay
+    values = res.traced.runs[1].runs[1].values
+    assert values.filter(v -> v.line == 3).map(v -> v.cause) == [why]
+    # and when a name in it is hovered
+    hovered = http.send("POST", "http://127.0.0.1:$port/value", json.toString({id=values.filter(v -> v.line == 3)[1].id}), contentType="application/json")
+    assert hovered.value == "undefined" and hovered.cause == why
+    error = id -> http.send("POST", "http://127.0.0.1:$port/error", json.toString({id=id, source=code}), contentType="application/json")
+    e = error(rs[4].id)
+    assert e.value == "undefined: " + why and e.undef
+    # from the call to the line that made it
+    assert e.stack.filter(f -> f.inFile).map(f -> f.line) == [3, 5]
+    assert shows("xs = [1]\nassert xs[3]", "restart")[2] == "✗ undefined: no index 3, the list has 1 element"
+
 io.shell('kill "$0"; rm -r "$1"', PID, DIR)

@@ -164,6 +164,7 @@ body.hotel-page { display: flex; flex-direction: column; }
 .hotel-editor .row.ok > .val { color: var(--ok); }
 .hotel-editor .row.error > .val { color: var(--err); }
 .hotel-editor .row.limit > .val { color: var(--limit); }
+.hotel-editor .row > .cause { color: var(--limit); }
 
 /* CodeMirror theme & live annotations */
 .hotel-editor .cm-editor { background: var(--bg); color: var(--fg); }
@@ -183,6 +184,8 @@ body.hotel-page { display: flex; flex-direction: column; }
 .hotel-editor .cm-line.live-ok::after { color: var(--ok); }
 .hotel-editor .cm-line.live-error::after { color: var(--err); font-style: normal; }
 .hotel-editor .cm-line.live-limit::after { color: var(--limit); font-style: normal; }
+/* an undefined with its cause: almost an error */
+.hotel-editor .cm-line.live-almost::after { color: var(--limit); font-style: normal; }
 .hotel-editor .cm-line.live-pass::after, .hotel-editor .cm-line.live-fail::after { content: attr(data-value); font-style: normal; }
 .hotel-editor .cm-line.live-pass::after { color: var(--ok); }
 .hotel-editor .cm-line.live-fail::after { color: var(--err); }
@@ -315,6 +318,10 @@ body.hotel-page { display: flex; flex-direction: column; }
 .hotel-editor .hotel-stopbar .stop-msg { color: var(--err); font-family: hotel-lock, ui-monospace, Menlo, monospace; margin-right: 8px; }
 .hotel-editor .hotel-stopbar .stop-frame { padding: 1px 8px; font-size: 12px; font-family: hotel-lock, ui-monospace, Menlo, monospace; }
 .hotel-editor .hotel-stopbar .stop-frame.on { color: var(--bg); background: var(--err); border-color: var(--err); }
+/* where an undefined came from: amber, as the undefined itself */
+.hotel-editor .hotel-stopbar.almost { background: color-mix(in srgb, var(--limit) 9%, var(--bg)); }
+.hotel-editor .hotel-stopbar.almost .stop-msg { color: var(--limit); }
+.hotel-editor .hotel-stopbar.almost .stop-frame.on { background: var(--limit); border-color: var(--limit); }
 .hotel-editor .hotel-stopbar .stop-task { padding: 1px 8px; font-size: 12px; border-radius: 10px;
   color: var(--err); border-color: color-mix(in srgb, var(--err) 40%, var(--line)); }
 .hotel-editor .hotel-stopbar .stop-task.on { color: var(--bg); background: var(--err); border-color: var(--err); }
