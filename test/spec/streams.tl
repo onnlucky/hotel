@@ -401,3 +401,50 @@ test "closing while others write, flush and read keeps no streams":
         b.close
     Task.sleep(0.05)
     assert seen.size <= 2
+
+test "many small writes are done in the order asked for, among other files and reads":
+    b = io.File(name).open(create=true, truncate=true)
+    expect = List.mutable
+    1.to(50): i ->
+        1.to(5): n -> b.write("$i.$n ", Bytes("b"), "\n"); expect.add("$i.$n b\n")
+        if i % 7 == 0: assert io.File(name).readString == expect.join("")
+        if i % 5 == 0: assert io.Path(name).size == expect.join("").size
+    assert b.write("") == 0
+    assert b.write("é", Bytes(1, 2), "x") == 5
+    b.close
+    assert io.File(name).read == Bytes(expect.join(""), "é", 1, 2, "x")
+    io.Path(name).unlink
+
+test "writes of several tasks to one stream stay whole and in the order of each":
+    a, b = pair()
+    reader = !b.readString
+    Task.waitAll(1.to(4).map(id ->
+        !(1.to(500): n -> a.write("<$id:", Bytes("$n"), ">"); Task.yield if n % 50 == 0)))
+    a.close
+    parts = reader.value.split(">", keepempty=false)
+    assert parts.size == 2000
+    1.to(4): id ->
+        mine = parts.filter(p -> p.startsWith("<$id:"))
+        assert mine == 1.to(500).map(n -> "<$id:$n")
+
+test "small writes to who does not read wait":
+    a, b = pair()
+    count = Var.new(0)
+    writer = !(loop: a.write("0123456789".times(10)); count.set(count.get + 1))
+    Task.sleep(0.1)
+    before = count.get
+    Task.sleep(0.05)
+    assert before > 0 and count.get == before
+    writer.abort
+    a.close
+    b.close
+
+test "small writes throw when the other side is gone":
+    a, b = pair()
+    b.close
+    failed = Var.new(false)
+    task = !(try((loop: a.write("line\n")), failed.set(true)))
+    Task.sleep(0.2)
+    task.abort
+    assert failed.get
+    a.close

@@ -30,6 +30,9 @@ pub struct Stream {
     pub kind: StreamKind,
     /// opened by its path: losing a write to it is an error, also when it is closed
     is_file: bool,
+    /// several writes may go out as one: not for datagrams, nor stderr and what else is not ours, which other
+    /// processes may write to as well
+    merges: Cell<bool>,
     closed: Cell<bool>,
     // reading
     inbox: RefCell<Vec<u8>>,
@@ -129,6 +132,7 @@ fn new_file(handle: u64, kind: StreamKind, is_file: bool, unused: Option<Unused>
         handle,
         kind,
         is_file,
+        merges: Cell::new(kind == StreamKind::Byte && unused.is_some()),
         closed: Cell::new(false),
         inbox: RefCell::new(vec![]),
         accepted: RefCell::new(VecDeque::new()),
@@ -275,13 +279,58 @@ fn writer_write(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if buf.size() == 0 {
         return vm.fail("write: failed: buffer empty");
     }
+    let size = buf.size();
     if s.writing.get() != 0 {
+        let Some(bytes) = room(vm, &s, size) else { return Value::Null.into() };
+        bytes.extend_from_slice(&buf.take(size));
+    } else {
+        host_write(vm, &s, buf.take(size));
+    }
+    Value::Int(size as i64).into()
+}
+/// how many bytes writes may be put together to
+const MOST_MERGED: usize = 64 * 1024;
+/// where size more bytes can go that are written with those of the write that still waits for the host
+fn room<'a>(vm: &'a mut Vm, s: &Stream, size: usize) -> Option<&'a mut Vec<u8>> {
+    if !s.merges.get() {
+        return None;
+    }
+    vm.host_last_write(s.writing.get()).filter(|b| b.len() + size <= MOST_MERGED)
+}
+/// writer.put(wbuf, values): write strings and Bytes at once, without waiting, when nothing is in the way; how many
+/// bytes, or null when it did nothing and it has to go the long way (Stream._write in io.tl)
+fn writer_put(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
+    let (Some(wbuf), Some(Value::List(values))) = (buffer_arg(args), args.get(1)) else {
+        return vm.fail("expected a Buffer and a list");
+    };
+    let s = &w.0;
+    let ours = wbuf.lock.is_free() || wbuf.lock.owned_by(&vm.task);
+    if !ours || wbuf.size() != 0 || s.handle == 1 || s.closed.get() || s.wclosed.get() || s.write_error.borrow().is_some() {
         return Value::Null.into();
     }
-    let bytes = buf.take(buf.size());
-    let len = bytes.len() as i64;
-    host_write(vm, &s, bytes);
-    Value::Int(len).into()
+    fn part(v: &Value) -> Option<&[u8]> {
+        match v {
+            Value::Str(s) => Some(s.as_str().as_bytes()),
+            v => crate::vm::opaque::<super::buffers::Bytes>(v).map(|b| &b.0[..]),
+        }
+    }
+    let Some(size) = values.items.iter().map(|v| part(v).map(<[u8]>::len)).sum::<Option<usize>>() else {
+        return Value::Null.into();
+    };
+    if size == 0 {
+        return Value::Null.into();
+    }
+    let parts = values.items.iter().filter_map(part);
+    if s.writing.get() != 0 {
+        let Some(bytes) = room(vm, s, size) else { return Value::Null.into() };
+        parts.for_each(|p| bytes.extend_from_slice(p));
+    } else {
+        let mut bytes = Vec::with_capacity(size);
+        parts.for_each(|p| bytes.extend_from_slice(p));
+        host_write(vm, s, bytes);
+    }
+    Value::Int(size as i64).into()
 }
 fn host_write(vm: &mut Vm, s: &Gc<Stream>, bytes: Vec<u8>) {
     if s.handle == 1 {
@@ -537,8 +586,14 @@ fn socket_connect(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 fn socket_connect_unix(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(path) = str_arg(args, 0) else { return vm.fail("expected a unix path") };
     let dgram = args.get(1).is_some_and(|v| v.truthy());
-    vm.host_request(Op::ConnectUnix { path, dgram }, |vm, reply| match reply {
-        Reply::Handle(h) => Ok(file_value(vm, h)),
+    vm.host_request(Op::ConnectUnix { path, dgram }, move |vm, reply| match reply {
+        Reply::Handle(h) => {
+            let file = file_value(vm, h);
+            if let (true, Some(f)) = (dgram, file_of(Some(&file))) {
+                f.stream.merges.set(false);
+            }
+            Ok(file)
+        }
         r => Err(reply_fail(vm, "unix_connect", r)),
     })
 }
@@ -949,6 +1004,7 @@ pub fn install(vm: &mut Vm) {
         ("isBusy", Some(writer_is_busy)),
         ("check", Some(writer_check)),
         ("last", Some(writer_last)),
+        ("put", Some(writer_put)),
         ("close", Some(writer_close)),
     ]);
     super::kinds::install_kind(vm, "Dir", &[("read", Some(dir_read)), ("each", Some(dir_each)), ("close", Some(dir_close))]);

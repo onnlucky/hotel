@@ -149,6 +149,7 @@ Stream = {
         flush = -> effect(["flush", this.id], -> this._flush)
         write = v ->
             values = args[1:]
+            if _untaped(): return this._write_(values)
             effect(["write", this.id, values], -> this._write_(values))
         #. writeclose: say that no more will be written; reading goes on
         #. for a file it waits until all is written, and throws when that failed
@@ -237,6 +238,8 @@ Stream = {
                 if this.file.writer.isClosed and _buffer_size(this.wbuf) > 0:
                     throw "write: already closed"
                 return null
+            len = this.file.writer.put(this.wbuf, values)
+            if len: return len
             if values.size == 1 and isBuffer(values[1]): return this._write(values[1])
             this._write(values)
         _writeclose = ->

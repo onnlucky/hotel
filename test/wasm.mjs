@@ -42,6 +42,9 @@ const SKIP = {
   "streams - close sends what was held back when another task waits to write": "no sockets",
   "streams - a buffered write after close throws": "no sockets",
   "streams - closing while others write, flush and read keeps no streams": "no sockets",
+  "streams - writes of several tasks to one stream stay whole and in the order of each": "no sockets",
+  "streams - small writes to who does not read wait": "no sockets",
+  "streams - small writes throw when the other side is gone": "no sockets",
   "string - print writes values as toString does": "no processes",
 }
 const SECONDS = 60 // for one file

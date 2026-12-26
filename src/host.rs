@@ -531,6 +531,15 @@ impl Vm {
         id
     }
 
+    /// the bytes of the write with this id, to add more to, when it is the last command and the host did not take it
+    /// yet: so all is done in the order it was asked for
+    pub fn host_last_write(&mut self, id: u64) -> Option<&mut Vec<u8>> {
+        match self.host.commands.last_mut() {
+            Some(Command { id: last, op: Op::Write { bytes, .. } }) if *last == id => Some(bytes),
+            _ => None,
+        }
+    }
+
     /// a task waits again for a command whose task was aborted
     pub fn host_await(&mut self, id: u64) {
         if let Some((_, counts @ false)) = self.host.pending.get_mut(&id) {
