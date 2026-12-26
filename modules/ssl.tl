@@ -48,6 +48,7 @@ Stream = {
             if len:
                 while this.rbuf.size < len:
                     if this._readSome == 0: break
+                if len > 0 and this.rbuf.size == 0: return null
                 return this.rbuf.readString(min(len, this.rbuf.size))
             this._readFull
             return this.rbuf.readString
@@ -67,6 +68,7 @@ Stream = {
                 assert len >= 0 and len <= 1000_000_000
                 while this.rbuf.size < len:
                     if this._readSome == 0: break
+                if len > 0 and this.rbuf.size == 0: return null
                 return this.rbuf.read(min(len, this.rbuf.size))
             this._readFull
             return this.rbuf.read
