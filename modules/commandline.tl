@@ -466,33 +466,17 @@ commandline = env ->
     session = latelink.Session(externalenv)
     if not interactive: return piped()
     catch: e -> restoreTerminal(); throw e
-    var $pasting = false
-    var $rest = Bytes() # the start of a character or escape sequence, until its other bytes arrive
+    keys = termkeys.input
     while $running:
         inbuf = Buffer.new
         waiting = time()
         len = term.readInto(inbuf)
         if len == 0: break
-        # the rest of an escape sequence arrives at once, so this was the escape key
-        late = time() - waiting > 1
-        if late and $rest.size > 0 and $rest[1] == 27 and not $pasting: $rest = Bytes()
-        bytes = $rest + inbuf.read
-        # all of a paste is read before its first line runs: the terminal drops what it still has then
-        if $pasting and not late and not bytes.find(termkeys.PASTE_END):
-            $rest = bytes
-            continue
-        var $at = 1
-        while $running and $at <= bytes.size:
-            key, after, text = termkeys.next(bytes, $at)
-            if key == null: break
-            $at = after
-            if key == "paste":
-                $pasting = true
-                if not bytes[$at:].find(termkeys.PASTE_END): break
-            { key == "text"      }: editor.input(text)
+        keys.read(inbuf.read, time() - waiting > 1).each: event ->
+            if not $running: break
+            key = event[1]
+            { key == "text"      }: editor.input(event[2])
             { key == "enter"     }: editor.newline
-            { key == "pasted"    }: $pasting = false
-            { key == "tab" and $pasting }: editor.input("    ")
             { key == "tab"       }: editor.complete
             { key == "backspace" }: editor.deleteleft
             { key == "delete"    }: editor.deleteright
@@ -503,7 +487,6 @@ commandline = env ->
             { key == "home"      }: editor.movelinestart
             { key == "end"       }: editor.movelineend
             { key == "quit"      }: $running = false
-        $rest = bytes[$at:]
         writeLine(prompt, $left, $right) if $dirty
 
     restoreTerminal()
