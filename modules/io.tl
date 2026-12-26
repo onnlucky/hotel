@@ -158,7 +158,7 @@ Stream = {
         close = -> effect(["close", this.id], -> this._close)
 
         _readClosed = ->
-            return _buffer_size(this.rbuf) == 0 and this.file.reader.isClosed
+            return _buffer_size(this.rbuf) == 0 and _reader_closed(this.file.reader)
         _size = ->
             return _buffer_size(this.rbuf)
         # several tasks may read from one stream: taking what is there is one call on rbuf, and to wait for more
@@ -234,7 +234,7 @@ Stream = {
             if this._buffering.get:
                 this.wbuf.write(values)
                 # closed, maybe while this waited for its turn, and not in time for close to send it
-                if this.file.writer.isClosed and _buffer_size(this.wbuf) > 0:
+                if _writer_closed(this.file.writer) and _buffer_size(this.wbuf) > 0:
                     throw "write: already closed"
                 return null
             len = this.file.writer.put(this.wbuf, values)
@@ -250,9 +250,9 @@ Stream = {
         _close = ->
             if this.file.isClosed: return
             writer = this.file.writer
-            writer.last(this.wbuf)
+            _writer_last(writer, this.wbuf)
             _io.close(this.file)
-            writer.check
+            _writer_check(writer)
     }
 }
 

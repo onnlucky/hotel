@@ -480,3 +480,19 @@ test "readLine waits for a line, also mixed with other reads":
     Task.yield
     a.close
     assert last.value == null
+
+test "concurrent Buffer writes to one stream do not interleave":
+    a, b = pair()
+    n = 500_000
+    bufA = Buffer.new("A".times(n))
+    bufB = Buffer.new("B".times(n))
+    reader = !b.readString
+    t1 = !a.write(bufA)
+    t2 = !a.write(bufB)
+    Task.waitAll(t1, t2)
+    a.close
+    got = reader.value
+    assert got.size == 2 * n
+    ab = got[:n] == "A".times(n) and got[n + 1:] == "B".times(n)
+    ba = got[:n] == "B".times(n) and got[n + 1:] == "A".times(n)
+    assert ab or ba, "concurrent Buffer writes interleaved"

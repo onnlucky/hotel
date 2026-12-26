@@ -32,6 +32,8 @@ fn client_config() -> Arc<ClientConfig> {
         .clone()
 }
 
+const MAX_PENDING_IN: usize = 4 * 1024 * 1024;
+
 pub struct TlsCodec {
     conn: RefCell<ClientConnection>,
     rbuf: Gc<Buffer>,
@@ -40,6 +42,8 @@ pub struct TlsCodec {
     wbuf_val: Value,
     eof: Cell<bool>,
     pending_in: RefCell<Vec<u8>>,
+    pending_pos: Cell<usize>,
+    lock: crate::task::Lock,
 }
 
 impl Opaque for TlsCodec {
@@ -48,6 +52,9 @@ impl Opaque for TlsCodec {
     }
     fn to_text(&self, _v: &Value) -> String {
         "<SSL>".into()
+    }
+    fn lock(&self) -> Option<&crate::task::Lock> {
+        Some(&self.lock)
     }
 }
 
@@ -74,9 +81,20 @@ impl TlsCodec {
     }
 
     fn feed_incoming(&self, mut into: Option<&Gc<Buffer>>) -> Result<usize, String> {
-        let incoming = self.rbuf.take(self.rbuf.size());
-        let mut buf = std::mem::take(&mut *self.pending_in.borrow_mut());
-        buf.extend_from_slice(&incoming);
+        let mut pending = self.pending_in.borrow_mut();
+        let mut pos = self.pending_pos.get();
+        let incoming_len = self.rbuf.size();
+        if (pending.len() - pos).saturating_add(incoming_len) > MAX_PENDING_IN {
+            return Err("tls read: incoming buffer limit exceeded".into());
+        }
+        if incoming_len > 0 {
+            if pos == pending.len() {
+                pending.clear();
+                pos = 0;
+            }
+            let incoming = self.rbuf.take(incoming_len);
+            pending.extend_from_slice(&incoming);
+        }
         let mut total = 0usize;
         let mut tmp = [0u8; 16 * 1024];
         {
@@ -104,23 +122,40 @@ impl TlsCodec {
                 Ok(())
             };
             drain_plain(&mut conn, &mut into, &mut total, &mut tmp)?;
-            let mut slice = buf.as_slice();
-            while !slice.is_empty() {
-                let n = match conn.read_tls(&mut slice) {
+            while pos < pending.len() {
+                let mut slice = &pending[pos..];
+                let before = slice.len();
+                match conn.read_tls(&mut slice) {
                     Ok(0) => break,
-                    Ok(n) => n,
+                    Ok(_) => {
+                        pos += before - slice.len();
+                    }
                     // if no plaintext buffer was provided (e.g. during write), stop feeding once full
                     Err(e) if into.is_none() && e.to_string().contains("buffer full") => break,
-                    Err(e) => return Err(format!("tls read: {}", e)),
-                };
-                let _ = n;
-                conn.process_new_packets().map_err(|e| format!("tls error: {}", e))?;
-                drain_plain(&mut conn, &mut into, &mut total, &mut tmp)?;
-            }
-            if !slice.is_empty() {
-                *self.pending_in.borrow_mut() = slice.to_vec();
+                    Err(e) => {
+                        self.pending_pos.set(pos);
+                        return Err(format!("tls read: {}", e));
+                    }
+                }
+                if let Err(e) = conn.process_new_packets() {
+                    self.pending_pos.set(pos);
+                    return Err(format!("tls error: {}", e));
+                }
+                if let Err(e) = drain_plain(&mut conn, &mut into, &mut total, &mut tmp) {
+                    self.pending_pos.set(pos);
+                    return Err(e);
+                }
             }
         }
+        if pos == pending.len() {
+            pending.clear();
+            pos = 0;
+        } else if pos >= 64 * 1024 && pos >= pending.len() / 2 {
+            pending.drain(..pos);
+            pos = 0;
+        }
+        self.pending_pos.set(pos);
+        drop(pending);
         self.drain_outgoing()?;
         Ok(total)
     }
@@ -166,6 +201,8 @@ pub fn new_codec(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         wbuf_val,
         eof: Cell::new(false),
         pending_in: RefCell::new(vec![]),
+        pending_pos: Cell::new(0),
+        lock: crate::task::Lock::default(),
     };
     if let Err(e) = codec.drain_outgoing() {
         return vm.fail(e);
@@ -249,5 +286,17 @@ fn ssl_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(s) = ssl_of(args.this()) else { return vm.fail("expected an SSL") };
     s.conn.borrow_mut().send_close_notify();
     let _ = s.drain_outgoing();
+    Value::Null.into()
+}
+
+/// lock-free close helper for ssl.Stream.close: sends close_notify and returns wbuf only if no
+/// other task currently holds the SSL lock, so close() never deadlocks behind a stalled read/write
+pub fn ssl_try_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(s) = ssl_of(args.get(0)) else { return vm.fail("expected an SSL") };
+    if s.lock.is_free() || s.lock.owned_by(&vm.task) {
+        s.conn.borrow_mut().send_close_notify();
+        let _ = s.drain_outgoing();
+        return s.wbuf_val.clone().into();
+    }
     Value::Null.into()
 }

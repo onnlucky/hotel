@@ -458,3 +458,21 @@ test "a lock that went on to another task, which waits for one still in line for
     assert try(second.value, "deadlock") == "deadlock"
     assert last.value == "last"
     first.value
+
+test "_with_lock serializes tasks on Reader, Writer and TlsCodec":
+    path = "/tmp/tl-lock-io-$(_unique())"
+    io.File(path).write("hello")
+    s = io.File(path).open(readonly=true)
+    objs = List.mutable(s.file.reader, s.file.writer)
+    codec = try(openssl.newCodec("example.com"), null)
+    if codec: objs.add(codec)
+    objs.each: obj ->
+        log = List.mutable
+        t1 = !(_with_lock(obj): log.add("a1"); Task.yield; log.add("a2"))
+        t2 = !(_with_lock(obj): log.add("b1"); Task.yield; log.add("b2"))
+        Task.waitAll(t1, t2)
+        got = log.toList
+        assert got == ["a1", "a2", "b1", "b2"] or got == ["b1", "b2", "a1", "a2"],
+            "$obj did not serialize tasks: $got"
+    s.close
+    io.Path(path).unlink

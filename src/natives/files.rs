@@ -10,6 +10,7 @@ use crate::heap::{gc, Gc};
 use crate::host::{open_flags, Op, Reply, TtyOp};
 use crate::natives::kinds::Buffer;
 use crate::natives::tasks;
+use crate::task::Lock;
 use crate::value::Value;
 use crate::vm::{downcast_opaque, Delivery, Flow, NativeFn, NativeFrame, Opaque, Step, Vm};
 
@@ -95,8 +96,8 @@ pub struct File {
     reader: Value,
     writer: Value,
 }
-pub struct Reader(Gc<Stream>);
-pub struct Writer(Gc<Stream>);
+pub struct Reader(Gc<Stream>, Lock);
+pub struct Writer(Gc<Stream>, Lock);
 
 macro_rules! opaque_kind {
     ($t:ty, $name:expr) => {
@@ -116,8 +117,22 @@ impl Opaque for File {
         format!("<File@{}>", fd)
     }
 }
-opaque_kind!(Reader, "Reader");
-opaque_kind!(Writer, "Writer");
+impl Opaque for Reader {
+    fn kind_name(&self) -> &'static str {
+        "Reader"
+    }
+    fn lock(&self) -> Option<&Lock> {
+        Some(&self.1)
+    }
+}
+impl Opaque for Writer {
+    fn kind_name(&self) -> &'static str {
+        "Writer"
+    }
+    fn lock(&self) -> Option<&Lock> {
+        Some(&self.1)
+    }
+}
 
 pub fn file_value(vm: &Vm, handle: u64) -> Value {
     file_value_kind(vm, handle, StreamKind::Byte)
@@ -151,8 +166,8 @@ fn new_file(handle: u64, kind: StreamKind, is_file: bool, unused: Option<Unused>
         shutdown_after_write: Cell::new(false),
         unused,
     });
-    let reader = Value::Opaque(crate::heap::gc_opaque(Reader(stream.clone())));
-    let writer = Value::Opaque(crate::heap::gc_opaque(Writer(stream.clone())));
+    let reader = Value::Opaque(crate::heap::gc_opaque(Reader(stream.clone(), Lock::default())));
+    let writer = Value::Opaque(crate::heap::gc_opaque(Writer(stream.clone(), Lock::default())));
     Value::Opaque(crate::heap::gc_opaque(File { stream, reader, writer }))
 }
 
@@ -254,6 +269,11 @@ fn reader_accept(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 fn reader_is_closed(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(r) = of::<Reader>(args.this()) else { return vm.fail("expected a Reader") };
+    Value::Bool(r.0.closed.get() || r.0.rclosed.get()).into()
+}
+/// lock-free check for Stream.readClosed so it does not block on a task waiting to read
+fn reader_closed_fn(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(r) = of::<Reader>(args.get(0)) else { return vm.fail("expected a Reader") };
     Value::Bool(r.0.closed.get() || r.0.rclosed.get()).into()
 }
 fn reader_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -363,6 +383,14 @@ fn writer_last(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     w.0.wclosed.set(true);
     Value::Null.into()
 }
+/// lock-free writer.last(buf) for Stream.close so closing does not wait for a hung writer
+fn writer_last_fn(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(w) = of::<Writer>(args.get(0)) else { return vm.fail("expected a Writer") };
+    let Some(buf) = of::<Buffer>(args.get(1)) else { return vm.fail("expected a Buffer") };
+    write_last(vm, &w.0, &buf);
+    w.0.wclosed.set(true);
+    Value::Null.into()
+}
 /// writer.isBusy: whether the host is still writing to a file; not when it was closed meanwhile, and not for a
 /// connection or pipe: who reads the other end may first want this program to read
 fn writer_is_busy(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -373,7 +401,14 @@ fn writer_is_busy(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 /// connection or pipe is for the next write
 fn writer_check(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
-    let s = &w.0;
+    check_writer(vm, &w.0)
+}
+/// lock-free writer.check for Stream.close
+fn writer_check_fn(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(w) = of::<Writer>(args.get(0)) else { return vm.fail("expected a Writer") };
+    check_writer(vm, &w.0)
+}
+fn check_writer(vm: &mut Vm, s: &Gc<Stream>) -> Flow {
     let error = if s.is_file { s.write_error.borrow_mut().take() } else { None };
     match error {
         Some(e) => vm.fail(format!("{}: write: failed: {}", s.handle, e)),
@@ -382,6 +417,11 @@ fn writer_check(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 fn writer_is_closed(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
+    Value::Bool(w.0.closed.get() || w.0.wclosed.get()).into()
+}
+/// lock-free writer.isClosed for buffered writes
+fn writer_closed_fn(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(w) = of::<Writer>(args.get(0)) else { return vm.fail("expected a Writer") };
     Value::Bool(w.0.closed.get() || w.0.wclosed.get()).into()
 }
 /// writer.close(buf): say that no more will be written, after what is in buf
@@ -941,6 +981,10 @@ pub fn install(vm: &mut Vm) {
         ("_io_waitread", io_waitread),
         ("_io_waitwrite", io_waitwrite),
         ("_io_close", io_close),
+        ("_reader_closed", reader_closed_fn),
+        ("_writer_closed", writer_closed_fn),
+        ("_writer_last", writer_last_fn),
+        ("_writer_check", writer_check_fn),
         ("_File_open", file_open),
         ("_File_from", file_from),
         ("_Socket_resolve", socket_resolve),

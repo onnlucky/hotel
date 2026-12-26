@@ -118,9 +118,9 @@ Stream = {
                     if from.size == 0 and ssl.wbuf.size == 0: return
 
         close = ->
-            this.flush
-            try(this.ssl.close)
-            if this.ssl.wbuf.size > 0: try(this.stream.write(this.ssl.wbuf))
+            if _buffer_size(this.wbuf) > 0: try(this.flush)
+            wbuf = openssl._tryClose(this.ssl)
+            if wbuf and _buffer_size(wbuf) > 0: try(this.stream.write(wbuf))
             this.stream.close
     }
 }
