@@ -31,6 +31,9 @@ VER = { verCode == 0 }: verOut.trim
       {              }: ""
 Q = { VER != "" }: "?v=$VER"
     {           }: ""
+# what tl says it is, "0.4.0-90-g3efbb54": the page shows it without the commit
+VERSION = system.version
+SHORT_VERSION = VERSION.split("-g")[1]
 
 io.mkdir(OUT, parents=true)
 
@@ -122,7 +125,7 @@ if not websiteOnly:
         </head>
         <body class="hotel-page">
         <header>
-          <h1>hotel</h1>
+          <div class="hotel-name"><h1>hotel</h1><span class="hotel-version" title="hotel $VERSION">$SHORT_VERSION</span></div>
           <div class="hotel-where"><span class="hotel-file"></span><span class="hotel-stats">starting</span></div>
           <span class="hotel-status"></span>
           <button class="hotel-upgrade" hidden aria-label="save and reload the editor">↻</button>

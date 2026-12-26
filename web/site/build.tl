@@ -228,6 +228,7 @@ renderPage = mdFile ->
         footerLeft.add(markdown.inline(meta["footer"]))
     else:
         footerLeft.add(txt("hotel programming language"))
+    if slug == "reference": footerLeft.add(txt(" · $(system.version)"))
 
     mainEl.add(el("footer", null, [footerLeft, footerRight]))
 

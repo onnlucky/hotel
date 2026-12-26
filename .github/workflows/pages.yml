@@ -23,7 +23,10 @@ jobs:
   build:
     runs-on: macos-latest
     steps:
+      # with the history and tags: the version tl reports, and the site shows, is from git describe
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Build tl and the modules
         run: make -j4
