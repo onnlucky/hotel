@@ -92,7 +92,7 @@ parseHost = in ->
 
 parsePort = in ->
     in = pChar(":".code)(in)
-    port = pMany(pChars(numbers))(in).do: v -> v.toChar.eval
+    port = pMany(pChars(numbers))(in).do: v -> Number(v.toChar)
 
 parsePath = in ->
     path = pMany(pNotChars("?# \t\n\r"))(in).do: v -> v.toChar
@@ -156,12 +156,19 @@ parseNewline = in ->
     try: return pText("\n")(in)
     pText("\r")(in)
 
+# the rest of the line, at once as it can be long
+parseLine = in ->
+    past = in.text.size + 1
+    end = min(in.text.find("\r", in.pos) or past, in.text.find("\n", in.pos) or past)
+    if end == in.pos: return in.set("")
+    input(in.text, end, in.text[in.pos:end - 1])
+
 parseHeader = in ->
     trace(in, "parseHeader")
     key = pManyOne(pNotChars(":\r\n"))(in).do: v -> v.toChar
     colon = pChar(":".code)(key)
     sp = pOptional(parseSpaces)(colon)
-    value = pMany(pNotChars("\r\n"))(sp).do: v -> v.toChar
+    value = parseLine(sp)
     nl = parseNewline(value)
     trace(nl, "KEY: $(key.value) VALUE: $(value.value)")
     nl.set({
@@ -174,11 +181,13 @@ createmap = ls ->
     ls.each: e -> map[e.key] = e.value
     return map
 
-parseFormData = in ->
-    keyval = pMany(parseQueryKeyVal)(in)
+# not with the rules above, a form can be large
+parseFormData = text ->
     map = Map.mutable
-    keyval.value.each: o -> map.set(o.k, o.v)
-    keyval.set(map)
+    text.split("&").each: pair ->
+        eq = pair.find("=") or pair.size + 1
+        if eq > 1: map[_urldecode(pair[:eq - 1])] = _urldecode(pair[eq + 1:])
+    map
 
 parseHttpRequest = in ->
     method = pManyOne(pChars(upper))(in).do: v -> v.toChar
@@ -202,7 +211,7 @@ parseHttpRequest = in ->
 parseHttpResponse = in ->
     http = pMany(pNotChars(" \r\n"))(in)
     sp = pOptional(parseSpaces)(http)
-    status = pMany(pChars(numbers))(sp).do: v -> v.toChar.eval
+    status = pMany(pChars(numbers))(sp).do: v -> Number(v.toChar)
     line = pMany(pNotChars("\r\n"))(status)
     nl = parseNewline(line)
     headers = pMany(parseHeader)(nl)
@@ -219,7 +228,7 @@ test "should parse urls":
 {
     request= text -> parse(parseHttpRequest, text)
     response= text -> parse(parseHttpResponse, text)
-    formdata = text -> parse(parseFormData, text)
+    formdata = parseFormData
     url= text -> parse(parseUrl, text)
 }
 
