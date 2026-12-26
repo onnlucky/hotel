@@ -17,12 +17,12 @@ definedName = ast ->
 
 # compile a statement on top of the frame prev and load it; name is its definedName, module the name
 # of its module, lookup(name) gives a global or undefined, forward has names defined below it that it
-# sees. Gives the module as compiler.load does, and its link:
+# sees; place gets where an error of the compiler is (see compile). Gives the module as compiler.load does, and its link:
 # {name, id, module, links, known, uses, forward, used}: id is the name of the module, known what its
 # links are without the names defined below, uses all names it reads, used whether it was used (keep)
-load = text, ast, name, prev, module, lookup, forward(=NO_NAMES) ->
+load = text, ast, name, prev, module, lookup, forward(=NO_NAMES), place(=null) ->
     uses = Set.mutable
-    buf = compiler.compile(text, ast, buffer=true, link=prev, used=uses)
+    buf = compiler.compile(text, ast, buffer=true, link=prev, used=uses, place=place)
     known = Map.mutable
     linkOf = n ->
         v = lookup(n)
@@ -40,8 +40,10 @@ relink = d ->
         {                  }: compiler.unknown()
     ).toList)
 
-# the names a statement added to the frame before it, with their values
+# the names a statement added to the frame before it, with their values; none when there is no frame
+# (the first statement failed: it has what was before it)
 newNames = frame, prev ->
+    if not isFrame(frame): return NO_NAMES
     names = Map.mutable
     var $i = { isFrame(prev) }: prev.size
              {               }: 0

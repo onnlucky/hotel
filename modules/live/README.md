@@ -9,7 +9,10 @@ top-level statement next to it:
   at a glance; a failing one shows in red the values its error has, then its message:
   `assert 1 + x == 2, "one more"` with `x = 2` shows `✗ 3 == 2  one more`;
 - after the statement (`→ 5`) for errors, short expressions that are not an assignment
-  (`p.len`), and multiline assignments ending in a closing `)`, `]` or `}`;
+  (`p.len`), and multiline assignments ending in a closing `)`, `]` or `}`. After its
+  first line when the last one is in a body of it (a loop, an `else`) or shows a value from
+  inside; an error, what a loop printed last, or the value of the
+  guard or `else` that ran, that shows inside it already does not show again;
 - nothing for an assignment of a value written out as it is: a literal, a name, a list, map or
   object of those, or a function, block or class (passive until called). `x = 40`, `xs = [1, 2]`
   and `f = n -> ...` show nothing, `y = x + 2` and `p = Point(3, 4)` do. Inside functions and
@@ -174,11 +177,11 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
 
 - Without a file you edit a scratch file, `~/.tlscratch.tl`, kept as you type and reopened next
   time. "Save as" saves it under a name (relative to where tl was started) and from then on
-  edits that file. With a file, the bar shows its name (with a dot when unsaved) and Save
-  (Cmd/Ctrl-S) writes it.
+  edits that file. With a file, the bar shows its name (with a dot when unsaved) and
+  Cmd/Ctrl-S (or Save in the palette, Cmd-K) writes it.
 - The bar at the top: `hotel`, the file, and under it how many statements ran and how long that
   took (and `cached io` / `cached random`, see below); on the right **Commands**, **Re-run** and
-  **Save** (and a green ↻ before them when tl or the editor changed, see Save and reload). Between them a status message (saved, a jump, disconnected, a hint) that goes after a
+  **Reference** (and a green ↻ before them when tl or the editor changed, see Save and reload). Between them a status message (saved, a jump, disconnected, a hint) that goes after a
   while or on a click; it never moves the buttons or changes the bar's height.
 - Closing or reloading the page with unsaved changes to a file asks first. Browsers only allow
   their own question there ("Leave site?"): leave discards, stay keeps the page open to save.
@@ -364,7 +367,7 @@ makes the statement parse, that is shown instead, dashed, where it is missing: `
 with an indented body gets a dashed `->` at the end of its line and "missing `->`?", where the
 parser stopped at the `,`. Clicking the dashed text inserts it (with the space before it, if any);
 typing at the end of the line goes before it. A line that stops halfway (`z = 1 +`, or `seed +` in a
-function body) shows "missing a value" at its end, not where that value (or the function) started.
+function body) shows "missing a value" at its end (elsewhere an error says "expected a value"), not where that value (or the function) started.
 An error of the statement being edited goes as soon as it is edited (its parse error marks too). An
 error that a run after an edit brings waits until nothing was edited for a second, or the cursor
 leaves the line; meanwhile the statement keeps what it showed, dimmed. A parse error the parser found

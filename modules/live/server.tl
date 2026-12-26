@@ -1137,9 +1137,9 @@ forwardOf = n ->
 # print site of the statement itself (see analyze), whether it is a passive assignment, the name of
 # its module, the module and whether it shows all values of its last statement: each compiled
 # statement is a module of its own, `<live:N>`, so the frames of an error tell which statement they
-# are in (see errorFrames)
+# are in (see errorFrames); place gets the parts of an error that names a line (see saidAt)
 var $moduleId = 0
-compileStatement = text, prev, forward(=latelink.NO_NAMES) ->
+compileStatement = text, prev, forward(=latelink.NO_NAMES), place(=null) ->
     ast = compiler.parse(text)
     name = latelink.definedName(ast) # before analyze adds to it
     bodies, points, site, top, all, tops = tryAnalyze(text, ast, prev)
@@ -1149,7 +1149,7 @@ compileStatement = text, prev, forward(=latelink.NO_NAMES) ->
         { isDefined(Object.get(TRACE_ENV, n)) }: Object.get(TRACE_ENV, n)
         { isDefined(_env[n])                  }: _env[n]
         {                                     }: resolveModule(n)
-    loaded, link = latelink.load(text, ast, name, prev, module, lookup, forward)
+    loaded, link = latelink.load(text, ast, name, prev, module, lookup, forward, place)
     codes = registerCodes(loaded.module, bodies, top)
     frame = loaded.frame(link=prev)
     return frame, bodies, points, site, ast.body.size == 1 and passiveAssign(ast.body[1]), module, loaded.module, all, codes, tops, link
@@ -1477,8 +1477,8 @@ wrapStatement = res, rerun, trace, shape, journal, log, showLog, stopTrace ->
     if not $last: return res
     Object.set(res, {value=printPreview($last.text), id=keep($last.text), open=false, print={site=$last.site, seq=$last.seq}})
 
-# compile error / parse error result for a statement that failed before running
-compileErrorResult = statement, prev, e ->
+# compile error / parse error result for a statement that failed before running; said: see saidAt
+compileErrorResult = statement, prev, e, said(=null) ->
     msg = messageOf(e)
     parsed = parseErrorAt(msg)
     if parsed:
@@ -1486,10 +1486,25 @@ compileErrorResult = statement, prev, e ->
         unfinished = not hint and try(unfinishedAt(statement.text, parsed[2]), null)
         shown = { hint       }: "parse error: $(hint.label)"
                 { unfinished }: "parse error: missing $(parsed[1]["parse error: ".size + 1:])"
-                {            }: parsed[1]
+                {            }: "parse error: $(parsehint.inWords(parsed[1]))"
         at = unfinished or parsed[2]
         return {source=statement.text, frame=prev, status="error", value=shown, id=null, errorAt=at, hint=hint}
-    {source=statement.text, frame=prev, status="error", value=msg, id=null}
+    {source=statement.text, frame=prev, status="error", value=msg, id=null, said=said}
+
+# what compiling added to place, when its error names a line
+partsOf = place -> { place.size == 3 }: place.toList
+                   {                 }: null
+
+# an error of the compiler names a line (`cannot change 'n' on line 4`), counted in the statement:
+# said has its parts [before, line, after], to say it with the line in the script, as a kept result
+# moves when lines above it come or go. from is the line the statement starts on now
+saidAt = res, from ->
+    s = res?said
+    s and [s[1], s[2] + from - 1, s[3]]
+messageAt = res, from ->
+    s = saidAt(res, from)
+    { s }: s.join
+    {   }: res.value
 
 # run one statement on top of the frame of the statement before it; shape gets the bodies and
 # points of its code, runs what its run recorded (see traceEnter), journal what it changed;
@@ -1506,9 +1521,10 @@ runStatement = statement, prev, rerun, prepare(=null) ->
     shape["journal"] = journal
     PRINTING[1] = log
     SHOWING[1] = showLog
+    place = List.mutable
     compileWrap = ->
         catch: e -> return null, e
-        frame, bodies, points, site, passive, module, mod, all, codes, tops, link = compileStatement(statement.text, prev)
+        frame, bodies, points, site, passive, module, mod, all, codes, tops, link = compileStatement(statement.text, prev, latelink.NO_NAMES, place)
         shape["link"] = link
         return [frame, bodies, points, site, passive, module, mod, all, codes, tops], null
     comp, compileErr = compileWrap()
@@ -1517,7 +1533,7 @@ runStatement = statement, prev, rerun, prepare(=null) ->
         SHOWING[1] = null
         LIVE[2] = null
         LIVE[3] = null
-        return wrapStatement(compileErrorResult(statement, prev, compileErr), rerun, trace, shape, journal, log, showLog, true)
+        return wrapStatement(compileErrorResult(statement, prev, compileErr, partsOf(place)), rerun, trace, shape, journal, log, showLog, true)
     frame = comp[1]; bodies = comp[2]; points = comp[3]; site = comp[4]; passive = comp[5]
     module = comp[6]; mod = comp[7]; all = comp[8]; codes = comp[9]; tops = comp[10]
     shape["tops"] = tops
@@ -1888,7 +1904,7 @@ bodiesOn = bodies, l -> bodies.filter(id, b -> b.line == l).toList.sort((x, y ->
 focusRerun = statements, line, col, source, changes ->
     f = $focus
     lmap = lineMap(changes, f.oldSource, source)
-    failed = msg -> Object.set(focusFailed(msg), {lmap=lmap})
+    failed = msg, said(=null) -> Object.set(focusFailed(msg), {lmap=lmap, said=said})
     olds = f.oldStatements
     news = linesOf(source)
     newOf = abs -> lmap.get(abs, null)
@@ -1951,13 +1967,17 @@ focusRerun = statements, line, col, source, changes ->
             $i += 1
         prev = { n > 1 }: cache[n - 1].frame
                {       }: true
+        code = hybrid.toList.join("\n")
+        place = List.mutable
         compiled = (
-            catch: err -> return {failed=messageOf(err)}
-            frame, bodies, points, site, passive, name, module = compileStatement(hybrid.toList.join("\n"), prev, forwardOf(n))
+            catch: err -> return {failed=compileErrorResult({text=code}, prev, err, partsOf(place))}
+            frame, bodies, points, site, passive, name, module = compileStatement(code, prev, forwardOf(n), place)
             {bodies=bodies, points=points, module=module}
         )
         if compiled?failed:
-            if placed.any(c -> c.focus): return failed(compiled.failed)
+            placed.each: c ->
+                at = c.newAbs - c.hh + 1
+                if c.focus: return failed(messageAt(compiled.failed, at), saidAt(compiled.failed, at))
             # until it compiles again, what changed gives undefined
             placed.each: c -> gone(c.h0, c.e0, undefined)
             continue
@@ -2047,10 +2067,10 @@ focusResponse = statements, error ->
     results = entries.map(res, n ->
         old = f.oldStatements[n]
         st = {from=fromOf(old), line=fromOf(old) + old.line - old.from}
-        {from=st.from, line=st.line, status=res.status, value=res.value, id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=null}
+        {from=st.from, line=st.line, status=res.status, value=messageAt(res, st.from), said=saidAt(res, st.from), id=res.id, open=res?open or false, effects=res?effects or null, print=res?print or null, passive=res?passive or false, values=res?values or null, stack=null}
     ).toList
     r = f.result
-    focus = {path=f.path, body=f.body, status=r and r.status, value=r and r.value, id=(r and r?id) or null, open=(r and r?open) or false,
+    focus = {path=f.path, body=f.body, status=r and r.status, value=r and r.value, said=(r and r?said) or null, id=(r and r?id) or null, open=(r and r?open) or false,
              error=error or null, statement=fromOf(f.oldStatements[f.S])}
     {results=results, total=statements.size, traced=traced(statements, entries, f), names=topNames(), focus=focus}
 
@@ -2323,9 +2343,12 @@ breakResponse = statements ->
     returns = { kind and not dl }: (at.get(7, null) or []).map(v -> preview(v)).join(", ")
               {                 }: null
     paused = { dl   }: try(deadlockText(deadlockSummary(dl), deadlockOf(dl), statements, entries), dl.msg)
-             { kind }: "paused at line $line, returning $returns"
-             {      }: "paused before line $line"
-    res = allResults(statements, Object.set(partial, {stack=stack, value=paused}))
+             { kind }: "paused at line "
+             {      }: "paused before line "
+    said = { dl   }: null
+           { kind }: [paused, line - statements[n].from + 1, ", returning $returns"]
+           {      }: [paused, line - statements[n].from + 1, ""]
+    res = allResults(statements, Object.set(partial, {stack=stack, value=paused, said=said}))
     Object.set(res, {brk={line=line, col=col, kind=kind or "statement", returns=returns, statement=n, from=statements[n].from, depth=at[5], asked=$brk.line, atEnd=false}})
 
 # req: {source, line, mode, budget}; mode "break" runs to the line and pauses there (from scratch with
@@ -2417,8 +2440,8 @@ allResults = statements, extra(=null) ->
         hint = h and {line=statements[n].from + h.line - 1, col=h.col, insert=h.insert}
         # a deadlock: the summary, then a line for each task in it
         value = { res?deadlock }: try(deadlockText(res.value, res.deadlock, statements, entries), res.value)
-                {              }: res.value
-        results.add({deadlock=(res?deadlock and true) or false, from=statements[n].from, line=statements[n].line, status=res.status, value=value, id=res.id, open=res?open or false, errVal=res?errVal or false, effects=res?effects or null, tasks=tasksOf(res?journal), print=res?print or null, shows=res?shows or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
+                {              }: messageAt(res, statements[n].from)
+        results.add({deadlock=(res?deadlock and true) or false, from=statements[n].from, line=statements[n].line, status=res.status, value=value, said=saidAt(res, statements[n].from), id=res.id, open=res?open or false, errVal=res?errVal or false, effects=res?effects or null, tasks=tasksOf(res?journal), print=res?print or null, shows=res?shows or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
     # stopped at a statement that ran out of quota: where, and the quota it had
     what = { cache.size > 0 and cache[-1].value == "Out of time" }: "time"
            {                                                    }: "quota"

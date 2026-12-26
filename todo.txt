@@ -10,6 +10,27 @@ Should `tl --editor` run code in wasm, or code in host?
 When running with a directory/file reading backend, support a file tree,
 loading, saving, etc. Otherwise remove save commands.
 
+A statement that does not parse defines nothing, so a later use of its name finds a global or a module
+instead: `parse = s -> Number(s) or throw "bad"` is a parse error, then `["1"].map(parse)` calls hotel's
+own `parse` and shows a syntax tree. Say that the name is not defined because of the error on line N
+(`lookup` in compileStatement, modules/live/server.tl).
+
+Which branch of an `if` ran does not show when the branches are only a literal: `if a:` with "too low"
+below it, `else:` with "yes!" have no `1x` or `not run`, those with a print have.
+
+Guards at the top level (`startsGuard` in modules/parsehint.tl, drawing in editor.js):
+- an error in the condition of a later guard, `{ x.nosuch }: 6`, shows on the line of the first guard;
+  the top frame of its stack has the right line.
+- in focus, a value from before the edit can show next to a branch that did not run.
+- a condition that goes on at column 0, an inline comment with a bracket in it, or a """ text with a
+  bracket still splits them, and then a later branch runs too; also while one in the middle is unfinished.
+- 1000 guards below each other take a second.
+In a notebook, guards that end a block and start the next become one statement, and the lines in a
+deadlock message count in all blocks together.
+
+A breakpoint stays on its line number when all text is replaced (select all, paste): it ends up on a
+line that has nothing to do with it, also on a comment.
+
 ## language
 
 Go over the APIs where varargs should be acceptable, but aren't: the collections, Bytes and hashes are
@@ -22,6 +43,33 @@ A `match` that switches on a value, next to guards.
 `if x = find(): ...` binds x for the block.
 `defer` runs cleanup when its scope ends, also when it throws.
 
+`[3, 1, 2].sort(a, b -> b - a)`, as in JavaScript, gives `[2, 1, 3]` without an error: the function
+answers "a goes first" with true or false, and any number is true. Take the sign of a number, as
+`compare` gives, or throw for what is not a boolean (`sort_by` in src/natives/iterate.rs).
+
+`a, b = [1, 2]` makes a the whole list and b null, without an error. It assigns multiple return
+values, a list is one. Take lists apart too, or warn; `a, b = 1, 2` is a parse error now.
+
+`"failed: $e"` and `print e` of an Error write its whole stack, only `e.msg` is the message; and an
+Error has no `message`. Text of an Error could be `Error: message`, with the stack asked for.
+
+A file that starts with exactly one blank line and has two statements does not parse: `"\nx = 1\ny = 1".eval`
+says "no indentation here, the line above opens no block"; with two blank lines or a comment it does.
+The live editor splits statements first and hides it. (`start`, `bodyl` in tools/parser/hotel.tlg,
+`prim_linestart` in src/parser/meta.rs.)
+
+Guards apart by only blank lines or comments are one group: a second group below a `{ }:` never runs.
+
+Errors for what people know from other languages:
+- `for f in xs:`, `let y = 5`: "did you mean 'xor'", "did you mean 'lte'"; `def`, `len(xs)`,
+  `input()`, `console.log`: only "not known". `suggest_name` (src/vm.rs) has a list of names hotel
+  had before, words of other languages could go there: "use `xs.each: f -> ...`".
+- the same for members: `length` (size), `push` `append` (add), `toUpperCase` (upper), `sortBy`.
+- `if age = 12: ...`: "12 is not a function, it cannot be called", say `==`.
+- `{zoe=1}["zoe"]`: "has no 'get'", say `.zoe`, or a Map `["zoe"=1]`; `["zoe"=1].zoe`: say `["zoe"]`.
+- `function f(x) { }`, `c ? a : b`, `{a: 1}`, `(x, y=2) -> x`, `x = if c: 1 else: 2` on
+  one line, `&&`: the parse error does not say what hotel writes instead.
+
 ## vm
 
 Canvas text in the native tl: ligatures, right to left and color emoji (src/raster/font.rs).
@@ -30,3 +78,6 @@ Canvas text in the native tl: ligatures, right to left and color emoji (src/rast
 
 Types: `x(@Number)` checks nothing now, make annotations into asserts.
 A linter that warns, never errors, on shadowing, `assert (x) == 2` and such.
+More for it: `total = total + n` in a block when total is outside it (makes a local, total stays as it
+was), `!x` where a boolean is wanted (starts a task, always true), `xs.add(3)` of a List as a statement
+(the new list is lost), `2 ^ 3` (xor, `**` is power).

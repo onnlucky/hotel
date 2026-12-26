@@ -141,7 +141,9 @@ const hotelStyle = HighlightStyle.define([
 // After the last line for errors, short expressions and multiline assignments that end in a
 // closing ) ] or }; on the line below when that line is empty; otherwise only in an overlay
 // while the mouse is over the statement (see value overlays below). A multiline statement whose
-// last line shows a value from inside it (a loop body) shows its own after its first line.
+// last line shows a value from inside it, or is in a body of it (a loop body, an `else`), shows its
+// own after its first line; not an error, a print or the value of the branch that ran that shows
+// inside it already (within).
 // Values inside functions and blocks (traced) show after the line their statement ends on.
 // An assignment of a passive value (a literal, a name, a function: nothing called, no operator)
 // shows nothing, only when hovered.
@@ -149,7 +151,30 @@ const SHORT_LINE = 40
 const isAssignment = text => /^\s*[^=(:>"']*?[^=!<>]=(?!=)/.test(text)
 const isClosing = text => /^[)\]}]+$/.test(text.trim())
 
-function placement(state, from, to, result, traced) {
+// whether the last line of a multiline statement belongs to a body inside it: a line it is indented
+// under opens one, or it starts with an `else` or a guard
+const opensBody = text => /(:|->)\s*(#.*)?$/.test(text)
+function endsInBody(doc, first, last) {
+  if (/^\s*(else(?![\w$])|\{.*\}\s*:)/.test(last.text)) return true
+  let indent = last.text.search(/\S/)
+  for (let n = last.number - 1; n >= first.number && indent > 0; n--) {
+    const text = doc.line(n).text, at = text.search(/\S/)
+    if (at < 0 || at >= indent || text[at] === "#") continue
+    if (opensBody(text)) return true
+    indent = at
+  }
+  return false
+}
+
+// guards, or an `if` with an else, on several lines: their value is that of the branch that ran
+const branches = (doc, from, to) => {
+  const first = doc.lineAt(from)
+  return first.to < to && /^\s*(\{|if(?![\w$]))/.test(first.text) && endsInBody(doc, first, doc.lineAt(to))
+}
+
+// traced: the lines that show a value from inside a statement; within(from, to, result): whether
+// one of those inside the statement shows its error, print or value
+function placement(state, from, to, result, traced, within) {
   const doc = state.doc
   const first = doc.lineAt(from), last = doc.lineAt(to)
   if (result.passive && (result.trace || result.status === "ok")) return null
@@ -159,7 +184,9 @@ function placement(state, from, to, result, traced) {
   const errorLine = result.hint?.line ?? result.errorAt?.line
   if (errorLine >= first.number && errorLine <= last.number) return { at: doc.line(errorLine).to, kind: "end" }
   const assignment = isAssignment(first.text), multiline = first.number !== last.number
-  const endAt = multiline && traced && traced.has(last.number) ? first.to : last.to
+  const inside = multiline && endsInBody(doc, first, last)
+  if (inside && within(from, to, result)) return null
+  const endAt = inside || (multiline && traced.has(last.number)) ? first.to : last.to
   if (result.status !== "ok") return { at: endAt, kind: "end" } // errors, limits, passing asserts
   if (!assignment && last.text.length <= SHORT_LINE) return { at: endAt, kind: "end" }
   if (assignment && multiline && isClosing(last.text)) return { at: last.to, kind: "end" }
@@ -301,10 +328,10 @@ function roomAfter(r, line) {
 
 // a line decoration (class + data-value) on the line where a value shows; CSS draws the text.
 // One value per line: a statement's own value wins over traced ones, the outermost traced one
-// (starting first) over those inside it; but what a print inside it printed wins over a statement
-// that has no value, or shows what it printed last (`xs.each: x -> print x`): that one is from the
-// picked run
-const rankOf = (r, printed) => r.unrun ? 3 : r.trace ? 1 : printed && r.status === "ok" && (r.print || r.value === "null") ? 2 : 0
+// (starting first) over those inside it, but an error over a value; but what a print inside it
+// printed wins over a statement that has no value, or shows what it printed last
+// (`xs.each: x -> print x`): that one is from the picked run
+const rankOf = (r, printed) => r.unrun ? 3 : r.trace ? (r.status === "error" ? 0.5 : 1) : printed && r.status === "ok" && (r.print || r.value === "null") ? 2 : 0
 const valueLines = EditorView.decorations.compute([results, "doc", room], state => {
   const doc = state.doc, traced = new Set(), printed = new Set(), owned = new Set(), lines = new Map()
   state.field(results).between(0, doc.length, (from, to, v) => {
@@ -312,15 +339,23 @@ const valueLines = EditorView.decorations.compute([results, "doc", room], state 
     if (r.trace) {
       traced.add(doc.lineAt(to).number)
       if (r.print && !r.unrun) printed.add(doc.lineAt(to).number)
-    } else if (!r.passive && !r.print && r.value !== "null") {
+    } else if (!r.passive && !r.print && r.value !== "null" && !branches(doc, from, to)) {
       const a = doc.lineAt(from).number, b = doc.lineAt(to).number
       for (let n = a; n <= b; n++) owned.add(n)
     }
   })
-  state.field(results).between(0, doc.length, (from, to, v) => {
+  // whether a line inside a statement shows its error (see errorJump), what its last print site
+  // printed, or the value of the branch that ran: one that is drawn, so the statements themselves come
+  // after what is inside them
+  const within = (from, to, r) => [...lines.values()].some(l => l.from >= from && l.from <= to && !l.r.unrun &&
+    (r.print ? l.r.print?.site === r.print.site
+      : r.status !== "ok" ? l.r.jump?.stop === r.from
+      : !l.r.print && l.r.value === r.value && branches(doc, from, to)))
+  const draw = own => state.field(results).between(0, doc.length, (from, to, v) => {
     const r = v.spec.result
+    if (own === !!r.trace) return
     if (r.trace && r.inline && !r.print && r.status === "ok" && owned.has(doc.lineAt(to).number)) return
-    const p = placement(state, from, to, r, traced)
+    const p = placement(state, from, to, r, traced, within)
     if (!p) return
     const line = doc.lineAt(p.at).from, rank = rankOf(r, printed.has(doc.lineAt(p.at).number)), had = lines.get(line)
     if (had && (had.rank < rank || (had.rank === rank && had.from <= from))) return
@@ -352,8 +387,10 @@ const valueLines = EditorView.decorations.compute([results, "doc", room], state 
       if (jump?.stop) { attributes["data-stmt"] = String(jump.stop); attributes["data-frame"] = String(jump.frame) }
       if (jump?.focus) attributes["data-focus"] = JSON.stringify(jump.focus)
     }
-    lines.set(line, { rank, from, deco: Decoration.line({ class: cls, attributes, statement: { from, to, value: v } }).range(line) })
+    lines.set(line, { rank, from, r, deco: Decoration.line({ class: cls, attributes, statement: { from, to, value: v } }).range(line) })
   })
+  draw(false)
+  draw(true)
   return Decoration.set([...lines.values()].map(l => l.deco), true)
 })
 
@@ -1768,7 +1805,10 @@ const ask = (url, body, signal) => {
   return wasm
     ? wasm.request(url, body === undefined ? "" : JSON.stringify(body)).then(JSON.parse)
     : fetch(url, body === undefined ? { signal } : { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body), signal }).then(r => r.json())
+        body: JSON.stringify(body), signal }).then(r => {
+        if (!r.ok) throw Object.assign(new Error(`${url} failed: ${r.status}`), { answered: true })
+        return r.json()
+      })
 }
 const post = (url, body) => ask(url, body)
 
@@ -1811,8 +1851,15 @@ async function run(mode, at, how, fresh, old, more, deadlock) {
   let res
   try {
     res = await post("/run", { source: doc.toString(), line, mode, ...extra })
+    // (in the browser a request that failed answers {error})
+    if (res.error) throw Object.assign(new Error(res.error), { answered: true })
   } catch (e) {
-    if (seq === latest) { unreachable = true; showStats("not run"); setStatus("disconnected: the server is not reachable, is tl still running?", { sticky: true, kind: "bad" }) }
+    if (seq === latest) {
+      unreachable = true
+      showStats("not run")
+      setStatus(e.answered ? "a fault in the editor: it failed to run this script (what tl printed says more)"
+        : "disconnected: the server is not reachable, is tl still running?", { sticky: true, kind: "bad" })
+    }
     return
   }
   if (unreachable) { unreachable = false; setStatus("") }
@@ -4571,10 +4618,17 @@ function shiftRunResult(res, off, lines) {
   const shiftStack = stack => stack?.map(f =>
     f.inFile && inBlock(f.line) ? { ...f, line: f.line - off } : { ...f, inFile: false }
   )
+  // a message that names a line, as {said, value}: [before, line, after] (see saidAt in server.tl)
+  const shiftSaid = said => {
+    if (!said || !inBlock(said[1])) return {}
+    const s = [said[0], said[1] - off, said[2]]
+    return { said: s, value: s.join("") }
+  }
   const results = (res.results ?? []).filter(r => r.from >= start && r.line <= end).map(r => ({
     ...r,
     from: r.from - off,
     line: r.line - off,
+    ...shiftSaid(r.said),
     errorAt: r.errorAt && inBlock(r.errorAt.line) ? { ...r.errorAt, line: r.errorAt.line - off } : null,
     hint: r.hint && inBlock(r.hint.line) ? { ...r.hint, line: r.hint.line - off } : null,
     stack: shiftStack(r.stack),
@@ -4595,7 +4649,8 @@ function shiftRunResult(res, off, lines) {
   const quotaStop = res.quotaStop && inBlock(res.quotaStop.line) ? { ...res.quotaStop, line: res.quotaStop.line - off } : null
   const returned = res.returned && inBlock(res.returned.line) ? { ...res.returned, line: res.returned.line - off } : null
   const brk = res.brk && inBlock(res.brk.line) ? { ...res.brk, line: res.brk.line - off, from: res.brk.from ? res.brk.from - off : res.brk.from } : null
-  return { ...res, results, total: results.length, traced, quotaStop, returned, brk }
+  const focus = res.focus ? { ...res.focus, ...shiftSaid(res.focus.said) } : res.focus
+  return { ...res, results, total: results.length, traced, quotaStop, returned, brk, focus }
 }
 
 // One shared Hotel VM coordinating several editors on the same page as one scope
@@ -4663,10 +4718,16 @@ async function createSharedSession(sources, opts = {}) {
       let res
       try {
         res = await wasm.request("/run", JSON.stringify({ source, line: globalLine, mode, ...reqExtra })).then(JSON.parse)
+        if (res.error) throw new Error(res.error)
       } catch (e) {
-        if (seq === this.latest) for (const b of this.blocks) { b.showStats("not run"); b.setStatus("VM error", { sticky: true, kind: "bad" }) }
+        console.error(e)
+        if (seq === this.latest) {
+          this.failed = true
+          for (const b of this.blocks) { b.showStats("not run"); b.setStatus("VM error", { sticky: true, kind: "bad" }) }
+        }
         return
       }
+      if (this.failed) { this.failed = false; for (const b of this.blocks) b.setStatus("") }
       if (seq !== this.latest || res.stale) return
       if (this.blocks.some((b, i) => b.getDoc() !== docs[i])) return
       for (let i = 0; i < this.blocks.length; i++) {

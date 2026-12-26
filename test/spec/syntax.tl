@@ -757,6 +757,18 @@ test "a word of the language ends where a name would":
     starts = parsehint.statementsOf("if x: 1\nelse: 2\nelsewhere: 3").map(st -> st.from)
     assert starts == [1, 3]
 
+test "guards lined up below a guard are one statement, for what splits a script too":
+    starts = code -> parsehint.statementsOf(code).map(s -> s.from)
+    assert starts("x = 1\n{ x }: 1\n{ }: 2\nx\n{ x }: 3") == [1, 2, 4, 5]
+    # with blank lines, comments and bodies between them, as in the grammar
+    apart = "{ false }:\n    1\n\n# two\n{ true and\n  true }: 2\n\n{ }: 3"
+    assert starts(apart) == [1] and apart.eval == 2
+    # brackets in the condition, and in texts in it
+    assert starts("{ f({a=1}) == \"}\" }: 1\n{ x == '{' }: 2\n{ \"\\\"}\" }: 3") == [1]
+    # an object or a function in { } is no guard, nor is a guard after it part of it
+    assert starts("{ x }: 1\n{a=1}.a\n{ x }: 2\n{{ x }}\n{ x -> 1 }") == [1, 2, 3, 4, 5]
+    assert starts("v = { x }: 1\n    { }: 2\n{ x }: 3") == [1, 3]
+
 test "return in a ( ) of a return":
     f = x ->
         return (

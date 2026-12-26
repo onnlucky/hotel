@@ -186,6 +186,7 @@ compile = (text, ast(=null) ->
     ids = List.mutable                # what is known of each name, by its id
     used = args.get("used", null)     # a MutableSet that gets the names of the link frame the code reads
     linked = Set.mutable              # the ids of the names of the link frame
+    place = args.get("place", null)   # a MutableList that gets the parts of an error that names a line: before, line, after
 
     var closefn
     ScopeClass = {
@@ -307,14 +308,21 @@ compile = (text, ast(=null) ->
         lines.toList
     )
 
+    # pos is an offset, from 0: the first of a line is the size of what is above it, as lines has it
     lineFromPos = pos ->
         var $min = 1
         var $max = lines.size
         while $min < $max:
             mid = ($min + $max) // 2
-            { lines[mid] < pos }: $min = mid + 1
-            {                  }: $max = mid
+            { lines[mid] <= pos }: $min = mid + 1
+            {                   }: $max = mid
         return $min, pos - $min
+
+    # throw an error that names the line pos is on, between before and after
+    failAt = pos, before, after ->
+        line, _ = lineFromPos(pos)
+        if place: place.addAll([before, line, after])
+        throw "$before$line$after"
 
     # block: args and this are those of the parent; returns: return ends this scope (a function,
     # or a ( ) scope, which is a block otherwise)
@@ -394,8 +402,7 @@ compile = (text, ast(=null) ->
         code = (term?args or []).find(a -> a?n == "string")
         if term?block or given.isEmpty or not code: return null
         wrong = what ->
-            line, char = lineFromPos(term.pos)
-            throw "assert on line $line $what"
+            failAt(term.pos, "assert on line ", " $what")
         first = given[1].v
         messages = given[2:].map(a -> a.v)
         if messages.size > 0 and (first?type == "string" or first?type == "stringlist"):
@@ -461,10 +468,9 @@ compile = (text, ast(=null) ->
     # `local x` and `var x` arguments are only for classes
     plainArg = arg ->
         if arg?type == "localarg" or arg?type == "varfield":
-            line, char = lineFromPos(arg.pos)
             kind = { arg.type == "localarg" }: "local"
                    {                        }: "var"
-            throw "'$kind $(arg.name)' on line $line: only a class has '$kind' arguments"
+            failAt(arg.pos, "'$kind $(arg.name)' on line ", ": only a class has '$kind' arguments")
         arg
 
     # a default value `x(=v)`: a literal is the value itself, in the argspec; any other expression is
@@ -486,8 +492,7 @@ compile = (text, ast(=null) ->
         isConst, value = constOf(arg.d)
         lazy = arg?type == "lazy"
         if lazy and not isConst:
-            line, char = lineFromPos(arg.pos)
-            throw "the default of lazy argument '$(arg.name)' on line $line must be a literal"
+            failAt(arg.pos, "the default of lazy argument '$(arg.name)' on line ", " must be a literal")
         # undefined has no literal in code: the 4th element says a missing argument is undefined
         if not isConst or isUndefined(value): return [arg.name, null, lazy, true]
         if lazy: return [arg.name, value, true]
@@ -563,8 +568,7 @@ compile = (text, ast(=null) ->
         data = term.data.map(s ->
             { isString(s) }: {type="string",data=s}
             { s?type == "ref" and [|"true", "false", "null", "undefined"|].has(s.name) }:
-                line, _ = lineFromPos(s.pos)
-                throw "'\$$(s.name)' in a string on line $line: $(s.name) is no variable; write $(s.name), or \$(...) for an expression"
+                failAt(s.pos, "'\$$(s.name)' in a string on line ", ": $(s.name) is no variable; write $(s.name), or \$(...) for an expression")
             {             }: lex(scope, s)
         )
         {type="call",target={type="global",name="_String_text", pos=term?pos},args=data, pos=term?pos}
@@ -594,10 +598,9 @@ compile = (text, ast(=null) ->
         isMutable = term?mutable != null
         declare = member, kind, pos ->
             if members[member]:
-                line, char = lineFromPos(pos)
                 hint = { kind == "method" or kind == "class" }: ""
                        {                                       }: "; use 'local $member' for a local of the constructor"
-                throw "'$member' on line $line is already declared in class $(cname)$(hint)"
+                failAt(pos, "'$member' on line ", " is already declared in class $(cname)$(hint)")
             if kind != "method": fields.add(member)
             members[member] = kind
             if kind == "var": varpos[member] = pos
@@ -619,10 +622,9 @@ compile = (text, ast(=null) ->
         if not isMutable:
             fields.each: f ->
                 if members[f] == "var":
-                    line, char = lineFromPos(varpos[f])
                     how = { name }: "declare it as 'mutable class $(cname)'"
                           {      }: "use 'mutable { ... }'"
-                    throw "class $(cname) has var field '$f' on line $line; $(how)"
+                    failAt(varpos[f], "class $(cname) has var field '$f' on line ", "; $(how)")
 
         # members of the classes it extends, if the compiler knows them
         inherited = Map.mutable
@@ -681,8 +683,7 @@ compile = (text, ast(=null) ->
                 continue
             { isCall(stm, "static") or isCall(stm, "class") }:
                 if stm.args.size != 1 or not stm.args[1]?n:
-                    line, char = lineFromPos(stm.pos)
-                    throw "'static' without a 'name = value' on line $line"
+                    failAt(stm.pos, "'static' without a 'name = value' on line ", "")
                 field = stm.args[1].n
                 value = stm.args[1].v
                 if value?type == "function":
@@ -694,13 +695,11 @@ compile = (text, ast(=null) ->
                 continue
             { isCall(stm, "extend") }:
                 if stm.args.size != 1 or stm.args[1]?n:
-                    line, char = lineFromPos(stm.pos)
-                    throw "invalid extend specifier on line $line"
+                    failAt(stm.pos, "invalid extend specifier on line ", "")
                 t = stm.args[1].v
                 target = { t.type == "call" }: lex(outerscope, t.target)
                          { t.type == "ref"  }: lex(outerscope, t)
-                         {                  }: line, char = lineFromPos(stm.pos)
-                                               throw "invalid extend specifier on line $line"
+                         {                  }: failAt(stm.pos, "invalid extend specifier on line ", "")
                 extends.add(target)
                 cls = lex(bscope, {type="ref",pos=stm.pos,name="class"})
                 ths = lex(bscope, {type="ref",pos=stm.pos,name="this"})
@@ -960,17 +959,14 @@ compile = (text, ast(=null) ->
         if ref.type == "member":
             # `count += 1` on a var field is `this.count = this.count + 1`
             if not ref.var:
-                line, char = lineFromPos(term.pos)
-                throw "cannot change '$(term.to)' on line $line: it is a field that does not change; declare it 'var $(term.to)' to make it one that can"
+                failAt(term.pos, "cannot change '$(term.to)' on line ", ": it is a field that does not change; declare it 'var $(term.to)' to make it one that can")
             rhs = lex(scope, term.value)
             value = {type="op",op=term.op,lhs=memberCall(ref, [], [], null, term.pos),{rhs},pos=term.pos}
             return {type="method",target=ref.target,method="_set",args=[{type="string",data=term.to},value],pos=term.pos}
         if ref.type == "global":
-            line, char = lineFromPos(term.pos)
-            throw "cannot change '$(term.to)' on line $line: it is not defined; define it first with 'var $(term.to) = ...'"
+            failAt(term.pos, "cannot change '$(term.to)' on line ", ": it is not defined; define it first with 'var $(term.to) = ...'")
         if ref?stype != "var":
-            line, char = lineFromPos(term.pos)
-            throw "cannot change '$(term.to)' on line $line: it is not a var; define it with 'var $(term.to) = ...' to change it later"
+            failAt(term.pos, "cannot change '$(term.to)' on line ", ": it is not a var; define it with 'var $(term.to) = ...' to change it later")
         # `x op= v` on a var is one message: v first, then one call reads x, applies the operator
         # and writes the result, so no other task's write comes between (see _opassign); it gets
         # the env that holds the var ("slotenv") and the slot in it

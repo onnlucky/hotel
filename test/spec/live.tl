@@ -13,11 +13,13 @@ var port = null
     if m: port = m[1]; break
     Task.sleep(0.05)
 
+# what the page gets for a request
+run = req ->
+    res, _ = http.send("POST", "http://127.0.0.1:$port/run", json.toString(req), contentType="application/json")
+    res
+
 # the values the page shows, one per statement, for a script
-shows = source, mode(="all") ->
-    body = json.toString({source=source, mode=mode})
-    res, _ = http.send("POST", "http://127.0.0.1:$port/run", body, contentType="application/json")
-    res.results.map(r -> r.value).toList
+shows = source, mode(="all") -> run({source=source, mode=mode}).results.map(r -> r.value).toList
 
 SCRIPT = """
     f = n ->
@@ -45,5 +47,50 @@ test "a value and a class defined below":
 test "as in a file, a function sees no names defined after its first use":
     used = "f = n -> g(n)\nfs = [f]\ng = n -> n\nfs[1](5)"
     assert shows(used, "restart")[4] == "'g' is not known"
+
+test "an error in the first statement shows there, and the rest runs":
+    ["foo", "null + 1", "throw \"a\""].each: first ->
+        all = shows("$first\nx = 1\nx + 1", "restart")
+        assert all.size == 3 and all[3] == "2", first
+    assert shows("foo", "restart") == ["'foo' is not known"]
+    assert shows("assert 1 == 2", "restart") == ["✗ 1 == 2"]
+    assert shows("# hi\nfoo\ny = 2", "restart") == ["'foo' is not known", "2"]
+
+test "the first statement runs again once its error is gone":
+    assert shows("f = foo\ng = 2\ng", "restart")[1] == "'foo' is not known"
+    assert shows("f = -> g\ng = 2\nf()")[3] == "2"
+    assert shows("foo\ng = 2\nf()")[3] == "'f' is not known"
+
+test "an error of the compiler names the line in the script, also when that moved":
+    code = "var n = 0\ntotal = 0\n\n[1, 2].each: x ->\n    n += x\n    total += x"
+    assert shows(code, "restart")[3].startsWith("cannot change 'total' on line 6:")
+    assert shows(code.replace("\n\n", "\n\n\n\n"))[3].startsWith("cannot change 'total' on line 8:")
+    assert shows(code.replace("\n\n", "\n"))[3].startsWith("cannot change 'total' on line 5:")
+    assert shows("total = 0\ntotal += 5", "restart")[2].startsWith("cannot change 'total' on line 2:")
+    # not a line that a script says something about
+    assert shows("\n\nthrow \"bad on line 1\"", "restart") == ["bad on line 1"]
+
+test "an error of the compiler names the line in the script in focus too":
+    code = "total = 0\nf = x ->\n    y = x\n    y + 1\n\ntotal += 5\nf(3)"
+    b = run({source=code, mode="restart"}).traced.bodies[1]
+    focus = mode, source, changes -> run({source=source, mode=mode, changes=changes, path=[[b.id, 1]], body=b.id, line=b.line, col=b.col})
+    res = focus("focus", code, null)
+    assert res.focus.value == "4"
+    assert res.results[3].value.startsWith("cannot change 'total' on line 6:")
+    at = code.find("y = x") - 1
+    wrong = focus("focusEdit", code.replace("y = x", "total += x"), [at, [5, "total += x"], code.size - at - 5])
+    assert wrong.focus.value.startsWith("cannot change 'total' on line 3:")
+    run({source=code, mode="all"})
+
+test "guards below each other are one statement":
+    code = "x = 5\n{ x == 1 }: \"one\"\n{ x == 5 }: \"five\"\n{        }: \"many\"\nx + 1"
+    assert shows(code, "restart") == ["5", "\"five\"", "6"]
+    assert shows(code.replace("x = 5", "x = 2")) == ["2", "\"many\"", "3"]
+
+test "a parse error says what is wrong in the words of the command line":
+    assert shows("x = )", "restart") == ["parse error: expected a value"]
+    assert shows("x 3 = 4", "restart") == ["parse error: unexpected `=`"]
+    assert shows("x = 1 +", "restart") == ["parse error: missing a value"]
+    assert shows("x = (1", "restart") == ["parse error: missing `)`?"]
 
 io.shell('kill "$0"; rm -r "$1"', PID, DIR)

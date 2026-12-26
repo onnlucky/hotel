@@ -27,22 +27,50 @@ opensText = line ->
     m = TEXT_OPEN.match(line)
     m and m[1]
 
+# whether line n starts a guard, `{ condition }:`: the bracket that closes its `{` (the condition may
+# go on below, and have brackets and texts) has a `:` after it
+CLOSES = ["{"="}", "("=")", "["="]", "\""="\"", "'"="'"]
+startsGuard = lines, n ->
+    if not lines[n].startsWith("{") or lines[n].startsWith("{{"): return false
+    open = List.mutable                # what closes the brackets and texts that are open
+    var $n = n
+    while $n <= lines.size and ($n == n or not startsStatement(lines[$n])):
+        l = lines[$n]
+        var $i = 0
+        while $i < l.size:
+            $i += 1
+            c = l[$i]
+            inText = open.size > 0 and (open[-1] == "\"" or open[-1] == "'")
+            { c == "\\" }: $i += 1
+            { open.size > 0 and c == open[-1] }:
+                open.pop
+                if open.isEmpty: return l[$i + 1:].trim.startsWith(":")
+            { inText }: if c == "(" and open[-1] == "\"" and l[$i - 1] == "$": open.add(")")
+            { c == "#" }: break
+            { CLOSES.has(c) }: open.add(CLOSES[c])
+        $n += 1
+    false
+
 # returns a list of {from, line, text}: first line, last line with code (where the value is
-# shown) and the source text, line numbers are 1-based; the lines of a `"""` or `'''` text, up to
-# the line of its closing quotes, start nothing
+# shown) and the source text, line numbers are 1-based; guards
+# below each other are one statement; the lines of a `"""` or `'''` text, up to the line of its
+# closing quotes, start nothing
 statementsOf = source ->
     lines = source.split("\n", trim=false, keepempty=true)
     res = List.mutable
     var $from = 0
     var $last = 0
     var $inText = null
+    var $guards = false # the statement is guards
     lines.each: l, n ->
         if $inText:
             if l.trim.startsWith($inText): $inText = null
             if $from > 0: $last = n
             continue
         $inText = opensText(l)
-        if startsStatement(l):
+        guard = startsGuard(lines, n)
+        if startsStatement(l) and not (guard and $guards):
+            $guards = guard
             if $from > 0: res.add({from=$from, line=$last, text=lines[$from:n - 1].join("\n")})
             $from = n
         if $from > 0 and isCode(l): $last = n
