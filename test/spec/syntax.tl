@@ -17,7 +17,7 @@ test "multiple value returns assigning to new variables":
     assert_mutable_y = -> assert y == 100
     assert x == 42
     assert y == 43
-    assert z == null
+    assert isUndefined(z)
     y = 100
     assert_mutable_y()
 

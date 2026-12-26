@@ -109,7 +109,7 @@ function token(stream, state) {
   const q = stream.peek()
   if (q === '"' || q === "'") { stream.next(); state.inString = q; return token(stream, state) }
   if (stream.match(/^0x[0-9a-fA-F_]+|^0b[01_]+|^\d[\d_]*(\.\d[\d_]*)?(f(?![\w$]))?/)) return "number"
-  if (stream.match(/^->|^[-+*\/%<>=!&|^~?:]+/)) return "operator"
+  if (stream.match(/^->|^\.\.|^[-+*\/%<>=!&|^~?:]+/)) return "operator"
   const word = stream.match(/^\$?[A-Za-z_][\w$]*/)
   if (word) {
     const w = word[0]

@@ -36,17 +36,12 @@ line that has nothing to do with it, also on a comment.
 Go over the APIs where varargs should be acceptable, but aren't: the collections, Bytes and hashes are
 done, the other modules not.
 
-`*rest` parses as a plain parameter: implement it or make it a parse error.
-Spread a list into a call, `f(a, *xs)`, and into a `return`.
 A `match` that switches on a value, next to guards.
 `defer` runs cleanup when its scope ends, also when it throws.
 
 `[3, 1, 2].sort(a, b -> b - a)`, as in JavaScript, gives `[2, 1, 3]` without an error: the function
 answers "a goes first" with true or false, and any number is true. Take the sign of a number, as
 `compare` gives, or throw for what is not a boolean (`sort_by` in src/natives/iterate.rs).
-
-`a, b = [1, 2]` makes a the whole list and b null, without an error. It assigns multiple return
-values, a list is one. Take lists apart too, or warn; `a, b = 1, 2` is a parse error now.
 
 `"failed: $e"` and `print e` of an Error write its whole stack, only `e.msg` is the message; and an
 Error has no `message`. Text of an Error could be `Error: message`, with the stack asked for.

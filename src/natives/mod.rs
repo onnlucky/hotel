@@ -26,6 +26,7 @@ pub mod objects;
 pub mod params;
 pub mod regex;
 pub mod sets;
+pub mod spread;
 pub mod strings;
 pub mod tables;
 pub mod tasks;
@@ -59,6 +60,7 @@ pub fn install(vm: &mut Vm) {
     classes::install(vm);
     frames::install(vm);
     journals::install(vm);
+    spread::install(vm);
     process::install(vm);
     process::install_system(vm);
     crate::trace::install(vm);
@@ -98,7 +100,7 @@ fn methods_of(vm: &mut Vm, kind: &'static str) -> Option<Gc<crate::collections::
 /// the natives that scripts call most, of those that end at once: see Native::leaf
 fn mark_leafs(vm: &mut Vm) {
     for name in [
-        "bool", "not", "xor", "__list", "__map", "__set", "__object", "eq", "neq", "compare", "lt", "lte", "gt", "gte",
+        "bool", "not", "xor", "__list", "__map", "__set", "__object", "_values", "_unpack", "_args_rest", "_object_spread", "_map_spread", "eq", "neq", "compare", "lt", "lte", "gt", "gte",
         "add", "sub", "mul", "div", "idiv", "fdiv", "mod", "pow", "neg", "bnot", "band", "bor", "bxor", "lsh", "rsh",
         "rrsh", "sqrt", "isUndefined", "isDefined", "isNull", "isBool", "isInt", "isFloat", "isBignum", "isDecimal",
         "isNumber", "isString", "isList", "isObject", "isFunction", "isSet", "isMap", "isBytes", "isMutableBytes",

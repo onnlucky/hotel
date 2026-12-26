@@ -516,7 +516,12 @@ var hotelEdits = (() => {
       if (!p.length) continue
       p = p.filter(t => !isId(t, "mut") && t.k !== "life")
       if (ctx.lang === "python" && p.length === 1 && isOp(p[0], ["*", "/"])) continue
-      if (ctx.lang !== "python") while (p.length > 1 && isOp(p[0], ["&", "*", "&&", "..."])) p = p.slice(1)
+      // the rest of the arguments: `...xs` (javascript), `*xs` (python), `xs ...T` (go)
+      const rest = p.length > 1 && (isOp(p[0], { javascript: "...", python: "*" }[ctx.lang] ?? "") || (ctx.lang === "go" && isOp(p[1], "...")))
+      if (rest) { const r = p[0].k === "id" ? p[0] : p[1]; if (r.k === "id") { out.push([H(".."), H(r.v)]); continue } }
+      if (ctx.lang !== "python") while (p.length > 1 && isOp(p[0], ["&", "*", "&&"])) p = p.slice(1)
+      const pat = isOp(p[0], ["[", "(", "{"]) && pattern(ctx.lang === "javascript" || ctx.lang === "python" ? p : p.slice(0, closeOf(p, 0) + 1), ctx)
+      if (pat) { out.push(pat); continue }
       const name = p[0]
       if (!name || name.k !== "id") { out.push(expr(p, ctx)); continue }
       if (dropSelf && out.length === 0 && /^(self|this)$/.test(name.v)) continue
@@ -524,6 +529,49 @@ var hotelEdits = (() => {
       out.push(eq >= 0 ? [H(name.v), H("(="), ...withSp(expr(p.slice(eq + 1), ctx), false), H(")")] : [H(name.v)])
     }
     return out
+  }
+  // `...xs` (javascript), `*xs` and `**m` (python) and `xs...` (go) give the elements of xs: `..xs`
+  function spreads(ts, ctx) {
+    const L = ctx.lang
+    if (L === "rust") return ts
+    const starts = k => { let p = k - 1; while (ts[p]?.k === "nl") p--; return p < 0 || isOp(ts[p], ["(", "[", "{", ","]) || isId(ts[p], "return") }
+    if (L === "go") {
+      for (let i = 1; i < ts.length; i++) {
+        if (!isOp(ts[i], "...") || !(i === ts.length - 1 || isOp(ts[i + 1], ")"))) continue
+        let from = i
+        while (from > 0 && !isOp(ts[from - 1], ["(", ","])) from = closes(ts[from - 1]) ? openOf(ts, from - 1) : from - 1
+        if (from < 0 || from === i) continue
+        ts = [...ts.slice(0, from), H("..", ts[from].sp), ...withSp(ts.slice(from, i), false), ...ts.slice(i + 1)]
+      }
+      return ts
+    }
+    return ts.map((t, k) => (L === "javascript" ? isOp(t, "...") : isOp(t, ["*", "**"]) && k + 1 < ts.length) && starts(k) ? { ...H("..", t.sp), dict: t.v === "**" } : t)
+  }
+  // what takes a value apart: `[a, b]`, `(a, b)` and in javascript `{a, b: x}`, as the hotel pattern;
+  // null when hotel has none for it (defaults)
+  function pattern(ts, ctx) {
+    ts = noNl(ts).filter(t => !isId(t, "mut") && !isId(t, "ref"))
+    while (ctx.lang === "rust" && isOp(ts[0], "&")) ts = ts.slice(1)
+    if (!ts.length || findTop(ts, t => isOp(t, ["=", ":"])) >= 0) return null
+    if (isOp(ts[0], ["...", "*"]) && ts.length === 2) return [H(".."), H(ts[1].v)]
+    if (!isOp(ts[0], ["[", "(", "{"]) || closeOf(ts, 0) !== ts.length - 1) return expr(ts, ctx)
+    const parts = commas(ts.slice(1, -1)).filter(p => p.length)
+    if (!isOp(ts[0], "{")) {
+      // javascript leaves out what it skips: [a, , b]
+      const all = ctx.lang === "javascript" ? commas(ts.slice(1, -1)) : parts
+      if (all.length && !all[all.length - 1].length) all.pop()
+      const ps = all.map(p => p.length ? pattern(p, ctx) : [H("_")])
+      return ps.includes(null) ? null : [H("["), ...withSp(joinList(ps), false), H("]")]
+    }
+    if (ctx.lang !== "javascript") return null
+    if (parts.every(p => p.length === 1 && p[0].k === "id")) return [H("{{"), ...withSp(joinList(parts), false), H("}}")]
+    const fs = parts.map(p => {
+      const key = p[0]
+      if (key.k !== "id" || (p.length > 1 && !isOp(p[1], ":"))) return null
+      const to = p.length === 1 ? [H(key.v)] : pattern(p.slice(2), ctx)
+      return to && [H(key.v + "="), ...withSp(to, false)]
+    })
+    return fs.includes(null) ? null : [H("{"), ...withSp(joinList(fs), false), H("}")]
   }
   const paramList = (ps, sp = true) => ps.length ? withSp(joinList(ps), sp) : []
   // `a, b ->` of a function (or `->` without parameters)
@@ -621,7 +669,7 @@ var hotelEdits = (() => {
   function entry(e, ctx, shorthand) {
     e = noNl(e)
     const colon = findTop(e, t => isOp(t, ":"))
-    if (colon < 0) return shorthand && e.length === 1 && e[0].k === "id" ? [H(e[0].v + "=" + e[0].v)] : expr(e, ctx)
+    if (colon < 0) return shorthand && e[0]?.v !== ".." && e.length === 1 && e[0].k === "id" ? [H(e[0].v + "=" + e[0].v)] : expr(e, ctx)
     const key = e.slice(0, colon)
     const k = key.length === 1 && (key[0].k === "id" || key[0].k === "str" || key[0].k === "num") ? key[0].v : "(" + str(expr(key, ctx)) + ")"
     return [H(k + "="), ...withSp(expr(e.slice(colon + 1), ctx), false)]
@@ -654,7 +702,9 @@ var hotelEdits = (() => {
         if (inAt > 0 && findTop(inner, u => isId(u, "for"), forAt + 1) < 0) {
           const v = commas(noNl(inner.slice(forAt + 1, inAt))).map(p => p.filter(u => !isOp(u, ["(", ")"])))
           const e = expr(noNl(inner.slice(0, forAt)), ctx), s = expr(noNl(inner.slice(inAt + 1, ifAt < 0 ? inner.length : ifAt)), ctx)
-          const ps = v.map(p => [H(str(p))]), same = v.length === 1 && str(e) === str(v[0])
+          const own = /^enumerate\(|\.items\(\)$/.test(str(noNl(inner.slice(inAt + 1, ifAt < 0 ? inner.length : ifAt))))
+          const vs = v.map(p => [H(str(p))]), ps = vs.length > 1 && !own ? [[H("["), ...withSp(joinList(vs), false), H("]")]] : vs
+          const same = v.length === 1 && str(e) === str(v[0])
           let c = wrap(s)
           if (ifAt > 0) c = [...c, H(".filter("), ...arrow(ps, false), ...withSp(expr(noNl(inner.slice(ifAt + 1)), ctx)), H(")")]
           if (!same || ifAt < 0) c = [...c, H(".map("), ...arrow(ps, false), ...withSp(e), H(")")]
@@ -663,12 +713,16 @@ var hotelEdits = (() => {
       } else if (isOp(t, "{") && L === "python") {
         const parts = commas(noNl(inner)).filter(p => p.length)
         if (!parts.length) out = [H("[=]", t.sp)]
-        else if (findTop(parts[0], u => isOp(u, ":")) >= 0) out = [H("[", t.sp), ...elements(inner, p => entry(p, ctx)), H("]")]
+        // {**d, "x": 1}: the spreads are ".." by now, only a set or dict with a pair or `**` gets here
+        else if (parts.every(p => p[0].v === ".." && p[0].dict)) out = [H("[=, ", t.sp), ...elements(inner, p => expr(p, ctx)), H("]")]
+        else if (parts.some(p => p[0].dict || findTop(p, u => isOp(u, ":")) >= 0)) out = [H("[", t.sp), ...elements(inner, p => entry(p, ctx)), H("]")]
         else out = [H("[|", t.sp), ...elements(inner, p => expr(p, ctx)), H("|]")]
       } else if (isOp(t, "{") && L === "javascript") {
         const parts = commas(noNl(inner)).filter(p => p.length)
-        const named = parts.every(p => p[0].k === "id" && (p.length === 1 || isOp(p[1], ":")))
+        const spread = p => p[0].v === ".."
+        const named = parts.every(p => spread(p) || (p[0].k === "id" && (p.length === 1 || isOp(p[1], ":"))))
         if (!parts.length) out = [H("[=]", t.sp)]
+        else if (parts.every(p => p.length === 1 && p[0].k === "id")) out = [H("{{", t.sp), ...elements(inner, p => expr(p, ctx)), H("}}")]
         else out = [H(named ? "{" : "[", t.sp), ...elements(inner, p => entry(p, ctx, true)), H(named ? "}" : "]")]
       } else if (isOp(t, "{") && L === "rust" && ts[i - 1]?.k === "id" && /^[A-Z]/.test(ts[i - 1].v)) {
         // Point { x: 1, y } -> Point(x=1, y=y)
@@ -900,6 +954,7 @@ var hotelEdits = (() => {
     if (!ts || !ts.length) return []
     ts = ts.filter(t => t.k !== "attr")
     ts = macros(ts, ctx)
+    ts = spreads(ts, ctx)
     ts = lambdas(ts, ctx)
     ts = literals(ts, ctx)
     if (ctx.lang === "python") ts = chains(ts)
@@ -1077,11 +1132,11 @@ var hotelEdits = (() => {
 
   // the tokens of the statement ts starts (declarations and such), as hotel writes them
   const statementToks = (ts, ctx) => simple({ toks: ts }, ctx)[0]?.toks ?? expr(ts, ctx)
-  // `a, b = x, y` assigns at once: `a, b = (return x, y)`
+  // `a, b = x, y` assigns at once, in hotel too
   const several = (lhs, rhs, ctx) => {
     const ls = commas(noNl(lhs)), rs = commas(noNl(rhs))
     if (ls.length < 2 || rs.length !== ls.length) return null
-    return assign(joinList(ls.map(p => expr(p, ctx))), [H("(return"), ...withSp(joinList(rs.map(p => expr(p, ctx)))), H(")")])
+    return assign(joinList(ls.map(p => pattern(p, ctx) ?? expr(p, ctx))), joinList(rs.map(p => expr(p, ctx))))
   }
 
   // a statement that is not a block, as hotel nodes
@@ -1130,6 +1185,17 @@ var hotelEdits = (() => {
       const at = findTop(ts, t => isOp(t, "="))
       const s = at > 0 && several(ts.slice(0, at), ts.slice(at + 1), ctx)
       if (s) return keep(s)
+      // python takes a list apart: `[a, b] = xs`; a function of the script gives several values
+      // (`return a, b`), which `a, b = f()` takes
+      if (L === "python" && at > 0 && findTop(ts, t => isOp(t, "="), at + 1) < 0) {
+        const value = ts.slice(at + 1), own = value[0]?.k === "id" && isOp(value[1], "(") && closeOf(value, 1) === value.length - 1
+        const lhs = commas(ts.slice(0, at)), one = lhs.length === 1 && isOp(lhs[0][0], ["(", "["]) && closeOf(ts, 0) === at - 1
+        const inner = one ? commas(ts.slice(1, at - 1)) : lhs
+        if ((one || lhs.length > 1) && !(own && !inner.some(p => isOp(p[0], ["*", "(", "["])))) {
+          const to = inner.map(p => pattern(p, ctx))
+          if (!to.includes(null)) return keep(assign([H("["), ...withSp(joinList(to), false), H("]")], expr(value, ctx)))
+        }
+      }
     }
     // print(a, b) -> print a, b
     if (isId(first, "print") || (L === "javascript" && isId(first, "console")) || (L === "go" && isId(first, "fmt")) || (L === "rust" && first.k === "mac")) {
@@ -1144,8 +1210,14 @@ var hotelEdits = (() => {
     }
     // javascript and rust destructuring: [a, b] = x and (a, b) = x
     const eq = findTop(ts, t => isOp(t, "="))
-    if (eq > 0 && isOp(first, ["[", "("]) && closeOf(ts, 0) === eq - 1)
+    if (eq > 0 && isOp(first, ["[", "("]) && closeOf(ts, 0) === eq - 1) {
+      const value = noNl(ts.slice(eq + 1))
+      const s = isOp(value[0], first.v) && closeOf(value, 0) === value.length - 1 && several(ts.slice(1, eq - 1), value.slice(1, -1), ctx)
+      if (s) return keep(s)
+      const to = L !== "python" && pattern(ts.slice(0, eq), ctx)
+      if (to) return keep(assign(to, expr(value, ctx)))
       return keep(assign(joinList(commas(ts.slice(1, eq - 1)).map(p => expr(p, ctx))), expr(ts.slice(eq + 1), ctx)))
+    }
     return keep(expr(ts, ctx))
   }
   // go and javascript declarations separated by commas: `let a = 1, b = 2`, but not `var a, b = f()`
@@ -1163,7 +1235,14 @@ var hotelEdits = (() => {
     if (L === "go") names = joinList(commas(names).map(p => p.slice(0, 1)))
     names = names.filter(t => !isId(t, "mut"))
     let target
-    // destructuring: [a, b] and (a, b) become `a, b`; {a, b} = o becomes `a = o.a` ...
+    // destructuring: [a, b] = x, (a, b) = x and {a, b} = o are patterns in hotel too; with what those
+    // do not have (defaults), {a, b} = o becomes `a = o.a` ...
+    if (names.length && eq >= 0 && isOp(names[0], ["[", "(", "{"]) && closeOf(names, 0) === names.length - 1) {
+      const value = noNl(d.slice(eq + 1))
+      const s = isOp(value[0], names[0].v) && !isOp(value[0], "{") && closeOf(value, 0) === value.length - 1 && several(names.slice(1, -1), value.slice(1, -1), ctx)
+      const to = !s && pattern(names, ctx)
+      if (s || to) return [{ ...n, toks: s || assign(to, expr(d.slice(eq + 1), ctx)), cm: n.cm }]
+    }
     if (names.length && isOp(names[0], "{") && eq >= 0 && L === "javascript") {
       const o = expr(d.slice(eq + 1), ctx), simpleO = o.length === 1
       if (simpleO) {
@@ -1246,20 +1325,19 @@ var hotelEdits = (() => {
     else if (ctx.lang === "rust" && /\.(iter|iter_mut|into_iter|chars)\(\)$/.test(ov) && !/\.chars\(\)$/.test(ov)) over = over.slice(0, -4)
     else if (ctx.lang === "javascript" && (m = /^Object\.entries\((.*)\)$/s.exec(ov))) { over = lex(m[1], "javascript").filter(t => t.k !== "eol"); swap = null }
     else if (ctx.lang === "python" || ctx.lang === "rust" || ctx.lang === "javascript") swap = undefined
-    let ps = vars.map(v => [H(str(v))]), unpack = []
+    let ps = vars.map(v => pattern(v, ctx) ?? [H(str(v))])
     if (swap && ps.length === 2) ps = [ps[1], ps[0]]
-    // the elements are lists: `for a, b in pairs` takes them apart (indexes start at 1)
+    // the elements are lists: `for a, b in pairs` takes them apart
     if (swap === undefined && ps.length > 1) {
-      unpack = ps.map((p, k) => node([...p, H("=", true), H(`e[${k + 1}]`, true)]))
-      ps = [[H("e")]]
+      ps = [[H("["), ...withSp(joinList(ps), false), H("]")]]
     }
-    return { toks: [...withSp(wrap(expr(over, ctx)), false), H(".each:"), ...arrow(ps)], unpack }
+    return { toks: [...withSp(wrap(expr(over, ctx)), false), H(".each:"), ...arrow(ps)] }
   }
   // the loop variables: `a, b`, `(a, b)`, `[a, b]`
   const loopVars = ts => {
     ts = noNl(ts).filter(t => !isId(t, ["const", "let", "var", "mut"]) && !isOp(t, "&"))
     if (isOp(ts[0], ["(", "["]) && closeOf(ts, 0) === ts.length - 1) ts = ts.slice(1, -1)
-    return commas(ts).filter(p => p.length).map(p => p.filter(t => !isOp(t, ["(", ")"])))
+    return commas(ts).filter(p => p.length)
   }
 
   // a node with a body, as hotel nodes. K() gives its body translated (n.kids is the body as it is).
@@ -1388,14 +1466,14 @@ var hotelEdits = (() => {
         if (r > 0) return header(counting(str(vars[0]), o.slice(0, r), o.slice(r + 1), o[r].v === "..=", ctx), n, kids)
       }
       const e = eachLoop(vars, over, ctx)
-      return header(e.toks, n, [...e.unpack, ...kids])
+      return header(e.toks, n, kids)
     }
     if (L === "javascript") {
       const inner = ts.slice(2, closeOf(ts, 1))
       const of = findTop(inner, t => isId(t, ["of", "in"]))
       if (of > 0) {
         const e = isId(inner[of], "in") ? eachLoop(loopVars(inner.slice(0, of)), [...inner.slice(of + 1), H(".keys")], ctx) : eachLoop(loopVars(inner.slice(0, of)), inner.slice(of + 1), ctx)
-        return header(e.toks, n, [...e.unpack, ...kids])
+        return header(e.toks, n, kids)
       }
       return cFor(splitTop(inner, t => isOp(t, ";")), n, kids, ctx)
     }

@@ -526,6 +526,23 @@ frameHas = frame, name ->
         if n and toString(n) == name: return true
     false
 
+# the names (fields, elements) that `[a, {{x}}, ..rest]` in the targets of an assignment or in the
+# parameters of a function assign, in order, as the compiler has them (patternLeaves there)
+leavesOf = ts(=null) ->
+    out = List.mutable
+    walk = t ->
+        { isList(t) }: t.each: x -> walk(x)
+        { not isObject(t) }: out.add(t)
+        { t?type == "patternarg" }: walk(t.pattern)
+        { t?type == "listpattern" }: walk(t.items)
+        { t?type == "mappattern" }: t.map.each: e -> walk(e.v)
+        { t?type == "objectpattern" }: t.fields.each: e -> walk(e?names or e.v)
+        { t?type == "rest" and not t?name }: null
+        {}: out.add(t)
+    walk(ts or [])
+    out.toList
+isAssignedName = t -> isObject(t) and (t?type == "local" or t?type == "newvar" or t?type == "rest")
+
 traceKind = stm ->
     if not isObject(stm): return "whole"
     t = stm?type
@@ -689,7 +706,7 @@ analyze = text, ast, prev ->
         to = assignedName(stm)
         if to: addName(to.name, to?pos)
         if isObject(stm) and stm?type == "multiassign":
-            (stm?multi or []).each: t -> if isObject(t) and (t?type == "local" or t?type == "newvar"): addName(t.name, t?pos)
+            leavesOf(stm?multi).each: t -> if isAssignedName(t): addName(t.name, t?pos)
         if not kind:
             # a function or class defined in the body: its value kept in a hidden point
             if to and isNumber(to?pos) and stm?value != null: return [hiddenPoint(to.name, to.pos), TRACE_FIRST]
@@ -710,7 +727,7 @@ analyze = text, ast, prev ->
             return [id, TRACE_RETURN]
         # `a, b = f()`: all values f gives, which pass on to the names (the names in multi, see place)
         if kind == "multi":
-            points[id] = Object.set(points[id], {multi=(stm?multi or []).map(t -> (isObject(t) and (t?type == "local" or t?type == "newvar") and t.name) or null).toList})
+            points[id] = Object.set(points[id], {multi=leavesOf(stm?multi).map(t -> (isAssignedName(t) and t.name) or null).toList})
             return [id, TRACE_VALUES]
         if all: return [id, TRACE_VALUES]
         [id, TRACE_FIRST]
@@ -734,7 +751,7 @@ analyze = text, ast, prev ->
         outer = $parent
         $parent = id
         # the parameters (not `this.x` fields), kept in hidden points
-        (params or []).each: p ->
+        leavesOf(params).each: p ->
             if not isObject(p) or p?type == "field" or not isString(p?name) or not isNumber(p?pos): continue
             addName(p.name, p.pos)
             bodies[id].params.add([p.name, hiddenPoint(p.name, p.pos, true)])
@@ -1355,7 +1372,8 @@ framesOf = statements, n, frames, entries ->
             {        }: step).toList
         locals = List.mutable
         (f.locals or Map.mutable).each: name, v ->
-            if "$name".startsWith("."): continue
+            # hidden, or a parameter that is a pattern
+            if [".", "[", "{"].any(c -> "$name".startsWith(c)): continue
             locals.add({name="$name", value=preview(v), id=keep(v), open=isContainer(v)})
         body = { f.run }: f.run[5]
                {       }: null
@@ -1501,7 +1519,7 @@ compileErrorResult = statement, prev, e, said(=null) ->
         unfinished = not hint and try(unfinishedAt(statement.text, parsed[2]), null)
         shown = { hint       }: "parse error: $(hint.label)"
                 { unfinished }: "parse error: missing $(parsed[1]["parse error: ".size + 1:])"
-                {            }: "parse error: $(parsehint.inWords(parsed[1]))"
+                {            }: "parse error: $(parsehint.inWords(parsed[1], statement.text, parsed[2]))"
         at = unfinished or parsed[2]
         return {source=statement.text, frame=prev, status="error", value=shown, id=null, errorAt=at, hint=hint}
     {source=statement.text, frame=prev, status="error", value=msg, id=null, said=said}

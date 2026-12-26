@@ -2222,17 +2222,43 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn no_member(&mut self, target: &Value, name: &Sym) -> Step {
+        Step::Throw(self.no_member_error(target, name))
+    }
+
+    pub(crate) fn no_member_error(&mut self, target: &Value, name: &Sym) -> Value {
         if name.ptr_eq(&self.syms.set) {
-            return Step::Throw(self.error(format!(
+            return self.error(format!(
                 "cannot set a field of {}: it is not mutable (use Object.set(o, {{x=v}}), or a class with 'var x')",
                 self.preview(target)
-            )));
+            ));
         }
         if target.is_undef() {
-            return Step::Throw(self.undefined_error(format!("undefined has no '{}'", name), target));
+            return self.undefined_error(format!("undefined has no '{}'", name), target);
         }
         let hint = crate::preview::suggest_member(self, target, name);
-        Step::Throw(self.error(format!("{} has no '{}'{}", self.preview(target), name, hint)))
+        self.error(format!("{} has no '{}'{}", self.preview(target), name, hint))
+    }
+
+    /// a call whose arguments are values already, made as the interpreter does: an undefined one is an
+    /// error unless the function takes it, one that it takes lazily is passed as a thunk
+    pub(crate) fn call_evaluated(&mut self, args: Args) -> Flow {
+        let size = args.data.len() as u32;
+        let mut call = CallEntry { args: gc(args), at: 2, size, flags: 0 };
+        for at in 0..size as usize {
+            call.at = at as u32 + 2;
+            let v = &call.args.data[at];
+            if self.call_is_lazy(&call) {
+                if !matches!(v, Value::Lazy(_) | Value::LazyData(_)) {
+                    let v = Value::LazyData(gc(v.clone()));
+                    call.args_mut().data[at] = v;
+                }
+            } else if v.is_undef() && !self.call_takes_undefined(&call) {
+                let v = v.clone();
+                let Step::Throw(e) = self.undefined_argument(&call, &v) else { unreachable!() };
+                return Flow::Throw(e);
+            }
+        }
+        Flow::Call(call.args)
     }
 
     #[cold]
@@ -2279,7 +2305,7 @@ impl Vm {
 
     /// may a call on target be done here, without Vm::invoke: no other task holds its lock
     #[inline(always)]
-    fn may_call_now(&self, target: &Value) -> bool {
+    pub(crate) fn may_call_now(&self, target: &Value) -> bool {
         match crate::task::lock_of(target) {
             None => true,
             Some(l) => (l.is_free() || l.owned_by(&self.task)) && self.scheduler.is_none(),
@@ -2288,7 +2314,7 @@ impl Vm {
 
     /// is m, that the name of a call on target gave, just a value: the result of that call
     #[inline(always)]
-    fn is_field(&self, target: &Value, m: &Value) -> bool {
+    pub(crate) fn is_field(&self, target: &Value, m: &Value) -> bool {
         let plain = match m {
             // (their methods are the VM's own, without a `call`)
             Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Big(_) | Value::Dec(_) => true,

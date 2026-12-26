@@ -187,7 +187,9 @@ m[k] += 1                    # also on an index (MutableMap, MutableList) and a 
 c += 1 if done               # a postfix if/unless makes the whole op-assign conditional (compiler)
 f(n += 1)                    # op-assign is an expression: passes the new value (also `[n += 1]`)
 var $total = 0               # `$` is just a legal name char; convention for mutables
-a, b = f()                   # multiple return values: `return 1, 2`
+a, b = f()                   # multiple return values: `return 1, 2`; a name that gets none is undefined
+a, b = b, a                  # several values, all evaluated first; another number of them does not compile
+[x, ..rest] = xs             # patterns take a value apart, see "Several values, spread and patterns"
 x, var y, z = f()            # mix new immutable/mutable bindings
 ```
 Indentation is significant (like Python); `;` separates statements on one line. A line that
@@ -332,11 +334,13 @@ d = (x(=10) -> x)                 # default value (no space before `(`); `x(@Num
                                   # write `x(=null)` for an optional one
                                   # a literal default is that value; any other is evaluated when the
                                   # argument is missing (or undefined): `(x, y(=x * 2) -> ...)`
+f = a, ..rest -> rest.size        # `..rest`, last: the list of the other positional arguments
+f(..xs, 1);  f(..[y=2, x=1])      # spread a list or set; a Map or object gives named arguments
+g = -> f(..args)                  # passes on all arguments, names and block included
 args, args[2:], args["name"]      # inside any function: all args, rest, named
 args.block(1)                     # calls the block (also without parens), throws "f expects a block"
                                   # if there is none; `args["block"]` is the block itself (undefined
                                   # if none), `args.has("block")` tells if there is one
-                                  # (`*rest` parses but is NOT implemented; use args[2:])
 obj.method                        # NO parens needed: this *calls* method (also a function stored
                                   # in a field: read it with Object.get(obj, "fn"))
 obj.method(1)
@@ -361,10 +365,31 @@ only gets the element. `find(fn)` takes a function as the predicate (`indexOf` f
 `return` takes guards or an `if` with a block like an assignment does (`return { x > 0 }: "pos"`
 with `{ }: "neg"` lined up below); `return if done` without a block is a postfix if.
 `return` inside a block returns from the *enclosing function* (non-local return), or from the
-enclosing `( )` scope: `v = (if x: return 1; 2)` is 1 or 2, while `if x: return 1` in a
+enclosing `( )` scope: `v = (return 1 if x; 2)` is 1 or 2, while `if x: return 1` in a
 function body returns.
 `continue`/`break` work inside `each:`, `loop:`, `while` blocks.
 `goto f(x)` is a tail call (no stack growth).
+
+### Several values, spread and patterns
+```hotel
+a, b = 1, 2                       # `a, b = [1, 2]` is a compile error, a list is one value: `= ..[1, 2]`
+a, ..rest = ..xs                  # `..xs` gives its elements as values, not strict: too few leaves names
+..init, last = f()                # undefined, too many are dropped; `..name` (once) takes the others
+[..xs, 4]  [|..a, ..b|]           # spread in a List, Set; `return ..xs` returns the elements
+["k"=1, ..m]  [=, ..m]  {..o, x=5}  # in a Map (one with only spreads starts with `=,`), object: last wins
+[x, [y, z]] = v                   # patterns are strict: exactly as many elements, else it throws
+[x, ..] = v;  [x, ..more] = v     # `..` allows more
+{{name, age}} = p;  {name=n} = p  # members of an object, read as `p.name`
+["host"=h, port=p] = m            # keys of a Map; one it does not have throws
+xs[1], o.f, var n = 1, 2, 3       # targets: names, `var`, elements, fields, patterns
+pairs.each: [k, v] -> ...         # patterns as parameters of functions and blocks (names only, no
+f = [a, b], {{x}}, c(=1) -> ...   # default); not of a class, there `[a, b] = v` in the body declares fields
+```
+Spreading null, a number or a String throws; a mutable value another task is in a call on is waited for. An assignment of several values has no value and takes no
+postfix `if`. How it works: ordinary calls and assignments compile as before; with a `..` or a pattern the
+compiler calls the natives in `src/natives/spread.rs` (`_call_spread`, `_send_spread`, `_object_spread`,
+`_map_spread`, `_values`, `_args_rest`, and `_unpack`, which gets the pattern as data and gives all its
+leaves in order as several values). Spec: `test/spec/patterns.tl`.
 
 ### Control flow
 ```hotel

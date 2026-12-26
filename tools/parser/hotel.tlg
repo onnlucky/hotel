@@ -100,8 +100,13 @@ mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
         | pos=pos "{"..@"a closing '}'" "}"                     type=<object>
      map: pos=pos "[".. CI data=mapitems @"a closing ']'" .."]" type=<map>
         | pos=pos "[".."=" @"a closing ']'" .."]"               type=<map>
+// `[..m, a=1]` is a map as one `key=` shows it; for only maps to spread that is `[=, ..m]`
    items: i=item is=(eov.. item)*                             -> prepend(is, i)
-mapitems: i=(n=mkey ."=" !"="..@"a value" v=elem) is=(eov.. mitem)* -> prepend(is, i)
+mapitems: "=" is=(eov.. spread)+                              -> is
+        | ss=(firsts)* i=(n=mkey ."=" !"="..@"a value" v=elem) is=(eov.. mitem)* -> concat(ss, prepend(is, i))
+  firsts: s=spread eov..                                     -> s
+// `..xs`: the elements of xs in a call, a list or a set, the keys and values of a map or an object
+  spread: pos=pos ".." v=expr type=<spread>
     key*: name
         | "\"" name=stext "\"" -> name
         | "'" name=sqkey "'" -> name
@@ -109,8 +114,10 @@ mapitems: i=(n=mkey ."=" !"="..@"a value" v=elem) is=(eov.. mitem)* -> prepend(i
         | num
     dkey: pos=pos name=name type=<ref>
     item: "{"..@"a closing '}'" names=dkey+(eov ..) .."}"
+        | spread
         | n=key .@"a '='" "="..@"a value" v=elem
    mitem: "{"..@"a closing '}'" names=dkey+(eov ..) .."}"
+        | spread
         | n=mkey .@"a '='" "="..@"a value" v=elem
 
      set: pos=pos "[|".. CI data=litems @"a closing '|]'" .."|]" type=<set>
@@ -118,7 +125,8 @@ mapitems: i=(n=mkey ."=" !"="..@"a value" v=elem) is=(eov.. mitem)* -> prepend(i
     list: pos=pos "[".. CI data=litems @"a closing ']'" .."]" type=<list>
         | pos=pos "["..@"a closing ']'" "]"                   type=<list>
   litems: i=litem !"=" is=(eov.. litem)*          -> prepend(is, i)
-   litem: opassign
+   litem: spread
+        | opassign
         | elem
 // a value with a `,` after it: `!f(), 2` runs only f() in a task, a `!` in mexpr2 takes statements
     elem: "!"."(".. pos=pos body=body ..")" &(. ",") type=<async>
@@ -159,6 +167,8 @@ mfunction: pos=pos as=fargs .arrow.. body=bodynl                                
          | "&&" pos=pos name=intro type=<lazycollect>
          | "&" pos=pos name=intro t=type? d=deflt? type=<lazy>
          | "*" pos=pos name=intro type=<collect>
+         | pos=pos ".." name=intro type=<rest>
+         | pos=pos !"(" pattern=pattern type=<patternarg>
          |  pos=pos name=intro t=type? d=deflt? type=<eager>
     fargs: a=farg as=(..",".. farg)* -> prepend(as, a)
          | "" -> tlListEmpty()
@@ -185,11 +195,62 @@ literal*: t=("true"|"false"|"null"|"undefined") !letter -> t
 unlesskw: t="unless" !letter -> t
   elsekw: t="else" !letter   -> t
     ref*: pos=pos !opname !reserved name=name type=<ref>
+// ---- PATTERNS ----
+
+// what takes a value apart, on the left of `=` or as a parameter, written as the literal of such a value:
+// `[a, b]` a list of two, `[a, ..rest]` one or more, `{{name, age}}` or `{name=n}` an object with these
+// fields, `["key"=v]` a map with these keys. A part is a name or a pattern. No @ in these: a list or a
+// guard starts the same
+ pattern: pos=pos "[".. CI map=patkeys .."]"                  type=<mappattern>
+        | pos=pos "[".. CI items=patitems .."]"               type=<listpattern>
+        | pos=pos "{".. CI fields=patfields .."}"             type=<objectpattern>
+patitems: i=patitem is=(eov.. patitem)*                       -> prepend(is, i)
+ patitem: patrest | patpart
+ patrest: pos=pos ".." name=intro type=<rest>
+        | pos=pos ".." type=<rest>
+ patpart: pattern
+        | element
+        | localvar
+        | newvar
+        | field
+        | pos=pos name=intro type=<local>
+ patkeys: i=patkey is=(eov.. patkey)*                         -> prepend(is, i)
+  patkey: n=mkey ."=" !"=".. v=patpart
+patfields: i=patfield is=(eov.. patfield)*                    -> prepend(is, i)
+patfield: "{".. names=patname+(eov ..) .."}"
+        | n=key ."=" !"=".. v=patpart
+ patname: pos=pos name=intro type=<local>
+ element: pos=pos target=ref "[".. key=garg .."]" type=<element>
+// `a, b = 1, 2`: names, patterns, one `..rest`, and also elements, `xs[i], xs[j] = xs[j], xs[i]`
+  target: patrest
+        | pattern
+        | element
+        | assign
+ targets: t=target ts=(.",". target)+                         -> prepend(ts, t)
+        | t=pattern                                           -> tlListFrom1(t)
+        | t=patrest                                           -> tlListFrom1(t)
+// `..xs` or several values
+  values: pos=pos items=asyncs type=<values>
+        | e=mexpr &eostm                                      -> e
+        | pos=pos items=mvals @"no `if` after several values" !(.postif) type=<values>
+// (first, as `!` alone takes statements)
+  asyncs: i=asyncv is=(.",".. mval)+                          -> prepend(is, i)
+  asyncv: "!"."(".. pos=pos body=body ..")" &(. ",") type=<async>
+        | "!". pos=pos rhs=logical &(. ",") type=<async>
+   mvals: i=mval is=(.",".. mval)*                            -> prepend(is, i)
+// (no postfix if: `a, b = 1, 2 if c` would be `1, (2 if c)`)
+    mval: spread
+        | "!". pos=pos rhs=logical type=<async>
+        | e=mfunction &eoexpr                                 -> e
+        | guards
+        | expr
+
 classkw*: ("mutable" sp+)? "class" sp+ first
   vparen: "(".. !classkw CI pos=pos e=mexpr ..")" -> process_paren(e, pos)
         | "(".. pos=pos guards=pglist ..")"                               -> process_paren_guards(guards, pos)
         | "(".. pos=pos body=body ..")" type=<scope>
    value: class
+        | &("[" | "{") f=function -> f
         | object
         | set
         | map
@@ -234,7 +295,8 @@ coperand: e=bitwise &cbound                                                  -> 
     args: e=arg es=(eov.. arg)* p=pos b=block?                               -> process_arg_block(prepend(es, e), b, p)
         | ""                                                                 -> tlListEmpty()
 mcallarg: v=mcall
-     arg: v=opassign
+     arg: spread=pos ".." v=expr
+        | v=opassign
         | n=name ."="!"=".@"a value" v=elem
         | v=expr
 opassign: pos=pos to=intro .op=op "="!"=".. @"a value" value=expr type=<assignop>
@@ -242,7 +304,7 @@ opassign: pos=pos to=intro .op=op "="!"=".. @"a value" value=expr type=<assignop
     garg: v=expr
     sarg: v=expr?
 
-     met: "."
+     met: "." !"."
         | "::"
         | m="?" &(.. first) -> m
         | m="!" &(.. first) -> m
@@ -382,7 +444,7 @@ selfref*: pos=pos !opname !reserved name=("return"|"goto"|"break"|"continue") !l
      stm: classdef
         | pos=pos to=intro .op=op "="!"=".. @"a value" value=mexpr &endstm type=<assignop>
         | to=assign ."="!"=".. @"a value" value=mexpr &endstm type=<assign>
-        | multi=(assign)+(.",".) ."="!"=".. @"a value" value=mexpr &endstm type=<multiassign>
+        | pos=pos multi=targets ."="!"=".. @"a value" value=values &endstm type=<multiassign>
         | to=localvar &endstm type=<assign>
         | to=newvar &endstm type=<assign>
         | e=mexpr &endstm                                                    -> e

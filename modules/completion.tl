@@ -90,10 +90,11 @@ docKeysNamed = name ->
 DEF_CLASS = Regex("^class +([A-Za-z_\$][A-Za-z0-9_\$]*)(.*)\$")
 DEF_NAME = Regex("^([A-Za-z_\$][A-Za-z0-9_\$]*) *= *([^=].*)\$")
 DEF_EXTEND = Regex("^extend +([A-Za-z_\$][A-Za-z0-9_\$]*)")
-ONE_PARAM = "((var|local) +|&|\\*|this\\.)*[A-Za-z_\$][A-Za-z0-9_\$]*"
+ONE_PARAM = "((var|local) +|&|\\.\\.|this\\.)*[A-Za-z_\$][A-Za-z0-9_\$]*"
 DEF_PARAMS = Regex("^($ONE_PARAM *(, *$ONE_PARAM *)*)?\$")
 
 # a line of code without the words before what it defines (`static to = ..`, `mutable class P`)
+NAME_HERE = Regex("^([A-Za-z0-9_\$]+)")
 MODIFIERS = ["static ", "local ", "var ", "mutable "]
 unmodified = code ->
     at = MODIFIERS.find(w -> code.startsWith(w))
@@ -109,7 +110,10 @@ arrowAt = text ->
         c = text[$i]
         if $depth == 0 and c == "-" and text[$i + 1] == ">": return $i, $plain
         if c == ")" or c == "]" or c == "}": $depth -= 1
-        else if c == "(" or c == "[" or c == "{": $depth += 1
+        else if c == "(" or c == "[" or c == "{":
+            # a pattern, `[a, b]`, counts as a name
+            if $depth == 0 and c != "(": $plain = $plain + "_"
+            $depth += 1
         else if $depth == 0: $plain = $plain + c
         if $depth < 0: return null
         $i += 1
@@ -156,6 +160,41 @@ commentAbove = lines, n, name ->
           {                            }: 0
     [first[end + 1:].trim].cat(text[2:].toList)
 
+# the names on the left of `=` in a line of code: `x = ..`, `a, b = ..`, `[a, {{x}}, ..rest] = ..`, not those
+# of fields and elements; empty for what is no assignment
+assignedNames = code ->
+    names = List.mutable
+    var $depth = 0
+    # whether a name was just read: another one, or a bracket, after it is no assignment to it
+    var $after = false
+    var $i = 1
+    while $i <= code.size:
+        c = code[$i]
+        if $after and (c == "[" or c == "{"): return []
+        if c == "," or c == "=": $after = false
+        { c == "[" or c == "{" }: $depth += 1; $i += 1
+        { c == "]" or c == "}" }: $depth -= 1; $i += 1
+        { c == "=" }:
+            if $depth <= 0: return bool(code[$i + 1] == "=", [], names.toList)
+            # the key of a part, `{x=a}`
+            if names.size > 0: names.pop
+            $i += 1
+        { c == " " or c == "," or (c == "." and code[$i + 1] == ".") }: $i += bool(c == ".", 2, 1)
+        { c == "\"" or c == "'" }:
+            end = code.find(c, $i + 1)
+            if not end: return []
+            names.add(null)
+            $i = end + 1
+        { }:
+            m = NAME_HERE.match(code[$i:])
+            if not m: return []
+            if $after: return []
+            $i += m[1].size
+            if m[1] != "var" and m[1] != "local":
+                names.add(m[1])
+                $after = true
+    []
+
 indentOf = line ->
     var $i = 1
     while line[$i] == " " or line[$i] == "\t": $i += 1
@@ -181,10 +220,7 @@ definitions = source ->
         owner = { classes.size > 0 and classes[-1][3] == indent }: classes[-1][2]
                 {                                              }: null
         bare = unmodified(code)
-        eq = indent == 0 and code.find("=")
-        if eq and code[eq + 1] != "=":
-            heads = code[:eq - 1].split(",").map(h -> unmodified(h.trim))
-            if heads.all(h -> isIdent(h)): tops.addAll(heads)
+        if indent == 0: tops.addAll(assignedNames(code).filter(h -> h and isIdent(h)))
         m = DEF_CLASS.match(bare)
         if m:
             defs.add({name=m[1], line=n, owner=owner, kind="class", sig=classParams(m[2]), value=null, text=commentAbove(lines, n, m[1])})

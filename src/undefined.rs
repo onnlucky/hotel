@@ -48,6 +48,8 @@ pub enum Cause {
     Key(Option<Value>),
     /// a field an object does not have
     Field(Str),
+    /// one of the values of `a, b = v`: which, how many there are, and whether v is one list
+    Value(usize, usize, bool),
     /// the first, last, largest, ... of something without elements
     Empty(Kind),
 }
@@ -73,6 +75,15 @@ impl Cause {
             Cause::Key(Some(k)) => format!("no key {} in the map", preview(k)),
             Cause::Key(None) => "no such key in the map".into(),
             Cause::Field(name) => format!("no field '{}' in the object", name),
+            Cause::Value(at, size, list) => {
+                let has = match size {
+                    0 => "there are none".into(),
+                    1 => "there is 1".into(),
+                    n => format!("there are {}", n),
+                };
+                let hint = if *list { ", a list; write `..` in front of it to get its elements" } else { "" };
+                format!("no value {}, {}{}", at, has, hint)
+            }
             Cause::Empty(kind) => format!("the {} is empty", kind.words().0),
         }
     }

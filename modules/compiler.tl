@@ -520,7 +520,118 @@ compile = (text, ast(=null) ->
             kind = { arg.type == "localarg" }: "local"
                    {                        }: "var"
             failAt(arg.pos, "'$kind $(arg.name)' on line ", ": only a class has '$kind' arguments")
+        if arg?type == "collect": failAt(arg.pos, "did you mean `..$(arg.name)` on line ", "? The rest of the arguments is written with `..`")
+        # a pattern and a `..rest` get names no other can have
+        if arg?type == "patternarg": return Object.set(arg, {name=patternText(arg.pattern)})
+        if arg?type == "rest": return Object.set(arg, {name="..$(arg.name)", rest=arg.name})
         arg
+
+    # the parameters of a function: its argspec, and the statements that start its body (see argdefaults)
+    parameters = scope, term ->
+        fargs = (term?as or []).map(arg -> plainArg(arg))
+        lastRest(fargs)
+        fargs.each: arg -> scope.addarg(arg.name, arg.pos)
+        return fargs.map(arg -> argspec(arg)), argdefaults(scope, fargs)
+    lastRest = fargs ->
+        fargs.each: arg, n ->
+            if arg?rest and n < fargs.size: failAt(arg.pos, "`$(arg.name)` on line ", " has to be the last parameter")
+
+    # ---- patterns, and `..` ----
+    # `[a, {{x}}, ..rest] = v`, `a, b = 1, 2`, and patterns as parameters: one call gives the values for
+    # all names in them, in order (_unpack and _values in src/natives/spread.rs), then these are stored
+    # as those of `a, b = f()` are
+
+    isPattern = t -> [|"listpattern", "objectpattern", "mappattern"|].has(t.type)
+
+    # the names (and fields and elements) in a pattern, in order, as what they are assigned to
+    patternLeaves = t ->
+        { t.type == "listpattern"         }: t.items.map(e -> patternLeaves(e)).flatten
+        { t.type == "mappattern"          }: t.map.map(e -> patternLeaves(e.v)).flatten
+        { t.type == "objectpattern"       }: t.fields.map(e -> (if e?names: return e.names
+                                                                patternLeaves(e.v))).flatten
+        { t.type == "rest" and not t?name }: []
+        { t.type == "rest"                }: [Object.set(t, "type", "local")]
+        {                                 }: [t]
+
+    # a pattern as data for _unpack
+    patternData = t ->
+        { t.type == "listpattern"   }: listData("[", t.items)
+        { t.type == "mappattern"    }: keyedData("=", t.map)
+        { t.type == "objectpattern" }: keyedData("{", t.fields)
+        { t.type == "rest"          }: (if t?name: return null
+                                        false)
+        {                           }: null
+    listData = kind, items ->
+        rests = items.filter(e -> e.type == "rest")
+        if rests.size > 1: failAt(rests[2].pos, "a second `..` on line ", ": only one part can take the rest")
+        out = [kind, items.find(e -> e.type == "rest") or 0].mutable
+        items.each: e -> out.add(patternData(e))
+        out.toList
+    keyedData = kind, entries ->
+        out = [kind].mutable
+        entries.each: e ->
+            { e?names }: e.names.each: n -> out.add(n.name, null)
+            {         }: out.add(e.n, patternData(e.v))
+        out.toList
+
+    patternText = t ->
+        entry = e ->
+            if e?names: return "{" + e.names.map(n -> n.name).join(", ") + "}"
+            key = { isString(e.n) }: e.n
+                  {               }: repr(e.n)
+            "$key=" + patternText(e.v)
+        { t.type == "listpattern"   }: "[" + t.items.map(e -> patternText(e)).join(", ") + "]"
+        { t.type == "mappattern"    }: "[" + t.map.map(entry).join(", ") + "]"
+        { t.type == "objectpattern" }: "{" + t.fields.map(entry).join(", ") + "}"
+        { t.type == "rest"          }: ".." + (t?name or "")
+        { t.type == "element"       }: t.target.name + "[...]"
+        { t.type == "field"         }: t.target.name + "." + t.name
+        {                           }: t.name
+
+    global = name, args, pos -> {type="call",target={type="global",{name,pos}},{args,pos}}
+
+    # the values for the leaves of the targets of `a, [b, c], ..d = value`
+    multiValues = scope, multi, value, pos ->
+        several = value?type == "values"
+        fixed = multi.count(t -> t.type != "rest")
+        if several and not value.items.any(e -> e?type == "spread"):
+            n = value.items.size
+            if n < fixed or (n > fixed and fixed == multi.size):
+                failAt(value.pos, "$fixed $(bool(fixed == 1, "name", "names")) but $n $(bool(n == 1, "value", "values")) on line ", bool(n > fixed, ": take the others with `..rest`", ""))
+        if not several and multi.size > 1 and (value?type == "list" or value?type == "set"):
+            failAt(pos, "did you mean `= ..[` on line ", "? A list is one value, `..` in front of it gives its elements")
+        # `a, b = 1, 2` and `a, b = f()`
+        if not multi.any(t -> t.type == "rest" or isPattern(t)):
+            if not several: return lex(scope, value)
+            return spreadable(scope, {type="global",name="_values",{pos}}, value.items, pos)
+        if multi.size == 1 and not several and isPattern(multi[1]):
+            return global("_unpack", [{type="data",data=patternData(multi[1])}, {type="data",data=patternText(multi[1])}, lex(scope, value)], pos)
+        values = { several }: spreadable(scope, {type="global",name="__list",{pos}}, value.items, pos)
+                 {         }: global("_values_of", [lex(scope, value)], pos)
+        text = multi.map(t -> patternText(t)).join(", ")
+        global("_unpack", [{type="data",data=listData(",", multi)}, {type="data",data=text}, values], pos)
+
+    # a call with some arguments to spread, those spread tells: _call_spread or _send_spread gets them
+    # with what each is, null, a name or true for one to spread. call is the call as it is without any
+    withSpread = call, spread ->
+        if not spread.any: return call
+        spec = call.args.map: _, n ->
+            { spread[n] }: true
+            {           }: (call?names or []).get(n, null)
+        block = { call?block }: [call.block]
+                {            }: []
+        spec = {type="data",data=spec + block.map(_ -> "block")}
+        if call.type == "call": return global("_call_spread", [call.target, spec] + call.args + block, call.pos)
+        safe = bool(call.type == "safemethod", "true", "false")
+        global("_send_spread", [call.target, {type="data",data=call.method}, safe, spec] + call.args + block, call.pos)
+    isSpread = arg -> isDefined(arg?spread) and arg?spread != null
+
+    # a call of target with the elements of a list, set or `a, b = ...`, that can be a `..xs`
+    spreadable = scope, target, items, pos ->
+        args = items.map: e ->
+            { e?type == "spread" }: lex(scope, e.v)
+            {                    }: lex(scope, e)
+        withSpread({type="call",{target,args,pos}}, items.map(e -> e?type == "spread"))
 
     # a default value `x(=v)`: a literal is the value itself, in the argspec; any other expression is
     # evaluated in the function when the argument is missing (or undefined), see argdefaults
@@ -535,6 +646,8 @@ compile = (text, ast(=null) ->
         {                    }: return false, undefined
 
     argspec = arg ->
+        # (without a value it is never read, see argdefault)
+        if arg?rest: return [arg.name, null, false, true]
         if not hasDefault(arg):
             if arg?type == "lazy": return [arg.name, null, true]
             return [arg.name]
@@ -551,7 +664,17 @@ compile = (text, ast(=null) ->
     # that hides the argument, so `y(=x * 2)` sees the arguments before it; isField tells which
     # arguments of a constructor are fields, the local then is that field in functions inside it
     argdefaults = scope, fargs -> fargs.map(arg -> argdefault(scope, arg) or []).flatten
+    # also what a pattern takes apart, and `rest` of `..rest`
     argdefault = scope, arg, isField ->
+        if arg?type == "patternarg":
+            patternLeaves(arg.pattern).each: t ->
+                if t.type == "field" or t.type == "element":
+                    failAt(arg.pos, "a parameter cannot set `$(patternText(t))` on line ", ": a pattern here has names only")
+            return [lex(scope, {type="multiassign",multi=[arg.pattern],value={type="ref",name=arg.name,pos=arg.pos},pos=arg.pos})]
+        if arg?rest:
+            local, id = scope.add(arg.rest, arg.pos)
+            if isField and isField(arg): scope.names[arg.rest] = Object.set(scope.names[arg.rest], "field", true)
+            return [{type="assign",to={type="local",name=arg.rest,pos=arg.pos,at=local,{id}},value=global("_args_rest", [{type="args"}], arg.pos)}]
         if not hasDefault(arg) or arg?type == "lazy": return []
         isConst, _ = constOf(arg.d)
         if isConst: return []
@@ -582,12 +705,12 @@ compile = (text, ast(=null) ->
         # `(name = x -> ...)` and a class get their name this way, and nobody compares with one
         if stm?value?type == "class" or stm?value?type == "function": return null
         targets = { stm?type == "assign"      }: [stm.to]
-                  { stm?type == "multiassign" }: stm.multi
+                  { stm?type == "multiassign" }: stm.multi.map(t -> patternLeaves(t)).flatten
                   {                           }: return null
         isNew = to ->
             { to.type == "local" }: not isVarName(scope, to.name)
-            {                    }: to.type != "field"
-        if not targets.all(isNew): return null
+            {                    }: to.type != "field" and to.type != "element"
+        if targets.isEmpty or not targets.all(isNew): return null
         to = targets[1]
         failAt(to.pos, "did you mean `==` on line ", "? An assignment in ( ) can only set a var, '$(to.name)' is a new name")
 
@@ -596,23 +719,20 @@ compile = (text, ast(=null) ->
                 {                    }: null
         scope = Scope(scope, term.type != "function", term.type == "scope", false, frame)
         { term.type == "function" }:
-            args = (term?as or []).map(arg, n -> scope.addarg(plainArg(arg).name, arg.pos); argspec(arg))
-            defaults = argdefaults(scope, term?as or [])
+            args, defaults = parameters(scope, term)
             body = defaults + term.body.map(stm -> lex(scope, stm))
             scope.close
             stmts = sourceStatements(term, defaults.size, body.size)
             {type="function",{scope,args,body,stmts},locals=scope.locals.toList,pos=term.pos}
         { term.type == "block" }:
-            args = (term?as or []).map(arg, n -> scope.addarg(plainArg(arg).name, arg.pos); argspec(arg))
-            defaults = argdefaults(scope, term?as or [])
+            args, defaults = parameters(scope, term)
             body = defaults + term.body.map(stm -> lex(scope, stm))
             scope.close
             stmts = sourceStatements(term, defaults.size, body.size)
             {type="block",{scope,args,body,stmts},locals=scope.locals.toList,pos=term.pos}
         { term.type == "scope" }:
             checkBinding(scope, term)
-            args = (term?as or []).map(arg, n -> scope.addarg(plainArg(arg).name, arg.pos); argspec(arg))
-            defaults = argdefaults(scope, term?as or [])
+            args, defaults = parameters(scope, term)
             body = defaults + term.body.map(stm -> lex(scope, stm))
             scope.close
             stmts = sourceStatements(term, defaults.size, body.size)
@@ -651,7 +771,12 @@ compile = (text, ast(=null) ->
     lexers["class"] = scope, term, name, pos ->
         outerscope = scope
         body = term?body or []
-        fargs = term?as or []
+        fargs = (term?as or []).map: arg ->
+            { arg.type == "localarg" or arg.type == "varfield" }: arg
+            { arg.type == "patternarg"                         }:
+                failAt(arg.pos, "a class cannot take `$(patternText(arg.pattern))` on line ", " apart in its arguments; give the argument a name, and do it in the body")
+            {                                                  }: plainArg(arg)
+        lastRest(fargs)
 
         # what the class declares, all at its top: its arguments are fields, unless `local x`
         # (`var x` is a var field); `name = <function>` is a method, `name = <class>` an inner
@@ -671,8 +796,9 @@ compile = (text, ast(=null) ->
             if kind != "method": fields.add(member)
             members[member] = kind
             if kind == "var": varpos[member] = pos
-        isField = arg -> arg?type == "eager" or arg?type == "varfield"
+        isField = arg -> arg?type == "eager" or arg?type == "varfield" or arg?type == "rest"
         fargs.each: arg ->
+            { arg.type == "rest"     }: declare(arg.rest, "field", arg.pos)
             { arg.type == "eager"    }: declare(arg.name, "field", arg.pos)
             { arg.type == "varfield" }: declare(arg.name, "var", arg.pos)
         isMethod = stm -> stm?type == "assign" and stm.to.type == "local" and stm?value?type == "function"
@@ -685,7 +811,7 @@ compile = (text, ast(=null) ->
             { isMethod(stm) }: declare(stm.to.name, "method", stm.to.pos)
             { isInner(stm)  }: declare(stm.to.name, "class", stm.to.pos); hidden.add(stm.to.name)
             { stm?type == "assign"      }: declOf(stm.to)
-            { stm?type == "multiassign" }: stm.multi.each(declOf)
+            { stm?type == "multiassign" }: stm.multi.each: t -> patternLeaves(t).each: to -> declOf(to) if to.name != "_"
         if not isMutable:
             fields.each: f ->
                 if members[f] == "var":
@@ -721,7 +847,8 @@ compile = (text, ast(=null) ->
         # each argument in order: its default when it is an expression, then its field
         argfieldinit = fargs.map(arg, n ->
             d = argdefault(scope, arg, isField)
-            f = { isField(arg) }: setfield(scope, arg.name, lex(scope, {type="ref", pos=arg.pos, name=arg.name}), arg.pos)
+            name = arg?rest or arg.name
+            f = { isField(arg) }: setfield(scope, name, lex(scope, {type="ref", pos=arg.pos, {name}}), arg.pos)
             d + [f].filter
         ).flatten
 
@@ -772,15 +899,17 @@ compile = (text, ast(=null) ->
                 ths = lex(bscope, {type="ref",pos=stm.pos,name="this"})
                 names = ([null, null, null] + (t?args or [])).map: stm -> stm?n
                 args = (t?args or []).map: stm -> lex(bscope, stm.v)
-                return {type="call",target={type="global",pos=stm.pos,name="_extend"},args=[cls,ths,extends.size - 1] + args,pos=stm.pos,names=names}
+                spread = [false, false, false] + (t?args or []).map(arg -> isSpread(arg))
+                return withSpread({type="call",target={type="global",pos=stm.pos,name="_extend"},args=[cls,ths,extends.size - 1] + args,pos=stm.pos,names=names}, spread)
             { stm?type == "assign" and (stm.to.type == "local" or stm.to.type == "newvar") }:
                 # a field, or a var field
                 return setfield(bscope, stm.to.name, lex(bscope, stm?value), stm.to.pos)
             { stm?type == "multiassign" }:
-                multi = stm.multi.map: to ->
+                leaves = stm.multi.map(t -> patternLeaves(t)).flatten.map: to ->
+                    { to.type == "local" and to.name == "_" }: Object.set(to, "type", "localdecl")
                     { to.type == "local" or to.type == "newvar" }: Object.set(to, "type", "declfield")
                     {                                           }: to
-                return lex(bscope, Object.set(stm, "multi", multi))
+                return lex(bscope, Object.set(stm, {leaves=leaves}))
             { }: null
 
             # otherwise just a constructor statement
@@ -884,8 +1013,9 @@ compile = (text, ast(=null) ->
             {type="method",target=target,method="_set",args=[name,value],pos=term.to?pos}
     lexers["multiassign"] = scope, term, name, pos ->
         # TODO perhaps function defined this way must stay open?
-        value = lex(scope, term.value)
-        locals = term.multi.map(to ->
+        value = multiValues(scope, term.multi, term.value, term.pos)
+        targets = term?leaves or term.multi.map(t -> patternLeaves(t)).flatten
+        locals = targets.map(to ->
             { to.type == "local" }:
                 ref = scope.ref(to.name, peek=true)
                 if ref?type == "member" and ref.var:
@@ -903,13 +1033,17 @@ compile = (text, ast(=null) ->
                 return ref
             { to.type == "field" or to.type == "declfield" }:
                 scope.add(".$(to.name)", to.pos) # anonymous local
+            { to.type == "element" }: scope.add(".element", to.pos)
             {                     }:
                 line, char = lineFromPos(to.pos)
                 throw "assigning to '$(to.name)' is not yet supported"
         )
         assigns = locals.map(l, n ->
-            to = term.multi[n]
+            to = targets[n]
             value = {type="local", at=locals[n]}
+            if to.type == "element":
+                target = settable(lex(scope, to.target), to.pos)
+                return {type="method",method="set",{target},args=[lex(scope, to.key.v), value],pos=to.pos}
             name = {type="string",data=to.name}
             { to.type == "local"  }:
                 if not isNumber(l): return null
@@ -926,7 +1060,9 @@ compile = (text, ast(=null) ->
         {type="multiassign",{value,locals,assigns}}
     lexers["call"] = scope, term, name, pos ->
         target = lex(scope, term.target)
+        spread = (term?args or []).map(arg -> isSpread(arg))
         if target?type == "global" and target.name == "assert":
+            if spread.any: failAt(term.pos, "assert on line ", " cannot take `..`")
             checked = assertCall(scope, term)
             if checked: return checked
         names = (term?args or []).map: stm -> stm?n
@@ -935,17 +1071,17 @@ compile = (text, ast(=null) ->
                 {            }: null
         if target?member == "class":
             # an inner class, `Cell(1)` or `Cell()`: get it, then call it
-            return {type="call",{target,args,names,block},pos=term?pos}
+            return withSpread({type="call",{target,args,names,block},pos=term?pos}, spread)
         if target?member:
-            return {type="method",target=target.target,method=target.method,{args,names,block},pos=term?pos}
+            return withSpread({type="method",target=target.target,method=target.method,{args,names,block},pos=term?pos}, spread)
         if target?type == "return" or target?type == "goto":
             t = {type="global",name=target.type,pos=term?pos}
-            return {type="call",target=t,args=[target.scope]+args,names=[null]+names,{block},pos=term?pos}
+            return withSpread({type="call",target=t,args=[target.scope]+args,names=[null]+names,{block},pos=term?pos}, [false] + spread)
         if target?type == "break" or target?type == "continue":
             t = {type="global",name=target.type, pos=term?pos}
             s = lex(scope, {type="list",data=target.scope, pos=term?pos})
             return {type="call",target=t,args=[s]+args,names=[null]+names,{block}, pos=term?pos}
-        {type="call",{target,args,names,block},pos=term?pos}
+        withSpread({type="call",{target,args,names,block},pos=term?pos}, spread)
     lexsuper = scope, term ->
         # super.foo(as) -> _super(this, "foo").call(this=this, method="foo", Args(as))
         this = Object.set(term.target, "name", "this")
@@ -963,7 +1099,7 @@ compile = (text, ast(=null) ->
             return {type="method",method="set",target=settable(target, term.pos),{args,names},block=null,pos=term.pos}
         block = { term?block }: lex(scope, term.block)
                 {            }: null
-        {type=term.type,method=term.method,{target,args,names,block},pos=term?pos}
+        withSpread({type=term.type,method=term.method,{target,args,names,block},pos=term?pos}, (term?args or []).map(arg -> isSpread(arg)))
     lexers["safemethod"] = lexers["method"]
     lexers["async"] = scope, term, name, pos ->
         body = { term?body }: term.body
@@ -1044,10 +1180,25 @@ compile = (text, ast(=null) ->
         fn = {type="global",name=opname(term.op),pos=term.pos}
         {type="call",target={type="global",name="_opassign",pos=term.pos},args=[slot,ref.at - 1,fn,value],pos=term.pos}
     lexers["list"] = scope, term, name, pos ->
+        if (term?data or []).any(e -> e?type == "spread"):
+            name = { term.type == "list" }: "__list"
+                   {                     }: "__set"
+            return spreadable(scope, {type="global",{name},pos=term?pos}, term.data, term?pos)
         data = (term?data or []).map(term -> lex(scope, term))
         {type=term.type,{data}, pos=term?pos}
     lexers["set"] = lexers["list"]
+    # `{..o, x=1}` and `[..m, a=1]`: _object_spread(null, o, "x", 1), a null for what is to spread
+    spreadPairs = scope, term ->
+        args = List.mutable
+        term.data.each: entry ->
+            { entry?type == "spread" }: args.add("null", lex(scope, entry.v))
+            { entry?names            }: entry.names.each: n -> args.add({type="data",data=n.name}, lex(scope, n))
+            {                        }: args.add({type="data",data=entry.n}, lex(scope, entry.v))
+        name = { term.type == "map" }: "_map_spread"
+               {                    }: "_object_spread"
+        global(name, args.toList, term?pos)
     lexers["object"] = scope, term, name, pos ->
+        if (term?data or []).any(e -> e?type == "spread"): return spreadPairs(scope, term)
         map = Map.mutable
         fill = List.mutable
         (term?data or []).each: entry ->

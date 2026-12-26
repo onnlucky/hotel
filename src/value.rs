@@ -493,12 +493,23 @@ impl Value {
     #[inline]
     pub fn result(&self, at: usize) -> Value {
         match self {
-            Value::Result(r) => r.get(at).cloned().unwrap_or(Value::Null),
+            Value::Result(r) => r.get(at).cloned().unwrap_or_else(|| self.no_value(at)),
             v if at == 0 => v.clone(),
             // `a, b = undefined`: all undefined
             v @ Value::Undef(_) => v.clone(),
-            _ => Value::Null,
+            _ => self.no_value(at),
         }
+    }
+
+    /// what a name gets for which there is no value
+    #[cold]
+    #[inline(never)]
+    fn no_value(&self, at: usize) -> Value {
+        let (size, list) = match self {
+            Value::Result(r) => (r.len(), false),
+            v => (1, matches!(v, Value::List(_) | Value::MList(_))),
+        };
+        Value::undef_cause(Cause::Value(at + 1, size, list))
     }
 
     /// identity: the same value (equal immediates, the same heap value)

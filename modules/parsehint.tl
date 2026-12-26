@@ -85,8 +85,32 @@ parseErrorAt = msg ->
     if not m: return null
     [m[1], {line=Number(m[2]), col=Number(m[3])}]
 
+# what someone who knows another language likely meant with what does not parse at that place, or null
+SPREAD = Regex("([[(,{|=]|return)[ \t]*\$")
+LIST_OF = Regex("[(]([A-Za-z_\$][A-Za-z0-9_\$]*( *, *[A-Za-z_\$][A-Za-z0-9_\$]*)+)[)] *(=[^=]|->)")
+fromElsewhere = text, at ->
+    line = text.split("\n", trim=false, keepempty=true).get(at.line, null)
+    if not line: return null
+    before = line[:at.col - 1]
+    rest = line[at.col:]
+    # `f(...xs)`, `[a, *xs]`
+    if Regex("^, *([.][.][.]|[*]+[A-Za-z_\$])").find(rest) or (SPREAD.find(before) and Regex("^([.][.][.]|[*]+[A-Za-z_\$])").find(rest)):
+        return "did you mean `..`? It gives the elements of a list, or takes the rest"
+    # `(a, b) = v`, `each: (a, b) -> ...`
+    tuple = LIST_OF.find(line) and LIST_OF.match(line[LIST_OF.find(line):])
+    if tuple: return "a pattern is written with `[ ]`: did you mean `[" + tuple[1] + "]`?"
+    # `{a, b} = o`, the names come in `{{ }}`
+    names = Regex("[{] *([A-Za-z_\$][A-Za-z0-9_\$]*( *, *[A-Za-z_\$][A-Za-z0-9_\$]*)*) *[}]").match(line)
+    if names and not line.find("{{") and Regex("[}] *(=|->)").find(line): return "did you mean `{{" + names[1].trim + "}}`? The names of fields come in double braces"
+    # `x = 1, 2`
+    if rest.trim.startsWith(",") and Regex("^[ \t]*(var +)?[A-Za-z_\$][A-Za-z0-9_\$]* *= *[^,]*\$").find(before.trim):
+        return "one name takes one value: write `[ ]` around them for a list"
+    null
+
 # what the parser said (the message parseErrorAt gives) in words: "expected a value"
-inWords = msg ->
+inWords = msg, text(=null), at(=null) ->
+    meant = text and at and try(fromElsewhere(text, at), null)
+    if meant: return meant
     said = msg["parse error: ".size + 1:]
     { said.startsWith("a ") or said.startsWith("an ") or said.startsWith("`==`") }: "expected $said"
     { said == "end of expression"                    }: "expected the end of the expression"
@@ -206,7 +230,7 @@ explain = text ->
         place = { hint }: {line=hint.line, col=hint.col}
                 {      }: try(unfinishedAt(s.text, at[2]), null) or at[2]
         label = { hint }: hint.label
-                {      }: inWords(at[1])
+                {      }: inWords(at[1], s.text, at[2])
         return {line=s.from - 1 + place.line, col=place.col, label=label}
     null
 

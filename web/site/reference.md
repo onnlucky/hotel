@@ -172,6 +172,28 @@ loop:
 
 `1.to(5)` without a block is the list `[1, 2, 3, 4, 5]`.
 
+## Taking values apart
+
+```
+a, b = 1, 2
+a, b = b, a                           # the right side is evaluated first: a swap
+xs[1], xs[2] = xs[2], xs[1]           # of a mutable list
+q, r = 7 // 2                         # what a function returns with `return 3, 1`
+
+[x, y] = [1, 2]                       # a list of two
+[first, ..rest] = xs                  # one or more, `rest` a list; `..` alone skips them
+{{name, age}} = person                # fields; {name=n} gives one another name
+["host"=h] = config                   # keys of a map
+pairs.each: [k, v] -> print k, v      # also as a parameter
+
+a, b = ..xs                           # the elements as values; too few leaves b undefined
+[0, ..xs, 9]                          # in a list or set
+[=, ..defaults, ..options]            # a map: the last one wins; {..p, x=5} for an object
+```
+
+A pattern throws when the value does not fit: `[x, y]` takes a list of exactly two, a field or key
+has to be there. `_` is a name for what you don't need.
+
 ## Functions and blocks
 
 ```
@@ -185,7 +207,9 @@ sq = (x -> x * x)                     # in an expression, wrap it in ()
 
 - A parameter without a default is required: leaving it out gives `undefined`. Write
   `x(=null)` to make it optional.
-- `args` holds what a function got: `args[2:]` the rest, `args["name"]` a named one.
+- `f = a, ..rest ->` takes any number of arguments: `rest` is the list of those after `a`.
+- `f(..xs)` passes each element of a list; a map or object passes its values by name.
+- `args` holds what a function got: `args["name"]` a named one, and `g(..args)` passes all of it on.
 - `&x` takes an argument unevaluated; call `x()` to get it.
 - `goto f(x)` calls without growing the stack.
 

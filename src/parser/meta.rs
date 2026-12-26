@@ -657,6 +657,13 @@ pub fn m_prepend(list: Value, element: Value) -> Value {
     Value::list(l)
 }
 
+/// two lists as one
+pub fn m_concat(a: Value, b: Value) -> Value {
+    let mut l = items(a);
+    l.extend(items(b));
+    Value::list(l)
+}
+
 /// a list of lists as one list
 pub fn m_flatten(list: Value) -> Value {
     Value::list(items(list).into_iter().flat_map(items).collect())
