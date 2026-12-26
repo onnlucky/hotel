@@ -90,6 +90,8 @@ io loop), `Path.exists` 4x. Sockets, timers, processes and whole files are about
 - [x] http: bodies cut short, chunked, garbage as headers, a client that is gone, servers that misbehave
 - [~] http: 1000 requests, 50 at once; [ ] many with keep-alive (it has none), an inflated body has only the limit of 1 GB
 - [x] websockets: ping, close, messages in parts, 10 MB messages, writing while reading
+- [ ] known and left: a `write` after `buffer` and `close` gives null and is lost; closing the body stream of an
+  http answer waits for a task that reads it; of two tasks that flush and close a failing file one gets the error
 - [ ] https: large bodies, connections cut in the middle
 - [x] terminal: the REPL in a pty: utf8, long pastes, escape sequences cut in two, no width
 - [ ] terminal: a session of 2000 statements takes 10 s, the time per statement grows with their number
