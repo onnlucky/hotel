@@ -65,6 +65,37 @@ those first. What is here:
 - [x] quota, time and depth limits
 - [ ] abort
 - [ ] deadlock
+## Files, pipes and the network
+`io/` has the programs: `io/run.py` runs those that check behaviour, `io/bench.py` compares cost with Python,
+`io/typing.py` and `io/paste.py` type in the REPL through a pty. Run them under load too (a `cargo build` next to
+them): `io.run` waited for ever about once in 1500 times, only then.
+
+Where hotel costs more than Python (2026-12-26): reading lines 3x, many small writes 3.5x (each goes through the
+io loop), `Path.exists` 4x. Sockets, timers, processes and whole files are about even.
+- [x] reading: a file whole, by line, by part, 1M lines, one line of 50 MB, 500 MB, past the end
+- [x] writing: many small writes, 5000 files, to a file opened for reading, copying in 200 tasks at once
+- [ ] writing: a full disk, a file that is removed or truncated while it is read
+- [x] a character cut in two by a read, `\r\n`, invalid utf8 in a file
+- [x] special files: /dev/zero, /dev/null, a directory, a fifo nobody has opened yet
+- [~] running out of file descriptors, threads or ports
+- [x] sockets: bulk, ping pong, 7000 connections with a task each, idle ones with a busy one, a slow reader
+- [x] sockets: closed by the other side or another task while reading or writing, two readers, two writers
+- [~] sockets: half closed, connecting to an address that never answers, ipv6; [ ] unix sockets (also many)
+- [~] udp: 2000 messages, one that is too long
+- [~] udp: messages of 0 bytes; [ ] broadcast
+- [~] processes: 300 at once, 2000 in a row, 500 MB of output, one that cannot start
+- [ ] processes: feeding stdin while reading stdout, one that ignores the end of its input, signals
+- [x] timers: 20000 sleeping tasks, with others that work; aborting a task that sleeps, reads or waits
+- [ ] a program whose main task throws while others wait for a socket: it prints the error and goes on, by design?
+- [x] http: bodies cut short, chunked, garbage as headers, a client that is gone, servers that misbehave
+- [~] http: 1000 requests, 50 at once; [ ] many with keep-alive (it has none), an inflated body has only the limit of 1 GB
+- [x] websockets: ping, close, messages in parts, 10 MB messages, writing while reading
+- [ ] https: large bodies, connections cut in the middle
+- [x] terminal: the REPL in a pty: utf8, long pastes, escape sequences cut in two, no width
+- [ ] terminal: a session of 2000 statements takes 10 s, the time per statement grows with their number
+- [ ] terminal: ctrl-c while a program runs, resizing while editing a line over several rows
+- [ ] the live editor's tape with sockets and files that changed
+- [ ] memory mapping: not in hotel; a `Bytes` on a mapped file would make reading parts of large files cheap
 ## Syntax
 - [x] layout: continuation lines, comments everywhere, `;`, blocks on one line
 - [ ] trailing commas, brackets over several lines
