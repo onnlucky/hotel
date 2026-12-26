@@ -614,7 +614,16 @@ impl Platform {
             return;
         }
         let Some(child) = p.child.as_mut() else { return };
-        let Ok(Some(status)) = child.try_wait() else { return };
+        let status = match child.try_wait() {
+            Ok(Some(status)) => status,
+            // its event can come just before it can be waited for (macOS), and comes once: ask it again
+            // every PROC_POLL
+            Ok(None) => {
+                p.watched = false;
+                return;
+            }
+            Err(_) => return,
+        };
         use std::os::unix::process::ExitStatusExt;
         let code = status.code().map(|c| c as i64).or(status.signal().map(|s| 128 + s as i64)).unwrap_or(-1);
         p.exit = Some(code);
