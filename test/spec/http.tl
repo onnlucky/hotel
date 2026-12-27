@@ -18,6 +18,39 @@ test "a server may answer without reading the request":
         Task.waitAll(List.fill(100): !try(http.get(url), "failed"))))
     assert res.count(r -> r == "hi") == 100, "$(res.count(r -> r != "hi")) of 100 failed"
 
+test "maxConnections is how many requests a server handles at once":
+    [1, 3].each: limit ->
+        server = http.listen(maxConnections=limit)
+        var now = 0
+        var most = 0
+        var n = 0
+        bg = !server.serve: req ->
+            now += 1
+            most = max(most, now)
+            n += 1
+            nr = n
+            Task.sleep(0.02)
+            now -= 1
+            # one that fails gives back its place too
+            if nr % 3 == 0: throw "failing on purpose"
+            req.write("hi")
+        url = "http://localhost:$(server.port)/"
+        res = Task.waitAll(List.fill(12): !try(http.get(url), "failed"))
+        assert res.count(r -> r == "hi") == 8, res
+        assert most == limit
+        server.close
+        bg.value
+
+test "a server with maxConnections that is closed lets its last requests finish":
+    server = http.listen(maxConnections=2)
+    bg = !server.serve(req -> Task.sleep(0.2); req.write("hi"))
+    url = "http://localhost:$(server.port)/"
+    getting = List.fill(2): !http.get(url)
+    Task.sleep(0.1)
+    server.close
+    assert Task.waitAll(getting).all(r -> r == "hi")
+    bg.value
+
 test "a server may answer without reading what is posted":
     big = "x".times(1000).times(1000)
     res = serving((req -> req.write("$(req.method)")), (url ->

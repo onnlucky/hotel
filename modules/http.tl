@@ -521,6 +521,20 @@ HttpConnection = conn, headTimeout(=DEFAULT_HEAD_TIMEOUT), writeTimeout(=DEFAULT
             conn.write("\r\n")
     }
 
+# how many more connections a server may handle; only the server takes
+mutable class Slots(var left):
+    var wanted = false
+    # true, or false when there is none: then the next one is handed over
+    take = ->
+        if left == 0: wanted = true; return false
+        left -= 1
+        true
+    # true when it has to be handed over
+    give = ->
+        if wanted: wanted = false; return true
+        left += 1
+        false
+
 #. object Server: a web server, made with `http.listen(port)`
 #. Server.serve(fn): call function or block `fn(request)` for each request, in a task of its own; does not return
 #. the request has `method`, `url.path`, `headers` and `body`; answer with `write`, `status` and `setHeader`
@@ -540,17 +554,17 @@ Server = {
         close = -> this.sock.close
         serve = (fn ->
             block = args["block"] or fn; if not block: throw "expect a block"
-            slots = { this.maxConnections and this.maxConnections > 0 }:
-                        q = Queue.new(this.maxConnections)
-                        this.maxConnections.times: q.add(true)
-                        q
-                    { }: null
+            slots = { this.maxConnections and this.maxConnections > 0 }: Slots(this.maxConnections)
+                    {                                                 }: null
+            freed = Queue.new
+            # a handler that ends gives its slot to the server when that waits for one; else it must not wait itself
+            free = -> freed.add(true) if slots and slots.give
             headTimeout = this.headTimeout
             writeTimeout = this.writeTimeout
             loop:
-                if slots: slots.get
+                if slots and not slots.take: freed.get
                 client = (catch: e ->
-                              if slots: slots.add(true)
+                              free()
                               # goes on once others are done with theirs
                               if not "$e".find("Too many open files"): throw e
                               log.error(e)
@@ -559,17 +573,17 @@ Server = {
                           this.sock.accept)
                 if client == false: continue
                 if not client:
-                    if slots: slots.add(true)
+                    free()
                     return
                 conn = HttpConnection(client, headTimeout, writeTimeout)
                 !(
                     catch: e ->
                         log.error(e)
                         try(conn.error, null)
-                        if slots: slots.add(true)
+                        free()
                     block(conn)
                     conn.end
-                    if slots: slots.add(true)
+                    free()
                 )
                 Task.yield
         )
@@ -671,6 +685,7 @@ post = url, data ->
     send("POST", url, data)
 
 #. listen(port): a web server on this port, or on a free one without `port`; see `Server`
+#. [maxConnections] how many requests to handle at once, others wait for their turn; no limit without it
 #. > http.listen(8080).serve: request -> request.write("hello")
 listen = port(=null) -> Server.new(
     port, host=args.get("host", "::"), headTimeout=args.get("headTimeout", DEFAULT_HEAD_TIMEOUT),
