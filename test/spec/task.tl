@@ -267,3 +267,46 @@ test "Task.new with wrong parameters throws":
     assert msg(-> Task.new(journal=1)).startsWith("journal must be")
     assert msg(-> Task.new.run(5)).startsWith("run expects a function")
     assert msg(-> Task.new.run).startsWith("run expects a function")
+
+test "abort cancels a task waiting on Queue.get and does not steal values":
+    q = Queue.new
+    aborted = !q.get
+    Task.yield
+    aborted.abort
+    Task.yield
+    assert aborted.isDone, "aborted task waiting on Queue.get is still stuck"
+    live = !q.get
+    Task.yield
+    q.add("important")
+    assert live.value == "important"
+
+test "abort cancels a task waiting on Queue.add and does not deliver its value":
+    q = Queue.new
+    aborted = !q.add("stale")
+    Task.yield
+    aborted.abort
+    Task.yield
+    assert aborted.isDone, "aborted task waiting on Queue.add is still stuck"
+    assert q.poll == null
+
+test "abort cancels a task waiting on MsgQueue.get":
+    mq = MsgQueue.new
+    aborted = !(m = mq.get; m.reply("wrong"))
+    Task.yield
+    aborted.abort
+    Task.yield
+    assert aborted.isDone, "aborted task waiting on MsgQueue.get is still stuck"
+    live = !(m = mq.get; m.reply("ok:" + m[1]))
+    Task.yield
+    assert mq.input.ping("hi") == "ok:hi"
+    live.value
+
+test "abort cancels a task waiting on another task's value":
+    slow = !Task.sleep(30)
+    waiter = !slow.value
+    2.times: Task.yield
+    waiter.abort
+    2.times: Task.yield
+    done = waiter.isDone
+    slow.abort
+    assert done, "aborted task waiting on Task.value stayed stuck"

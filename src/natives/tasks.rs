@@ -286,8 +286,11 @@ fn task_wait_impl(vm: &mut Vm, args: &Gc<Args>, passive: bool) -> Flow {
             }
         };
     }
-    let on = Value::Opaque(task.clone().into_opaque());
-    if let Err(tasks) = vm.wait_for(Some(&task)) {
+    if vm.nested > 0 {
+        return vm.fail("a task cannot wait inside a native call");
+    }
+    if let Err(tasks) = vm.wait_for(Some(Waiting::Task(task.clone()))) {
+        let on = Value::Opaque(task.clone().into_opaque());
         let e = vm.deadlock_error(&tasks, &on);
         // a deadlock stops as at a breakpoint, when it may (it throws e when it continues)
         if vm.deadlock_stop(&e) {
@@ -295,7 +298,6 @@ fn task_wait_impl(vm: &mut Vm, args: &Gc<Args>, passive: bool) -> Flow {
         }
         return Flow::Throw(e);
     }
-    vm.task.inner.borrow_mut().waits_on = Some(on);
     task.inner.borrow_mut().waiters.push((vm.task.clone(), passive));
     Flow::Wait
 }
@@ -385,6 +387,85 @@ impl Opaque for Queue {
     }
 }
 
+/// what a parked task is waiting on: single source of truth for deadlock detection, error/scheduler
+/// reporting, and abort cleanup
+pub(crate) enum Waiting {
+    Lock(Value),
+    Task(Gc<Task>),
+    Queue(Gc<Queue>),
+    MsgQueue(Gc<RefCell<QueueState>>),
+    Message(Gc<RefCell<QueueState>>, Gc<Message>),
+}
+
+impl Waiting {
+    /// the task currently blocking this wait, for deadlock cycle detection
+    pub fn owner(&self) -> Option<Gc<Task>> {
+        match self {
+            Waiting::Lock(v) => crate::task::lock_of(v).and_then(|l| l.owner()),
+            Waiting::Task(t) => Some(t.clone()),
+            _ => None,
+        }
+    }
+    /// the hotel Value being waited on, for deadlock messages and the controlled scheduler
+    pub fn target_value(&self) -> Option<Value> {
+        match self {
+            Waiting::Lock(v) => Some(v.clone()),
+            Waiting::Task(t) => Some(Value::Opaque(t.clone().into_opaque())),
+            _ => None,
+        }
+    }
+    pub fn trace(&self, t: &mut crate::heap::Tracer) {
+        match self {
+            Waiting::Lock(v) => t.value(v),
+            Waiting::Task(task) => t.gc(task),
+            Waiting::Queue(q) => t.gc(q),
+            Waiting::MsgQueue(q) => t.gc(q),
+            Waiting::Message(q, m) => {
+                t.gc(q);
+                t.gc(m);
+            }
+        }
+    }
+    /// unlink task from its wait queue; returns true if task should be woken with "Out of quota"
+    pub fn cancel(self, task: &Gc<Task>) -> bool {
+        match self {
+            Waiting::Lock(_) => false,
+            Waiting::Task(target) => {
+                let mut inner = target.inner.borrow_mut();
+                let before = inner.waiters.len();
+                inner.waiters.retain(|(w, _)| !Gc::ptr_eq(w, task));
+                inner.waiters.len() < before
+            }
+            Waiting::Queue(q) => {
+                let mut s = q.state.borrow_mut();
+                let before = s.adders.len() + s.getters.len();
+                s.adders.retain(|(a, _)| !Gc::ptr_eq(a, task));
+                s.getters.retain(|g| !Gc::ptr_eq(g, task));
+                s.adders.len() + s.getters.len() < before
+            }
+            Waiting::MsgQueue(q) => {
+                let mut s = q.borrow_mut();
+                let before = s.getters.len();
+                s.getters.retain(|g| !Gc::ptr_eq(g, task));
+                s.getters.len() < before
+            }
+            Waiting::Message(q, msg) => {
+                q.borrow_mut().messages.retain(|m| !Gc::ptr_eq(m, &msg));
+                if !msg.replied.replace(true) {
+                    msg.cancelled.set(true);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
+
+fn task_is_waiting(task: &Gc<Task>) -> bool {
+    task.state.get() == TaskState::Wait && !task.inner.borrow().aborted
+}
+
 impl Queue {
     pub fn new() -> Gc<Queue> {
         Gc::new(Queue { state: RefCell::new(RendezvousState::default()) })
@@ -401,33 +482,57 @@ impl Queue {
     }
 
     /// add: hand the values to a waiting getter, or wait for one
-    fn add(&self, vm: &mut Vm, args: &Args) -> Flow {
+    fn add(q: &Gc<Queue>, vm: &mut Vm, args: &Args) -> Flow {
         let values = Queue::values(args);
         let getter = {
-            let mut s = self.state.borrow_mut();
-            if s.adders.is_empty() { s.getters.pop_front() } else { None }
+            let mut s = q.state.borrow_mut();
+            let mut found = None;
+            if s.adders.is_empty() {
+                while let Some(g) = s.getters.pop_front() {
+                    if task_is_waiting(&g) {
+                        found = Some(g);
+                        break;
+                    }
+                }
+            }
+            found
         };
         if let Some(g) = getter {
             vm.ready(&g, Ok(values));
             return Value::Null.into();
         }
-        let _ = vm.wait_for(None);
-        self.state.borrow_mut().adders.push_back((vm.task.clone(), values));
+        if vm.nested > 0 {
+            return vm.fail("a task cannot wait inside a native call");
+        }
+        let _ = vm.wait_for(Some(Waiting::Queue(q.clone())));
+        q.state.borrow_mut().adders.push_back((vm.task.clone(), values));
         Flow::Wait
     }
 
     /// get: take the values of a waiting adder, or wait for one
-    fn get(&self, vm: &mut Vm) -> Flow {
+    fn get(q: &Gc<Queue>, vm: &mut Vm) -> Flow {
         let adder = {
-            let mut s = self.state.borrow_mut();
-            if s.getters.is_empty() { s.adders.pop_front() } else { None }
+            let mut s = q.state.borrow_mut();
+            let mut found = None;
+            if s.getters.is_empty() {
+                while let Some((a, values)) = s.adders.pop_front() {
+                    if task_is_waiting(&a) {
+                        found = Some((a, values));
+                        break;
+                    }
+                }
+            }
+            found
         };
         if let Some((a, values)) = adder {
             vm.ready(&a, Ok(Value::Null));
             return values.into();
         }
-        let _ = vm.wait_for(None);
-        self.state.borrow_mut().getters.push_back(vm.task.clone());
+        if vm.nested > 0 {
+            return vm.fail("a task cannot wait inside a native call");
+        }
+        let _ = vm.wait_for(Some(Waiting::Queue(q.clone())));
+        q.state.borrow_mut().getters.push_back(vm.task.clone());
         Flow::Wait
     }
 
@@ -435,7 +540,16 @@ impl Queue {
     fn poll(&self, vm: &mut Vm) -> Flow {
         let adder = {
             let mut s = self.state.borrow_mut();
-            if s.getters.is_empty() { s.adders.pop_front() } else { None }
+            let mut found = None;
+            if s.getters.is_empty() {
+                while let Some((a, values)) = s.adders.pop_front() {
+                    if task_is_waiting(&a) {
+                        found = Some((a, values));
+                        break;
+                    }
+                }
+            }
+            found
         };
         match adder {
             Some((a, values)) => {
@@ -461,7 +575,7 @@ fn queue_target(vm: &Vm, args: &Args) -> Result<Gc<Queue>, Flow> {
 //. Queue.add(*values): send values, and wait until another task takes them with `get`
 fn queue_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match queue_target(vm, args) {
-        Ok(q) => q.add(vm, args),
+        Ok(q) => Queue::add(&q, vm, args),
         Err(f) => f,
     }
 }
@@ -469,7 +583,7 @@ fn queue_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. Queue.get: take the next value, waiting until there is one
 fn queue_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match queue_target(vm, args) {
-        Ok(q) => q.get(vm),
+        Ok(q) => Queue::get(&q, vm),
         Err(f) => f,
     }
 }
@@ -500,7 +614,7 @@ fn other_task(vm: &mut Vm, args: &Args) -> Result<Gc<Task>, Flow> {
 /// task.add(values): post values to the task, waiting until its get takes them
 fn task_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match other_task(vm, args) {
-        Ok(t) => yields_of(&t).add(vm, args),
+        Ok(t) => Queue::add(&yields_of(&t), vm, args),
         Err(f) => f,
     }
 }
@@ -508,13 +622,13 @@ fn task_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. Task.add(*values): send values from this task, waiting until another takes them with `task.get`
 fn task_class_add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let t = vm.task.clone();
-    yields_of(&t).add(vm, args)
+    Queue::add(&yields_of(&t), vm, args)
 }
 
 //. Task.get: take the next value the task sends with `Task.add`, waiting until there is one
 fn task_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match other_task(vm, args) {
-        Ok(t) => yields_of(&t).get(vm),
+        Ok(t) => Queue::get(&yields_of(&t), vm),
         Err(f) => f,
     }
 }
@@ -543,7 +657,7 @@ fn task_holds_lock(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 // ---- MsgQueue ----
 
 /// a queue of messages: what its input receives as method calls, for a task to `get`
-struct QueueState {
+pub(crate) struct QueueState {
     messages: VecDeque<Gc<Message>>,
     getters: VecDeque<Gc<Task>>,
 }
@@ -563,6 +677,7 @@ pub struct Message {
     sender: Gc<Task>,
     args: Gc<Args>,
     replied: std::cell::Cell<bool>,
+    cancelled: std::cell::Cell<bool>,
 }
 
 impl Opaque for MsgQueue {
@@ -608,14 +723,26 @@ fn message_value(m: Gc<Message>) -> Value {
     Value::Opaque(o)
 }
 
+fn pop_live_message(q: &Gc<RefCell<QueueState>>) -> Option<Gc<Message>> {
+    let mut s = q.borrow_mut();
+    while let Some(m) = s.messages.pop_front() {
+        if !m.cancelled.get() {
+            return Some(m);
+        }
+    }
+    None
+}
+
 /// get: the next message, waiting for one
 fn msg_queue_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(q) = opaque_of::<MsgQueue>(args.target.as_ref()) else { return vm.fail("expected a MsgQueue") };
-    let next = q.state.borrow_mut().messages.pop_front();
-    if let Some(m) = next {
+    if let Some(m) = pop_live_message(&q.state) {
         return message_value(m).into();
     }
-    let _ = vm.wait_for(None);
+    if vm.nested > 0 {
+        return vm.fail("a task cannot wait inside a native call");
+    }
+    let _ = vm.wait_for(Some(Waiting::MsgQueue(q.state.clone())));
     q.state.borrow_mut().getters.push_back(vm.task.clone());
     Flow::Wait
 }
@@ -623,16 +750,33 @@ fn msg_queue_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 /// poll: the next message, or null when there is none
 fn msg_queue_poll(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(q) = opaque_of::<MsgQueue>(args.target.as_ref()) else { return vm.fail("expected a MsgQueue") };
-    let next = q.state.borrow_mut().messages.pop_front();
-    next.map_or(Value::Null, message_value).into()
+    pop_live_message(&q.state).map_or(Value::Null, message_value).into()
 }
 
 /// a method called on a queue's input: a message, the caller waits until it is replied to
 fn msg_queue_send(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(input) = opaque_of::<MsgQueueInput>(args.target.as_ref()) else { return vm.fail("expected a MsgQueueInput") };
-    let msg = Gc::new(Message { sender: vm.task.clone(), args: args.clone(), replied: Default::default() });
-    let _ = vm.wait_for(None);
-    let getter = input.state.borrow_mut().getters.pop_front();
+    if vm.nested > 0 {
+        return vm.fail("a task cannot wait inside a native call");
+    }
+    let msg = Gc::new(Message {
+        sender: vm.task.clone(),
+        args: args.clone(),
+        replied: Default::default(),
+        cancelled: Default::default(),
+    });
+    let _ = vm.wait_for(Some(Waiting::Message(input.state.clone(), msg.clone())));
+    let getter = {
+        let mut s = input.state.borrow_mut();
+        let mut found = None;
+        while let Some(g) = s.getters.pop_front() {
+            if task_is_waiting(&g) {
+                found = Some(g);
+                break;
+            }
+        }
+        found
+    };
     match getter {
         Some(g) => vm.ready(&g, Ok(message_value(msg))),
         None => input.state.borrow_mut().messages.push_back(msg),
@@ -650,6 +794,9 @@ fn target_message(vm: &Vm, args: &Args) -> Result<Gc<Message>, Flow> {
 }
 
 fn deliver(vm: &mut Vm, m: &Message, d: crate::vm::Delivery) -> Result<(), Flow> {
+    if m.cancelled.get() {
+        return Ok(());
+    }
     if m.replied.replace(true) {
         return Err(vm.fail("message already replied to"));
     }
@@ -1111,5 +1258,24 @@ impl crate::heap::Trace for Message {
     fn trace(&self, t: &mut crate::heap::Tracer) {
         t.gc(&self.sender);
         t.gc(&self.args);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heap::gc;
+
+    #[test]
+    fn nested_wait_does_not_leave_dangling_queue_waiter() {
+        let mut vm = Vm::new();
+        super::super::install(&mut vm);
+        let q = Queue::new();
+        let q_val = Value::Opaque(q.clone().into_opaque());
+        let get_fn = Value::Native(Vm::native_fn("get", queue_get));
+        let call = gc(Args::method_call(q_val.clone(), crate::value::sym("get"), get_fn, vec![]));
+        let res = vm.call(call);
+        assert!(res.is_err(), "waiting inside vm.call() must fail");
+        assert!(q.state.borrow().getters.is_empty(), "failed nested wait left a dangling task in Queue.getters");
     }
 }

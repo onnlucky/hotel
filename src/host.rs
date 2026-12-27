@@ -646,11 +646,11 @@ impl Vm {
         if !queue_empty {
             return Some(false);
         }
-        let running = self.run_q.len() + 1;
-        if running <= 1 && self.host.events == 0 {
+        let fg = self.run_q.iter().any(|t| !t.inner.borrow().background);
+        if !fg && self.host.events == 0 {
             return Some(true);
         }
-        if running > 1 {
+        if !self.run_q.is_empty() {
             return Some(false);
         }
         self.host.io_task = Some(self.task.clone());
@@ -712,6 +712,19 @@ impl Vm {
             self.event_done(counted);
             self.ready_aborted(task);
         } else {
+            let waiting = {
+                let mut inner = task.inner.borrow_mut();
+                if matches!(inner.waiting, Some(crate::natives::tasks::Waiting::Lock(_))) {
+                    None
+                } else {
+                    inner.waiting.take()
+                }
+            };
+            if let Some(w) = waiting {
+                if w.cancel(task) {
+                    self.ready_aborted(task);
+                }
+            }
             return;
         }
         self.wake_io();

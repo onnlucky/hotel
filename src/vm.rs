@@ -816,7 +816,7 @@ impl Vm {
             };
             let o = stack.into_opaque();
             let stack = Value::Opaque(o);
-            let waits = if i == 0 { Some(on.clone()) } else { t.inner.borrow().waits_on.clone() };
+            let waits = if i == 0 { Some(on.clone()) } else { t.inner.borrow().waiting.as_ref().and_then(|w| w.target_value()) };
             let next = &tasks[(i + 1) % n];
             let waits_task = matches!(&waits, Some(Value::Opaque(o))
                 if downcast_opaque::<crate::task::Task>(o).is_some_and(|w| Gc::ptr_eq(&w, next)));
@@ -1681,7 +1681,7 @@ impl Vm {
                         // undo the wait: nothing can resume it here
                         let task = self.task.clone();
                         task.state.set(crate::task::TaskState::Run);
-                        task.inner.borrow_mut().wait_for = None;
+                        task.inner.borrow_mut().waiting = None;
                         self.run_q.retain(|t| !Gc::ptr_eq(t, &task));
                         return self.throw(self.error("a task cannot wait inside a native call"));
                     }

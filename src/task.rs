@@ -88,11 +88,8 @@ pub struct TaskInner {
     pub result: Option<Delivery>,
     /// the tasks waiting for it to be done: (task, passive: true for task.result)
     pub waiters: Vec<(Gc<Task>, bool)>,
-    /// the task it waits for (to find a deadlock)
-    pub wait_for: Option<Gc<Task>>,
-    /// what it waits for from that task: the value whose lock it holds, or the task itself (its
-    /// result); a DeadlockError says so
-    pub waits_on: Option<Value>,
+    /// what this parked task is waiting on (lock, task, queue, or message)
+    pub(crate) waiting: Option<crate::natives::tasks::Waiting>,
     pub background: bool,
     /// see the fields of the same name on Vm, swapped in while it runs
     pub ticks: i64,
@@ -512,17 +509,13 @@ impl Vm {
             return Err(self.error("a task cannot wait for a lock inside a native call"));
         }
         let l = lock_of(v).expect("a value with a lock");
-        if let Err(tasks) = self.wait_for(l.owner().as_ref()) {
+        if let Err(tasks) = self.wait_for(Some(crate::natives::tasks::Waiting::Lock(v.clone()))) {
             return Err(self.deadlock_error(&tasks, v));
         }
-        self.task.inner.borrow_mut().waits_on = Some(v.clone());
         let me = self.task.clone();
         if l.join(&me) {
             // free after all: it holds the lock, and runs again right away
-            let mut inner = me.inner.borrow_mut();
-            inner.wait_for = None;
-            inner.waits_on = None;
-            drop(inner);
+            me.inner.borrow_mut().waiting = None;
             self.requeue(&me);
         }
         Ok(())
@@ -562,10 +555,7 @@ impl Vm {
     pub fn unlock(&mut self, v: &Value) {
         let Some(l) = lock_of(v) else { return };
         if let Some(t) = l.release() {
-            let mut inner = t.inner.borrow_mut();
-            inner.wait_for = None;
-            inner.waits_on = None;
-            drop(inner);
+            t.inner.borrow_mut().waiting = None;
             self.requeue(&t);
         }
     }
@@ -638,8 +628,7 @@ impl Task {
                 error_stack: None,
                 result: None,
                 waiters: vec![],
-                wait_for: None,
-                waits_on: None,
+                waiting: None,
                 background: false,
                 ticks: START_TICKS,
                 limit: 0,
@@ -765,7 +754,7 @@ impl Vm {
             inner.pending_kind = Some("lock");
             inner.pending_target = Some(v.clone());
             inner.pending_immutable = imm;
-            inner.wait_for = None;
+            inner.waiting = None;
         }
         *sched.event.borrow_mut() = Some("lock");
         *sched.target.borrow_mut() = Some(v);
@@ -783,7 +772,7 @@ impl Vm {
             inner.pending_kind = Some("lock");
             inner.pending_target = Some(v.clone());
             inner.pending_immutable = false;
-            inner.wait_for = None;
+            inner.waiting = None;
         }
         *sched.event.borrow_mut() = Some("lock");
         *sched.target.borrow_mut() = Some(v);
@@ -800,7 +789,7 @@ impl Vm {
             inner.pending_target = Some(Value::Int(upto));
             inner.pending_immutable = false;
             inner.pending_random_offset = offset;
-            inner.wait_for = None;
+            inner.waiting = None;
         }
         *sched.event.borrow_mut() = Some("random");
         *sched.target.borrow_mut() = Some(Value::Int(upto));
@@ -828,7 +817,7 @@ impl Vm {
                     ("error", v)
                 }
                 TaskState::Wait => {
-                    let w = task.inner.borrow().waits_on.clone().unwrap_or(Value::Null);
+                    let w = task.inner.borrow().waiting.as_ref().and_then(|w| w.target_value()).unwrap_or(Value::Null);
                     ("wait", w)
                 }
                 _ => ("yield", Value::Null),
@@ -850,7 +839,7 @@ impl Vm {
             {
                 let mut t = task.inner.borrow_mut();
                 t.start = Some(start);
-                t.wait_for = None;
+                t.waiting = None;
                 t.pending_kind = Some("start");
                 t.pending_target = None;
                 t.pending_immutable = false;
@@ -869,8 +858,7 @@ impl Vm {
         let park_sched = {
             let mut t = task.inner.borrow_mut();
             t.resume = Some(resume);
-            t.wait_for = None;
-            t.waits_on = None;
+            t.waiting = None;
             let has = if Gc::ptr_eq(task, &self.task) { self.scheduler.is_some() } else { t.scheduler.is_some() };
             if has {
                 if t.step_granted {
@@ -927,13 +915,13 @@ impl Vm {
         self.run_q.push_back(task.clone());
     }
 
-    /// the current task waits (a native then returns Flow::Wait); for another task, to find
-    /// deadlocks: Err with the tasks that wait for each other when that would never end
-    pub fn wait_for(&mut self, other: Option<&Gc<Task>>) -> Result<(), Vec<Gc<Task>>> {
+    /// the current task waits (a native then returns Flow::Wait); when waiting on a lock or task,
+    /// checks for deadlocks and returns Err with the tasks in the cycle
+    pub(crate) fn wait_for(&mut self, waiting: Option<crate::natives::tasks::Waiting>) -> Result<(), Vec<Gc<Task>>> {
         let me = self.task.clone();
-        if let Some(other) = other {
+        if let Some(other) = waiting.as_ref().and_then(|w| w.owner()) {
             let mut chain = vec![me.clone()];
-            let mut at = Some(other.clone());
+            let mut at = Some(other);
             while let Some(t) = at {
                 if Gc::ptr_eq(&t, &me) {
                     return Err(chain);
@@ -942,20 +930,10 @@ impl Vm {
                     break;
                 }
                 chain.push(t.clone());
-                let i = t.inner.borrow();
-                // a lock may have gone to another task since t got in line for it
-                let lock = i.waits_on.as_ref().and_then(lock_of);
-                at = match lock {
-                    Some(l) if i.wait_for.is_some() => l.owner(),
-                    _ => i.wait_for.clone(),
-                };
+                at = t.inner.borrow().waiting.as_ref().and_then(|w| w.owner());
             }
         }
-        {
-            let mut inner = me.inner.borrow_mut();
-            inner.wait_for = other.cloned();
-            inner.waits_on = None;
-        }
+        me.inner.borrow_mut().waiting = waiting;
         me.state.set(TaskState::Wait);
         Ok(())
     }
@@ -1374,9 +1352,8 @@ impl crate::heap::Trace for Task {
         t.opt(&i.error_stack);
         trace_delivery(t, &i.result);
         i.waiters.iter().for_each(|(w, _)| t.gc(w));
-        t.opt(&i.wait_for);
-        if let Some(v) = i.waits_on.as_ref() {
-            t.value(v);
+        if let Some(w) = i.waiting.as_ref() {
+            w.trace(t);
         }
         t.opt(&i.journal);
         t.opt(&i.tape);
@@ -1418,8 +1395,7 @@ impl crate::heap::Trace for Task {
         i.error_stack = None;
         i.result = None;
         i.waiters.clear();
-        i.wait_for = None;
-        i.waits_on = None;
+        i.waiting = None;
         i.journal = None;
         i.tape = None;
         i.trace = None;
