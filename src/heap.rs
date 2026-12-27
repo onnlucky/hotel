@@ -598,8 +598,9 @@ impl<T: std::fmt::Debug> std::fmt::Debug for Gc<T> {
 
 // ---- the roots ----
 
-/// collect when there are this many roots, at first and at least
+/// collect when there are this many roots, at first and at least, and at most
 const MIN_THRESHOLD: usize = 10_000;
+const MAX_THRESHOLD: usize = 1_000_000;
 
 struct Roots {
     // never dropped, so values can be until the thread is gone (and no test for that each time)
@@ -743,6 +744,7 @@ pub fn collect() {
     }
 
     // scan: what still has a count is held from outside, and so is all it holds
+    let mut black_stack: Vec<NonNull<Header>> = Vec::new();
     for &r in &roots {
         stack.push(r);
         while let Some(x) = stack.pop() {
@@ -750,7 +752,7 @@ pub fn collect() {
                 continue;
             }
             if hd(x).count() > 0 {
-                scan_black(x, &mut kids);
+                scan_black(x, &mut black_stack, &mut kids);
             } else {
                 set_color(x, WHITE);
                 children(x, &mut kids);
@@ -832,14 +834,15 @@ pub fn collect() {
         r.threshold = if freed * 2 >= touched {
             (r.threshold / 3 * 2).max(MIN_THRESHOLD)
         } else {
-            r.threshold.saturating_mul(3) / 2
+            (r.threshold.saturating_mul(3) / 2).min(MAX_THRESHOLD)
         };
     });
 }
 
-fn scan_black(x: NonNull<Header>, kids: &mut Vec<NonNull<Header>>) {
+fn scan_black(x: NonNull<Header>, stack: &mut Vec<NonNull<Header>>, kids: &mut Vec<NonNull<Header>>) {
     set_color(x, BLACK);
-    let mut stack = vec![x];
+    stack.clear();
+    stack.push(x);
     while let Some(y) = stack.pop() {
         children(y, kids);
         for &c in kids.iter() {
@@ -887,5 +890,18 @@ mod tests {
         assert_eq!(Gc::strong_count(&end), 2);
         drop(chain);
         assert_eq!(Gc::strong_count(&end), 1);
+    }
+
+    #[test]
+    fn threshold_stays_bounded() {
+        use crate::collections::MList;
+        let live = gc(MList::new(vec![]));
+        for _ in 0..40 {
+            let extra = live.clone();
+            drop(extra); // enters ROOTS as a live mutable object (freed == 0 < touched)
+            super::collect();
+        }
+        let threshold = super::ROOTS.with(|r| unsafe { &*r.get() }.threshold);
+        assert!(threshold <= super::MAX_THRESHOLD, "threshold {} exceeded MAX_THRESHOLD", threshold);
     }
 }
