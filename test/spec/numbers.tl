@@ -429,3 +429,17 @@ test "// and % of floats go together":
     assert q == 159 and m < tenth and 16f % tenth == m
     assert 2f ** 44 % Float("1e-9") < Float("1e-9")
     assert -1f % 3f == 2f and -1f // 3f == -1 and 1f % -3f == -2f and 7f // 2 == 3 and 7.5f % 2 == 1.5f
+
+test "exact bignum operations enforce size and precision bounds":
+    # pow amplification: (2 ** 10_000) ** 200 = 2_000_000 bits (> 1_000_000 bit cap)
+    big = 2 ** 10_000
+    assert try(big ** 200, "too-big") == "too-big"
+    # repeated squaring past the bit cap throws instead of exhausting memory
+    sq = ->
+        var x = 2 ** 1000
+        11.times: x = x * x
+        x
+    assert try(sq(), "too-big") == "too-big"
+    # round with huge positive or negative digits throws instead of allocating pow10(digits)
+    assert try(1.round(50_000), "too-big") == "too-big"
+    assert try(1.round(-50_000), "too-big") == "too-big"

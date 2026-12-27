@@ -985,7 +985,10 @@ fn add(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         }
     }
     if l.is_number() && r.is_number() {
-        return number::add(&l, &r, false).into();
+        return match number::add(&l, &r, false) {
+            Ok(v) => v.into(),
+            Err(e) => vm.fail(e),
+        };
     }
     let ll = match &l {
         Value::List(x) => Some(x.items.clone()),
@@ -1017,7 +1020,10 @@ fn sub(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         }
     }
     if l.is_number() && r.is_number() {
-        return number::add(&l, &r, true).into();
+        return match number::add(&l, &r, true) {
+            Ok(v) => v.into(),
+            Err(e) => vm.fail(e),
+        };
     }
     if let Some(v) = super::sets::binop('-', &l, &r) {
         return v.into();
@@ -1030,7 +1036,10 @@ fn mul(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let r = arg(args, 1);
     undef_pass!(l, r);
     if l.is_number() && r.is_number() {
-        return number::mul(&l, &r, vm.num).into();
+        return match number::mul(&l, &r, vm.num) {
+            Ok(v) => v.into(),
+            Err(e) => vm.fail(e),
+        };
     }
     not_op(vm, "*", &l, &r)
 }

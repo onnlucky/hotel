@@ -325,10 +325,7 @@ fn names_add_class(res: &mut Vec<(Str, &'static str)>, cls: &Gc<Class>, kind: &'
     }
 }
 
-fn names_add_userclass(res: &mut Vec<(Str, &'static str)>, cls: &crate::userclass::UserClass, statics: bool, depth: usize) {
-    if depth > 32 {
-        return;
-    }
+fn names_add_userclass_one(res: &mut Vec<(Str, &'static str)>, cls: &crate::userclass::UserClass, statics: bool) {
     names_add_object(res, &cls.methods, "method");
     for n in cls.order.iter() {
         if !res.iter().any(|(k, _)| k.as_str() == n.as_str()) {
@@ -338,8 +335,12 @@ fn names_add_userclass(res: &mut Vec<(Str, &'static str)>, cls: &crate::userclas
     if statics {
         names_add_object(res, &cls.classfields, "static");
     }
-    for e in cls.extends.iter() {
-        names_add_userclass(res, e, statics, depth + 1);
+}
+
+fn names_add_userclass(res: &mut Vec<(Str, &'static str)>, cls: &crate::userclass::UserClass, statics: bool, _depth: usize) {
+    names_add_userclass_one(res, cls, statics);
+    for anc in &cls.ancestors {
+        names_add_userclass_one(res, anc, statics);
     }
 }
 

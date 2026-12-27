@@ -99,14 +99,24 @@ fn lcm(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 /// the next random number; the state is recorded in journals like a mutable value, so undoing a
 /// journal draws the same numbers again; a read-only journal draws from a copy
 fn rng_next(vm: &mut Vm) -> u64 {
+    if let Some(j) = vm.journal.as_ref() {
+        if j.readonly {
+            let mut s = j.readonly_rng.get();
+            if s == 0 {
+                s = vm.rng;
+            }
+            s ^= s >> 12;
+            s ^= s << 25;
+            s ^= s >> 27;
+            j.readonly_rng.set(s);
+            return s.wrapping_mul(2685821657736338717);
+        }
+    }
     let mut s = vm.rng;
     s ^= s >> 12;
     s ^= s << 25;
     s ^= s >> 27;
     if let Some(j) = vm.journal.clone() {
-        if j.readonly {
-            return s.wrapping_mul(2685821657736338717);
-        }
         if vm.rng_epoch < j.epoch {
             j.entries.borrow_mut().push((crate::journal::Entry::Rng(vm.rng), vm.rng_epoch));
             vm.rng_epoch = j.epoch;
@@ -340,5 +350,33 @@ pub fn install(vm: &mut Vm) {
         ("_map_from_pairs", super::maps::map_from_pairs),
     ] {
         vm.native(name, f);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heap::gc;
+    use crate::journal::Journal;
+
+    #[test]
+    fn readonly_journal_rng_advances_without_mutating_vm() {
+        let mut vm = Vm::new();
+        let orig = vm.rng;
+        vm.journal = Some(gc(Journal::new(true, None)));
+        let r1 = rng_next(&mut vm);
+        let r2 = rng_next(&mut vm);
+        assert_eq!(vm.rng, orig, "readonly journal mutated vm.rng");
+        assert_ne!(
+            r1, r2,
+            "rng_next in readonly journal returned the same value twice ({r1}), which causes rng_u64/rng_big to infinite-loop"
+        );
+        // rejection sampling in rng_big must terminate cleanly inside a readonly journal
+        let bound = (BigInt::from(1u64) << 64) + 1u64;
+        for _ in 0..10 {
+            let v = rng_big(&mut vm, &bound);
+            assert!(v < bound);
+        }
+        assert_eq!(vm.rng, orig);
     }
 }

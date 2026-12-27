@@ -19,6 +19,8 @@ pub struct UserClass {
     pub mutable: bool,
     pub constructor: Value,
     pub extends: Vec<Gc<UserClass>>,
+    /// all base classes in left-to-right DFS order, deduplicated (prevents diamond blowup)
+    pub ancestors: Vec<Gc<UserClass>>,
     /// the field names in the order they were declared, bases first; an object's slots follow it
     pub order: Vec<Sym>,
     /// per slot: a var field, that may change after construction
@@ -58,21 +60,52 @@ impl UserClass {
     pub fn is_value_class(&self) -> bool {
         !self.mutable && self.hidden.iter().filter(|h| !**h).count() > 0
     }
+    /// deduplicated left-to-right DFS ancestor list for direct bases `extends`
+    pub fn ancestors_of(extends: &[Gc<UserClass>]) -> Vec<Gc<UserClass>> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for base in extends {
+            if seen.insert(crate::heap::addr(base)) {
+                out.push(base.clone());
+            }
+            for anc in &base.ancestors {
+                if seen.insert(crate::heap::addr(anc)) {
+                    out.push(anc.clone());
+                }
+            }
+        }
+        out
+    }
     /// which of the fields in order a method covers
-    pub fn covered(order: &[Sym], methods: &Object, extends: &[Gc<UserClass>]) -> Vec<bool> {
-        order.iter().map(|n| methods.get(n).is_some() || list_method(extends, n).is_some()).collect()
+    pub fn covered(order: &[Sym], methods: &Object, ancestors: &[Gc<UserClass>]) -> Vec<bool> {
+        order.iter().map(|n| methods.get(n).is_some() || ancestors.iter().any(|c| c.methods.get(n).is_some())).collect()
     }
     /// the method called name of this class or the classes it extends
     pub fn method(&self, name: &Sym) -> Option<Value> {
         if let Some(m) = self.methods.get(name) {
             return Some(m);
         }
-        list_method(&self.extends, name)
+        self.ancestors.iter().find_map(|c| c.methods.get(name))
     }
 }
 
 pub fn list_method(extends: &[Gc<UserClass>], name: &Sym) -> Option<Value> {
-    extends.iter().find_map(|c| c.method(name))
+    let mut seen = std::collections::HashSet::new();
+    for base in extends {
+        if seen.insert(crate::heap::addr(base)) {
+            if let Some(m) = base.methods.get(name) {
+                return Some(m);
+            }
+        }
+        for anc in &base.ancestors {
+            if seen.insert(crate::heap::addr(anc)) {
+                if let Some(m) = anc.methods.get(name) {
+                    return Some(m);
+                }
+            }
+        }
+    }
+    None
 }
 
 impl UserObject {
@@ -153,10 +186,7 @@ pub fn equals(a: &Gc<UserObject>, b: &Gc<UserObject>, eq: &mut impl FnMut(&Value
 impl Gc<UserClass> {
     /// is cls this class, or one it extends
     pub fn isa(&self, base: &Gc<UserClass>) -> bool {
-        if Gc::ptr_eq(self, base) {
-            return true;
-        }
-        self.extends.iter().any(|c| c.isa(base))
+        Gc::ptr_eq(self, base) || self.ancestors.iter().any(|c| Gc::ptr_eq(c, base))
     }
 }
 
@@ -164,6 +194,7 @@ impl crate::heap::Trace for UserClass {
     fn trace(&self, t: &mut crate::heap::Tracer) {
         t.value(&self.constructor);
         self.extends.iter().for_each(|c| t.gc(c));
+        self.ancestors.iter().for_each(|c| t.gc(c));
         t.gc(&self.methods);
         t.gc(&self.classfields);
     }

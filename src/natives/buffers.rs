@@ -176,6 +176,9 @@ struct Level {
     mutable: Option<usize>,
 }
 
+const MAX_BYTES_OUT: usize = 256 * 1024 * 1024;
+const MAX_BYTES_STEPS: usize = 4_000_000;
+
 /// the bytes of a value as Bytes(v) takes them: a byte, Bytes, a String (utf8), a Buffer (read),
 /// null (nothing), or Lists of these. All that takes bytes goes through here: Bytes, MutableBytes,
 /// `+`, Buffer and the hashes.
@@ -186,8 +189,13 @@ struct Level {
 pub fn write_object(out: &mut Vec<u8>, v: &Value) -> Result<(), String> {
     let mut levels: Vec<Level> = vec![];
     let mut open = std::collections::HashSet::new();
+    let mut steps: usize = 0;
     let mut v = v.clone();
     loop {
+        steps += 1;
+        if steps > MAX_BYTES_STEPS {
+            return Err("too many elements to write as bytes".into());
+        }
         match &v {
             Value::List(l) => levels.push(Level { items: Items::List(l.clone()), at: 0, mutable: None }),
             Value::MList(l) => {
@@ -222,30 +230,46 @@ pub fn write_object(out: &mut Vec<u8>, v: &Value) -> Result<(), String> {
 
 /// the bytes of a value that is no list
 fn write_one(out: &mut Vec<u8>, v: &Value) -> Result<(), String> {
+    let check_len = |cur: usize, add: usize| -> Result<(), String> {
+        if cur.saturating_add(add) > MAX_BYTES_OUT {
+            return Err("bytes too large".into());
+        }
+        Ok(())
+    };
     match v {
         Value::Null => return Ok(()),
         v if v.is_number() => {
             let Some(b) = byte_of(v) else {
                 return Err(format!("a byte is a whole number from 0 to 255, not {}", crate::preview::preview(v)));
             };
+            check_len(out.len(), 1)?;
             out.push(b);
             return Ok(());
         }
         Value::Str(s) => {
-            out.extend_from_slice(s.as_str().as_bytes());
+            let bytes = s.as_str().as_bytes();
+            check_len(out.len(), bytes.len())?;
+            out.extend_from_slice(bytes);
             return Ok(());
         }
         Value::Opaque(o) => {
             if let Some(b) = downcast_opaque::<Bytes>(o) {
+                check_len(out.len(), b.0.len())?;
                 out.extend_from_slice(&b.0);
                 return Ok(());
             }
             if let Some(m) = downcast_opaque::<MutableBytes>(o) {
-                out.extend_from_slice(&m.data.borrow());
+                let data = m.data.borrow();
+                check_len(out.len(), data.len())?;
+                out.extend_from_slice(&data);
                 return Ok(());
             }
             if let Some(from) = downcast_opaque::<Buffer>(o) {
-                out.extend_from_slice(&from.data.borrow()[*from.read.borrow()..]);
+                let data = from.data.borrow();
+                let slice = &data[*from.read.borrow()..];
+                check_len(out.len(), slice.len())?;
+                out.extend_from_slice(slice);
+                drop(data);
                 from.did_read(from.size());
                 return Ok(());
             }

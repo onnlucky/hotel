@@ -153,7 +153,10 @@ pub fn decimal_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(m) => m,
         Err(f) => return f,
     };
-    number::round(&res, Some(digits), mode).into()
+    match number::round(&res, Some(digits), mode) {
+        Ok(r) => r.into(),
+        Err(e) => vm.fail(e),
+    }
 }
 
 /// the rounding argument, by name or at its place; without one what the task uses

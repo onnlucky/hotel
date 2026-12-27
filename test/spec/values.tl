@@ -267,3 +267,35 @@ test "an error in a toString inside a value is thrown on":
         catch: e -> return "threw $e"
         toString(v)
     assert text([1, Fails(1)]) == "threw no text"
+
+test "shared DAG values match unshared trees in equality, order, and hash":
+    tree = n, leaf ->
+        if n == 0: return [leaf]
+        [tree(n - 1, leaf), tree(n - 1, leaf)]
+    var dag = [1]
+    5.times: dag = [dag, dag]
+    plain = tree(5, 1)
+    assert dag == plain and plain == dag
+    assert dag.hash == plain.hash
+    assert compare(dag, plain) == 0
+    assert Set(dag, plain).size == 1
+
+test "shared DAG values compare and hash in linear time":
+    var a = [1]
+    var b = [1]
+    var c = [2]
+    60.times:
+        a = [a, a]
+        b = [b, b]
+        c = [c, c]
+    start = time()
+    eq = a == b
+    neq = a != c
+    ord = compare(a, b)
+    lt = compare(a, c)
+    ha = a.hash
+    hb = b.hash
+    s = Set(a, b)
+    took = time() - start
+    assert eq and neq and ord == 0 and lt < 0 and ha == hb and s.size == 1
+    assert took < 0.05, "DAG eq/cmp/hash took $(took)s for 60-level DAG (exponential blowup)"

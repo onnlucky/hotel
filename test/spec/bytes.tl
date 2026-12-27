@@ -243,3 +243,15 @@ test "a readonly journal refuses changes to older mutable bytes":
     assert m.toBytes == Bytes(1, 2)
     n = Task.new(journal=r).run(-> Bytes.mutable(1).add(2).toBytes).value
     assert n == Bytes(1, 2)
+
+test "Bytes rejects exponential DAGs without hanging":
+    var empty = [null]
+    30.times: empty = [empty, empty]
+    start = time()
+    res = try(Bytes(empty), "rejected")
+    took = time() - start
+    assert res == "rejected", "Bytes walked 2^30 null nodes instead of rejecting: $res"
+    assert took < 0.5, "Bytes DAG check took $(took)s"
+    var ones = [65]
+    30.times: ones = [ones, ones]
+    assert try(Bytes(ones), "rejected") == "rejected"

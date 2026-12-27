@@ -10,6 +10,9 @@ use std::hash::{Hash, Hasher};
 use num_traits::ToPrimitive;
 
 use crate::deep::{self, DEEP};
+
+/// container visits in ops.rs before switching to heap-allocated memoized traversal in deep.rs
+const STEP_LIMIT: u32 = 256;
 use crate::number;
 use crate::value::{Str, Value};
 
@@ -71,15 +74,15 @@ pub trait EqParts {
     fn tables(&mut self, a: &Value, b: &Value) -> bool;
 }
 
-struct EqHere<const KEYS: bool>(u32);
-impl<const KEYS: bool> EqParts for EqHere<KEYS> {
+struct EqHere<'a, const KEYS: bool>(u32, &'a mut u32);
+impl<const KEYS: bool> EqParts for EqHere<'_, KEYS> {
     #[inline]
     fn pair(&mut self, a: &Value, b: &Value) -> bool {
         match (a, b) {
             // most parts, without a call
             (Value::Int(x), Value::Int(y)) => x == y,
             (Value::Str(x), Value::Str(y)) => x == y,
-            _ => eq_at::<KEYS>(a, b, self.0),
+            _ => eq_at_step::<KEYS>(a, b, self.0, self.1),
         }
     }
     fn tables(&mut self, a: &Value, b: &Value) -> bool {
@@ -89,26 +92,23 @@ impl<const KEYS: bool> EqParts for EqHere<KEYS> {
             _ => return false,
         };
         let depth = self.0;
-        let mut same = |e: &(Value, Value), at: Option<usize>| match at {
-            Some(at) => !values || self.pair(&e.1, &y.entry_at(at).1),
-            None => false,
-        };
         if !y.has_index() {
-            return x.iter().all(|e| {
+            for e in x.iter() {
                 let found = match &e.0 {
                     Value::Str(s) => y.iter().find(|f| matches!(&f.0, Value::Str(t) if s == t)),
-                    k => y.iter().find(|f| eq_at::<true>(k, &f.0, depth)),
+                    k => y.iter().find(|f| eq_at_step::<true>(k, &f.0, depth, self.1)),
                 };
                 match found {
-                    Some(f) => !values || self.pair(&e.1, &f.1),
-                    None => false,
+                    Some(f) if !values || self.pair(&e.1, &f.1) => {}
+                    _ => return false,
                 }
-            });
+            }
+            return true;
         }
-        let find = |k: &Value, hash: u32| {
+        let find = |k: &Value, hash: u32, steps: &mut u32| {
             let mut cursor = 0;
             while let Some(at) = y.next_like(hash, &mut cursor) {
-                if eq_at::<true>(k, &y.entry_at(at).0, depth) {
+                if eq_at_step::<true>(k, &y.entry_at(at).0, depth, steps) {
                     return Some(at);
                 }
             }
@@ -117,17 +117,32 @@ impl<const KEYS: bool> EqParts for EqHere<KEYS> {
         // the index of x knows the hashes, but goes through its entries in a random order: that only pays
         // for keys with parts
         if x.has_index() && x.first().is_some_and(|e| has_parts(&e.0)) {
-            return x.places().all(|(at, hash)| {
+            for (at, hash) in x.places() {
                 let e = x.entry_at(at);
-                same(e, find(&e.0, hash.unwrap_or(0)))
-            });
+                let Some(found) = find(&e.0, hash.unwrap_or(0), self.1) else { return false };
+                if values && !self.pair(&e.1, &y.entry_at(found).1) {
+                    return false;
+                }
+            }
+            return true;
         }
-        x.iter().all(|e| same(e, find(&e.0, key_hash(&e.0))))
+        for e in x.iter() {
+            let Some(found) = find(&e.0, key_hash(&e.0), self.1) else { return false };
+            if values && !self.pair(&e.1, &y.entry_at(found).1) {
+                return false;
+            }
+        }
+        true
     }
 }
 
 /// value_eq, depth levels down in the values it started with, or same_key when KEYS
 pub fn eq_at<const KEYS: bool>(a: &Value, b: &Value, depth: u32) -> bool {
+    let mut steps = 0;
+    eq_at_step::<KEYS>(a, b, depth, &mut steps)
+}
+
+fn eq_at_step<const KEYS: bool>(a: &Value, b: &Value, depth: u32, steps: &mut u32) -> bool {
     use Value::*;
     match (a, b) {
         (Null, Null) => true,
@@ -137,10 +152,11 @@ pub fn eq_at<const KEYS: bool>(a: &Value, b: &Value, depth: u32) -> bool {
         (Undef(_), Undef(_)) => true,
         (Unknown, Unknown) => true,
         _ if has_parts(a) => {
-            if depth >= DEEP {
+            *steps += 1;
+            if depth >= DEEP || *steps >= STEP_LIMIT {
                 deep::eq(a, b, KEYS)
             } else {
-                eq_parts(a, b, &mut EqHere::<KEYS>(depth + 1))
+                eq_parts(a, b, &mut EqHere::<KEYS>(depth + 1, steps))
             }
         }
         _ if a.is_number() && b.is_number() => {
@@ -346,16 +362,18 @@ pub fn key_hash(v: &Value) -> u32 {
 #[inline]
 pub fn check_hashable(v: &Value) {
     if has_parts(v) {
-        check_parts(v, 0);
+        let mut steps = 0;
+        check_parts(v, 0, &mut steps);
     }
 }
-fn check_parts(v: &Value, depth: u32) {
-    if depth >= DEEP {
+fn check_parts(v: &Value, depth: u32, steps: &mut u32) {
+    *steps += 1;
+    if depth >= DEEP || *steps >= STEP_LIMIT {
         return deep::check(v);
     }
     parts_to_check(v, |p| {
         if has_parts(p) {
-            check_parts(p, depth + 1);
+            check_parts(p, depth + 1, steps);
         }
     });
 }
@@ -384,8 +402,12 @@ pub fn parts_to_check(v: &Value, each: impl FnMut(&Value)) {
 
 /// the hash of a value, depth levels down in the one it started with
 pub fn hash_at<H: HashOf>(v: &Value, depth: u32) -> u64 {
+    let mut steps = 0;
+    hash_at_step::<H>(v, depth, &mut steps)
+}
+
+fn hash_at_step<H: HashOf>(v: &Value, depth: u32, steps: &mut u32) -> u64 {
     use Value::*;
-    let part = |v: &Value| hash_at::<H>(v, depth + 1);
     match v {
         Null => 1,
         Bool(b) => 2 + *b as u64,
@@ -398,7 +420,7 @@ pub fn hash_at<H: HashOf>(v: &Value, depth: u32) -> u64 {
                 return H::int(d as i64);
             }
             if H::LARGE_FLOATS && d.is_finite() && d == d.trunc() {
-                return part(&number::float_to_number(d));
+                return hash_at_step::<H>(&number::float_to_number(d), depth + 1, steps);
             }
             let d = if d == 0.0 { 0.0 } else { d };
             H::mix_bits(d.to_bits())
@@ -411,26 +433,28 @@ pub fn hash_at<H: HashOf>(v: &Value, depth: u32) -> u64 {
             let v = Dec(d.clone());
             let t = number::trunc(&v);
             if number::compare(&t, &v) == Some(Ordering::Equal) {
-                return part(&t);
+                return hash_at_step::<H>(&t, depth + 1, steps);
             }
             let f = number::to_f64(&v);
             H::mix_bits(f.to_bits())
         }
         Str(s) => H::text(s),
-        _ if depth >= DEEP && has_parts(v) => deep::hash::<H>(v),
-        List(l) => l.items.iter().fold(7u64, |acc, e| H::step(acc, part(e))),
-        Result(l) => l.iter().fold(11u64, |acc, e| H::step(acc, part(e))),
+        _ if has_parts(v) && { *steps += 1; depth >= DEEP || *steps >= STEP_LIMIT } => deep::hash::<H>(v),
+        List(l) => l.items.iter().fold(7u64, |acc, e| H::step(acc, hash_at_step::<H>(e, depth + 1, steps))),
+        Result(l) => l.iter().fold(11u64, |acc, e| H::step(acc, hash_at_step::<H>(e, depth + 1, steps))),
         Object(o) => {
             let vals = o.vals.borrow();
             o.keys.iter().zip(vals.iter()).fold(13u64, |acc, (k, e)| {
-                H::step(H::step(acc, H::text(k)), part(e))
+                H::step(H::step(acc, H::text(k)), hash_at_step::<H>(e, depth + 1, steps))
             })
         }
         // order independent
         Map(m) => m.table.iter().fold(17u64, |acc, (k, e)| {
-            acc.wrapping_add(H::step(part(k), part(e)))
+            let kh = hash_at_step::<H>(k, depth + 1, steps);
+            let vh = hash_at_step::<H>(e, depth + 1, steps);
+            acc.wrapping_add(H::step(kh, vh))
         }),
-        Set(s) => s.table.iter().fold(19u64, |acc, (k, _)| acc.wrapping_add(part(k))),
+        Set(s) => s.table.iter().fold(19u64, |acc, (k, _)| acc.wrapping_add(hash_at_step::<H>(k, depth + 1, steps))),
         Opaque(o) => o.hash().unwrap_or_else(|| H::mix_bits(v.heap_addr().unwrap_or(0) as u64)),
         UObject(o) if !o.cls.mutable => {
             let fields = o.visible();
@@ -439,7 +463,8 @@ pub fn hash_at<H: HashOf>(v: &Value, depth: u32) -> u64 {
                 return 0;
             }
             fields.iter().fold(23u64, |acc, (k, e)| {
-                H::step(H::step(acc, H::text(k)), e.as_ref().map_or(0, part))
+                let vh = e.as_ref().map_or(0, |v| hash_at_step::<H>(v, depth + 1, steps));
+                H::step(H::step(acc, H::text(k)), vh)
             })
         }
         _ => H::mix_bits(v.heap_addr().unwrap_or(0) as u64),
@@ -460,18 +485,19 @@ pub trait CmpParts {
     fn known(&mut self, o: Option<Ordering>) -> Option<Ordering>;
 }
 
-struct CmpHere {
+struct CmpHere<'a> {
     depth: u32,
     total: bool,
+    steps: &'a mut u32,
 }
-impl CmpParts for CmpHere {
+impl CmpParts for CmpHere<'_> {
     #[inline]
     fn total(&self) -> bool {
         self.total
     }
     #[inline]
     fn pair(&mut self, a: &Value, b: &Value) -> Option<Ordering> {
-        cmp_at(a, b, self.depth, self.total)
+        cmp_at_step(a, b, self.depth, self.total, self.steps)
     }
     #[inline]
     fn known(&mut self, o: Option<Ordering>) -> Option<Ordering> {
@@ -488,6 +514,11 @@ pub fn ordered_by_parts(a: &Value, b: &Value) -> bool {
 
 /// value_cmp, depth levels down in the values it started with; or if total, of any two values (total_cmp)
 pub fn cmp_at(a: &Value, b: &Value, depth: u32, total: bool) -> Option<Ordering> {
+    let mut steps = 0;
+    cmp_at_step(a, b, depth, total, &mut steps)
+}
+
+fn cmp_at_step(a: &Value, b: &Value, depth: u32, total: bool, steps: &mut u32) -> Option<Ordering> {
     use Value::*;
     if a.is_number() && b.is_number() {
         let o = number::compare(a, b);
@@ -496,10 +527,11 @@ pub fn cmp_at(a: &Value, b: &Value, depth: u32, total: bool) -> Option<Ordering>
     if ordered_by_parts(a, b) {
         // an object of a mutable class can have itself as a part: only deep::cmp sees that
         let mutable = matches!(a, UObject(x) if x.cls.mutable);
-        if depth >= DEEP || mutable {
+        *steps += 1;
+        if depth >= DEEP || mutable || *steps >= STEP_LIMIT {
             return deep::cmp(a, b, total);
         }
-        return cmp_parts(a, b, &mut CmpHere { depth: depth + 1, total });
+        return cmp_parts(a, b, &mut CmpHere { depth: depth + 1, total, steps });
     }
     let o = match (a, b) {
         (Str(x), Str(y)) => Some(x.as_str().as_bytes().cmp(y.as_str().as_bytes())),

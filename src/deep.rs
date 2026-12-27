@@ -3,7 +3,7 @@
 // overflows the host stack. What a kind of value compares is only there (eq_parts, cmp_parts).
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::collections::Table;
 use crate::heap::addr;
@@ -45,6 +45,8 @@ fn table_of(v: &Value) -> &Table {
 enum Goal {
     /// these are equal; as keys if true
     Pair(Part, Part, bool),
+    /// record that these two heap addresses were proven equal after all child goals succeeded
+    MarkEqual(usize, usize, bool),
     /// the entry at of the first has an equal one in the second; its hash, if known
     Find(Part, Part, usize, Option<u32>, bool),
     /// the key of the last choice is found
@@ -91,9 +93,23 @@ impl EqParts for EqDeep<'_> {
 pub fn eq(a: &Value, b: &Value, strict: bool) -> bool {
     let mut goals = vec![Goal::Pair(Part::of(a), Part::of(b), strict)];
     let mut choices: Vec<Choice> = vec![];
+    let mut memo: HashSet<(usize, usize, bool)> = HashSet::new();
     while let Some(goal) = goals.pop() {
         let ok = match goal {
-            Goal::Pair(a, b, strict) => eq_parts(&a, &b, &mut EqDeep { goals: &mut goals, strict }),
+            Goal::MarkEqual(ka, kb, s) => {
+                memo.insert((ka, kb, s));
+                true
+            }
+            Goal::Pair(a, b, strict) => {
+                let addrs = a.heap_addr().zip(b.heap_addr());
+                if let Some((ka, kb)) = addrs {
+                    if memo.contains(&(ka, kb, strict)) {
+                        continue;
+                    }
+                    goals.push(Goal::MarkEqual(ka, kb, strict));
+                }
+                eq_parts(&a, &b, &mut EqDeep { goals: &mut goals, strict })
+            }
             Goal::Find(x, y, at, hash, strict) => {
                 let hash = match hash {
                     _ if !table_of(&y).has_index() => 0,
@@ -138,6 +154,7 @@ pub fn eq(a: &Value, b: &Value, strict: bool) -> bool {
 
 enum Step {
     Pair(Part, Part),
+    MarkEqual(usize, usize),
     Known(Option<Ordering>),
 }
 
@@ -173,14 +190,25 @@ pub fn cmp(a: &Value, b: &Value, total: bool) -> Option<Ordering> {
     let mut steps = vec![Step::Pair(Part::of(a), Part::of(b))];
     // the pairs of objects of a mutable class it met: such an object can have itself as a part
     let mut met = HashSet::new();
+    // pairs already proven equal (prevents O(2^D) DAG blowup)
+    let mut eq_memo: HashSet<(usize, usize)> = HashSet::new();
     while let Some(step) = steps.pop() {
         match step {
             Step::Known(o) => return o,
+            Step::MarkEqual(ka, kb) => {
+                eq_memo.insert((ka, kb));
+            }
             Step::Pair(a, b) => {
                 if let (Value::UObject(x), Value::UObject(y)) = (&*a, &*b) {
                     if x.cls.mutable && !met.insert((addr(x), addr(y))) {
                         continue;
                     }
+                }
+                if let Some((ka, kb)) = a.heap_addr().zip(b.heap_addr()) {
+                    if eq_memo.contains(&(ka, kb)) {
+                        continue;
+                    }
+                    steps.push(Step::MarkEqual(ka, kb));
                 }
                 let from = steps.len();
                 cmp_parts(&a, &b, &mut CmpDeep { steps: &mut steps, total });
@@ -220,20 +248,25 @@ struct Hashing {
 #[inline(never)]
 pub fn hash<H: HashOf>(v: &Value) -> u64 {
     let mut open: Vec<Hashing> = vec![];
+    let mut memo: HashMap<usize, u64> = HashMap::new();
     let mut next = Part::of(v);
     loop {
-        // the hash of a value without parts, or of one all of whose parts are done
-        let mut done = None;
-        let start = match &*next {
-            Value::List(_) => 7,
-            Value::Result(_) => 11,
-            Value::Object(_) => 13,
-            Value::Map(_) => 17,
-            Value::Set(_) => 19,
-            Value::UObject(o) if !o.cls.mutable => 23,
-            v => {
-                done = Some(hash_at::<H>(v, 0));
-                0
+        // the hash of a value without parts, or of one already memoized / all of whose parts are done
+        let mut done = next.heap_addr().and_then(|a| memo.get(&a).copied());
+        let start = if done.is_some() {
+            0
+        } else {
+            match &*next {
+                Value::List(_) => 7,
+                Value::Result(_) => 11,
+                Value::Object(_) => 13,
+                Value::Map(_) => 17,
+                Value::Set(_) => 19,
+                Value::UObject(o) if !o.cls.mutable => 23,
+                v => {
+                    done = Some(hash_at::<H>(v, 0));
+                    0
+                }
             }
         };
         if done.is_none() {
@@ -281,7 +314,14 @@ pub fn hash<H: HashOf>(v: &Value) -> u64 {
             };
             match p {
                 Some(p) => break p,
-                None => done = open.pop().map(|o| o.hash),
+                None => {
+                    done = open.pop().map(|o| {
+                        if let Some(a) = o.v.heap_addr() {
+                            memo.insert(a, o.hash);
+                        }
+                        o.hash
+                    });
+                }
             }
         };
     }
@@ -292,7 +332,13 @@ pub fn hash<H: HashOf>(v: &Value) -> u64 {
 #[inline(never)]
 pub fn check(v: &Value) {
     let mut open = vec![Part::of(v)];
+    let mut seen = HashSet::new();
     while let Some(v) = open.pop() {
+        if let Some(a) = v.heap_addr() {
+            if !seen.insert(a) {
+                continue;
+            }
+        }
         parts_to_check(&v, |p| {
             if has_parts(p) {
                 open.push(Part::of(p))

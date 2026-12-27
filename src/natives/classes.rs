@@ -175,12 +175,14 @@ fn class_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             ));
         }
     }
+    let ancestors = UserClass::ancestors_of(&extends);
     Value::UClass(gc(UserClass {
         name,
         mutable,
         constructor,
-        covered: UserClass::covered(&order, &methods, &extends),
+        covered: UserClass::covered(&order, &methods, &ancestors),
         extends,
+        ancestors,
         order,
         var,
         hidden: hide,
@@ -298,10 +300,11 @@ pub fn end_constructor(this: &Value, cls: Option<&Value>) {
 /// the class, cls or one it extends, that has the function f as a method or constructor
 fn class_with(vm: &Vm, cls: &Gc<UserClass>, f: &Value) -> Option<Gc<UserClass>> {
     let is_f = |m: &Value| m.same(f) || vm.is_swapped(m, f);
-    if is_f(&cls.constructor) || cls.methods.vals.borrow().iter().any(is_f) {
+    let matches_cls = |c: &Gc<UserClass>| is_f(&c.constructor) || c.methods.vals.borrow().iter().any(is_f);
+    if matches_cls(cls) {
         return Some(cls.clone());
     }
-    cls.extends.iter().find_map(|c| class_with(vm, c, f))
+    cls.ancestors.iter().find(|c| matches_cls(c)).cloned()
 }
 
 /// the class the code that runs is written in, for an object of cls: cls, or one it extends
@@ -362,10 +365,7 @@ fn is_mutable_object(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Bool(r).into()
 }
 
-fn members_add(res: &mut Vec<(Sym, &'static str)>, cls: &UserClass, depth: usize) {
-    if depth > 32 {
-        return;
-    }
+fn members_add_one(res: &mut Vec<(Sym, &'static str)>, cls: &UserClass) {
     for (k, _) in cls.methods.pairs() {
         if !res.iter().any(|(n, _)| n.ptr_eq(&k)) {
             res.push((k, "method"));
@@ -384,16 +384,16 @@ fn members_add(res: &mut Vec<(Sym, &'static str)>, cls: &UserClass, depth: usize
         };
         res.push((n.clone(), kind));
     }
-    for e in cls.extends.iter() {
-        members_add(res, e, depth + 1);
-    }
 }
 
 /// _class_members(class): a MutableMap of name -> "field", "var", "method" or "class"
 fn class_members(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut res = vec![];
     if let Some(Value::UClass(c)) = args.get(0) {
-        members_add(&mut res, c, 0);
+        members_add_one(&mut res, c);
+        for anc in &c.ancestors {
+            members_add_one(&mut res, anc);
+        }
     }
     let m = MMap::new();
     {

@@ -339,7 +339,10 @@ pub fn number_round(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(m) => m,
         Err(f) => return f,
     };
-    number::round(&v, digits, mode).into()
+    match number::round(&v, digits, mode) {
+        Ok(r) => r.into(),
+        Err(e) => vm.fail(e),
+    }
 }
 //. Number.floor: the number rounded down to a whole number: `-1.5.floor == -2`
 pub fn number_floor(_vm: &mut Vm, args: &Gc<Args>) -> Flow {

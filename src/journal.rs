@@ -63,6 +63,8 @@ pub struct Journal {
     pub limit_root: RefCell<Option<Gc<Task>>>,
     pub limit_waiter: RefCell<Option<Gc<Task>>>,
     pub readonly: bool,
+    /// scratch RNG state for read-only journals so rejection sampling advances without mutating Vm.rng
+    pub readonly_rng: Cell<u64>,
 }
 
 impl Opaque for Journal {
@@ -93,6 +95,7 @@ impl Journal {
             limit_root: RefCell::new(None),
             limit_waiter: RefCell::new(None),
             readonly,
+            readonly_rng: Cell::new(0),
         }
     }
 

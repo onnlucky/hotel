@@ -661,10 +661,16 @@ pub fn max(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 pub fn sum_plain(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let items = elements(vm, &args.arg(0));
     if items.iter().all(|v| v.is_number()) {
-        let sum = items.iter().fold(Value::Int(0), |sum, v| match (&sum, v) {
-            (Value::Int(a), Value::Int(b)) if a.checked_add(*b).is_some() => Value::Int(a + b),
-            _ => number::add(&sum, v, false),
-        });
+        let mut sum = Value::Int(0);
+        for v in &items {
+            sum = match (&sum, v) {
+                (Value::Int(a), Value::Int(b)) if a.checked_add(*b).is_some() => Value::Int(a + b),
+                _ => match number::add(&sum, v, false) {
+                    Ok(n) => n,
+                    Err(e) => return vm.fail(e),
+                },
+            };
+        }
         return sum.into();
     }
     if items.iter().all(|v| v.is_str()) {

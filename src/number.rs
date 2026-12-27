@@ -14,6 +14,8 @@ use crate::value::Value;
 
 pub const DEFAULT_PRECISION: i64 = 6;
 pub const MAX_PRECISION: i64 = 10000;
+/// maximum exact BigInt bit-length (~301,000 decimal digits) to prevent OOM/CPU DoS
+pub const MAX_BIG_BITS: u64 = 1_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Rounding {
@@ -223,36 +225,50 @@ pub fn compare(l: &Value, r: &Value) -> Option<Ordering> {
     Some(mul_pow10(&a, s - sa).cmp(&mul_pow10(&b, s - sb)))
 }
 
-pub fn add(l: &Value, r: &Value, sub: bool) -> Value {
+pub fn add(l: &Value, r: &Value, sub: bool) -> Result<Value, &'static str> {
     if any_float(l, r) {
         let (a, b) = (to_f64(l), to_f64(r));
-        return Value::Float(if sub { a - b } else { a + b });
+        return Ok(Value::Float(if sub { a - b } else { a + b }));
     }
     if let (Value::Int(a), Value::Int(b)) = (l, r) {
         let res = if sub { a.checked_sub(*b) } else { a.checked_add(*b) };
         if let Some(res) = res {
-            return Value::Int(res);
+            return Ok(Value::Int(res));
         }
     }
     let (a, sa) = exact_parts(l).unwrap_or_default();
     let (b, sb) = exact_parts(r).unwrap_or_default();
     let s = sa.max(sb);
+    if (s - sa) > MAX_PRECISION * 2 || (s - sb) > MAX_PRECISION * 2 {
+        return Err("number is too large");
+    }
+    let est = a.bits().max(b.bits()).saturating_add(((s - sa.min(sb)).max(0) as u64).saturating_mul(4));
+    if est > MAX_BIG_BITS + 64 {
+        return Err("number is too large");
+    }
     let (a, b) = (mul_pow10(&a, s - sa), mul_pow10(&b, s - sb));
-    decimal_from(if sub { a - b } else { a + b }, s)
+    let res = if sub { a - b } else { a + b };
+    if res.bits() > MAX_BIG_BITS {
+        return Err("number is too large");
+    }
+    Ok(decimal_from(res, s))
 }
 
-pub fn mul(l: &Value, r: &Value, ctx: NumCtx) -> Value {
+pub fn mul(l: &Value, r: &Value, ctx: NumCtx) -> Result<Value, &'static str> {
     if any_float(l, r) {
-        return Value::Float(to_f64(l) * to_f64(r));
+        return Ok(Value::Float(to_f64(l) * to_f64(r)));
     }
     if let (Value::Int(a), Value::Int(b)) = (l, r) {
         if let Some(res) = a.checked_mul(*b) {
-            return Value::Int(res);
+            return Ok(Value::Int(res));
         }
     }
     let (a, sa) = exact_parts(l).unwrap_or_default();
     let (b, sb) = exact_parts(r).unwrap_or_default();
-    decimal_result(a * b, sa + sb, sa.max(sb), ctx)
+    if a.bits().saturating_add(b.bits()) > MAX_BIG_BITS {
+        return Err("number is too large");
+    }
+    Ok(decimal_result(a * b, sa + sb, sa.max(sb), ctx))
 }
 
 /// l / r rounded to the result rule, and the leftover l - q * r (exact); r is not zero
@@ -361,10 +377,18 @@ pub fn pow(l: &Value, r: &Value, ctx: NumCtx) -> Result<Value, PowError> {
     if let Some(w) = whole_of(r) {
         let p = w.to_i64().filter(|p| p.abs() < 100000).ok_or(PowError::Range)?;
         let (c, sb) = exact_parts(l).unwrap_or_default();
+        let abs_p = p.unsigned_abs();
+        let bits = c.bits();
+        if bits > 1 && (bits as u128).saturating_mul(abs_p as u128) > MAX_BIG_BITS as u128 {
+            return Err(PowError::Range);
+        }
+        if sb > 0 && (sb as u128).saturating_mul(abs_p as u128) > (MAX_PRECISION * 2) as u128 {
+            return Err(PowError::Range);
+        }
         if !matches!(l, Value::Dec(_)) && p >= 0 {
             return Ok(int_from_big(num_traits::pow(c, p as usize)));
         }
-        let cp = num_traits::pow(c, p.unsigned_abs() as usize);
+        let cp = num_traits::pow(c, abs_p as usize);
         if p >= 0 {
             return Ok(decimal_result(cp, sb * p, sb, ctx));
         }
@@ -409,7 +433,7 @@ pub fn from_math(v: &Value, d: f64, ctx: NumCtx) -> Option<Value> {
 }
 
 /// round to digits after the point (keeps them)
-pub fn round(v: &Value, digits: Option<i64>, mode: Rounding) -> Value {
+pub fn round(v: &Value, digits: Option<i64>, mode: Rounding) -> Result<Value, &'static str> {
     if let Value::Float(x) = v {
         let rd = |x: f64| match mode {
             Rounding::Even => {
@@ -425,17 +449,23 @@ pub fn round(v: &Value, digits: Option<i64>, mode: Rounding) -> Value {
             Rounding::Trunc => x.trunc(),
             Rounding::Half => x.round(),
         };
-        return match digits {
+        return Ok(match digits {
             None => float_to_number(rd(*x)),
             Some(d) => {
-                let p = 10f64.powi(d as i32);
+                let p = 10f64.powi(d.clamp(-308, 308) as i32);
                 Value::Float(rd(x * p) / p)
             }
-        };
+        });
     }
     let digits = digits.unwrap_or(0);
+    if digits.abs() > MAX_PRECISION {
+        return Err("round: digits out of range");
+    }
     let (c, s) = exact_parts(v).unwrap_or_default();
-    decimal_from(rescale(&c, s, digits, mode), digits)
+    if (digits - s).abs() > MAX_PRECISION * 2 {
+        return Err("round: digits out of range");
+    }
+    Ok(decimal_from(rescale(&c, s, digits, mode), digits))
 }
 
 pub fn floor_ceil(v: &Value, ceil: bool) -> Value {

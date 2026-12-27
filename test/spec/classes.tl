@@ -861,3 +861,23 @@ test "a method can make an object of its own class, also when nothing after the 
     P = (code + "P\n").eval
     assert P(1, 2).add(1) == P(2, 3)
     assert P.origin.add(1).len == 2
+
+test "diamond class inheritance does not blow up isa or method lookup":
+    class Root:
+        hit = -> 42
+    class Unrelated
+    var a = { -> extend Root }
+    var b = { -> extend Root }
+    22.times:
+        pa = a
+        pb = b
+        a = { -> extend pa; extend pb }
+        b = { -> extend pa; extend pb }
+    obj = a()
+    start = time()
+    assert obj.hit == 42
+    assert obj isa Root
+    assert not (obj isa Unrelated)
+    assert try(obj.nope, "missing") == "missing"
+    took = time() - start
+    assert took < 0.05, "diamond class isa/method lookup took $(took)s (exponential blowup)"
