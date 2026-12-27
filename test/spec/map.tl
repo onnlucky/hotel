@@ -218,3 +218,8 @@ test "MutableMap views, re-insertion, and journal undo after many deletes":
     assert m.size == 48 and not m.has(160) and m[170] == -1
     _journal_undo(j)
     assert m.size == 51 and m[1] == 999 and m[160] == 320 and m[170] == 340 and m[200] == 400
+
+test "MutableMap.setAll accepts self and is atomic on bad arguments":
+    m = Map.mutable(a=1, b=2)
+    assert m.setAll(m) == m and m.toMap == [a=1, b=2]
+    assert try(m.setAll([c=3], 42), "err") == "err" and not m.has("c")

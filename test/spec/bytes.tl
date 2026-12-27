@@ -255,3 +255,8 @@ test "Bytes rejects exponential DAGs without hanging":
     var ones = [65]
     30.times: ones = [ones, ones]
     assert try(Bytes(ones), "rejected") == "rejected"
+
+test "MutableBytes.set rejects huge sparse indices without OOM":
+    b = Bytes.mutable(1)
+    assert try(b.set(10_000_000_000, 2), "err") == "err" and b.size == 1
+    assert b.insert(10_000_000_000, 2).toBytes == Bytes(1, 2)

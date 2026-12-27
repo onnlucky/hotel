@@ -527,10 +527,15 @@ fn read(vm: &mut Vm, st: &State, name: &str, cmd: Vec<u8>) -> Result<Value, Flow
     Ok(v)
 }
 
+pub const MAX_CANVAS_PIXELS: i64 = 64 * 1024 * 1024;
+
 /// make a canvas
 fn make(vm: &mut Vm, width: i64, height: i64) -> Result<Value, Flow> {
-    if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
-        return Err(vm.fail(format!("Canvas.new: a width and height from 1 to 16384 expected, not {} by {}", width, height)));
+    if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) || width * height > MAX_CANVAS_PIXELS {
+        return Err(vm.fail(format!(
+            "Canvas.new: a width and height from 1 to 16384 (at most {} pixels) expected, not {} by {}",
+            MAX_CANVAS_PIXELS, width, height
+        )));
     }
     let Some(host) = host(vm) else {
         return Err(vm.fail(NO_CANVAS));
@@ -727,6 +732,10 @@ fn set_property(vm: &mut Vm, c: &Canvas, name: &str, v: &Value) -> Result<(), Fl
     if name == "width" || name == "height" {
         let n = v.as_int().filter(|n| (1..=16384).contains(n));
         let Some(n) = n else { return Err(vm.fail(format!("{}: a whole number from 1 to 16384 expected, not {}", name, tl_str(v)))) };
+        let (w, h) = if name == "width" { (n, c.state.get(2)) } else { (c.state.get(1), n) };
+        if w * h > MAX_CANVAS_PIXELS {
+            return Err(vm.fail(format!("{}: canvas of {} by {} exceeds {} pixels", name, w, h, MAX_CANVAS_PIXELS)));
+        }
         let cmd = command(vm, enc::SET, name, &[Value::Int(n)])?;
         draw(vm, &c.state, cmd)?;
         // after draw recorded the list in the journal

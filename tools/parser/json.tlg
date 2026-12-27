@@ -23,16 +23,16 @@ parser = parser {
     sign: "-"                      -> tlINT(-1)
         | "+"                      -> tlINT(1)
         | ""                       -> tlINT(1)
-     exp: [Ee] s=sign w=decn       -> Number(s, w, 10)
+     exp: [Ee] s=sign w=decn       -> Number(s, w, 10, _p)
     binn: n=([01]+)+("_"+) !"_"                       -> flatten(n)
     hexn: n=([0123456789ABCDEFGabcdefg]+)+("_"+) !"_" -> flatten(n)
     decn: n=([0123456789]+)+("_"+) !"_"               -> flatten(n)
-     num: "0x" w=hexn                     -> Number(null, w, 16)
-        | "0b" w=binn                     -> Number(null, w, 2)
-        | s=sign w=decn "." f=decn e=exp? -> FloatExp(s, w, f, e)
-        | s=sign        "." f=decn e=exp? -> FloatExp(s, null, f, e)
-        | s=sign w=decn            e=exp  -> FloatExp(s, w, null, e)
-        | s=sign w=decn                   -> Number(s, w, 10)
+     num: "0x" w=hexn                     -> Number(null, w, 16, _p)
+        | "0b" w=binn                     -> Number(null, w, 2, _p)
+        | s=sign w=decn "." f=decn e=exp? -> FloatExp(s, w, f, e, _p)
+        | s=sign        "." f=decn e=exp? -> FloatExp(s, null, f, e, _p)
+        | s=sign w=decn            e=exp  -> FloatExp(s, w, null, e, _p)
+        | s=sign w=decn                   -> Number(s, w, 10, _p)
 
    value: "null"           -> tlNull
         | "false"          -> tlFalse

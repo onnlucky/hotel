@@ -51,6 +51,10 @@ test "canvas errors":
     assert try(c.nope, "x") == "x"
     assert try(c.fillRect(1, 2, 3, [a=1]), "x") == "x"
     assert try(Canvas.new(0, 10), "x") == "x"
+    assert try(Canvas.new(16384, 16384), "x") == "x"
+    c.width = 16384
+    assert try((c.height = 16384), "x") == "x"
+    c.width = 10
     c.fillStyle = "blue"
 
 test "canvas does not draw twice what ran again":

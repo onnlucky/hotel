@@ -133,3 +133,11 @@ test "Object.set, Object.merge and Object.inherit scale linearly on large object
     assert Object.size(s) == 5000 and s.a_1 == 10 and s.a_600 == 600 and s.b_2500 == 2500
     assert m == s and inh == s
     assert took < 0.1, "Object.set/merge/inherit took $(took)s for 2500-key objects (expected < 0.1s)"
+
+test "Object.merge rejects excessively deep nesting without overflowing stack":
+    var a = {v=1}
+    var b = {v=2}
+    1100.times:
+        a = {n=a}
+        b = {n=b}
+    assert try(Object.merge(a, b), "too-deep") == "too-deep"

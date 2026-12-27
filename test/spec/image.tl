@@ -44,3 +44,11 @@ test "image png":
     img.writePNG(buf)
     assert buf.find(Buffer.new(137, 80, 78, 71, 13, 10, 26, 10)) == 1
     assert buf.find("IHDR") and buf.find("IDAT") and buf.find("IEND")
+
+test "Image.put rejects overflow and extreme dimensions without panicking":
+    img = Image.new(2, 2)
+    buf = Buffer.new(1, 2, 3, 4)
+    assert try(img.put(buf, 0, 0, 1 << 32, 1 << 32), "err") == "err"
+    assert try(img.put(buf, 0, 0, 1 << 62), "err") == "err"
+    assert img.put(buf, 0, 0, 2, -5) == img
+    assert img.put(buf, 1 << 62, 0, 1, 1) == img

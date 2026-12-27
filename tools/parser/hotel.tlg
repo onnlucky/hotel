@@ -85,14 +85,14 @@ mlcomment*: "###" (!(nl sp* "###") _)* (nl sp* "###"|end)
     hexn: n=([0123456789ABCDEFGabcdefg]+)+("_"+) !"_" -> flatten(n)
     decn: n=([0123456789]+)+("_"+) !"_" -> flatten(n)
 // `1.5` is an exact Decimal (it keeps its digits), `1.5f` and `1f` a Float, read from the text
-    num*: "0x" w=hexn "f"?                    -> Number(null, w, 16)
-        | "0b" w=binn "f"?                    -> Number(null, w, 2)
+    num*: "0x" w=hexn "f"?                    -> Number(null, w, 16, _p)
+        | "0b" w=binn "f"?                    -> Number(null, w, 2, _p)
         | s=sign w=decn "." f=decn "f" !letter -> FloatLit(s, w, f)
         | s=sign        "." f=decn "f" !letter -> FloatLit(s, null, f)
         | s=sign w=decn            "f" !letter -> FloatLit(s, w, null)
-        | s=sign w=decn "." f=decn            -> DecimalLit(s, w, f)
-        | s=sign        "." f=decn            -> DecimalLit(s, null, f)
-        | s=sign w=decn                       -> Number(s, w, 10)
+        | s=sign w=decn "." f=decn            -> DecimalLit(s, w, f, _p)
+        | s=sign        "." f=decn            -> DecimalLit(s, null, f, _p)
+        | s=sign w=decn                       -> Number(s, w, 10, _p)
 
 // ---- OBJECT, MAP, SET AND LIST ----
 

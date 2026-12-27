@@ -85,6 +85,7 @@ fn r_binn(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     let v = if !ignored { m_flatten(v_n) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -165,6 +166,7 @@ fn r_decn(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     let v = if !ignored { m_flatten(v_n) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -191,6 +193,7 @@ fn r_escape_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     parser_commit(p, pos, "escape_1", 1);
     let v = if !ignored { m_tlINT(Value::Int('"' as i64)) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -202,6 +205,7 @@ fn r_escape_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     parser_commit(p, pos, "escape_2", 1);
     let v = if !ignored { m_tlINT(Value::Int('\n' as i64)) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -213,6 +217,7 @@ fn r_escape_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     parser_commit(p, pos, "escape_3", 1);
     let v = if !ignored { m_tlINT(Value::Int('\r' as i64)) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -224,6 +229,7 @@ fn r_escape_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     parser_commit(p, pos, "escape_4", 1);
     let v = if !ignored { m_tlINT(Value::Int('\t' as i64)) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -235,6 +241,7 @@ fn r_escape_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     parser_commit(p, pos, "escape_5", 1);
     let v = if !ignored { m_tlINT(Value::Int('\\' as i64)) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -246,6 +253,7 @@ fn r_escape_6(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     parser_commit(p, pos, "escape_6", 1);
     let v = if !ignored { m_tlINT(Value::Int('/' as i64)) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -257,6 +265,7 @@ fn r_escape_7(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     parser_commit(p, pos, "escape_7", 1);
     let v = if !ignored { m_tlINT(Value::Int('\u{8}' as i64)) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -268,6 +277,7 @@ fn r_escape_8(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     parser_commit(p, pos, "escape_8", 1);
     let v = if !ignored { m_tlINT(Value::Int('\u{c}' as i64)) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -346,7 +356,8 @@ fn r_exp(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { /
     let v_w = r.value;
     pos = r.pos;
     parser_commit(p, pos, "exp", 3);
-    let v = if !ignored { m_Number(v_s, v_w, Value::Int(10)) } else { Value::Null };
+    let v = if !ignored { m_Number(v_s, v_w, Value::Int(10), p) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -427,6 +438,7 @@ fn r_hexn(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     let v = if !ignored { m_flatten(v_n) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -462,6 +474,7 @@ fn r_key_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     pos = r.pos;
     parser_commit(p, pos, "key_1", 1);
     let v = if !ignored { m_String(v_ts) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -573,6 +586,7 @@ fn r_list(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { 
     parser_commit(p, pos, "list", 7);
     let v = if !ignored { v_ls } else { Value::Null };
     p.anchor = anchor;
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -596,7 +610,8 @@ fn r_num_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let v_w = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_1", 2);
-    let v = if !ignored { m_Number(Value::undef(), v_w, Value::Int(16)) } else { Value::Null };
+    let v = if !ignored { m_Number(Value::undef(), v_w, Value::Int(16), p) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -612,7 +627,8 @@ fn r_num_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let v_w = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_2", 2);
-    let v = if !ignored { m_Number(Value::undef(), v_w, Value::Int(2)) } else { Value::Null };
+    let v = if !ignored { m_Number(Value::undef(), v_w, Value::Int(2), p) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -650,7 +666,8 @@ fn r_num_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     if !r.ok { return parser_fail(p, pos); }
     let v_e = r.value;
     pos = r.pos;
-    let v = if !ignored { m_FloatExp(v_s, v_w, v_f, v_e) } else { Value::Null };
+    let v = if !ignored { m_FloatExp(v_s, v_w, v_f, v_e, p) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -683,7 +700,8 @@ fn r_num_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     if !r.ok { return parser_fail(p, pos); }
     let v_e = r.value;
     pos = r.pos;
-    let v = if !ignored { m_FloatExp(v_s, Value::undef(), v_f, v_e) } else { Value::Null };
+    let v = if !ignored { m_FloatExp(v_s, Value::undef(), v_f, v_e, p) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -705,7 +723,8 @@ fn r_num_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let v_e = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_5", 3);
-    let v = if !ignored { m_FloatExp(v_s, v_w, Value::undef(), v_e) } else { Value::Null };
+    let v = if !ignored { m_FloatExp(v_s, v_w, Value::undef(), v_e, p) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -722,7 +741,8 @@ fn r_num_6(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     let v_w = r.value;
     pos = r.pos;
     parser_commit(p, pos, "num_6", 2);
-    let v = if !ignored { m_Number(v_s, v_w, Value::Int(10)) } else { Value::Null };
+    let v = if !ignored { m_Number(v_s, v_w, Value::Int(10), p) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -859,6 +879,7 @@ fn r_object(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     parser_commit(p, pos, "object", 7);
     let v = if !ignored { m_Object(v_kv) } else { Value::Null };
     p.anchor = anchor;
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -959,6 +980,7 @@ fn r_sign_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     parser_commit(p, pos, "sign_1", 1);
     let v = if !ignored { m_tlINT(Value::Int(-1)) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -970,6 +992,7 @@ fn r_sign_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     parser_commit(p, pos, "sign_2", 1);
     let v = if !ignored { m_tlINT(Value::Int(1)) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -981,6 +1004,7 @@ fn r_sign_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
     pos = r.pos;
     parser_commit(p, pos, "sign_3", 1);
     let v = if !ignored { m_tlINT(Value::Int(1)) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1019,6 +1043,7 @@ fn r_start(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State {
     if !r.ok { return parser_fail(p, pos); }
     pos = r.pos;
     let v = if !ignored { v_v } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1069,6 +1094,7 @@ fn r_string_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     parser_commit(p, pos, "string_1", 3);
     let v = if !ignored { m_String(v_ts) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1119,6 +1145,7 @@ fn r_string_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
     pos = r.pos;
     parser_commit(p, pos, "string_2", 3);
     let v = if !ignored { m_String(v_ts) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1152,6 +1179,7 @@ fn r_value_1(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     parser_commit(p, pos, "value_1", 1);
     let v = Value::Null;
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1163,6 +1191,7 @@ fn r_value_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     parser_commit(p, pos, "value_2", 1);
     let v = if !ignored { Value::Bool(false) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1174,6 +1203,7 @@ fn r_value_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     parser_commit(p, pos, "value_3", 1);
     let v = if !ignored { Value::Bool(true) } else { Value::Null };
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1193,6 +1223,7 @@ fn r_value_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     parser_commit(p, pos, "value_4", 3);
     let v = Value::Null;
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1212,6 +1243,7 @@ fn r_value_5(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     parser_commit(p, pos, "value_5", 3);
     let v = Value::Null;
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
@@ -1235,13 +1267,21 @@ fn r_value_6(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
     pos = r.pos;
     parser_commit(p, pos, "value_6", 4);
     let v = Value::Null;
+    if p.error_line != 0 { return state_fail(start); }
     parser_pass(p, start, state_ok(pos, v), 0)
 }
 
-fn r_value(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
+fn r_value(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // or
     let c = cached(p, start, 6 + ignored as u32);
     if c.ok { return parser_pass(p, start, c, 0); }
     if too_deep(p, start) { return c; }
+    p.depth += 1;
+    let r = r_value_depth(p, start, rec, ignored);
+    p.depth -= 1;
+    r
+}
+
+fn r_value_depth(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
     let mut pos = start;
     let mut r: State;
     'directs: {

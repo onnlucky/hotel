@@ -188,7 +188,7 @@ translate = act ->
             while k <= n and act[k] == " ": k += 1
             iscall = k <= n and act[k] == "("
             { iscall }: out.add("m_" + id)
-            { id == "_p" }: out.add("&*p")
+            { id == "_p" }: out.add("p")
             # C's null is no value at all: a field set to it reads as undefined
             { id == "null" }: out.add("Value::undef()")
             { id == "tlNull" }: out.add("Value::Null")
@@ -298,15 +298,24 @@ emit_rule = rule ->
         lines.add ""
     fn = { keep }: rule.name + "_new"
          {      }: rule.name
-    lines.add "fn r_$(fn)(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // $(rule.type)"
     # what these gave at a place is kept, apart for when the value is ignored, as then there is none
     kept = ["expr", "mexpr", "value", "body", "bodynl"].indexOf(rule.name)
     cache = { kept }: "$(kept * 2) + ignored as u32"
             {      }: "0"
     if kept:
+        lines.add "fn r_$(fn)(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // $(rule.type)"
         lines.add "    let c = cached(p, start, $cache);"
         lines.add "    if c.ok { return parser_pass(p, start, c, 0); }"
         lines.add "    if too_deep(p, start) { return c; }"
+        lines.add "    p.depth += 1;"
+        lines.add "    let r = r_$(fn)_depth(p, start, rec, ignored);"
+        lines.add "    p.depth -= 1;"
+        lines.add "    r"
+        lines.add "}"
+        lines.add ""
+        lines.add "fn r_$(fn)_depth(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // $(rule.type)"
+    else:
+        lines.add "fn r_$(fn)(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // $(rule.type)"
     lines.add "    let mut pos = start;"
     pass = "parser_pass(p, start, "
     { can_optimize_and(rule) }:
@@ -460,6 +469,7 @@ emit_rule = rule ->
             lines.add "    let v = r.value;"
         if $anchor: lines.add "    p.anchor = anchor;"
         if $indent: lines.add "    p.indent = indent_saved;"
+        if try(rule.act): lines.add "    if p.error_line != 0 { return state_fail(start); }"
         lines.add "    $(pass)state_ok(pos, v), $cache)"
     { }: throw "unknown emit_rule: " +repr(rule)
     lines.add "}"

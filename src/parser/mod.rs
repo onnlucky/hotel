@@ -24,6 +24,7 @@ pub fn parse_hotel(code: &str) -> Result<Value, String> {
 pub fn parse_json(text: &str) -> Result<Value, String> {
     let mut p = meta::Parser::new(text);
     p.most_stack = meta::MAX_STACK_JSON;
+    p.max_depth = meta::MAX_DEPTH_JSON;
     if p.parse(json::parse_start) {
         return Ok(std::mem::replace(&mut p.value, Value::Null));
     }
@@ -33,8 +34,10 @@ pub fn parse_json(text: &str) -> Result<Value, String> {
 /// _json_parse(text)
 pub fn json_parse(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Str(text)) = args.get(0) else { return vm.fail("expected a String") };
-    if let Some(v) = crate::natives::json::read(text.as_str()) {
-        return v.into();
+    match crate::natives::json::read(text.as_str()) {
+        crate::natives::json::Read::Ok(v) => return v.into(),
+        crate::natives::json::Read::Err(e) => return vm.fail(e),
+        crate::natives::json::Read::Fallback => {}
     }
     match parse_json(text.as_str()) {
         Ok(v) => v.into(),
@@ -42,13 +45,9 @@ pub fn json_parse(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
 }
 
-/// the value of an XML/HTML text as a stream of tokens (see tools/parser/xml.tlg)
+/// the value of an XML/HTML text as a stream of tokens (linear-time scanner in src/parser/xml.rs)
 pub fn parse_xml(text: &str) -> Result<Value, String> {
-    let mut p = meta::Parser::new(text);
-    if p.parse(xml::parse_start) {
-        return Ok(std::mem::replace(&mut p.value, Value::Null));
-    }
-    Err(format!("parse error: {} at: {}:{}", p.error_msg.as_deref().unwrap_or("(null)"), p.error_line, p.error_char))
+    Ok(xml::parse(text))
 }
 
 /// _xml_parse(text)

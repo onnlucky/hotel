@@ -10,12 +10,19 @@ use crate::print;
 use crate::value::{Str, Value};
 use crate::vm::{Flow, Vm};
 
-/// lists and objects deeper than this are not plain
+/// lists and objects deeper than this are rejected
 const MAX_DEPTH: usize = 500;
+
+pub enum Read {
+    Ok(Value),
+    Fallback,
+    Err(&'static str),
+}
 
 struct Reader<'a> {
     text: &'a str,
     at: usize,
+    err: Option<&'static str>,
 }
 
 impl Reader<'_> {
@@ -42,12 +49,35 @@ impl Reader<'_> {
     }
     fn number(&mut self) -> Option<Value> {
         let from = self.at;
-        if self.peek() == b'-' {
+        let neg = self.peek() == b'-';
+        if neg {
             self.at += 1;
         }
+        let dstart = self.at;
         self.digits()?;
         if !matches!(self.peek(), b'.' | b'e' | b'E' | b'_') {
-            return self.text[from..self.at].parse().ok().map(Value::Int);
+            if let Ok(i) = self.text[from..self.at].parse::<i64>() {
+                return Some(Value::Int(i));
+            }
+            let raw = &self.text.as_bytes()[dstart..self.at];
+            let trimmed = match raw.iter().position(|&b| b != b'0') {
+                Some(i) => &raw[i..],
+                None => return Some(Value::Int(0)),
+            };
+            // ~301,030 decimal digits ≈ MAX_BIG_BITS (1,000,000 bits)
+            if trimmed.len() > 301_030 {
+                self.err = Some("parse error: number is too large");
+                return None;
+            }
+            let mut n = number::parse_big_radix(trimmed, 10)?;
+            if n.bits() > number::MAX_BIG_BITS {
+                self.err = Some("parse error: number is too large");
+                return None;
+            }
+            if neg {
+                n = -n;
+            }
+            return Some(number::int_from_big(n));
         }
         if self.peek() != b'.' {
             return None;
@@ -107,6 +137,7 @@ impl Reader<'_> {
     }
     fn value(&mut self, depth: usize) -> Option<Value> {
         if depth > MAX_DEPTH {
+            self.err = Some("parse error: less nesting, this is too deep");
             return None;
         }
         self.space();
@@ -168,22 +199,33 @@ impl Reader<'_> {
     }
 }
 
-/// the value of a plain json text; None for anything else, right or wrong
-pub fn read(text: &str) -> Option<Value> {
+/// the value of a plain json text; Fallback for anything else, Err for hard limits (depth/size)
+pub fn read(text: &str) -> Read {
     // a zero byte is the end for the parser
     if text.as_bytes().contains(&0) {
-        return None;
+        return Read::Fallback;
     }
-    let mut r = Reader { text, at: 0 };
-    let v = r.value(0)?;
-    r.space();
-    (r.at == text.len()).then_some(v)
+    let mut r = Reader { text, at: 0, err: None };
+    match r.value(0) {
+        Some(v) => {
+            r.space();
+            if r.at == text.len() { Read::Ok(v) } else { Read::Fallback }
+        }
+        None => match r.err {
+            Some(e) => Read::Err(e),
+            None => Read::Fallback,
+        },
+    }
 }
 
 /// _json_number(text): the number a text holds, else null
 pub fn json_number(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = args.arg(0);
-    let v = v.as_str().and_then(|s| read(s.as_str()).or_else(|| crate::parser::parse_json(s.as_str()).ok()));
+    let v = v.as_str().and_then(|s| match read(s.as_str()) {
+        Read::Ok(v) => Some(v),
+        Read::Err(_) => None,
+        Read::Fallback => crate::parser::parse_json(s.as_str()).ok(),
+    });
     v.filter(|v| v.is_number()).unwrap_or(Value::Null).into()
 }
 

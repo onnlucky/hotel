@@ -80,3 +80,26 @@ test "a parse error says what is wrong":
     assert said("{\"a\": 1").startsWith("parse error: a closing '}' at: 1:"), said("{\"a\": 1")
     assert said("nul") == "parse error: unexpected `nul` at: 1:1", said("nul")
     assert said("1 2") == "parse error: unexpected `2` at: 1:3", said("1 2")
+
+test "json.parse rejects huge scientific-notation exponent amplification":
+    assert try(json.parse("1e99999"), "rejected") == "rejected"
+    assert try(json.parse("1e-99999"), "rejected") == "rejected"
+    assert Decimal("1e99999") == null
+    # reasonable scientific notation still works
+    assert json.parse("1.5e3") == 1500 and json.parse("1e-3") == 0.001
+
+test "json.parse parses large integers without O(N^2) blowup":
+    big = "9".times(80_000)
+    start = time()
+    n = json.parse(big)
+    took = time() - start
+    assert toString(n).size == 80_000
+    assert took < 0.05, "json.parse took $(took)s for 80,000-digit integer (O(N^2) bignum parsing)"
+
+test "json.parse and _from_repr enforce safe nesting depth limits":
+    deep = "[".times(1500) + "]".times(1500)
+    assert try(json.parse(deep), "too-deep") == "too-deep"
+    assert try(_from_repr("[".times(600) + "]".times(600)), "too-deep") == "too-deep"
+    # normal depth still round-trips cleanly
+    ok = "[".times(50) + "1" + "]".times(50)
+    assert _from_repr(ok) == json.parse(ok)

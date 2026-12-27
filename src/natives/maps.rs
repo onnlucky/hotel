@@ -33,32 +33,38 @@ fn stored(v: Value) -> Value {
     }
 }
 
-/// a table of the entries of Maps, Objects, MutableMaps and [key, value] Lists (addAllToMap and
-/// _Map_call), the error message naming what it takes when one is something else
-fn add_all(vm: &mut Vm, table: &mut Table, from: &[Value], expected: &str) -> Result<(), Flow> {
+/// collect entries from Maps, Objects, MutableMaps and [key, value] Lists without borrowing a target table
+fn collect_entries(vm: &mut Vm, from: &[Value], expected: &str) -> Result<Vec<(Value, Value)>, Flow> {
+    let mut entries = Vec::new();
     for v in from {
         match v {
             Value::Map(m) => {
                 for (k, v) in m.table.iter() {
-                    table.set(k.clone(), v.clone());
+                    entries.push((k.clone(), v.clone()));
                 }
             }
             Value::Object(o) => {
                 for (k, v) in o.pairs() {
-                    table.set(Value::Str(k), v);
+                    entries.push((Value::Str(k), v));
                 }
             }
             Value::MMap(m) => {
-                let entries: Vec<(Value, Value)> = m.table.borrow().iter().cloned().collect();
-                for (k, v) in entries {
-                    table.set(k, v);
-                }
+                entries.extend(m.table.borrow().iter().cloned());
             }
             Value::List(l) if l.len() == 2 => {
-                table.set(l.items[0].clone(), stored(l.items[1].clone()));
+                entries.push((l.items[0].clone(), stored(l.items[1].clone())));
             }
             v => return Err(vm.fail(format!("{}, not: {}", expected, print::repr(v)))),
         }
+    }
+    Ok(entries)
+}
+
+/// a table of the entries of Maps, Objects, MutableMaps and [key, value] Lists (addAllToMap and
+/// _Map_call), the error message naming what it takes when one is something else
+fn add_all(vm: &mut Vm, table: &mut Table, from: &[Value], expected: &str) -> Result<(), Flow> {
+    for (k, v) in collect_entries(vm, from, expected)? {
+        table.set(k, v);
     }
     Ok(())
 }
@@ -257,17 +263,20 @@ pub fn mmap_clear(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. MutableMap.setAll(*maps): add the entries of maps or objects, replacing those with the same key; returns the map
 pub fn mmap_set_all(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = target_mmap(args) else { return vm.fail("setAll expects a MutableMap") };
-    let res = {
-        if let Some(f) = vm.change(&m) {
-            return f;
-        }
-        let mut table = m.table.borrow_mut();
-        add_all(vm, &mut table, &args.positional(), "expected an Object, Map, MutableMap or [key, value] List")
+    let entries = match collect_entries(vm, &args.positional(), "expected an Object, Map, MutableMap or [key, value] List") {
+        Ok(e) => e,
+        Err(f) => return f,
     };
-    match res {
-        Ok(()) => Value::MMap(m).into(),
-        Err(f) => f,
+    if let Some(f) = vm.change(&m) {
+        return f;
     }
+    {
+        let mut table = m.table.borrow_mut();
+        for (k, v) in entries {
+            table.set(k, v);
+        }
+    }
+    Value::MMap(m).into()
 }
 //. MutableMap.keys: a set of the keys, in no particular order
 pub fn mmap_keys(_vm: &mut Vm, args: &Gc<Args>) -> Flow {

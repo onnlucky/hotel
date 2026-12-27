@@ -143,14 +143,18 @@ pub fn shrink(image: Rc<Pixmap>, scale: (f64, f64)) -> Rc<Pixmap> {
 
 /// a gaussian blur; what is outside the pixmap is transparent
 pub fn blur(p: &mut Pixmap, sigma: f64) {
-    if sigma < 0.01 {
+    if !sigma.is_finite() || sigma < 0.01 {
         return;
     }
+    let (w, h) = (p.width() as usize, p.height() as usize);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let sigma = sigma.min(256.0);
     let r = (sigma * 3.0).ceil() as usize;
     let mut kernel: Vec<f32> = (0..=2 * r).map(|i| (-(i as f64 - r as f64).powi(2) / (2.0 * sigma * sigma)).exp() as f32).collect();
     let sum: f32 = kernel.iter().sum();
     kernel.iter_mut().for_each(|k| *k /= sum);
-    let (w, h) = (p.width() as usize, p.height() as usize);
     let from: Vec<[f32; 4]> = p.data().as_chunks::<4>().0.iter().map(|c| c.map(f32::from)).collect();
     // each row, then each column
     let pass = |from: &[[f32; 4]], lines: usize, len: usize, step: usize, next: usize| {
@@ -233,7 +237,7 @@ pub fn filters(text: &str) -> Option<Vec<Filter>> {
         };
         let gray = |k: f64| luma(|i, j| if i == j { k } else { 0.0 }, 1.0 - k);
         out.push(match name.trim() {
-            "blur" => Filter::Blur(if arg.is_empty() || arg == "0" { 0.0 } else { length(arg, 10.0).filter(|v| *v >= 0.0)? }),
+            "blur" => Filter::Blur(if arg.is_empty() || arg == "0" { 0.0 } else { length(arg, 10.0).filter(|v| v.is_finite() && *v >= 0.0)? }),
             "brightness" => scaled(amount()?, 0.0),
             "contrast" => scaled(amount()?, 0.5 - 0.5 * amount()?),
             "invert" => {
@@ -270,10 +274,14 @@ pub fn filters(text: &str) -> Option<Vec<Filter>> {
                         word.clear();
                     }
                 }
-                if !(2..=3).contains(&lengths.len()) {
+                if !(2..=3).contains(&lengths.len()) || !lengths.iter().all(|v| v.is_finite()) {
                     return None;
                 }
-                Filter::Shadow(Shadow { color, sigma: lengths.get(2).copied().unwrap_or(0.0), offset: (lengths[0], lengths[1]) })
+                let sigma = lengths.get(2).copied().unwrap_or(0.0);
+                if sigma < 0.0 {
+                    return None;
+                }
+                Filter::Shadow(Shadow { color, sigma, offset: (lengths[0], lengths[1]) })
             }
             _ => return None,
         });
@@ -325,5 +333,20 @@ impl Filter {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blur_handles_huge_and_non_finite_sigma_without_panicking() {
+        let mut p = Pixmap::new(4, 4).unwrap();
+        p.data_mut()[0..4].copy_from_slice(&[255, 0, 0, 255]);
+        blur(&mut p, f64::NAN);
+        blur(&mut p, f64::INFINITY);
+        blur(&mut p, -5.0);
+        blur(&mut p, 1e30);
     }
 }

@@ -79,6 +79,37 @@ pub fn pow10(n: i64) -> BigInt {
     num_traits::pow(BigInt::from(10), n as usize)
 }
 
+/// Divide-and-conquer BigInt parsing in O(M(N) log N) for non-power-of-two radices (base 10),
+/// avoiding num-bigint's O(N^2) flat chunk loop on large literals/JSON numbers.
+pub fn parse_big_radix(bytes: &[u8], radix: u32) -> Option<BigInt> {
+    const BASE: usize = 256;
+    if bytes.is_empty() {
+        return Some(BigInt::zero());
+    }
+    if radix.is_power_of_two() || bytes.len() <= BASE {
+        return BigInt::parse_bytes(bytes, radix);
+    }
+    let mut pows = vec![num_traits::pow(BigInt::from(radix), BASE)];
+    while (BASE << pows.len()) < bytes.len() {
+        let prev = pows.last().unwrap();
+        pows.push(prev * prev);
+    }
+    fn dc(bytes: &[u8], radix: u32, pows: &[BigInt]) -> Option<BigInt> {
+        if bytes.len() <= BASE {
+            return BigInt::parse_bytes(bytes, radix);
+        }
+        let mut k = 0;
+        while (BASE << (k + 1)) < bytes.len() {
+            k += 1;
+        }
+        let split = bytes.len() - (BASE << k);
+        let hi = dc(&bytes[..split], radix, pows)?;
+        let lo = dc(&bytes[split..], radix, pows)?;
+        Some(hi * &pows[k] + lo)
+    }
+    dc(bytes, radix, &pows)
+}
+
 fn mul_pow10(a: &BigInt, n: i64) -> BigInt {
     if n <= 0 {
         return a.clone();
@@ -540,15 +571,20 @@ pub fn parse_decimal(s: &str) -> Option<Value> {
         neg = b[i] == b'-';
         i += 1;
     }
-    let mut digits = String::new();
+    let mut digits = Vec::new();
     let (mut scale, mut point, mut any) = (0i64, false, false);
     while i < b.len() {
         let ch = b[i];
         if ch.is_ascii_digit() {
-            digits.push(ch as char);
+            if !digits.is_empty() || ch != b'0' {
+                digits.push(ch);
+            }
             any = true;
             if point {
                 scale += 1;
+                if scale > MAX_PRECISION {
+                    return None;
+                }
             }
         } else if ch == b'_' && any {
         } else if ch == b'.' && !point {
@@ -577,17 +613,36 @@ pub fn parse_decimal(s: &str) -> Option<Value> {
                 return None;
             }
             e = e * 10 + (b[i] - b'0') as i64;
-            if e > 100000 {
+            if e > MAX_PRECISION {
                 return None;
             }
             i += 1;
         }
         scale += if eneg { e } else { -e };
     }
-    if i != b.len() {
+    if i != b.len() || scale.abs() > MAX_PRECISION {
         return None;
     }
-    let mut c: BigInt = digits.parse().ok()?;
+    if digits.is_empty() {
+        return Some(decimal_from(BigInt::zero(), scale));
+    }
+    // ~301,030 decimal digits ≈ MAX_BIG_BITS (1,000,000 bits)
+    const MAX_DEC_DIGITS: usize = 301_030;
+    let extra_zeros = if scale < 0 { (-scale) as usize } else { 0 };
+    if digits.len() + extra_zeros > MAX_DEC_DIGITS {
+        return None;
+    }
+    let mut c = parse_big_radix(&digits, 10)?;
+    if c.bits() > MAX_BIG_BITS {
+        return None;
+    }
+    if scale < 0 {
+        c = mul_pow10(&c, -scale);
+        if c.bits() > MAX_BIG_BITS {
+            return None;
+        }
+        scale = 0;
+    }
     if neg {
         c = -c;
     }

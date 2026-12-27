@@ -473,13 +473,13 @@ macro_rules! target_mb {
     };
 }
 /// a position from 1 that may be past the end (at_offset_raw), else as at_offset
-fn mb_at(v: Option<&Value>, size: usize) -> Option<usize> {
+fn mb_at(v: Option<&Value>, size: usize) -> Option<i64> {
     if let Some(Value::Int(i)) = v {
         if *i > 0 {
-            return Some(*i as usize - 1);
+            return Some(*i - 1);
         }
     }
-    super::kinds::at_offset(v, size)
+    super::kinds::at_offset(v, size).map(|at| at as i64)
 }
 //. MutableBytes.set(index, byte): replace the byte at `index`; `bytes[index] = byte` does the same
 //. past the end the bytes in between become 0
@@ -490,6 +490,10 @@ pub fn mb_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         let v = args.get(0).cloned().unwrap_or(Value::undef());
         return vm.fail(format!("set: no position {} in {} bytes", crate::preview::preview(&v), size));
     };
+    if at >= MAX_BYTES_OUT as i64 {
+        return vm.fail(format!("set: index {} exceeds maximum size {}", at + 1, MAX_BYTES_OUT));
+    }
+    let at = at as usize;
     let v = args.get(1).cloned().unwrap_or(Value::undef());
     let Some(byte) = byte_of(&v) else {
         return vm.fail(format!("set: a byte is a whole number from 0 to 255, not {}", crate::preview::preview(&v)));
@@ -528,7 +532,7 @@ pub fn mb_insert(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         let v = args.get(0).cloned().unwrap_or(Value::undef());
         return vm.fail(format!("insert: no position {} in {} bytes", crate::preview::preview(&v), size));
     };
-    let at = at.min(size);
+    let at = at.min(size as i64) as usize;
     let b = match bytes_of_args(vm, &args.positional()[1.min(args.size())..], "insert") {
         Ok(b) => b,
         Err(f) => return f,

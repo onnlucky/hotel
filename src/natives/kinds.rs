@@ -712,6 +712,9 @@ pub fn mlist_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if at <= 0 {
         return vm.fail("index out of range");
     }
+    if at > super::lists::MAX_LIST_LEN as i64 {
+        return vm.fail(format!("index {} exceeds maximum list size {}", at, super::lists::MAX_LIST_LEN));
+    }
     if let Some(f) = vm.change(&l) {
         return f;
     }

@@ -8,8 +8,6 @@
 
 use std::cell::RefCell;
 
-use num_bigint::BigInt;
-
 use crate::collections::{Keys, Object};
 use crate::heap::{gc, Gc};
 use crate::number;
@@ -52,13 +50,21 @@ pub struct Parser {
     stack: usize,
     /// how much of it the text may take
     pub most_stack: usize,
+    /// current nesting depth of cached recursive rules
+    pub depth: usize,
+    /// maximum nesting depth of cached recursive rules
+    pub max_depth: usize,
 }
 
-/// how much of the host stack a text may take, the rules call each other on it
-const MAX_STACK: usize = if cfg!(target_arch = "wasm32") { 512 << 10 } else { 4 << 20 };
+/// how much of the host stack a text may take; kept <= 512 KiB so 1–2 MiB worker/Windows stacks
+/// never overflow before too_deep triggers
+const MAX_STACK: usize = 512 << 10;
 /// the same for json. In wasm this sees only the stack in its memory; the calls are on that of the
 /// JavaScript engine (about 1 MB), and the rules of json take more of that one
 pub const MAX_STACK_JSON: usize = if cfg!(target_arch = "wasm32") { 192 << 10 } else { MAX_STACK };
+/// maximum nesting depth of recursive rules in hotel and json
+pub const MAX_DEPTH: usize = 1500;
+pub const MAX_DEPTH_JSON: usize = 500;
 
 /// about where the host stack is
 #[inline(always)]
@@ -70,7 +76,7 @@ fn stack_here() -> usize {
 /// is the text nested so deep that there is no stack left to parse it: then that is the error
 #[inline]
 pub fn too_deep(p: &mut Parser, pos: usize) -> bool {
-    if p.error_line == 0 && p.stack.abs_diff(stack_here()) > p.most_stack {
+    if p.error_line == 0 && (p.depth > p.max_depth || p.stack.abs_diff(stack_here()) > p.most_stack) {
         p.error_msg = Some("less nesting, this is too deep".into());
         (p.error_pos_begin, p.error_pos_end) = (pos, pos);
         p.process_error();
@@ -129,6 +135,8 @@ impl Parser {
             error_msg: None,
             stack: stack_here(),
             most_stack: MAX_STACK,
+            depth: 0,
+            max_depth: MAX_DEPTH,
         }
     }
 
@@ -716,18 +724,35 @@ fn decimal_text(s: &Value, whole: &Value, frac: &Value) -> String {
     format!("{}{}.{}", if is_negative(s) { "-" } else { "" }, if w.is_empty() { "0" } else { &w }, digits(frac))
 }
 
+fn number_error(p: &mut Parser, msg: &str) -> Value {
+    if p.error_msg.is_none() {
+        p.error_msg = Some(msg.into());
+        (p.error_pos_begin, p.error_pos_end) = (p.upto, p.upto);
+        p.process_error();
+    }
+    Value::Null
+}
+
 /// a Decimal of a sign, whole digits and the digits after the point: `0.10` keeps 2
-pub fn m_DecimalLit(s: Value, whole: Value, frac: Value) -> Value {
-    number::parse_decimal(&decimal_text(&s, &whole, &frac)).unwrap_or(Value::Null)
+pub fn m_DecimalLit(s: Value, whole: Value, frac: Value, p: &mut Parser) -> Value {
+    match number::parse_decimal(&decimal_text(&s, &whole, &frac)) {
+        Some(v) => v,
+        None => number_error(p, "number is too large"),
+    }
 }
 
 /// a Decimal of a sign, whole digits, the digits after the point and an exponent (JSON)
-pub fn m_FloatExp(s: Value, whole: Value, frac: Value, exp: Value) -> Value {
+pub fn m_FloatExp(s: Value, whole: Value, frac: Value, exp: Value, p: &mut Parser) -> Value {
     let mut t = decimal_text(&s, &whole, &frac);
-    if let Value::Int(e) = exp {
-        t.push_str(&format!("e{}", e));
+    match exp {
+        Value::Null | Value::Undef(_) => {}
+        Value::Int(e) => t.push_str(&format!("e{}", e)),
+        _ => return number_error(p, "number is too large"),
     }
-    number::parse_decimal(&t).unwrap_or(Value::Null)
+    match number::parse_decimal(&t) {
+        Some(v) => v,
+        None => number_error(p, "number is too large"),
+    }
 }
 
 /// a Float of a sign, whole digits and the digits after the point: `1.1f`, `1f`
@@ -737,12 +762,35 @@ pub fn m_FloatLit(s: Value, whole: Value, frac: Value) -> Value {
 
 /// a number of a sign and digits in a radix; as mp_read_radix, it stops at the first digit that is
 /// not one of the radix
-pub fn m_Number(s: Value, whole: Value, radix: Value) -> Value {
+pub fn m_Number(s: Value, whole: Value, radix: Value, p: &mut Parser) -> Value {
     let radix = int_of(&radix) as u32;
-    let mut n = BigInt::from(0);
-    for c in digits(&whole).chars() {
-        let Some(d) = c.to_digit(radix) else { break };
-        n = n * radix + d;
+    if !(2..=36).contains(&radix) {
+        return Value::Int(0);
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    if let Value::List(l) = &whole {
+        buf.reserve(l.items.len());
+        for d in &l.items {
+            let b = int_of(d) as u8;
+            if (b as char).to_digit(radix).is_none() {
+                break;
+            }
+            buf.push(b);
+        }
+    }
+    let trimmed = match buf.iter().position(|&b| b != b'0') {
+        Some(i) => &buf[i..],
+        None => return Value::Int(0),
+    };
+    let max_digits = (number::MAX_BIG_BITS as f64 / (radix as f64).log2()).ceil() as usize + 1;
+    if trimmed.len() > max_digits {
+        return number_error(p, "number is too large");
+    }
+    let Some(mut n) = number::parse_big_radix(trimmed, radix) else {
+        return number_error(p, "number is too large");
+    };
+    if n.bits() > number::MAX_BIG_BITS {
+        return number_error(p, "number is too large");
     }
     if is_negative(&s) {
         n = -n;
@@ -1010,4 +1058,35 @@ pub fn m_process_arg_block(args: Value, block: Value, pos: Value) -> Value {
     let v = add_block_last(take(&mut arg, "v").unwrap_or(Value::Null), block, pos);
     list.push(set(arg, "v", v));
     Value::list(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parser_stack_guard_fits_standard_thread_stack() {
+        // Default worker/Windows stacks are 1-2 MiB; a 4 MiB stack guard triggers SIGSEGV before too_deep.
+        assert!(
+            MAX_STACK <= 512 << 10,
+            "MAX_STACK ({} bytes) exceeds 512 KiB safe limit for 1-2 MiB thread stacks",
+            MAX_STACK
+        );
+        assert!(
+            MAX_STACK_JSON <= 512 << 10,
+            "MAX_STACK_JSON ({} bytes) exceeds 512 KiB safe limit for 1-2 MiB thread stacks",
+            MAX_STACK_JSON
+        );
+        // Actually run deep parses on a 1 MiB stack thread to prove too_deep triggers cleanly without SIGSEGV.
+        let handle = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let deep_json = "[".repeat(4000) + &"]".repeat(4000);
+                assert!(crate::parser::parse_json(&deep_json).is_err());
+                let deep_hotel = "(".repeat(4000) + &")".repeat(4000);
+                assert!(crate::parser::parse_hotel(&deep_hotel).is_err());
+            })
+            .expect("spawn 1 MiB thread");
+        handle.join().expect("1 MiB thread must not overflow stack");
+    }
 }

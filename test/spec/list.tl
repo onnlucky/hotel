@@ -408,6 +408,12 @@ test "sort handles edge cases, sloppy comparators, and journal undo":
     _journal_undo(j)
     assert m.toList == [3, 1, 2]
 
+test "sparse List.set, MutableList.set, and MutableList.insert reject huge indices":
+    assert try([1].set(10_000_000_000, 1), "err") == "err"
+    m = List.mutable(1)
+    assert try(m.set(10_000_000_000, 1), "err") == "err" and m.size == 1
+    assert try(m.insert(10_000_000_000, 1), "err") == "err" and m.size == 1
+
 test "remove past the end":
     catch: e -> return assert e.msg == "cannot remove element 9: the list has 1"
     [1].mutable.remove(9)

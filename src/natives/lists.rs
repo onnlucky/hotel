@@ -112,6 +112,9 @@ pub fn hash(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let v = args.target.clone().unwrap_or(Value::Null);
     Value::Int((value_hash(&v) & 0xFFFF_FFFF) as i64).into()
 }
+/// maximum length a sparse set/insert may grow a list to, preventing OOM aborts
+pub const MAX_LIST_LEN: usize = 16 * 1024 * 1024;
+
 //. List.set(index, element): a new list with the element at `index` replaced
 //. past the end the list grows, with null for the elements in between
 //. > [1, 2].set(2, 9) == [1, 9]
@@ -120,6 +123,9 @@ pub fn list_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(at) = num_of(args.get(0)).map(|n| n - 1).filter(|n| *n >= 0) else {
         return vm.fail("index out of bounds");
     };
+    if at >= MAX_LIST_LEN as i64 {
+        return vm.fail(format!("index {} exceeds maximum list size {}", at + 1, MAX_LIST_LEN));
+    }
     let at = at as usize;
     let v = match args.get(1) {
         None | Some(Value::Undef(_)) => Value::Null,
@@ -240,9 +246,10 @@ pub fn reverse_in_place(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     l.items.borrow_mut().reverse();
     Value::MList(l).into()
 }
-/// the 0 based position set and insert take: past the end is fine
+/// the 0 based position set and insert take: past the end is fine, up to MAX_LIST_LEN
 fn put_at(vm: &mut Vm, v: Option<&Value>, size: usize) -> Result<usize, Flow> {
     match num_of(v) {
+        Some(n) if n > MAX_LIST_LEN as i64 => Err(vm.fail(format!("index {} exceeds maximum list size {}", n, MAX_LIST_LEN))),
         Some(n) if n >= 1 => Ok(n as usize - 1),
         _ => at_offset(v, size).ok_or_else(|| vm.fail("index must be >= 1")),
     }

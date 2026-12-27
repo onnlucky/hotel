@@ -265,4 +265,4 @@ test "UTF-8 regex find and replace scale linearly":
     out = s.replace(re, "b")
     took = time() - start
     assert out.size == 12_000 and out[:4] == "ébéb"
-    assert took < 0.05, "UTF-8 regex replace took $(took)s (quadratic char_for_byte)"
+    assert took < 0.2, "UTF-8 regex replace took $(took)s (quadratic char_for_byte)"

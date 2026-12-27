@@ -285,6 +285,10 @@ const NO_MEMORY: &str = "there is no memory for that";
 
 impl Surface {
     fn new(width: u32, height: u32) -> Result<Surface, String> {
+        let max = crate::natives::canvas::MAX_CANVAS_PIXELS as u64;
+        if width == 0 || height == 0 || (width as u64).saturating_mul(height as u64) > max {
+            return Err(NO_MEMORY.into());
+        }
         let pixels = Pixmap::new(width, height).ok_or(NO_MEMORY)?;
         Ok(Surface { pixels, state: State::default(), saved: vec![], path: Shape::default() })
     }
@@ -314,7 +318,13 @@ impl Surface {
         let (width, height) = (self.pixels.width(), self.pixels.height());
         let layer = |by: (f64, f64), around: f64| -> Result<(Pixmap, i32), String> {
             let m = around.ceil().min(4096.0) as i32;
-            let mut l = Pixmap::new(width + 2 * m as u32, height + 2 * m as u32).ok_or(NO_MEMORY)?;
+            let lw = (width as u64).saturating_add(2 * m as u64);
+            let lh = (height as u64).saturating_add(2 * m as u64);
+            let max = crate::natives::canvas::MAX_CANVAS_PIXELS as u64;
+            if lw > u32::MAX as u64 || lh > u32::MAX as u64 || lw.saturating_mul(lh) > max {
+                return Err(NO_MEMORY.into());
+            }
+            let mut l = Pixmap::new(lw as u32, lh as u32).ok_or(NO_MEMORY)?;
             what.draw(&mut l, shader, BlendMode::SourceOver, ((by.0 + m as f64) as f32, (by.1 + m as f64) as f32), None);
             st.filters.iter().for_each(|f| f.apply(&mut l));
             Ok((l, m))

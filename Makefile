@@ -77,7 +77,7 @@ pregen: tl
 tools/parser/tlmeta.tl: tools/parser/tlmeta.tlg $(TLMETA)
 	$(META) ./tl $(TLMETA) tools/parser/tlmeta.tlg $@
 parsers: tools/parser/tlmeta.tl | tl
-	cd tools/parser && for g in hotel json xml; do $(RUN) $(CURDIR)/tl tlmeta.tl $$g.tlg $(CURDIR)/src/parser/$$g.rs || exit 1; done
+	cd tools/parser && for g in hotel json; do $(RUN) $(CURDIR)/tl tlmeta.tl $$g.tlg $(CURDIR)/src/parser/$$g.rs || exit 1; done
 	$(MAKE) tl
 .PHONY: parsers
 

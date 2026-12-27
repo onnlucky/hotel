@@ -207,12 +207,12 @@ fn bytes_arg(v: Option<&Value>) -> Option<Vec<u8>> {
 fn put_pixels(img: &Image, data: &[u8], bpp: usize, x0: i64, y0: i64, w: i64, h: i64) {
     let mut pixels = img.pixels.data.borrow_mut();
     for y in 0..h {
-        let py = y0 + y;
+        let Some(py) = y0.checked_add(y) else { continue };
         if py < 0 || py >= img.height as i64 {
             continue;
         }
         for x in 0..w {
-            let px = x0 + x;
+            let Some(px) = x0.checked_add(x) else { continue };
             if px < 0 || px >= img.width as i64 {
                 continue;
             }
@@ -242,13 +242,22 @@ pub fn image_put(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     };
     let x = int_at(args, 1).unwrap_or(0);
     let y = int_at(args, 2).unwrap_or(0);
-    let w = int_at(args, 3).unwrap_or(img.width as i64 - x);
+    let w = int_at(args, 3).unwrap_or_else(|| (img.width as i64).saturating_sub(x));
     if w <= 0 {
         return args.target.clone().unwrap().into();
     }
     let len = data.len() as i64;
-    let h = int_at(args, 4).unwrap_or(len / (w * bpp as i64));
-    if h * w * bpp as i64 > len {
+    let Some(row_bytes) = w.checked_mul(bpp as i64) else {
+        return vm.fail(format!("put: {} bytes is not enough for width {}", len, w));
+    };
+    let h = int_at(args, 4).unwrap_or(len / row_bytes);
+    if h <= 0 {
+        return args.target.clone().unwrap().into();
+    }
+    let Some(need) = h.checked_mul(row_bytes) else {
+        return vm.fail(format!("put: {} bytes is not enough for {} by {} pixels", len, w, h));
+    };
+    if need > len {
         return vm.fail(format!("put: {} bytes is not enough for {} by {} pixels", len, w, h));
     }
     if let Some(f) = writable(vm, &img) {

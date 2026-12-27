@@ -1262,7 +1262,7 @@ fn from_repr(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         _ => return vm.fail("from_repr requires a Buffer"),
     };
     let mut p = ReprParser { s: &bytes, at: 0 };
-    let res = p.parse();
+    let res = p.parse(0);
     if let Some(b) = buffer {
         *b.read.borrow_mut() += p.at.min(bytes.len());
     }
@@ -1271,6 +1271,8 @@ fn from_repr(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => vm.fail("from_repr input malformed"),
     }
 }
+
+const MAX_REPR_DEPTH: usize = 500;
 
 struct ReprParser<'a> {
     s: &'a [u8],
@@ -1358,7 +1360,10 @@ impl<'a> ReprParser<'a> {
         }
         Some(Value::Int(text.parse::<i64>().ok()? as i32 as i64))
     }
-    fn parse(&mut self) -> Option<Value> {
+    fn parse(&mut self, depth: usize) -> Option<Value> {
+        if depth > MAX_REPR_DEPTH {
+            return None;
+        }
         self.ws();
         match self.peek() {
             b'{' => {
@@ -1371,7 +1376,7 @@ impl<'a> ReprParser<'a> {
                         return None;
                     }
                     self.at += 1;
-                    let v = self.parse()?;
+                    let v = self.parse(depth + 1)?;
                     match pairs.iter_mut().find(|(pk, _)| pk.ptr_eq(&k)) {
                         Some(p) => p.1 = v,
                         None => pairs.push((k, v)),
@@ -1397,7 +1402,7 @@ impl<'a> ReprParser<'a> {
                     if self.peek() == b']' {
                         break;
                     }
-                    let Some(v) = self.parse() else { break };
+                    let v = self.parse(depth + 1)?;
                     items.push(v);
                     self.ws();
                     if self.peek() != b',' {
