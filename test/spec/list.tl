@@ -344,6 +344,70 @@ test "sum of strings and bytes":
     assert [Bytes(1), Bytes(2)].sum == Bytes(1, 2)
     assert [1, 2.5].sum == 3.5 and [].sum == 0
 
+test "sort and sortInPlace are stable for plain and custom comparators":
+    # custom comparator: equal keys must preserve original relative order
+    xs = List.fill(40): i -> [i % 5, i]
+    byKey = a, b -> a[1] < b[1]
+    sorted = xs.sort(byKey)
+    assert sorted.size == 40
+    assert sorted.map(e -> e[1]) == xs.map(e -> e[1]).sort
+    0.to(4): k ->
+        group = sorted.filter(e -> e[1] == k).map(e -> e[2])
+        assert group == group.sort, "unstable List.sort for key $k: $group"
+
+    ms = xs.mutable
+    ms.sortInPlace(byKey)
+    assert ms.toList == sorted, "unstable MutableList.sortInPlace"
+
+    # Map.sort with custom comparator is also stable
+    m = Map.mutable
+    1.to(20): i -> m["k$(i < 10 and "0" or "")$i"] = i % 4
+    msorted = m.toMap.sort(a, b -> a[2] < b[2]).toList
+    0.to(3): k ->
+        keys = msorted.filter(e -> e[2] == k).map(e -> e[1])
+        assert keys == keys.sort, "unstable Map.sort for value $k: $keys"
+
+    # plain sort preserves order of equal-but-distinguishable values (1 vs 1.0 vs 1f)
+    tag = x ->
+        { isFloat(x)   }: "f"
+        { isDecimal(x) }: "d"
+        {              }: "i"
+    mixed = [2, 1.0, 2f, 1, 1f, 2.0, 1.0, 1]
+    assert mixed.sort.map(tag) == ["d", "i", "f", "d", "i", "i", "f", "d"]
+
+test "sort with custom comparator avoids O(N^2) on sorted, reverse-sorted, and all-equal lists":
+    countSort = xs ->
+        var comps = 0
+        out = xs.sort: a, b ->
+            comps += 1
+            a < b
+        return out, comps
+    n = 3000
+    asc = 1.to(n)
+    desc = asc.reverse
+    same = List.fill(n, 7)
+    s1, c1 = countSort(asc)
+    s2, c2 = countSort(desc)
+    s3, c3 = countSort(same)
+    assert s1 == asc and s2 == asc and s3 == same
+    assert c1 < 100_000, "sorted input took $c1 comparisons (quadratic)"
+    assert c2 < 100_000, "reverse-sorted input took $c2 comparisons (quadratic)"
+    assert c3 < 100_000, "all-equal input took $c3 comparisons (quadratic)"
+
+test "sort handles edge cases, sloppy comparators, and journal undo":
+    assert [].sort == [] and [1].sort == [1] and [2, 1].sort == [1, 2]
+    assert [].sort((a, b -> a < b)) == [] and [1].sort((a, b -> a < b)) == [1]
+    # non-strict <= comparator must still terminate and sort without error
+    xs = [3, 1, 2, 1, 3, 2]
+    assert xs.sort(a, b -> a <= b) == [1, 1, 2, 2, 3, 3]
+    # journal undo of sortInPlace restores original order
+    m = List.mutable(3, 1, 2)
+    j = _journal_new()
+    Task.new(journal=j).run(-> m.sortInPlace).value
+    assert m.toList == [1, 2, 3]
+    _journal_undo(j)
+    assert m.toList == [3, 1, 2]
+
 test "remove past the end":
     catch: e -> return assert e.msg == "cannot remove element 9: the list has 1"
     [1].mutable.remove(9)

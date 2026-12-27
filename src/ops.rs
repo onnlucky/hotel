@@ -90,22 +90,25 @@ impl<const KEYS: bool> EqParts for EqHere<KEYS> {
         };
         let depth = self.0;
         let mut same = |e: &(Value, Value), at: Option<usize>| match at {
-            Some(at) => !values || self.pair(&e.1, &y.entries[at].1),
+            Some(at) => !values || self.pair(&e.1, &y.entry_at(at).1),
             None => false,
         };
         if !y.has_index() {
-            return x.entries.iter().all(|e| {
-                let at = match &e.0 {
-                    Value::Str(s) => y.entries.iter().position(|f| matches!(&f.0, Value::Str(t) if s == t)),
-                    k => y.entries.iter().position(|f| eq_at::<true>(k, &f.0, depth)),
+            return x.iter().all(|e| {
+                let found = match &e.0 {
+                    Value::Str(s) => y.iter().find(|f| matches!(&f.0, Value::Str(t) if s == t)),
+                    k => y.iter().find(|f| eq_at::<true>(k, &f.0, depth)),
                 };
-                same(e, at)
+                match found {
+                    Some(f) => !values || self.pair(&e.1, &f.1),
+                    None => false,
+                }
             });
         }
         let find = |k: &Value, hash: u32| {
             let mut cursor = 0;
             while let Some(at) = y.next_like(hash, &mut cursor) {
-                if eq_at::<true>(k, &y.entries[at].0, depth) {
+                if eq_at::<true>(k, &y.entry_at(at).0, depth) {
                     return Some(at);
                 }
             }
@@ -113,13 +116,13 @@ impl<const KEYS: bool> EqParts for EqHere<KEYS> {
         };
         // the index of x knows the hashes, but goes through its entries in a random order: that only pays
         // for keys with parts
-        if x.has_index() && has_parts(&x.entries[0].0) {
+        if x.has_index() && x.first().is_some_and(|e| has_parts(&e.0)) {
             return x.places().all(|(at, hash)| {
-                let e = &x.entries[at];
+                let e = x.entry_at(at);
                 same(e, find(&e.0, hash.unwrap_or(0)))
             });
         }
-        x.entries.iter().all(|e| same(e, find(&e.0, key_hash(&e.0))))
+        x.iter().all(|e| same(e, find(&e.0, key_hash(&e.0))))
     }
 }
 
@@ -177,12 +180,33 @@ pub fn eq_parts(a: &Value, b: &Value, parts: &mut impl EqParts) -> bool {
     }
 }
 
-/// how the hash of a value starts: of whole numbers and text
+/// per-process 128-bit secret keys for internal hash tables (HashDoS protection)
+#[inline]
+fn hash_keys() -> (u64, u64) {
+    static KEYS: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+    *KEYS.get_or_init(|| {
+        use std::collections::hash_map::RandomState;
+        use std::hash::BuildHasher;
+        let rs = RandomState::new();
+        let mut h0 = rs.build_hasher();
+        h0.write_u64(0x736f_6d65_7073_6575);
+        let k0 = h0.finish();
+        let mut h1 = rs.build_hasher();
+        h1.write_u64(0x646f_7261_6e64_6f6d);
+        let k1 = h1.finish();
+        (k0, k1)
+    })
+}
+
+/// how the hash of a value starts: of whole numbers, floats, bigints, text, and composite folds
 pub trait HashOf {
     /// whether a whole Float hashes as the whole number it is, however large (or only up to 9e18)
     const LARGE_FLOATS: bool;
     fn int(i: i64) -> u64;
     fn text(s: &Str) -> u64;
+    fn mix_bits(bits: u64) -> u64;
+    fn big(b: &num_bigint::BigInt) -> u64;
+    fn step(acc: u64, h: u64) -> u64;
 }
 
 /// the hash scripts see (`"a".hash`)
@@ -199,19 +223,52 @@ impl HashOf for Shown {
         s.as_str().hash(&mut h);
         h.finish()
     }
+    fn mix_bits(bits: u64) -> u64 {
+        bits.wrapping_mul(SPREAD).wrapping_add(3)
+    }
+    fn big(b: &num_bigint::BigInt) -> u64 {
+        let mut h = DefaultHasher::new();
+        b.hash(&mut h);
+        h.finish()
+    }
+    #[inline]
+    fn step(acc: u64, h: u64) -> u64 {
+        acc.wrapping_mul(31).wrapping_add(h)
+    }
 }
 
-/// the hash of keys in a table: quick, and not to be seen
+/// the hash of keys in a table: keyed per process, quick, and not shown to scripts
 pub struct Quick;
 impl HashOf for Quick {
     const LARGE_FLOATS: bool = true;
     #[inline]
     fn int(i: i64) -> u64 {
-        mix((i as u64).wrapping_add(SPREAD))
+        let (k0, k1) = hash_keys();
+        mix(((i as u64) ^ k0).wrapping_mul(k1 | 1)) ^ k1
     }
     #[inline]
     fn text(s: &Str) -> u64 {
         s.text_hash() as u64
+    }
+    #[inline]
+    fn mix_bits(bits: u64) -> u64 {
+        let (k0, k1) = hash_keys();
+        mix((bits ^ k0).wrapping_mul(k1 | 1)) ^ k1
+    }
+    fn big(b: &num_bigint::BigInt) -> u64 {
+        let (sign, bytes) = b.to_bytes_le();
+        let h = hash_bytes(&bytes);
+        let tag = match sign {
+            num_bigint::Sign::Minus => 1u64,
+            num_bigint::Sign::NoSign => 2u64,
+            num_bigint::Sign::Plus => 3u64,
+        };
+        Self::step(tag, h)
+    }
+    #[inline]
+    fn step(acc: u64, h: u64) -> u64 {
+        let (_, k1) = hash_keys();
+        acc.wrapping_mul(k1 | 1).wrapping_add(h) ^ (acc >> 32)
     }
 }
 const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -225,22 +282,52 @@ fn mix(mut x: u64) -> u64 {
     x ^ x >> 33
 }
 
-/// the quick hash of a text, a word at a time. Like SipHash with a fixed key, it does not stop someone
-/// who picks keys that collide; it takes a fraction of the time for short text
+#[inline(always)]
+fn sipround(v0: &mut u64, v1: &mut u64, v2: &mut u64, v3: &mut u64) {
+    *v0 = v0.wrapping_add(*v1);
+    *v1 = v1.rotate_left(13);
+    *v1 ^= *v0;
+    *v0 = v0.rotate_left(32);
+    *v2 = v2.wrapping_add(*v3);
+    *v3 = v3.rotate_left(16);
+    *v3 ^= *v2;
+    *v0 = v0.wrapping_add(*v3);
+    *v3 = v3.rotate_left(21);
+    *v3 ^= *v0;
+    *v2 = v2.wrapping_add(*v1);
+    *v1 = v1.rotate_left(17);
+    *v1 ^= *v2;
+    *v2 = v2.rotate_left(32);
+}
+
+/// Keyed SipHash-1-3 with a per-process 128-bit secret: resists HashDoS collisions.
 pub fn hash_bytes(bytes: &[u8]) -> u64 {
-    let mut h = bytes.len() as u64;
-    let mut add = |w: u64| {
-        h = (h ^ w).wrapping_mul(SPREAD);
-        h ^= h >> 32;
-    };
+    let (k0, k1) = hash_keys();
+    let mut v0 = k0 ^ 0x736f_6d65_7073_6575;
+    let mut v1 = k1 ^ 0x646f_7261_6e64_6f6d;
+    let mut v2 = k0 ^ 0x6c79_6765_6e65_7261;
+    let mut v3 = k1 ^ 0x7465_6462_7974_6573;
+
     let (words, rest) = bytes.as_chunks::<8>();
     for w in words {
-        add(u64::from_le_bytes(*w));
+        let m = u64::from_le_bytes(*w);
+        v3 ^= m;
+        sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+        v0 ^= m;
     }
-    if !rest.is_empty() {
-        add(rest.iter().rev().fold(0, |w, b| w << 8 | *b as u64));
+    let mut tail = ((bytes.len() as u64) & 0xff) << 56;
+    for (i, &b) in rest.iter().enumerate() {
+        tail |= (b as u64) << (i * 8);
     }
-    mix(h)
+    v3 ^= tail;
+    sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+    v0 ^= tail;
+
+    v2 ^= 0xff;
+    sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+    sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+    sipround(&mut v0, &mut v1, &mut v2, &mut v3);
+    v0 ^ v1 ^ v2 ^ v3
 }
 
 /// a hash that is the same for values that are ==
@@ -282,7 +369,7 @@ pub fn parts_to_check(v: &Value, each: impl FnMut(&Value)) {
         Result(l) => l.iter().for_each(each),
         Object(o) => o.vals.borrow().iter().for_each(each),
         // the elements and keys were hashed when they were added
-        Map(m) => m.table.entries.iter().map(|(_, e)| e).for_each(each),
+        Map(m) => m.table.iter().map(|(_, e)| e).for_each(each),
         UObject(o) if !o.cls.mutable => {
             let fields = o.fields.borrow();
             let visible = || fields.iter().zip(&o.cls.hidden).filter(|(_, hidden)| !**hidden).map(|(f, _)| f);
@@ -314,15 +401,11 @@ pub fn hash_at<H: HashOf>(v: &Value, depth: u32) -> u64 {
                 return part(&number::float_to_number(d));
             }
             let d = if d == 0.0 { 0.0 } else { d };
-            d.to_bits().wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(3)
+            H::mix_bits(d.to_bits())
         }
         Big(b) => match b.to_i64() {
             Some(i) => H::int(i),
-            None => {
-                let mut h = DefaultHasher::new();
-                b.hash(&mut h);
-                h.finish()
-            }
+            None => H::big(b),
         },
         Dec(d) => {
             let v = Dec(d.clone());
@@ -331,24 +414,24 @@ pub fn hash_at<H: HashOf>(v: &Value, depth: u32) -> u64 {
                 return part(&t);
             }
             let f = number::to_f64(&v);
-            f.to_bits().wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(3)
+            H::mix_bits(f.to_bits())
         }
         Str(s) => H::text(s),
         _ if depth >= DEEP && has_parts(v) => deep::hash::<H>(v),
-        List(l) => l.items.iter().fold(7u64, |acc, e| acc.wrapping_mul(31).wrapping_add(part(e))),
-        Result(l) => l.iter().fold(11u64, |acc, e| acc.wrapping_mul(31).wrapping_add(part(e))),
+        List(l) => l.items.iter().fold(7u64, |acc, e| H::step(acc, part(e))),
+        Result(l) => l.iter().fold(11u64, |acc, e| H::step(acc, part(e))),
         Object(o) => {
             let vals = o.vals.borrow();
             o.keys.iter().zip(vals.iter()).fold(13u64, |acc, (k, e)| {
-                acc.wrapping_mul(31).wrapping_add(H::text(k)).wrapping_mul(31).wrapping_add(part(e))
+                H::step(H::step(acc, H::text(k)), part(e))
             })
         }
         // order independent
-        Map(m) => m.table.entries.iter().fold(17u64, |acc, (k, e)| {
-            acc.wrapping_add(part(k).wrapping_mul(31).wrapping_add(part(e)))
+        Map(m) => m.table.iter().fold(17u64, |acc, (k, e)| {
+            acc.wrapping_add(H::step(part(k), part(e)))
         }),
-        Set(s) => s.table.entries.iter().fold(19u64, |acc, (k, _)| acc.wrapping_add(part(k))),
-        Opaque(o) => o.hash().unwrap_or_else(|| v.heap_addr().unwrap_or(0) as u64),
+        Set(s) => s.table.iter().fold(19u64, |acc, (k, _)| acc.wrapping_add(part(k))),
+        Opaque(o) => o.hash().unwrap_or_else(|| H::mix_bits(v.heap_addr().unwrap_or(0) as u64)),
         UObject(o) if !o.cls.mutable => {
             let fields = o.visible();
             if fields.iter().any(|(_, e)| e.is_none()) {
@@ -356,13 +439,10 @@ pub fn hash_at<H: HashOf>(v: &Value, depth: u32) -> u64 {
                 return 0;
             }
             fields.iter().fold(23u64, |acc, (k, e)| {
-                acc.wrapping_mul(31)
-                    .wrapping_add(H::text(k))
-                    .wrapping_mul(31)
-                    .wrapping_add(e.as_ref().map_or(0, part))
+                H::step(H::step(acc, H::text(k)), e.as_ref().map_or(0, part))
             })
         }
-        _ => (v.heap_addr().unwrap_or(0) as u64).wrapping_mul(0x9E3779B97F4A7C15),
+        _ => H::mix_bits(v.heap_addr().unwrap_or(0) as u64),
     }
 }
 
@@ -517,4 +597,96 @@ fn other_cmp(l: &Value, r: &Value) -> Ordering {
     let nan = |v: &Value| v.is_number() && number::compare(v, v).is_none();
     let order = if l.is_number() && r.is_number() { nan(r).cmp(&nan(l)) } else { Ordering::Equal };
     order.then_with(|| kind_index(r).cmp(&kind_index(l))).then_with(|| l.kind_name().cmp(r.kind_name()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collections::{Map, Set, Table};
+    use crate::heap::gc;
+    use std::collections::HashSet;
+
+    fn inv_odd(c: u64) -> u64 {
+        let mut inv = 1u64;
+        for _ in 0..6 {
+            inv = inv.wrapping_mul(2u64.wrapping_sub(c.wrapping_mul(inv)));
+        }
+        inv
+    }
+
+    #[test]
+    fn forged_string_collisions_do_not_collapse_to_one_hash() {
+        // Forge 2,000 distinct 16-byte inputs whose blocks cancel out under the old unseeded hash_bytes.
+        let mut hashes = HashSet::new();
+        for i in 0..2_000u64 {
+            let w0 = i;
+            let mut h = (16u64 ^ w0).wrapping_mul(SPREAD);
+            h ^= h >> 32;
+            let w1 = h;
+            let mut buf = [0u8; 16];
+            buf[..8].copy_from_slice(&w0.to_le_bytes());
+            buf[8..].copy_from_slice(&w1.to_le_bytes());
+            hashes.insert(hash_bytes(&buf));
+        }
+        assert!(
+            hashes.len() > 1_900,
+            "hash_bytes is vulnerable to forged HashDoS collisions: 2000 distinct inputs produced only {} unique hashes",
+            hashes.len()
+        );
+    }
+
+    #[test]
+    fn forged_int_collisions_do_not_collapse_to_one_bucket() {
+        // Invert the old unseeded key_hash(Int) = (mix(i + SPREAD) * SPREAD) >> 32 to force key_hash == 0.
+        let inv_spread = inv_odd(SPREAD);
+        let inv_m2 = inv_odd(0xC4CE_B9FE_1A85_EC53);
+        let inv_m1 = inv_odd(0xFF51_AFD7_ED55_8CCD);
+        let mut hashes = HashSet::new();
+        for t in 0..1_000u64 {
+            let m = t.wrapping_mul(inv_spread);
+            let mut x = m ^ (m >> 33);
+            x = x.wrapping_mul(inv_m2);
+            x ^= x >> 33;
+            x = x.wrapping_mul(inv_m1);
+            x ^= x >> 33;
+            let i = x.wrapping_sub(SPREAD) as i64;
+            hashes.insert(key_hash(&Value::Int(i)));
+        }
+        assert!(
+            hashes.len() > 900,
+            "key_hash(Int) is predictable/unseeded: 1000 forged ints produced only {} unique hashes",
+            hashes.len()
+        );
+    }
+
+    #[test]
+    fn equal_values_share_quick_and_shown_hash() {
+        let dec = crate::number::parse_decimal("1.0").unwrap();
+        let nums = [Value::Int(1), Value::Float(1.0), dec];
+        for a in &nums {
+            for b in &nums {
+                assert!(value_eq(a, b));
+                assert_eq!(key_hash(a), key_hash(b));
+                assert_eq!(value_hash(a), value_hash(b));
+            }
+        }
+        assert_eq!(key_hash(&Value::Float(0.0)), key_hash(&Value::Float(-0.0)));
+        assert_eq!(key_hash(&Value::Int(0)), key_hash(&Value::Float(-0.0)));
+
+        let mut t1 = Table::new();
+        t1.set(Value::str("a"), Value::Int(1));
+        t1.set(Value::str("b"), Value::Int(2));
+        let mut t2 = Table::new();
+        t2.set(Value::str("b"), Value::Int(2));
+        t2.set(Value::str("a"), Value::Int(1));
+        let m1 = Value::Map(gc(Map { table: t1.clone() }));
+        let m2 = Value::Map(gc(Map { table: t2.clone() }));
+        assert_eq!(key_hash(&m1), key_hash(&m2));
+        assert_eq!(value_hash(&m1), value_hash(&m2));
+
+        let s1 = Value::Set(gc(Set { table: t1 }));
+        let s2 = Value::Set(gc(Set { table: t2 }));
+        assert_eq!(key_hash(&s1), key_hash(&s2));
+        assert_eq!(value_hash(&s1), value_hash(&s2));
+    }
 }

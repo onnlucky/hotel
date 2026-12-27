@@ -279,3 +279,23 @@ test "find with a function, and indexOf":
         assert at2 == 3 and x2 == 7
         assert s.find(9) == null and s.find(x -> x > 9) == null
         assert s.indexOf(7) == 3 and s.indexOf(9) == null
+
+test "MutableSet order, indexing, slicing, find, and journal undo after mixed deletes":
+    s = Set.mutable
+    1.to(100): i -> s.add(i)
+    # delete front, middle, and back elements
+    [1, 2, 3, 50, 51, 99, 100].each: k -> s.del(k)
+    assert s.size == 93
+    assert s[1] == 4 and s[-1] == 98
+    assert s.find(4) == 1 and s.find(98) == 93 and s.indexOf(52) == 47
+    assert s.slice(1, 3).toList == [4, 5, 6]
+    assert s.slice(-2).toList == [97, 98]
+    # re-adding a deleted element appends at the end
+    s.add(1)
+    assert s[-1] == 1 and s.find(1) == 94
+    # journal undo restores order and elements
+    j = _journal_new()
+    Task.new(journal=j).run(-> s.del(4, 10, 1); s.add(200)).value
+    assert s[1] == 5 and s[-1] == 200 and not s.has(4)
+    _journal_undo(j)
+    assert s.size == 94 and s[1] == 4 and s[-1] == 1 and not s.has(200)

@@ -39,8 +39,8 @@ pub fn elements_of(v: &Value) -> Option<Vec<Value>> {
     match v {
         Value::List(l) => Some(l.items.clone()),
         Value::MList(l) => Some(l.items.borrow().clone()),
-        Value::Set(s) => Some(s.table.entries.iter().map(|e| e.0.clone()).collect()),
-        Value::MSet(s) => Some(s.table.borrow().entries.iter().map(|e| e.0.clone()).collect()),
+        Value::Set(s) => Some(s.table.iter().map(|e| e.0.clone()).collect()),
+        Value::MSet(s) => Some(s.table.borrow().iter().map(|e| e.0.clone()).collect()),
         _ => None,
     }
 }
@@ -74,7 +74,7 @@ fn table_of(v: &Value) -> Option<Table> {
 }
 
 fn keys(table: &Table) -> impl Iterator<Item = Value> + '_ {
-    table.entries.iter().map(|e| e.0.clone())
+    table.iter().map(|e| e.0.clone())
 }
 
 /// set op each of the others as a new Set: '|' union, '&' intersect, '-' difference
@@ -138,7 +138,7 @@ fn get_at(vm: &mut Vm, args: &Args, table: &Table) -> Flow {
         return vm.fail("expected a position, use has(value) to test an element");
     }
     match at_offset(args.get(0), table.len()) {
-        Some(at) => table.entries[at].0.clone().into(),
+        Some(at) => table.nth(at).unwrap().0.clone().into(),
         None => args.get(1).cloned().unwrap_or_else(|| Value::no_index(args.get(0), table.len(), Kind::Set)).into(),
     }
 }
@@ -147,7 +147,7 @@ fn slice_of(args: &Args, table: &Table) -> Value {
     let last = int_or(args.get(1), -1);
     let (offset, len) = sub_offset(first, last, table.len());
     let mut t = Table::new();
-    add_to(&mut t, table.entries[offset..offset + len].iter().map(|e| e.0.clone()));
+    add_to(&mut t, table.iter().skip(offset).take(len).map(|e| e.0.clone()));
     set_of(t)
 }
 //. Set.get(index, default=undefined): the element at `index`, in the order they were added
@@ -189,6 +189,7 @@ pub fn set_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     for v in &vals {
         t.del(v);
     }
+    t.compact();
     set_of(t).into()
 }
 //. Set.union(*others): a new set of the elements of this set and of all others; for two sets also `a | b`
@@ -364,7 +365,7 @@ pub fn mset_difference_in_place(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     keep_in(vm, args, false)
 }
 pub fn mset_to_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    set_of(mset!(vm, args).table.borrow().clone()).into()
+    set_of(mset!(vm, args).table.borrow().to_dense()).into()
 }
 pub fn mset_to_list(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let s = mset!(vm, args);

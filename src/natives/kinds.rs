@@ -863,25 +863,35 @@ pub fn object_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. > Object.set({x=1}, "y", 2) == {x=1, y=2}
 pub fn object_set(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Object(o)) = args.get(0) else { return vm.fail("Expected an Object") };
-    let mut o = o.clone();
     let size = args.size();
+    if size == 1 {
+        return Value::Object(o.clone()).into();
+    }
+    if size == 2 {
+        if let Value::Object(from) = args.arg(1) {
+            let Ok(merged) = o.merge_with::<()>(&from, |_, v| Ok(v.clone())) else { unreachable!() };
+            return Value::Object(merged).into();
+        }
+    }
+    if size == 3 {
+        if let Value::Str(k) = args.arg(1) {
+            return Value::Object(o.set(&k.intern(), args.arg(2))).into();
+        }
+    }
+    let mut pairs = o.pairs();
     let mut i = 1;
     while i < size {
         match args.arg(i) {
-            Value::Object(from) => {
-                for (k, v) in from.pairs() {
-                    o = o.set(&k, v);
-                }
-            }
+            Value::Object(from) => pairs.extend(from.pairs()),
             Value::Str(k) => {
                 i += 1;
-                o = o.set(&k.intern(), args.arg(i));
+                pairs.push((k.intern(), args.arg(i)));
             }
             a => return vm.fail(format!("Expected an Object or key/value pair, not '{}'", crate::print::repr(&a))),
         }
         i += 1;
     }
-    Value::Object(o).into()
+    Value::Object(Object::from_pairs(pairs)).into()
 }
 //. Object.del(object, *keys): a new object without these fields
 pub fn object_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -901,16 +911,14 @@ pub fn object_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Object(Object::from_pairs(pairs)).into()
 }
 
-fn object_merge2(a: &Gc<Object>, b: &Gc<Object>) -> Gc<Object> {
-    let mut o = a.clone();
-    for (k, v) in b.pairs() {
-        let v = match (a.get(&k), &v) {
-            (Some(Value::Object(x)), Value::Object(y)) => Value::Object(object_merge2(&x, y)),
-            _ => v,
-        };
-        o = o.set(&k, v);
+fn object_merge2(a: &Gc<Object>, b: &Gc<Object>, depth: usize) -> Result<Gc<Object>, &'static str> {
+    if depth > 1000 {
+        return Err("Object.merge: objects nested too deeply");
     }
-    o
+    a.merge_with(b, |x, y| match (x, y) {
+        (Value::Object(xo), Value::Object(yo)) => object_merge2(xo, yo, depth + 1).map(Value::Object),
+        _ => Ok(y.clone()),
+    })
 }
 
 //. Object.merge(*objects): a new object with the fields of all; when two have the same field, those are merged too
@@ -920,7 +928,10 @@ pub fn object_merge(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut o = o.clone();
     for i in 1..args.size() {
         match args.arg(i) {
-            Value::Object(b) => o = object_merge2(&o, &b),
+            Value::Object(b) => match object_merge2(&o, &b, 0) {
+                Ok(merged) => o = merged,
+                Err(msg) => return vm.fail(msg),
+            },
             a if !a.truthy() => {}
             a => return vm.fail(format!("Expected a Object, not '{}'", crate::print::repr(&a))),
         }
@@ -937,9 +948,8 @@ pub fn object_inherit(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let mut o = o.clone();
     for i in 1..args.size() {
         let Value::Object(add) = args.arg(i) else { return vm.fail("Expected an Object") };
-        for (k, v) in add.pairs() {
-            o = o.set(&k, v);
-        }
+        let Ok(merged) = o.merge_with::<()>(&add, |_, v| Ok(v.clone())) else { unreachable!() };
+        o = merged;
     }
     if let Some(c) = oclass {
         o = o.set(&class, c);

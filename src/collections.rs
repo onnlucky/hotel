@@ -153,13 +153,79 @@ impl Object {
             vals[i] = v;
             return gc(Object::from_sorted(self.keys.clone(), vals));
         }
-        let mut pairs = self.pairs();
-        pairs.push((key.clone(), v));
-        Object::from_pairs(pairs)
+        let at = self.keys.binary_search_by(|k| k.as_str().cmp(key.as_str())).unwrap_or_else(|i| i);
+        let mut keys = Vec::with_capacity(self.keys.len() + 1);
+        keys.extend_from_slice(&self.keys[..at]);
+        keys.push(key.clone());
+        keys.extend_from_slice(&self.keys[at..]);
+        let cur = self.vals.borrow();
+        let mut vals = Vec::with_capacity(cur.len() + 1);
+        vals.extend_from_slice(&cur[..at]);
+        vals.push(v);
+        vals.extend_from_slice(&cur[at..]);
+        gc(Object::from_sorted(Keys::new(keys), vals))
+    }
+    /// O(|self| + |other|) merge of two sorted Objects; on_both combines values for matching keys
+    pub fn merge_with<E>(
+        &self,
+        other: &Object,
+        mut on_both: impl FnMut(&Value, &Value) -> Result<Value, E>,
+    ) -> Result<Gc<Object>, E> {
+        let (ak, bk) = (&*self.keys, &*other.keys);
+        let (av, bv) = (self.vals.borrow(), other.vals.borrow());
+        let cap = ak.len() + bk.len();
+        let mut keys = Vec::with_capacity(cap);
+        let mut vals = Vec::with_capacity(cap);
+        let (mut i, mut j) = (0, 0);
+        while i < ak.len() && j < bk.len() {
+            if ak[i].ptr_eq(&bk[j]) {
+                keys.push(ak[i].clone());
+                vals.push(on_both(&av[i], &bv[j])?);
+                i += 1;
+                j += 1;
+            } else {
+                match ak[i].as_str().cmp(bk[j].as_str()) {
+                    std::cmp::Ordering::Less => {
+                        keys.push(ak[i].clone());
+                        vals.push(av[i].clone());
+                        i += 1;
+                    }
+                    std::cmp::Ordering::Greater => {
+                        keys.push(bk[j].clone());
+                        vals.push(bv[j].clone());
+                        j += 1;
+                    }
+                    std::cmp::Ordering::Equal => {
+                        keys.push(ak[i].clone());
+                        vals.push(on_both(&av[i], &bv[j])?);
+                        i += 1;
+                        j += 1;
+                    }
+                }
+            }
+        }
+        if i < ak.len() {
+            keys.extend_from_slice(&ak[i..]);
+            vals.extend_from_slice(&av[i..]);
+        }
+        if j < bk.len() {
+            keys.extend_from_slice(&bk[j..]);
+            vals.extend_from_slice(&bv[j..]);
+        }
+        Ok(gc(Object::from_sorted(Keys::new(keys), vals)))
     }
     pub fn del(&self, key: &Sym) -> Gc<Object> {
-        let pairs = self.pairs().into_iter().filter(|(k, _)| !k.ptr_eq(key)).collect();
-        Object::from_pairs(pairs)
+        let Some(i) = self.index(key) else {
+            return gc(Object::from_sorted(self.keys.clone(), self.vals.borrow().clone()));
+        };
+        let mut keys = Vec::with_capacity(self.keys.len() - 1);
+        keys.extend_from_slice(&self.keys[..i]);
+        keys.extend_from_slice(&self.keys[i + 1..]);
+        let cur = self.vals.borrow();
+        let mut vals = Vec::with_capacity(cur.len() - 1);
+        vals.extend_from_slice(&cur[..i]);
+        vals.extend_from_slice(&cur[i + 1..]);
+        gc(Object::from_sorted(Keys::new(keys), vals))
     }
     pub fn pairs(&self) -> Vec<(Sym, Value)> {
         let vals = self.vals.borrow();
@@ -199,12 +265,14 @@ impl Hash for Key {
 
 /// an ordered hash table: the order keys were added; the base of Map, Set and their mutables
 //
-// The entries are in a list, and the index is an open addressed table of their places: a key is in the
-// first free slot from where its hash says, with (part of) that hash, so most other keys are passed
-// without comparing. A small table has no index, its keys are compared one by one.
+// The entries are in a list (with None tombstones for deleted entries on mutables, lazily compacted so
+// deletion is O(1) amortized and capacity shrinks after spikes), and the index is an open addressed
+// table of their places: a key is in the first free slot from where its hash says, with (part of) that
+// hash, so most other keys are passed without comparing. A small table has no index.
 #[derive(Clone, Default)]
 pub struct Table {
-    pub entries: Vec<(Value, Value)>,
+    entries: Vec<Option<(Value, Value)>>,
+    live: usize,
     slots: Box<[Slot]>, // a power of two of them, at most 3/4 used; empty for a small table
 }
 
@@ -220,43 +288,106 @@ impl Table {
     pub fn new() -> Table {
         Table::default()
     }
+    #[inline]
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.live
     }
+    #[inline]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.live == 0
+    }
+    #[inline]
+    pub fn is_dense(&self) -> bool {
+        self.live == self.entries.len()
+    }
+    #[inline]
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &(Value, Value)> + '_ {
+        self.entries.iter().flatten()
+    }
+    #[inline]
+    pub fn first(&self) -> Option<&(Value, Value)> {
+        self.iter().next()
+    }
+    #[inline]
+    pub fn last(&self) -> Option<&(Value, Value)> {
+        self.iter().next_back()
+    }
+    /// logical nth live entry (0-based): O(1) when dense or at either end
+    pub fn nth(&self, idx: usize) -> Option<&(Value, Value)> {
+        if idx >= self.live {
+            return None;
+        }
+        if self.is_dense() {
+            return self.entries[idx].as_ref();
+        }
+        if idx == 0 {
+            return self.first();
+        }
+        if idx == self.live - 1 {
+            return self.last();
+        }
+        self.iter().nth(idx)
+    }
+    /// next live entry at or after raw index *at; updates *at to its raw index
+    pub fn next_raw(&self, at: &mut usize) -> Option<&(Value, Value)> {
+        while let Some(slot) = self.entries.get(*at) {
+            if let Some(e) = slot {
+                return Some(e);
+            }
+            *at += 1;
+        }
+        None
+    }
+    /// raw entry at slot index (caller guarantees it is live, e.g. from places()/next_like())
+    #[inline]
+    pub fn entry_at(&self, raw: usize) -> &(Value, Value) {
+        self.entries[raw].as_ref().expect("live table entry")
     }
     pub fn get(&self, k: &Value) -> Option<&Value> {
-        self.position(k).map(|i| &self.entries[i].1)
+        self.slot_index(k).and_then(|i| self.entries[i].as_ref().map(|e| &e.1))
     }
     pub fn has(&self, k: &Value) -> bool {
-        self.position(k).is_some()
+        self.slot_index(k).is_some()
     }
-    pub fn position(&self, k: &Value) -> Option<usize> {
+    /// internal raw index in entries
+    fn slot_index(&self, k: &Value) -> Option<usize> {
         if self.slots.is_empty() {
             return self.scan(k);
         }
         self.find(k, key_hash(k)).ok()
+    }
+    /// logical 0-based position among live entries
+    pub fn position(&self, k: &Value) -> Option<usize> {
+        let raw = self.slot_index(k)?;
+        if self.is_dense() {
+            return Some(raw);
+        }
+        Some(self.entries[..raw].iter().filter(|e| e.is_some()).count())
     }
 
     #[inline]
     pub fn has_index(&self) -> bool {
         !self.slots.is_empty()
     }
-    /// the places of all entries, in any order, with the hash of their keys if there is an index
+    /// the raw places of all live entries, in any order, with the hash of their keys if there is an index
     pub fn places(&self) -> impl Iterator<Item = (usize, Option<u32>)> + '_ {
         let small = if self.has_index() { 0 } else { self.entries.len() };
         let slots = self.slots.iter().filter(|s| s.at != FREE).map(|s| (s.at as usize, Some(s.hash)));
-        (0..small).map(|at| (at, None)).chain(slots)
+        (0..small).filter(|&at| self.entries[at].is_some()).map(|at| (at, None)).chain(slots)
     }
-    /// the places of the keys that can be one with this hash, one for each call, with a cursor from 0;
-    /// those of all keys when there is no index
+    /// the raw places of the keys that can be one with this hash, one for each call, with a cursor from 0;
+    /// those of all live keys when there is no index
     #[inline]
     pub fn next_like(&self, hash: u32, cursor: &mut usize) -> Option<usize> {
         if !self.has_index() {
-            let at = *cursor;
-            *cursor += 1;
-            return (at < self.entries.len()).then_some(at);
+            while *cursor < self.entries.len() {
+                let at = *cursor;
+                *cursor += 1;
+                if self.entries[at].is_some() {
+                    return Some(at);
+                }
+            }
+            return None;
         }
         loop {
             let slot = self.slots[(self.first_slot(hash) + *cursor) & (self.slots.len() - 1)];
@@ -270,20 +401,20 @@ impl Table {
         }
     }
 
-    /// the place of k in a small table
+    /// the raw place of k in a small table
     fn scan(&self, k: &Value) -> Option<usize> {
         check_hashable(k);
         match k {
             // most keys: no need to look at the type of both each time
-            Value::Str(s) => self.entries.iter().position(|e| matches!(&e.0, Value::Str(t) if s == t)),
-            k => self.entries.iter().position(|e| same_key(&e.0, k)),
+            Value::Str(s) => self.entries.iter().position(|e| matches!(e, Some((Value::Str(t), _)) if s == t)),
+            k => self.entries.iter().position(|e| matches!(e, Some((ek, _)) if same_key(ek, k))),
         }
     }
     #[inline]
     fn first_slot(&self, hash: u32) -> usize {
         hash as usize >> (32 - self.slots.len().trailing_zeros())
     }
-    /// the place of k in entries, or the slot to put it in
+    /// the raw place of k in entries, or the slot to put it in
     fn find(&self, k: &Value, hash: u32) -> Result<usize, usize> {
         let mut s = self.first_slot(hash);
         loop {
@@ -291,23 +422,40 @@ impl Table {
             if slot.at == FREE {
                 return Err(s);
             }
-            if slot.hash == hash && value_eq(&self.entries[slot.at as usize].0, k) {
+            if slot.hash == hash && value_eq(&self.entry_at(slot.at as usize).0, k) {
                 return Ok(slot.at as usize);
             }
             s = (s + 1) & (self.slots.len() - 1);
         }
     }
-    /// an index of size slots, for the entries there are
-    fn reindex(&mut self, size: usize) {
+    fn slots_for(live: usize) -> usize {
+        (live * 2).max(4 * SMALL).next_power_of_two()
+    }
+    /// grow index keeping existing slot hashes (entries must be dense)
+    fn reindex_grow(&mut self, size: usize) {
         assert!(size <= FREE as usize / 2, "too many keys");
         let old = std::mem::replace(&mut self.slots, vec![Slot { hash: 0, at: FREE }; size].into());
         if old.is_empty() {
             for at in 0..self.entries.len() {
-                self.place(Slot { hash: key_hash(&self.entries[at].0), at: at as u32 });
+                if let Some((k, _)) = &self.entries[at] {
+                    let hash = key_hash(k);
+                    self.place(Slot { hash, at: at as u32 });
+                }
             }
         }
         for slot in old.iter().filter(|s| s.at != FREE) {
             self.place(*slot);
+        }
+    }
+    /// rebuild index from scratch after compacting entries
+    fn reindex_fresh(&mut self, size: usize) {
+        assert!(size <= FREE as usize / 2, "too many keys");
+        self.slots = vec![Slot { hash: 0, at: FREE }; size].into();
+        for at in 0..self.entries.len() {
+            if let Some((k, _)) = &self.entries[at] {
+                let hash = key_hash(k);
+                self.place(Slot { hash, at: at as u32 });
+            }
         }
     }
     fn place(&mut self, slot: Slot) {
@@ -317,44 +465,94 @@ impl Table {
         }
         self.slots[s] = slot;
     }
+    /// remove tombstones, shrink backing storage if oversized, and size slots to live entries
+    pub fn compact(&mut self) {
+        if self.live == 0 {
+            self.clear();
+            return;
+        }
+        if !self.is_dense() {
+            self.entries.retain(Option::is_some);
+            if self.entries.capacity() > 4 * SMALL && self.entries.len() * 4 < self.entries.capacity() {
+                self.entries.shrink_to(self.entries.len() * 2);
+            }
+        }
+        if self.live <= SMALL {
+            self.slots = Box::new([]);
+        } else {
+            let target = Self::slots_for(self.live);
+            self.reindex_fresh(target);
+        }
+    }
+    /// return a dense clone (zero tombstones), for immutable Map/Set
+    pub fn to_dense(&self) -> Table {
+        if self.is_dense() {
+            return self.clone();
+        }
+        let mut t = Table::new();
+        t.entries = self.entries.iter().filter(|e| e.is_some()).cloned().collect();
+        t.live = t.entries.len();
+        if t.live > SMALL {
+            let target = Self::slots_for(t.live);
+            t.reindex_fresh(target);
+        }
+        t
+    }
 
     /// set k to v; returns the old value
     pub fn set(&mut self, k: Value, v: Value) -> Option<Value> {
-        let at = self.entries.len();
         if self.slots.is_empty() {
             if let Some(i) = self.scan(&k) {
-                return Some(std::mem::replace(&mut self.entries[i].1, v));
+                return Some(std::mem::replace(&mut self.entries[i].as_mut().unwrap().1, v));
             }
-            self.entries.push((k, v));
-            if at == SMALL {
-                self.reindex(4 * SMALL);
+            self.entries.push(Some((k, v)));
+            self.live += 1;
+            if self.live > SMALL {
+                if !self.is_dense() {
+                    self.entries.retain(Option::is_some);
+                }
+                self.reindex_grow(4 * SMALL);
+            } else if self.entries.len() > 2 * SMALL {
+                self.entries.retain(Option::is_some);
             }
             return None;
         }
         let hash = key_hash(&k);
         match self.find(&k, hash) {
-            Ok(i) => return Some(std::mem::replace(&mut self.entries[i].1, v)),
-            Err(s) => self.slots[s] = Slot { hash, at: at as u32 },
+            Ok(i) => return Some(std::mem::replace(&mut self.entries[i].as_mut().unwrap().1, v)),
+            Err(s) => {
+                let at = self.entries.len();
+                self.slots[s] = Slot { hash, at: at as u32 };
+                self.entries.push(Some((k, v)));
+                self.live += 1;
+            }
         }
-        self.entries.push((k, v));
-        if self.entries.len() > self.slots.len() / 4 * 3 {
-            self.reindex(self.slots.len() * 2);
+        if self.live > self.slots.len() / 4 * 3 {
+            if self.is_dense() {
+                self.reindex_grow(self.slots.len() * 2);
+            } else {
+                self.compact();
+            }
+        } else if self.entries.len() >= self.slots.len() {
+            self.compact();
         }
         None
     }
     pub fn del(&mut self, k: &Value) -> Option<Value> {
-        let i = self.position(k)?;
+        let i = self.slot_index(k)?;
         if !self.slots.is_empty() {
             self.free_slot(key_hash(k), i as u32);
-            if i + 1 < self.entries.len() {
-                // those after i move down one. Without a branch: which they are is as good as random
-                let next = i as u32 + 1;
-                for s in self.slots.iter_mut() {
-                    s.at -= (s.at.wrapping_sub(next) < FREE - next) as u32;
-                }
-            }
         }
-        Some(self.entries.remove(i).1)
+        let (_, v) = self.entries[i].take().expect("live entry");
+        self.live -= 1;
+        if self.live == 0 {
+            self.clear();
+            return Some(v);
+        }
+        if self.entries.len() > 2 * SMALL && self.live * 2 <= self.entries.len() {
+            self.compact();
+        }
+        Some(v)
     }
     /// free the slot of the entry at, moving those after it back so none is cut off from its first slot
     fn free_slot(&mut self, hash: u32, at: u32) {
@@ -457,7 +655,7 @@ impl MSet {
 use crate::heap::{Trace, Tracer};
 
 fn trace_table(t: &mut Tracer, table: &Table) {
-    for (k, v) in &table.entries {
+    for (k, v) in table.iter() {
         t.value(k);
         t.value(v);
     }
@@ -486,7 +684,7 @@ impl Trace for Object {
     }
 }
 fn table_acyclic(table: &Table) -> bool {
-    table.entries.iter().all(|(k, v)| k.acyclic() && v.acyclic())
+    table.iter().all(|(k, v)| k.acyclic() && v.acyclic())
 }
 impl Trace for Map {
     fn trace(&self, t: &mut Tracer) {
@@ -622,7 +820,38 @@ mod tests {
                 }
                 assert_eq!(table.len(), list.len());
             }
-            assert!(table.entries.iter().zip(&list).all(|(e, l)| e.0.as_int() == Some(l.0) && e.1.as_int() == Some(l.1)));
+            assert!(table.iter().zip(&list).all(|(e, l)| e.0.as_int() == Some(l.0) && e.1.as_int() == Some(l.1)));
         }
+    }
+
+    #[test]
+    fn table_del_shrinks_slots_and_scales_linearly() {
+        let mut table = Table::new();
+        let n = 20_000i64;
+        for i in 0..n {
+            table.set(Value::Int(i), Value::Int(i * 10));
+        }
+        let start = std::time::Instant::now();
+        for i in 0..(n - 10) {
+            assert_eq!(table.del(&Value::Int(i)).and_then(|v| v.as_int()), Some(i * 10));
+        }
+        let elapsed = start.elapsed();
+        assert_eq!(table.len(), 10);
+        for (idx, i) in ((n - 10)..n).enumerate() {
+            assert_eq!(table.position(&Value::Int(i)), Some(idx));
+            assert_eq!(table.get(&Value::Int(i)).and_then(|v| v.as_int()), Some(i * 10));
+        }
+        assert!(
+            table.slots.len() <= 128,
+            "Table::del never shrank slots: still {} slots for {} live entries",
+            table.slots.len(),
+            table.len()
+        );
+        assert!(
+            elapsed.as_millis() < 200,
+            "Table::del scaled quadratically: deleting {} entries took {:?}",
+            n - 10,
+            elapsed
+        );
     }
 }

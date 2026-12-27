@@ -30,8 +30,8 @@ fn elements(v: &Value) -> Option<Vec<Value>> {
     Some(match v {
         Value::List(l) => l.items.clone(),
         Value::MList(l) => l.items.borrow().clone(),
-        Value::Set(s) => s.table.entries.iter().map(|e| e.0.clone()).collect(),
-        Value::MSet(s) => s.table.borrow().entries.iter().map(|e| e.0.clone()).collect(),
+        Value::Set(s) => s.table.iter().map(|e| e.0.clone()).collect(),
+        Value::MSet(s) => s.table.borrow().iter().map(|e| e.0.clone()).collect(),
         Value::Args(a) => a.positional(),
         _ => return None,
     })
@@ -41,8 +41,8 @@ fn elements(v: &Value) -> Option<Vec<Value>> {
 fn entries(v: &Value) -> Option<Vec<(Value, Value)>> {
     let of_sym = |(k, v): (Sym, Value)| (Value::Str(k), v);
     Some(match v {
-        Value::Map(m) => m.table.entries.iter().map(|e| (e.0.clone(), e.1.clone())).collect(),
-        Value::MMap(m) => m.table.borrow().entries.iter().map(|e| (e.0.clone(), e.1.clone())).collect(),
+        Value::Map(m) => m.table.iter().map(|e| (e.0.clone(), e.1.clone())).collect(),
+        Value::MMap(m) => m.table.borrow().iter().map(|e| (e.0.clone(), e.1.clone())).collect(),
         Value::Object(o) => o.pairs().into_iter().map(of_sym).collect(),
         Value::UObject(o) => o.visible().into_iter().filter_map(|(k, v)| v.map(|v| (Value::Str(k), v))).collect(),
         _ => return None,

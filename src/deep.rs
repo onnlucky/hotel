@@ -98,7 +98,7 @@ pub fn eq(a: &Value, b: &Value, strict: bool) -> bool {
                 let hash = match hash {
                     _ if !table_of(&y).has_index() => 0,
                     Some(hash) => hash,
-                    None => key_hash(&table_of(&x).entries[at].0),
+                    None => key_hash(&table_of(&x).entry_at(at).0),
                 };
                 choices.push(Choice { x, y, at, hash, cursor: 0, with: 0, strict, goals: goals.len() });
                 false
@@ -106,7 +106,7 @@ pub fn eq(a: &Value, b: &Value, strict: bool) -> bool {
             // a table has a key once: there is no other to try when the values differ
             Goal::Found => {
                 let c = choices.pop().expect("a choice for what was found");
-                match (&table_of(&c.x).entries[c.at].1, &table_of(&c.y).entries[c.with].1) {
+                match (&table_of(&c.x).entry_at(c.at).1, &table_of(&c.y).entry_at(c.with).1) {
                     _ if matches!(*c.x, Value::Set(_)) => true,
                     (v, w) => EqDeep { goals: &mut goals, strict: c.strict }.pair(v, w),
                 }
@@ -125,7 +125,7 @@ pub fn eq(a: &Value, b: &Value, strict: bool) -> bool {
             };
             c.with = with;
             goals.push(Goal::Found);
-            let (k, l) = (&table_of(&c.x).entries[c.at].0, &table_of(&c.y).entries[with].0);
+            let (k, l) = (&table_of(&c.x).entry_at(c.at).0, &table_of(&c.y).entry_at(with).0);
             if (EqDeep { goals: &mut goals, strict: true }).pair(k, l) {
                 break;
             }
@@ -199,8 +199,8 @@ fn part(v: &Value, at: usize) -> Option<Part> {
         Value::List(l) => l.items.get(at).map(Part::of),
         Value::Result(l) => l.get(at).map(Part::of),
         Value::Object(o) => o.vals.borrow().get(at).map(Part::of),
-        Value::Map(m) => m.table.entries.get(at / 2).map(|(k, v)| Part::of(if at.is_multiple_of(2) { k } else { v })),
-        Value::Set(s) => s.table.entries.get(at).map(|(k, _)| Part::of(k)),
+        Value::Map(m) => m.table.nth(at / 2).map(|(k, v)| Part::of(if at.is_multiple_of(2) { k } else { v })),
+        Value::Set(s) => s.table.nth(at).map(|(k, _)| Part::of(k)),
         _ => None,
     }
 }
@@ -258,7 +258,7 @@ pub fn hash<H: HashOf>(v: &Value) -> u64 {
                 let Some(o) = open.last_mut() else { return h };
                 let at = o.at;
                 o.at += 1;
-                let mut add = |h: u64| o.hash = o.hash.wrapping_mul(31).wrapping_add(h);
+                let mut add = |h: u64| o.hash = H::step(o.hash, h);
                 match &*o.v {
                     Value::Object(x) => {
                         add(H::text(&x.keys[at]));
@@ -269,7 +269,7 @@ pub fn hash<H: HashOf>(v: &Value) -> u64 {
                         add(h);
                     }
                     Value::Map(_) if at.is_multiple_of(2) => o.key = h,
-                    Value::Map(_) => o.hash = o.hash.wrapping_add(o.key.wrapping_mul(31).wrapping_add(h)),
+                    Value::Map(_) => o.hash = o.hash.wrapping_add(H::step(o.key, h)),
                     Value::Set(_) => o.hash = o.hash.wrapping_add(h),
                     _ => add(h),
                 }

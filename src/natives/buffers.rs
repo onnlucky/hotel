@@ -27,11 +27,7 @@ impl Opaque for Bytes {
         bytes_of(other).is_some_and(|o| o.0 == self.0)
     }
     fn hash(&self) -> Option<u64> {
-        let mut h: u64 = 0xb17e5;
-        for b in self.0.iter() {
-            h = h.wrapping_mul(31).wrapping_add(*b as u64);
-        }
-        Some(h)
+        Some(crate::ops::hash_bytes(&self.0))
     }
     fn compare(&self, other: &Value) -> Option<Ordering> {
         bytes_of(other).map(|o| self.0.cmp(&o.0))

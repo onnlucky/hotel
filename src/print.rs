@@ -92,7 +92,7 @@ pub fn pprint(out: &mut String, v: &Value, askey: bool, print: bool, depth: usiz
         }
         Value::Set(s) => {
             out.push_str("[|");
-            for (i, (e, _)) in s.table.entries.iter().enumerate() {
+            for (i, (e, _)) in s.table.iter().enumerate() {
                 if i != 0 {
                     out.push(',');
                 }
@@ -106,7 +106,7 @@ pub fn pprint(out: &mut String, v: &Value, askey: bool, print: bool, depth: usiz
                 return false;
             }
             out.push('[');
-            for (i, (k, e)) in m.table.entries.iter().enumerate() {
+            for (i, (k, e)) in m.table.iter().enumerate() {
                 if i != 0 {
                     out.push(',');
                 }

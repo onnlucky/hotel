@@ -255,8 +255,8 @@ fn write(out: &mut String, v: &Value, depth: usize, left: &mut usize) -> bool {
             }
             out.push('}');
         }
-        Value::Map(m) => return write_entries(out, m.table.entries.iter().map(|(k, v)| (k, Some(v))), depth + 1, left),
-        Value::Set(s) => return write_entries(out, s.table.entries.iter().map(|(k, _)| (k, None)), depth + 1, left),
+        Value::Map(m) => return write_entries(out, m.table.iter().map(|(k, v)| (k, Some(v))), depth + 1, left),
+        Value::Set(s) => return write_entries(out, s.table.iter().map(|(k, _)| (k, None)), depth + 1, left),
         _ => return false,
     }
     true

@@ -416,15 +416,15 @@ fn write_code(vm: &Vm, out: &mut String, v: &Value, open: &mut Vec<Value>, left:
             let done = match v {
                 Value::List(l) => write_parts(out, "[", l.items.iter(), "]", |out, v| write_code(vm, out, v, open, left)),
                 Value::MList(l) => write_parts(out, "[", l.items.borrow().iter(), "]", |out, v| write_code(vm, out, v, open, left)),
-                Value::Set(s) => write_parts(out, "[|", s.table.entries.iter(), "|]", |out, e| write_code(vm, out, &e.0, open, left)),
+                Value::Set(s) => write_parts(out, "[|", s.table.iter(), "|]", |out, e| write_code(vm, out, &e.0, open, left)),
                 Value::MSet(s) => {
-                    write_parts(out, "[|", s.table.borrow().entries.iter(), "|]", |out, e| write_code(vm, out, &e.0, open, left))
+                    write_parts(out, "[|", s.table.borrow().iter(), "|]", |out, e| write_code(vm, out, &e.0, open, left))
                 }
                 Value::Map(m) if !m.table.is_empty() => {
-                    write_parts(out, "[", m.table.entries.iter(), "]", |out, e| entry(out, e, open, left))
+                    write_parts(out, "[", m.table.iter(), "]", |out, e| entry(out, e, open, left))
                 }
                 Value::MMap(m) if !m.table.borrow().is_empty() => {
-                    write_parts(out, "[", m.table.borrow().entries.iter(), "]", |out, e| entry(out, e, open, left))
+                    write_parts(out, "[", m.table.borrow().iter(), "]", |out, e| entry(out, e, open, left))
                 }
                 Value::Map(_) | Value::MMap(_) => {
                     out.push_str("[=]");
@@ -547,10 +547,10 @@ impl ValueText {
         let part = match &v {
             Value::List(l) => l.items.get(at).map(|v| (None, v.clone())),
             Value::MList(l) => l.items.borrow().get(at).map(|v| (None, v.clone())),
-            Value::Set(s) => s.table.entries.get(at).map(|e| (None, e.0.clone())),
-            Value::MSet(s) => s.table.borrow().entries.get(at).map(|e| (None, e.0.clone())),
-            Value::Map(m) => m.table.entries.get(at).map(entry),
-            Value::MMap(m) => m.table.borrow().entries.get(at).map(entry),
+            Value::Set(s) => s.table.next_raw(&mut at).map(|e| (None, e.0.clone())),
+            Value::MSet(s) => s.table.borrow().next_raw(&mut at).map(|e| (None, e.0.clone())),
+            Value::Map(m) => m.table.next_raw(&mut at).map(entry),
+            Value::MMap(m) => m.table.borrow().next_raw(&mut at).map(entry),
             Value::Object(o) => {
                 at += o.keys.get(at).is_some_and(|k| k.as_str() == "class") as usize;
                 o.keys.get(at).map(|k| (Some(Value::Str(k.clone())), o.value_at(at)))

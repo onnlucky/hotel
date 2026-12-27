@@ -122,7 +122,7 @@ pub fn io_launch(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             }
         }
         Some(Value::Map(m)) => {
-            for (k, v) in m.table.entries.iter() {
+            for (k, v) in m.table.iter() {
                 let (Some(k), Some(v)) = (text(k), text(v)) else {
                     return vm.fail("expected only Strings in the environment map");
                 };

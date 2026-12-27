@@ -311,14 +311,14 @@ impl crate::heap::Trace for Journal {
                     }
                     Entry::MMap(m, table) => {
                         t.gc(m);
-                        table.entries.iter().for_each(|(k, v)| {
+                        table.iter().for_each(|(k, v)| {
                             t.value(k);
                             t.value(v)
                         });
                     }
                     Entry::MSet(s, table) => {
                         t.gc(s);
-                        table.entries.iter().for_each(|(k, v)| {
+                        table.iter().for_each(|(k, v)| {
                             t.value(k);
                             t.value(v)
                         });

@@ -39,7 +39,7 @@ fn add_all(vm: &mut Vm, table: &mut Table, from: &[Value], expected: &str) -> Re
     for v in from {
         match v {
             Value::Map(m) => {
-                for (k, v) in &m.table.entries {
+                for (k, v) in m.table.iter() {
                     table.set(k.clone(), v.clone());
                 }
             }
@@ -49,7 +49,7 @@ fn add_all(vm: &mut Vm, table: &mut Table, from: &[Value], expected: &str) -> Re
                 }
             }
             Value::MMap(m) => {
-                let entries = m.table.borrow().entries.clone();
+                let entries: Vec<(Value, Value)> = m.table.borrow().iter().cloned().collect();
                 for (k, v) in entries {
                     table.set(k, v);
                 }
@@ -66,7 +66,7 @@ fn add_all(vm: &mut Vm, table: &mut Table, from: &[Value], expected: &str) -> Re
 /// an Object of a table with only String keys
 fn object_of(table: &Table) -> Option<Value> {
     let mut pairs: Vec<(Sym, Value)> = Vec::with_capacity(table.len());
-    for (k, v) in &table.entries {
+    for (k, v) in table.iter() {
         let Value::Str(s) = k else { return None };
         pairs.push((s.intern(), v.clone()));
     }
@@ -146,16 +146,17 @@ pub fn map_del(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     for k in &keys {
         table.del(k);
     }
+    table.compact();
     map_of(table).into()
 }
 //. Map.keys: a set of the keys, in order
 pub fn map_keys(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let keys = target_map(args).map(|m| m.table.entries.iter().map(|e| e.0.clone()).collect()).unwrap_or_default();
+    let keys = target_map(args).map(|m| m.table.iter().map(|e| e.0.clone()).collect()).unwrap_or_default();
     set_from(keys).into()
 }
 //. Map.values: a list of the values, in order
 pub fn map_values(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let vals = target_map(args).map(|m| m.table.entries.iter().map(|e| e.1.clone()).collect()).unwrap_or_default();
+    let vals = target_map(args).map(|m| m.table.iter().map(|e| e.1.clone()).collect()).unwrap_or_default();
     Value::list(vals).into()
 }
 //. Map.toObject: an object with the keys as fields; all keys must be strings
@@ -270,16 +271,16 @@ pub fn mmap_set_all(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 //. MutableMap.keys: a set of the keys, in no particular order
 pub fn mmap_keys(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let keys = target_mmap(args).map(|m| m.table.borrow().entries.iter().map(|e| e.0.clone()).collect()).unwrap_or_default();
+    let keys = target_mmap(args).map(|m| m.table.borrow().iter().map(|e| e.0.clone()).collect()).unwrap_or_default();
     set_from(keys).into()
 }
 //. MutableMap.values: a list of the values, in the same order as `keys`
 pub fn mmap_values(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let vals = target_mmap(args).map(|m| m.table.borrow().entries.iter().map(|e| e.1.clone()).collect()).unwrap_or_default();
+    let vals = target_mmap(args).map(|m| m.table.borrow().iter().map(|e| e.1.clone()).collect()).unwrap_or_default();
     Value::list(vals).into()
 }
 pub fn mmap_to_map(_vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let table = target_mmap(args).map(|m| m.table.borrow().clone()).unwrap_or_default();
+    let table = target_mmap(args).map(|m| m.table.borrow().to_dense()).unwrap_or_default();
     map_of(table).into()
 }
 pub fn mmap_to_object(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -347,7 +348,7 @@ pub fn mmap_each(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(block) = args.block().cloned().or_else(|| args.get(0).cloned()) else {
         return vm.fail("each requires block or function");
     };
-    let entries = m.table.borrow().entries.clone();
+    let entries: Vec<(Value, Value)> = m.table.borrow().iter().cloned().collect();
     Flow::Push(Box::new(EachFrame { block, entries, at: 0 }))
 }
 

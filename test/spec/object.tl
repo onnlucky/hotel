@@ -109,3 +109,27 @@ test "a peek ref reads a function without closing it":
     # a plain read closes even at once: odd is not known to it
     g = compile(compiler.parse(source))
     assert try(g(4), "not known") == "not known"
+
+test "Object.inherit keeps the first object's class and overrides other fields":
+    c1 = {tag="first"}
+    c2 = {tag="second"}
+    o = Object.inherit({class=c1, a=1, b=2}, {class=c2, b=20, c=30}, {c=300, d=4})
+    assert o.class == c1 and o.a == 1 and o.b == 20 and o.c == 300 and o.d == 4
+
+test "Object.set, Object.merge and Object.inherit scale linearly on large objects":
+    ma = Map.mutable
+    mb = Map.mutable
+    1.to(2500): i ->
+        ma["a_$i"] = i
+        mb["b_$i"] = i
+        if i <= 500: mb["a_$i"] = i * 10
+    a = ma.toObject
+    b = mb.toObject
+    start = time()
+    s = Object.set(a, b)
+    m = Object.merge(a, b)
+    inh = Object.inherit(a, b)
+    took = time() - start
+    assert Object.size(s) == 5000 and s.a_1 == 10 and s.a_600 == 600 and s.b_2500 == 2500
+    assert m == s and inh == s
+    assert took < 0.1, "Object.set/merge/inherit took $(took)s for 2500-key objects (expected < 0.1s)"

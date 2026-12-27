@@ -199,3 +199,22 @@ test "del takes any number of keys":
     x, y, z = m.del("a", "none", "c")
     assert x == 1 and isUndefined(y) and z == 3 and m.toMap == [b=2]
     assert m.del("b") == 2 and m.isEmpty and isUndefined(m.del("b")) and isUndefined(m.del())
+
+test "MutableMap views, re-insertion, and journal undo after many deletes":
+    m = Map.mutable
+    1.to(200): i -> m[i] = i * 2
+    1.to(150): i -> m.del(i)
+    assert m.size == 50 and m.keys.size == 50 and m.values.size == 50
+    assert m.toList.size == 50 and m.toMap.size == 50
+    var seen = 0
+    m.each: k, v -> seen += 1; assert v == k * 2
+    assert seen == 50
+    # re-inserting deleted keys works cleanly
+    m[1] = 999
+    assert m[1] == 999 and m.size == 51
+    # journal undoes deletes and updates
+    j = _journal_new()
+    Task.new(journal=j).run(-> m.del(1, 160, 200); m[170] = -1).value
+    assert m.size == 48 and not m.has(160) and m[170] == -1
+    _journal_undo(j)
+    assert m.size == 51 and m[1] == 999 and m[160] == 320 and m[170] == 340 and m[200] == 400

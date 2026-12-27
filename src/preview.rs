@@ -112,21 +112,24 @@ impl Preview {
                     self.str("[||]");
                     return;
                 }
-                let items: Vec<Value> = s.table.entries.iter().map(|e| e.0.clone()).collect();
+                let items: Vec<Value> = s.table.iter().map(|e| e.0.clone()).collect();
                 self.list("[|", "|]", &items, depth)
             }
             Value::MSet(s) => {
-                let items: Vec<Value> = s.table.borrow().entries.iter().map(|e| e.0.clone()).collect();
+                let items: Vec<Value> = s.table.borrow().iter().map(|e| e.0.clone()).collect();
                 if items.is_empty() {
                     self.str("*[||]");
                     return;
                 }
                 self.list("*[|", "|]", &items, depth)
             }
-            Value::Map(m) => self.map(&m.table.entries, depth),
+            Value::Map(m) => {
+                let entries: Vec<(Value, Value)> = m.table.iter().cloned().collect();
+                self.map(&entries, depth)
+            }
             Value::MMap(m) => {
                 self.str("*");
-                let entries = m.table.borrow().entries.clone();
+                let entries: Vec<(Value, Value)> = m.table.borrow().iter().cloned().collect();
                 self.map(&entries, depth)
             }
             Value::Object(o) => {
