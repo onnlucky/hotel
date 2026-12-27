@@ -20,6 +20,7 @@ impl Opaque for RegexValue {
 
 pub struct Match {
     string: Str,
+    re: Gc<RegexValue>,
     /// byte offsets of the match and its groups; None for a group that matched nothing: the `(a)` of `(a)|b` for "b"
     groups: Vec<Option<(usize, usize)>>,
 }
@@ -42,14 +43,6 @@ fn match_of(args: &Args) -> Option<Gc<Match>> {
     }
 }
 
-/// the character a byte offset is in (a character it cuts counts whole)
-fn char_for_byte(s: &str, byte: usize) -> usize {
-    if s.is_ascii() {
-        return byte;
-    }
-    s.char_indices().take_while(|(i, _)| *i < byte).count()
-}
-
 fn part(s: &Str, group: Option<(usize, usize)>) -> Value {
     let Some((b, e)) = group else { return Value::Null };
     if e <= b {
@@ -58,17 +51,30 @@ fn part(s: &Str, group: Option<(usize, usize)>) -> Value {
     Value::str(&s.as_str()[b..e])
 }
 
-//. Regex(pattern): a regular expression, to find and take apart text
-//. it knows the POSIX extended syntax, without `\d` and `\w`: write `[0-9]` and `[a-zA-Z0-9_]`
+//. Regex(pattern, flags): a regular expression, to find and take apart text
+//. supports `\d`, `\w`, `\s`, `\b`, `(?:...)`, `(?<name>...)`, lazy quantifiers, lookaround and backreferences
+//. [flags] `"i"` ignore case, `"m"` multiline `^`/`$`, `"s"` `.` matches `\n`, `"x"` ignore spaces
 //. > Regex("([a-z]+)=([0-9]+)").match("a=1")[2] == "1"
-/// Regex(pattern, flags=0)
+/// Regex(pattern, flags="")
 pub fn regex_new(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(Value::Str(pattern)) = args.get(0) else { return vm.fail("require a pattern") };
-    let flags = match args.get(1) {
-        Some(Value::Int(f)) => *f,
-        _ => 0,
+    let flags = match args.named("flags").or_else(|| args.get(1)) {
+        None | Some(Value::Null) => String::new(),
+        Some(v) if v.is_undef() => String::new(),
+        Some(Value::Str(s)) => s.as_str().to_string(),
+        Some(Value::Int(f)) => {
+            let mut s = String::new();
+            if *f & regex::ICASE != 0 {
+                s.push('i');
+            }
+            if *f & regex::NEWLINE != 0 {
+                s.push('m');
+            }
+            s
+        }
+        Some(v) => return vm.fail(format!("Regex flags must be a String, not: {}", print::tl_str(v))),
     };
-    match regex::Regex::new(pattern.as_str(), flags) {
+    match regex::Regex::new(pattern.as_str(), &flags) {
         Ok(re) => Value::Opaque(crate::heap::gc_opaque(RegexValue { pattern: pattern.clone(), re })).into(),
         Err(e) => vm.fail(format!("Regex: {}", e)),
     }
@@ -100,10 +106,13 @@ pub fn regex_find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(f) => f,
         Err(f) => return f,
     };
-    let Some(m) = r.re.exec(s.as_str(), from, false) else { return Value::Null.into() };
+    let m = match r.re.exec(s.as_str(), from, false) {
+        Ok(Some(m)) => m,
+        Ok(None) => return Value::Null.into(),
+        Err(e) => return vm.fail(format!("Regex: {}", e)),
+    };
     let (b, e) = m[0].unwrap();
-    let text = s.as_str();
-    Value::Result(gc(vec![Value::Int(char_for_byte(text, b) as i64 + 1), Value::Int(char_for_byte(text, e) as i64)])).into()
+    Value::Result(gc(vec![Value::Int(s.char_at_byte(b) as i64 + 1), Value::Int(s.char_at_byte(e) as i64)])).into()
 }
 
 //. Regex.match(text): the first match, as a `Match` with what each group matched, or null if there is none
@@ -115,8 +124,12 @@ pub fn regex_match(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(f) => f,
         Err(f) => return f,
     };
-    let Some(m) = r.re.exec(s.as_str(), from, true) else { return Value::Null.into() };
-    Value::Opaque(crate::heap::gc_opaque(Match { string: s, groups: m })).into()
+    let m = match r.re.exec(s.as_str(), from, true) {
+        Ok(Some(m)) => m,
+        Ok(None) => return Value::Null.into(),
+        Err(e) => return vm.fail(format!("Regex: {}", e)),
+    };
+    Value::Opaque(crate::heap::gc_opaque(Match { string: s, re: r, groups: m })).into()
 }
 
 //. Regex.pattern: the pattern as a string
@@ -186,6 +199,12 @@ pub fn match_size(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 //. > m = Regex("([a-z]+)=([0-9]+)").match("a=1"); m[1] == "a" and m[2] == "1"
 pub fn match_get(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = match_of(args) else { return vm.fail("expected a Match") };
+    if let Some(Value::Str(name)) = args.get(0) {
+        return match m.re.re.group_index(name.as_str()) {
+            Some(at) => part(&m.string, m.groups[at]).into(),
+            None => Value::no_key(&Value::Str(name.clone())).into(),
+        };
+    }
     let Some(at) = super::kinds::at_offset(args.get(0), m.groups.len() - 1) else { return Value::no_index(args.get(0), m.groups.len() - 1, Kind::Match).into() };
     part(&m.string, m.groups[at + 1]).into()
 }
@@ -196,6 +215,11 @@ pub fn match_group(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(m) = match_of(args) else { return vm.fail("expected a Match") };
     let at = if let Some(Value::Int(0)) = args.get(0) {
         0
+    } else if let Some(Value::Str(name)) = args.get(0) {
+        match m.re.re.group_index(name.as_str()) {
+            Some(at) => at,
+            None => return Value::no_key(&Value::Str(name.clone())).into(),
+        }
     } else {
         match super::kinds::at_offset(args.get(0), m.groups.len() - 1) {
             Some(at) => at + 1,
@@ -203,8 +227,7 @@ pub fn match_group(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         }
     };
     let Some((b, e)) = m.groups[at] else { return Value::Null.into() };
-    let text = m.string.as_str();
-    Value::Result(gc(vec![Value::Int(char_for_byte(text, b) as i64 + 1), Value::Int(char_for_byte(text, e) as i64)])).into()
+    Value::Result(gc(vec![Value::Int(m.string.char_at_byte(b) as i64 + 1), Value::Int(m.string.char_at_byte(e) as i64)])).into()
 }
 
 //. Match.toString(width): the match as text, like `<Match(2) ["x", "hello"]>`: how many groups, and what they matched
@@ -227,5 +250,8 @@ impl crate::heap::Trace for RegexValue {
     const MAY_CYCLE: bool = false;
 }
 impl crate::heap::Trace for Match {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.re);
+    }
     const MAY_CYCLE: bool = false;
 }

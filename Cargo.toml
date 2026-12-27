@@ -18,6 +18,7 @@ sha1 = "0.11.0"
 sha2 = "0.11.3"
 hmac = "0.13.0"
 flate2 = "1"
+fancy-regex = "0.14"
 
 [profile.release]
 debug = 1

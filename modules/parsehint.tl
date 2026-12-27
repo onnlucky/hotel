@@ -86,9 +86,9 @@ parseErrorAt = msg ->
     [m[1], {line=Number(m[2]), col=Number(m[3])}]
 
 # what someone who knows another language likely meant with what does not parse at that place, or null
-SPREAD = Regex("([[(,{|=]|return)[ \t]*\$")
+SPREAD = Regex("([\\[(,{|=]|return)[ \t]*\$")
 LIST_OF = Regex("[(]([A-Za-z_\$][A-Za-z0-9_\$]*( *, *[A-Za-z_\$][A-Za-z0-9_\$]*)+)[)] *(=[^=]|->)")
-GIVEN = Regex("[[{,] *([A-Za-z_\$][A-Za-z0-9_\$]*) *= *([0-9.]+|\"[^\"]*\"|'[^']*'|true|false|null) *([],}]|->)")
+GIVEN = Regex("[\\[{,] *([A-Za-z_\$][A-Za-z0-9_\$]*) *= *([0-9.]+|\"[^\"]*\"|'[^']*'|true|false|null) *([\\],}]|->)")
 fromElsewhere = text, at ->
     line = text.split("\n", trim=false, keepempty=true).get(at.line, null)
     if not line: return null
@@ -105,7 +105,7 @@ fromElsewhere = text, at ->
     if names and not line.find("{{") and Regex("[}] *(=|->)").find(line): return "did you mean `{{" + names[1].trim + "}}`? The names of fields come in double braces"
     # `[a, b=2] = xs`, `f = a, b=2 -> ...`
     given = GIVEN.find(line) and GIVEN.match(line[GIVEN.find(line):])
-    if given and Regex("([]}] *=[^=]|->)").find(line): return "a default is written `$(given[1])(=$(given[2].trim))`"
+    if given and Regex("([\\]}] *=[^=]|->)").find(line): return "a default is written `$(given[1])(=$(given[2].trim))`"
     # `x = 1, 2`
     if rest.trim.startsWith(",") and Regex("^[ \t]*(var +)?[A-Za-z_\$][A-Za-z0-9_\$]* *= *[^,]*\$").find(before.trim):
         return "one name takes one value: write `[ ]` around them for a list"

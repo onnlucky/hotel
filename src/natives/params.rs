@@ -172,7 +172,7 @@ const PARAMS: &[(&str, &str)] = &[
     ("Path2D.addPath", "path"),
     ("Path2D.new", "path"),
     ("Queue.add", "*"),
-    ("Regex", "pattern"),
+    ("Regex", "pattern, flags="),
     ("Regex.find", "text, from="),
     ("Regex.match", "text, ~from="),
     ("Regex.toString", "width="),
