@@ -27,7 +27,11 @@ normalizews = text ->
 # TODO properly ...
 # TODO is only here, because we cannot do html.unescape, that would make a circly out of the dependencies ... sigh should be supported
 unescape = text ->
-    text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&bnsp;", " ")
+    # &amp; last, or "&amp;lt;" would become "<"
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&#39;", "'").replace("&nbsp;", " ").replace("&amp;", "&")
+
+escapeAttr = v ->
+    toString(v).replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 test "normalize whitespace":
@@ -140,7 +144,7 @@ DomNode = {
         sb = List.mutable
         if mode != "children":
             sb.add("<$(this.name)")
-            this.attrs.each: k, v -> sb.add(" $k=\"$v\"")
+            this.attrs.each: k, v -> sb.add(" $k=\"$(escapeAttr(v))\"")
             if ((not this.firstChild) and isSelfClosing(this.name)):
                 sb.add("/>")
                 if isBlock(this.name): sb.add("\n")

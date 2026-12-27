@@ -3,6 +3,20 @@ test "escape and unescape":
     assert html.unescape(html.escape(text)) == text
     assert html.unescape("1&nbsp;&lt; 2") == "1 < 2"
     assert html.unescape("&amp;lt;") == "&lt;"
+    # quotes must also be escaped so escaped text is safe inside HTML attributes
+    quoted = 'say "hi" & \'bye\' <tag>'
+    esc = html.escape(quoted)
+    assert not esc.find('"') and not esc.find("'"), "html.escape left quotes unescaped: $esc"
+    assert html.unescape(esc) == quoted
+
+test "dom.Node escapes attributes and unescapes entities safely":
+    a = dom.Node.new("a", {title='x" onclick="alert(1)', href="https://example.com/?a=1&b=<2>"})
+    rendered = a.toString
+    assert not rendered.find('onclick="alert'), "attribute XSS breakout in dom.Node.toString: $rendered"
+    assert rendered.find('&quot;') and rendered.find('&lt;2&gt;'), rendered
+    # dom.Node.text must handle &nbsp;, &quot;, &#39;, and not double-unescape &amp;lt;
+    p = dom.Node.new("p", null, "a&nbsp;b &amp;lt; &quot;c&quot; &#39;d&#39;")
+    assert p.text == "a b &lt; \"c\" 'd'", "got: $(repr(p.text))"
 
 test "html.parse handles valid html and avoids O(N^2) backtracking on malformed input":
     # regression guard: valid HTML/XML parsing still works

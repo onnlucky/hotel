@@ -11,6 +11,8 @@
 
 DEBUG = false
 
+enc = s -> _urlencode(toString(s))
+
 query = base, url, data ->
     url = base + url
     body = { data }: json.toString(data)
@@ -36,7 +38,7 @@ store = doc ->
     doc._back["_rev"] = res.rev
 
 createDocument = db, key, data ->
-    res, err = query(db.base, "/$key", data, method="PUT", contentType="application/json")
+    res, err = query(db.base, "/$(enc(key))", data, method="PUT", contentType="application/json")
     if err: return null
     id = res.id
     assert id == key
@@ -46,13 +48,13 @@ save = doc ->
     id = doc._id
     rev = doc._rev
     assert id and docs[id]
-    res = query(doc._db.base, "/$id?rev=$rev", doc._back, method="PUT")
+    res = query(doc._db.base, "/$(enc(id))?rev=$(enc(rev))", doc._back, method="PUT")
     doc._back["_rev"] = res.rev
 
 remove = doc ->
     id = doc._id
     rev = doc._rev
-    res = query(doc._db.base, "/$id?rev=$rev", method="DELETE")
+    res = query(doc._db.base, "/$(enc(id))?rev=$(enc(rev))", method="DELETE")
     # TODO check result
     docs.del(id)
     doc._back.clear
@@ -96,7 +98,7 @@ sync = db, aftercb ->
             if not doc: continue
             if doc._rev == rev: continue
             # TODO older??
-            data = query(db.base, "/$(change.id)")
+            data = query(db.base, "/$(enc(change.id))")
             if DEBUG: print "apply changes>", repr(data)
             doc._back.setAll(data)
         if DEBUG: print "SYNCED", changes.size, aftercb
@@ -106,9 +108,10 @@ sync = db, aftercb ->
 Database = dbname, host, port, create ->
     host = host or "localhost"
     port = Number(port) or 5984
-    base = { host.startsWith("http:")  }: "$host/$dbname"
-           { host.startsWith("https:") }: "$host/$dbname"
-           {                           }: "http://$host:$port/$dbname"
+    dbseg = enc(dbname)
+    base = { host.startsWith("http:")  }: "$host/$dbseg"
+           { host.startsWith("https:") }: "$host/$dbseg"
+           {                           }: "http://$host:$port/$dbseg"
     if DEBUG: print "couchdb: $base"
     reply, err = query(base, "/", method=if(create, "PUT", "GET"))
     { reply?ok                     }: null
@@ -129,14 +132,14 @@ Database = dbname, host, port, create ->
         size = -> query(base, "/_all_docs?limit=0").total_rows
         get = key ->
             checkopen()
-            data, err = query(base, "/$key")
+            data, err = query(base, "/$(enc(key))")
             { data                     }: Document(this, data)
             { isObject(args["create"]) }: createDocument(this, key, args["create"])
             { args["create"]           }: createDocument(this, key, {})
             {                          }: null
         del = doc ->
             checkopen()
-            { isString(doc)   }: query(base, "/$doc", method="DELETE")
+            { isString(doc)   }: query(base, "/$(enc(doc))", method="DELETE")
             { isDocument(doc) }: remove(doc)
             {                 }: Error("not a document or key: '$doc'").throw
             return

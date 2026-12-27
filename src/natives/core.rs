@@ -1534,7 +1534,7 @@ fn urlencode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::string(out).into()
 }
 
-/// _urldecode(text): %XX as the character, leaving out control characters and non ascii ones
+/// _urldecode(text): %XX as the byte, decoded as utf8, leaving out control characters
 fn urldecode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Value::Str(s) = arg(args, 0) else { return vm.fail("expect a String") };
     let d = s.as_str().as_bytes();
@@ -1560,7 +1560,7 @@ fn urldecode(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         };
         i += 3;
         let c = h * 16 + l;
-        if (c < 32 && c != b'\n' && c != b'\r' && c != b'\t') || c > 127 {
+        if c < 32 && c != b'\n' && c != b'\r' && c != b'\t' {
             continue;
         }
         out.push(c);

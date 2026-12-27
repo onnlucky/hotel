@@ -51,18 +51,16 @@ parse = s ->
     stream.each: cmd -> $node = process($node, cmd)
     return root
 
-# TODO properly ...
-#. escape(text): replace the characters `<`, `>` and `&`, so text can be put in html
+#. escape(text): replace `<`, `>`, `&`, `"` and `'`, so text can be put in html or attributes
 #. > html.escape("1 < 2") == "1 &lt; 2"
 escape = text ->
-    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&#39;")
 
-# TODO properly ...
 #. unescape(text): the reverse of `escape`; `&nbsp;` becomes a space
 #. > html.unescape("1 &lt; 2") == "1 < 2"
 unescape = text ->
     # &amp; last, or "&amp;lt;" would become "<"
-    text.replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").replace("&amp;", "&")
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&#39;", "'").replace("&nbsp;", " ").replace("&amp;", "&")
 
 {{ parse, escape, unescape }}
 

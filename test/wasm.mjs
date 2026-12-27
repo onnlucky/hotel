@@ -18,6 +18,7 @@ const SKIP = {
   "live": "no processes",
   "piped": "no processes",
   "dir - io.mkdir with parents=true creates nested directories and is idempotent": "no processes",
+  "email - email.send separates options from recipients with --": "no processes",
   "modules - a program that is started does not keep our sockets": "no sockets",
   "losttasks": "no processes",
   "streams - a character that comes in two parts": "no sockets",

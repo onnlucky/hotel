@@ -236,6 +236,8 @@ test "url encode":
 test "url self encode":
     x = "!!!foo bar/?&&&%%%%"
     assert _urldecode(_urlencode(x)) == x
+    utf = "café € 😀 日本語"
+    assert _urldecode(_urlencode(utf)) == utf, "got: $(_urldecode(_urlencode(utf)))"
 
 test "base64 decode":
     assert _base64decode("aA==") == "h"

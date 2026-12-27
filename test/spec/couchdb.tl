@@ -2,13 +2,15 @@
 # the couchdb module, against a server that does just enough of CouchDB: one database "db"
 
 docs = Map.mutable
+seenPaths = List.mutable
 var rev = 0
 var done = false
 srv = http.Server.new(null, host="127.0.0.1")
 answer = conn ->
     method = conn.method
     path = conn.url.path
-    key = path[5:]
+    seenPaths.add([method, path, conn.url.query])
+    key = _urldecode(path[5:])
     say = v ->
         conn.setHeader("Content-Type", "application/json")
         conn.write(json.toString(v))
@@ -56,6 +58,24 @@ test "del takes a document or its key":
     db.del(docs.keys.first)
     assert docs.isEmpty
     assert try((db.del(5); "deleted"), "threw") == "threw"
+
+test "document keys and database names are URL-encoded to prevent path traversal":
+    seenPaths.clear
+    assert db.get("../otherdb/secret") == null
+    db.del("../otherdb")
+    doc = db.get("a/b?c=1#d", create={v=7})
+    assert doc and doc.v == 7
+    doc.v = 8
+    assert docs["a/b?c=1#d"].v == 8
+    db.del(doc)
+    # every request must stay strictly under /db/<encoded-single-segment> with no raw '..' or extra '/'
+    seenPaths.each: entry ->
+        method, path, query = entry[1], entry[2], entry[3]
+        if path == "/db/_changes": continue
+        assert path.startsWith("/db/"), "path escaped /db/: $path"
+        seg = path[5:]
+        assert not seg.find("/"), "unencoded slash in document path: $path"
+        assert not (query or "").find("c=1"), "unencoded query injection in key: $path?$query"
 
 done = true
 db.close
