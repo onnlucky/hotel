@@ -21,6 +21,7 @@ const SKIP = {
   "email - email.send separates options from recipients with --": "no processes",
   "modules - a program that is started does not keep our sockets": "no sockets",
   "losttasks": "no processes",
+  "explore - a scheduler that waits sees that what went on outside ended without waking a task": "no processes",
   "streams - a character that comes in two parts": "no sockets",
   "streams - two tasks reading lines each get a whole one": "no sockets",
   "streams - several readers of one stream take whole pieces": "no sockets",

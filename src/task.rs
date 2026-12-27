@@ -153,6 +153,11 @@ impl Scheduler {
             wait_mode: Cell::new(false),
         }
     }
+
+    /// a task waits in Scheduler.wait until one of the tasks here is ready
+    pub fn waits(&self) -> bool {
+        self.wait_mode.get() && self.controller.borrow().as_ref().is_some_and(|c| c.state.get() == TaskState::Wait)
+    }
 }
 
 impl Opaque for Scheduler {
@@ -736,6 +741,29 @@ impl Vm {
                 self.ready(&ctrl, Ok(Value::Null));
             }
         }
+    }
+
+    /// is a task that is not in the background in Scheduler.wait
+    pub fn has_scheduler_wait(&self) -> bool {
+        self.waiting_schedulers
+            .iter()
+            .any(|s| s.waits() && s.controller.borrow().as_ref().is_some_and(|c| !c.inner.borrow().background))
+    }
+
+    /// nothing goes on any more that could make a task of a scheduler ready: a task in Scheduler.wait looks again,
+    /// and gives false. One at a time, as two would each see the other as something that goes on. False if none waits
+    pub fn wake_scheduler_wait(&mut self) -> bool {
+        while let Some(sched) = self.waiting_schedulers.pop() {
+            if sched.waits() {
+                sched.wait_mode.set(false);
+                let ctrl = sched.controller.borrow_mut().take();
+                if let Some(ctrl) = ctrl {
+                    self.ready(&ctrl, Ok(Value::Null));
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub(crate) fn scheduler_pause_lock_call(&mut self, call: Gc<Args>, v: Value) -> Delivery {

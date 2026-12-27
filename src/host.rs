@@ -365,6 +365,9 @@ impl Vm {
                 if self.host.io_task.is_some() || self.host.events > 0 || !self.host.timers.is_empty() || !self.host.pending.is_empty() {
                     return RunState::Wait(self.next_timer());
                 }
+                if self.wake_scheduler_wait() {
+                    continue;
+                }
                 let e = self.error("deadlock: all tasks wait, and nothing can wake them");
                 self.task_done_main(&main, Err(e));
                 return RunState::Done;
@@ -660,7 +663,14 @@ impl Vm {
         }
         let fg = self.run_q.iter().any(|t| !t.inner.borrow().background);
         if !fg && self.host.events == 0 {
-            return Some(true);
+            if !self.has_scheduler_wait() {
+                return Some(true);
+            }
+            // that task goes on, so the loop does too
+            if self.run_q.is_empty() && !self.has_pending_io() {
+                self.wake_scheduler_wait();
+                return Some(false);
+            }
         }
         if !self.run_q.is_empty() {
             return Some(false);

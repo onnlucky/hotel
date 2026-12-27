@@ -232,3 +232,23 @@ test "explore detects non-lock stuck state (MsgQueue deadlock)":
         Task.current.get
     assert not r.ok
     assert r.failures[1].failure.kind == "deadlock"
+
+test "a scheduler that waits sees that what went on outside ended without waking a task":
+    # in a program of its own: other specs can leave something going on, and this ended the program
+    path = "/tmp/tl-explore-spec-$(_unique()).tl"
+    io.File(path).write("""
+        s = _scheduler_new()
+        t = Task.new(scheduler=s).run: Task.current.get
+        other = !Task.sleep(0.05)
+        while not s.ready.isEmpty: s.step(s.ready[1])
+        print "wait: \$(s.wait)"
+        # io goes on after it
+        print io.shell("echo hi").trim
+        # and explore says the same as when nothing else goes on
+        other2 = !Task.sleep(0.05)
+        r = explore.check: Task.current.get
+        print r.failures[1].failure.kind
+        """)
+    out = io.shell("'$(system.exe)' $path 2>&1; true").trim
+    io.Path(path).unlink
+    assert out == "wait: false\nhi\ndeadlock"
