@@ -48,6 +48,33 @@ body.hotel-page { display: flex; flex-direction: column; }
 .hotel-page .hotel-upgrade[hidden] { display: none; }
 .hotel-page > .hotel-editor { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .hotel-page .hotel-cm { flex: 1; min-width: 0; overflow: auto; }
+/* the files at the left, next to the editor */
+.hotel-page > .hotel-main { flex: 1; display: flex; min-height: 0; }
+.hotel-main > .hotel-editor { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.hotel-page .hotel-files { width: 230px; flex-shrink: 0; overflow: auto; padding: 4px 0 16px; border-right: 1px solid var(--line); background: var(--panel); font-size: 13px; }
+.hotel-page .hotel-files[hidden], .hotel-page .hotel-mode[hidden], .hotel-page .hotel-restart[hidden] { display: none; }
+.hotel-files button { font: inherit; border: none; background: none; color: inherit; cursor: pointer; }
+.hotel-files .files-head { display: flex; align-items: center; padding: 8px 6px 2px 10px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.hotel-files .files-head::after { content: ""; order: 1; flex: 1; }
+.hotel-files .files-head .file-do { order: 2; }
+.hotel-files .file-row { display: flex; align-items: center; padding-right: 6px; }
+.hotel-files .file-row:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.hotel-files .file-row.current { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.hotel-files .file-name { flex: 1; min-width: 0; padding: 2px 4px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hotel-files .file-row.dirty .file-name { color: var(--limit); }
+.hotel-files .file-row.dirty .file-name::after { content: " \2022"; }
+.hotel-files .file-row.stale .file-name { color: var(--err); }
+.hotel-files .file-do { padding: 0 5px; color: var(--muted); border-radius: 4px; }
+.hotel-files .file-do:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 10%, transparent); }
+.hotel-files .file-row .file-do { visibility: hidden; }
+.hotel-files .file-row:hover .file-do, .hotel-files .file-row:focus-within .file-do { visibility: visible; }
+.hotel-page header .hotel-files-button.on { border-color: var(--accent); color: var(--accent); }
+.hotel-page header .hotel-mode { font: inherit; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); flex-shrink: 0; }
+/* a question, where the palette shows */
+.hotel-ask .ask-title { padding: 10px 12px 4px; overflow-wrap: anywhere; }
+.hotel-ask .ask-buttons { display: flex; justify-content: flex-end; gap: 8px; padding: 8px 12px 10px; }
+.hotel-ask button { font: inherit; padding: 4px 12px; border-radius: 6px; cursor: pointer; border: 1px solid var(--line); background: var(--panel); color: var(--fg); }
+.hotel-ask .ask-ok { border-color: var(--accent); }
 .hotel-page .cm-editor { height: 100%; }
 
 /* embedded editor (Hotel.upgrade / Hotel.editor) */

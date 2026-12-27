@@ -2,6 +2,7 @@
 # and serves a CodeMirror page (index.html) that shows those values next to the code.
 #
 # usage: tl --editor [script.tl] [port]       (or: tl modules/live/server.tl [script.tl] [port])
+#        tl --editor dir [port]               the files in a directory
 #        tl --editor 9000                     the scratch file on port 9000
 # then open the url it prints. Without a script it edits a scratch file, ~/.tlscratch.tl, which
 # is saved as you type and can be saved under a name with "Save as".
@@ -40,9 +41,8 @@ cwd = (
     { dir.endsWith("/.") }: dir[:-3]
     {                    }: dir
 )
-absolute = p ->
-    if p.startsWith("/"): return p
-    return "$cwd/$p"
+absolute = p -> { p.startsWith("/") }: filestore.clean(p)
+                {                   }: filestore.clean("$cwd/$p")
 
 # a path as the user would like to read it: relative to where tl was started, if inside it
 shown = p ->
@@ -1126,6 +1126,61 @@ resolveModule = name ->
     if isDefined(v): moduleCache[name] = v
     v
 
+# ---- modules next to the script ----
+# As with plain tl, an unknown name is first looked for as a file next to the script (or next to the module that
+# uses it). These are apart from the modules the editor itself uses, so editing modules/json.tl does not change the
+# json of the editor. They run as a statement does: in a task with a quota, with the tape. A file with changes that
+# are not saved is loaded as it is in the editor ($unsaved). When one changed, all are loaded again, and all
+# statements run again, with the same tape.
+MODULE_TIME = 2 # seconds one may take to load
+localModules = Map.mutable # path -> {source, value} or {source, error}, value null while it loads
+if JOURNALS: _env["_journal_exempt"](localModules)
+var $unsaved = [=] # path -> text
+localSource = file ->
+    { $unsaved.has(file)     }: $unsaved[file]
+    { io.Path(file).isFile }: io.File(file).readString
+    {                        }: null
+# the file for a name, or null; not io, which every program has loaded, nor the script itself
+localFile = name, dir ->
+    file = "$dir/$name.tl"
+    if name == "io" or file == $file: return null
+    { $unsaved.has(file) or io.Path(file).isFile }: file
+    {                                            }: null
+loadLocal = name, file ->
+    had = localModules.get(file, null)
+    if had:
+        if had?error: throw Error(had.error)
+        if had.value == null: throw Error("module '$name' uses a module that uses '$name'")
+        return unkept(had.value)
+    text = localSource(file)
+    localModules[file] = {source=text, value=null}
+    dir = dirname(file)
+    t = Task.new(QUOTA, depth=DEPTH, tape=$tape, time=MODULE_TIME)
+    $current = t
+    catch: e ->
+        msg = messageOf(e)
+        parsed = parseErrorAt(msg)
+        said = "cannot load '$name': " + (
+            { parsed }: "$(parsed[1]) on line $(parsed[2].line) of $(filename(file))"
+            {        }: msg)
+        # out of time, or aborted: the next time it can go better
+        { isLimit(msg) }: localModules.del(file)
+        {              }: localModules[file] = {source=text, error=said}
+        throw Error(said)
+    t.run(-> compiler.load(text, name=file, (n -> lookupFrom(n, dir))).run())
+    v = t.value
+    localModules[file] = {source=text, value=storable(v)}
+    v
+# a name for code in dir that nothing around it defines
+lookupFrom = n, dir ->
+    { isDefined(Object.get(TRACE_ENV, n)) }: return Object.get(TRACE_ENV, n)
+    { isDefined(_env[n])                  }: return _env[n]
+    {}: null
+    file = localFile(n, dir)
+    { file }: loadLocal(n, file)
+    {      }: resolveModule(n)
+localsChanged = -> localModules.any(file, m -> m.source != localSource(file))
+
 # if analyzing fails, run the statement without tracing
 tryAnalyze = text, ast, prev ->
     catch: e ->
@@ -1178,9 +1233,8 @@ compileStatement = text, prev, forward(=latelink.NO_NAMES), place(=null) ->
     $moduleId += 1
     module = "<live:$($moduleId)>"
     lookup = n ->
-        { isDefined(Object.get(TRACE_ENV, n)) }: Object.get(TRACE_ENV, n)
-        { isDefined(_env[n])                  }: _env[n]
-        {                                     }: resolveModule(n)
+        { n == "test" and isTest(text) }: scriptTest
+        {                              }: lookupFrom(n, dirOf())
     loaded, link = latelink.load(text, ast, name, prev, module, lookup, forward, place)
     codes = registerCodes(loaded.module, bodies, top)
     frame = loaded.frame(link=prev)
@@ -1454,6 +1508,11 @@ unfinishedAt = text, at -> parsehint.unfinishedAt(text, at)
 # a top-level assert shows a check when it passes (it has no value); failing, it throws
 isAssert = text -> text.startsWith("assert ") or text.startsWith("assert(")
 
+# a statement that is a test, `test "name": ...`: it shows whether it passed, and where it failed
+isTest = text -> text.startsWith('test "') or text.startsWith("test '") or text.startsWith("test(")
+# the `test` those call: it throws, instead of printing the error
+scriptTest = -> args.block
+
 var $current = null # the task running a statement, aborted when a newer request comes in
 
 # finalize a statement task t once it has finished: handles errors, assert explanation,
@@ -1464,6 +1523,8 @@ finishTask = statement, prev, trace, shape, frame, all, t ->
         msg = messageOf(e)
         if isAssert(statement.text) and msg.startsWith("Assertion Failed"):
             return {source=statement.text, frame=prev, status="fail", value=explainAssert(msg), id=null}
+        if isTest(statement.text) and msg.startsWith("Assertion Failed"):
+            return {source=statement.text, frame=prev, status="fail", value=explainAssert(msg), id=null, crash=try(errorFrames(t.errorStack), null), task=t}
         status = { isLimit(msg) }: "limit"
                  {              }: "error"
         crash = try(errorFrames(t.errorStack), null)
@@ -1475,7 +1536,7 @@ finishTask = statement, prev, trace, shape, frame, all, t ->
     _trace_stop(trace)
     # a return from the script: the statement it is in ends the run, as the script ends there (see stopsRun)
     returned = _trace_returned(trace)
-    if isAssert(statement.text): return {source=statement.text, frame=frame, status="pass", value="✓", id=null}
+    if isAssert(statement.text) or isTest(statement.text): return {source=statement.text, frame=frame, status="pass", value="✓", id=null}
     # a statement that ends in several values (a call of a function that returns `1, 2`) shows them all
     if all and res[3].size > 1:
         vs = res[3]
@@ -1581,7 +1642,8 @@ runStatement = statement, prev, rerun, prepare(=null) ->
     t = Task.new($quota, depth=DEPTH, journal=journal, tape=$tape, time=$time, trace=trace)
     shape["task"] = t
     $current = t
-    canPause = JOURNAL_LIMIT_PAUSE and LIVE[1] == null and prepare == null
+    # (a test that is stopped stops only itself, see stopsRun)
+    canPause = JOURNAL_LIMIT_PAUSE and LIVE[1] == null and prepare == null and not isTest(statement.text)
     if canPause: _env["_journal_limit_pause"](journal, true)
     t.run(->
         vs = _values_of(frame.run)
@@ -1666,10 +1728,14 @@ var $more = false   # the last runUpTo stopped at its deadline, with statements 
 var $keepIds = []
 
 restart = ->
+    # read, run and draw random numbers for real again (the tape after undoing: that rewinds the old one)
+    forgetRuns()
+    newTape()
+# as if nothing ran; what was read is still on the tape
+forgetRuns = ->
     # also put back what the script changed outside its own values (in modules, say)
     while cache.size > 0: undo(cache.pop)
-    # and read, run and draw random numbers for real again
-    newTape()
+    localModules.clear
     cache.clear
     # but the values the page still knows types by (see scopeOf)
     kept = $keepIds.map(id -> [id, handles.get(id, null)]).filter(x -> x[2] != null)
@@ -1686,7 +1752,35 @@ outOfQuota = res -> res.status == "limit" and (res.value == "Out of quota" or re
 hadLess = res -> outOfQuota(res) and (res.time < $time or (not $quota and res.quota != null) or ($quota and res.quota != null and res.quota < $quota))
 
 # the statements below one that ran out of quota or returned from the script (see _trace_returned) do not run
-stopsRun = res -> outOfQuota(res) or (res?returned or false)
+# (a test that did says so, and the next one runs)
+stopsRun = res -> (outOfQuota(res) and not isTest(res.source)) or (res?returned or false)
+
+# ---- what runs without being asked ----
+# The page runs a script as it opens and on every edit (req.auto of a run). Such a run may read, but not change
+# anything outside: it is stopped before it writes a file, starts a program or opens a socket (_tape_guard; http.get
+# may go on). Then all of it is undone, and the page stops running this script by itself ("outside" in the answer).
+# With req.tests only the tests run, the asserts, and what defines something for them. Those are not guarded: who
+# writes a test takes care of what it does; only what comes before the first test is.
+var $guarded = false
+var $tests = false
+GUARDS = isDefined(_env.get("_tape_guard"))
+guard = on -> if GUARDS: _env["_tape_guard"]($tape, on)
+# what a guarded run was about to do outside, or null
+outside = -> { GUARDS }: _env["_tape_outside"]($tape)
+             {        }: null
+# undoes all, for a run that was stopped so: what it was about to do, and in which statement, if that is known
+stoppedOutside = line ->
+    what = outside()
+    restart()
+    {outside={what=what, line=line}, results=[], total=0, traced=null, names=[], quotaStop=null, returned=null}
+
+DEFINES = [|"assign", "multiassign", "assignop"|]
+definesOnly = text ->
+    ast = try(compiler.parse(text), null)
+    # (one that does not parse shows why)
+    ast == null or ast.body.all(b -> isObject(b) and DEFINES.has(b?type))
+skips = text -> $tests and not isTest(text) and not isAssert(text) and not definesOnly(text)
+skipped = text, prev -> {source=text, frame=prev, status="skipped", value="", id=null, link=null, bodies=[=], points=[=], traces=[], rawRuns=null}
 
 # up to statement target; with a deadline (a time()), it stops after the first statement that ends
 # past it, with $more set when statements were left (the page shows what ran, and asks for the rest)
@@ -1695,8 +1789,10 @@ runUpTo = statements, target, version, deadline(=null) ->
     # how many statements at the top are unchanged since they ran (one that ran out of a smaller
     # quota than there is now runs again)
     var $same = 0
-    while $same < cache.size and $same < statements.size and cache[$same + 1].source == statements[$same + 1].text and not hadLess(cache[$same + 1]):
+    while $same < cache.size and $same < statements.size and cache[$same + 1].source == statements[$same + 1].text and not hadLess(cache[$same + 1]) and (cache[$same + 1].status == "skipped") == skips(statements[$same + 1].text):
         $same += 1
+    firstTest = { $tests }: statements.find(s -> isTest(s.text)) or statements.size + 1
+                {        }: statements.size + 1
     # put back what the statements that will run again changed, newest first
     while cache.size > $same: undo(cache.pop)
 
@@ -1708,12 +1804,18 @@ runUpTo = statements, target, version, deadline(=null) ->
     while cache.size < target and not (cache.size > 0 and stopsRun(cache[-1])):
         prev = { cache.size > 0 }: cache[-1].frame
                {                }: true
+        text = statements[cache.size + 1].text
+        if skips(text):
+            cache.add(skipped(text, prev))
+            continue
+        guard($guarded and cache.size + 1 < firstTest)
         res = runStatement(statements[cache.size + 1], prev, cache.size + 1 <= $ranTo)
         if version != $version:
             undo(res)
             return false
         addResult(res)
         $ranTo = max($ranTo, cache.size)
+        if outside(): return true
         if deadline and cache.size < target and time() > deadline and not stopsRun(res):
             $more = true
             return true
@@ -2411,6 +2513,7 @@ run = req ->
     $busy = true
     catch: e -> $busy = false; throw e
     if isList(req?keep): $keepIds = req.keep
+    useFile(req)
     if req?mode == "focusEdit" and $focus:
         $focus = Object.set($focus, {result=focusRerun(statements, req.line, req.col, req.source, req?changes)})
         $busy = false
@@ -2419,6 +2522,15 @@ run = req ->
     leaveFocus()
     # a break with fresh runs from scratch too (Re-run with a breakpoint)
     if req?mode == "restart" or (req?mode == "break" and req?fresh): restart()
+    else if localsChanged(): forgetRuns()
+    $guarded = req?auto or false
+    $tests = req?tests or false
+    # a task that an earlier run left behind can have been stopped since
+    if outside():
+        res = stoppedOutside(null)
+        if $guarded:
+            $busy = false
+            return res
     if req?mode == "break" or req?mode == "focus" or req?mode == "error": cancelLimitPaused()
     if req?mode == "moreQuota":
         resuming = canResumeLimit(statements)
@@ -2449,6 +2561,12 @@ run = req ->
     deadline = { budgeted }: time() + req.budget / 1000
                {          }: null
     done = runUpTo(statements, target, version, deadline)
+    if done and outside():
+        line = { cache.size > 0 }: statements[cache.size].from
+               {                }: null
+        res = stoppedOutside(line)
+        $busy = false
+        return res
     rememberTops()
     if done and req?mode == "error":
         while cache.size > target: undo(cache.pop)
@@ -2465,7 +2583,7 @@ allResults = statements, extra(=null) ->
     results = List.mutable
     entries.each: res, n ->
         stack = { res.status == "paused"                         }: res.stack
-                { res.status == "error" or res.status == "limit" }: try(stackFor(statements, n), null)
+                { res.status == "error" or res.status == "limit" or (res.status == "fail" and isTest(res.source)) }: try(stackFor(statements, n), null)
                 {                                                }: null
         # where a parse error is, in the document: {line, col}, col from 1
         at = res?errorAt
@@ -2475,11 +2593,11 @@ allResults = statements, extra(=null) ->
         # a deadlock: the summary, then a line for each task in it
         value = { res?deadlock }: try(deadlockText(res.value, res.deadlock, statements, entries), res.value)
                 {              }: messageAt(res, statements[n].from)
-        results.add({deadlock=(res?deadlock and true) or false, from=statements[n].from, line=statements[n].line, status=res.status, value=value, said=saidAt(res, statements[n].from), id=res.id, open=res?open or false, errVal=res?errVal or false, cause=res?cause or null, effects=res?effects or null, tasks=tasksOf(res?journal), print=res?print or null, shows=res?shows or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
+        results.add({deadlock=(res?deadlock and true) or false, from=statements[n].from, line=statements[n].line, status=res.status, value=value, said=saidAt(res, statements[n].from), id=res.id, open=res?open or false, test=isTest(res.source), errVal=res?errVal or false, cause=res?cause or null, effects=res?effects or null, tasks=tasksOf(res?journal), print=res?print or null, shows=res?shows or null, passive=res?passive or false, values=res?values or null, stack=stack, errorAt=errorAt or null, hint=hint or null})
     # stopped at a statement that ran out of quota: where, and the quota it had
     what = { cache.size > 0 and cache[-1].value == "Out of time" }: "time"
            {                                                    }: "quota"
-    quotaStop = { cache.size > 0 and outOfQuota(cache[-1]) }: {from=statements[cache.size].from, line=statements[cache.size].line, quota=cache[-1].quota, time=cache[-1].time, extra=EXTRA_TIME, what=what, resumable=(cache[-1]?resumable or false)}
+    quotaStop = { cache.size > 0 and outOfQuota(cache[-1]) and stopsRun(cache[-1]) }: {from=statements[cache.size].from, line=statements[cache.size].line, quota=cache[-1].quota, time=cache[-1].time, extra=EXTRA_TIME, what=what, resumable=(cache[-1]?resumable or false)}
                 {                                          }: null
     # the script returned in the last statement that ran: where
     returned = { cache.size > 0 and (cache[-1]?returned or false) }: {from=statements[cache.size].from, line=statements[cache.size].line}
@@ -2781,7 +2899,7 @@ lookup = scope, name ->
     if scope.found.tops.has(name): return lookupType(scope, name, null)
     g = _env.get(name)
     if isDefined(g): return known(g, name)
-    m = resolveModule(name)
+    m = try(lookupFrom(name, dirOf()), undefined)
     if isDefined(m): return known(m, name)
     UNKNOWN
 
@@ -3363,38 +3481,51 @@ docIndex = ->
 
 # ---- the file being edited ----
 
-# the file being edited, absolute, or null when editing the scratch file
-var $file = fileArg and absolute(fileArg)
+# the script that runs now, absolute, or null when that is the scratch file; the page says which with each run,
+# as it has several files open
+var $file = fileArg and not io.Path(absolute(fileArg)).isDir and absolute(fileArg) or null
 SCRATCH = "$(io.getenv("HOME") or cwd)/.tlscratch.tl"
 
 # scripts expect to find their input files next to them; the scratch file runs where tl started
 dirOf = -> { $file }: dirname($file)
            {       }: cwd
 
-exists = p -> io.Path(p).exists
+# the files the page shows: those in the directory given, else where tl was started, or when the file is not in there,
+# next to the file. Not in the browser build, which has no files of its own (the page can find a WebDAV server)
+ROOT = { fileArg and not $file                     }: absolute(fileArg)
+       { $file and not $file.startsWith("$cwd/") }: dirname($file)
+       {                                         }: cwd
+STORE = { system?platform != "web" }: filestore.Store(ROOT)
+        {                          }: null
 
-source = ->
-    f = $file or SCRATCH
-    if not exists(f): return ""
+source = f(=null) ->
+    f = f or $file or SCRATCH
+    if not io.Path(f).exists: return ""
     io.File(f).readString
 
-# file as the user reads it, path absolute (the scratch file's when there is no file)
-fileInfo = -> {file=($file and shown($file)) or null, path=$file or SCRATCH, scratch=not $file, cwd=cwd}
+# file as the user reads it, path absolute (the scratch file's when there is no file); files: where the page can
+# get at the others, start the path in there of the file tl was started with
+# (started with a directory: the page shows the list of files)
+OPEN = (fileArg and not $file) or false
+fileInfo = -> {file=($file and shown($file)) or null, path=$file or SCRATCH, scratchPath=SCRATCH, scratch=not $file, cwd=cwd,
+    files=(STORE and {root=ROOT, start=($file and STORE.relative($file)) or null, open=OPEN}) or null}
 
-save = req ->
-    if not $file: return {error="this is the scratch file, use Save as"}
-    io.File($file).write(req.source)
-    {saved=shown($file)}
-
-# save under a new name, relative to where tl was started; after this, that file is edited
-saveAs = req ->
-    name = (req?name or "").trim
-    if name.size == 0: return {error="no file name"}
-    target = absolute(name)
-    if exists(target) and not req?overwrite: return {exists=shown(target)}
-    io.File(target).write(req.source)
-    $file = target
-    {saved=shown(target), file=shown(target), path=target, scratch=false}
+# the script to run from now on, req.path (absolute), and the texts of other files that are not saved (req.unsaved).
+# What a script read stays on a tape of its own, so coming back to it does not do all that again; Re-run does
+tapes = Map.mutable
+useFile = req ->
+    $unsaved = { isDefined(req?unsaved) and req?unsaved != null }: Object.toMap(req.unsaved)
+               {                                               }: [=]
+    if not isString(req?path): return
+    file = { req.path == SCRATCH }: null
+           {                     }: req.path
+    if file == $file: return
+    forgetRuns()
+    if TAPES:
+        tapes[$file or SCRATCH] = $tape
+        $tape = tapes.get(req.path, null) or _env["_tape_new"]()
+    $file = file
+    try(io.chdir(dirOf()))
 
 # save and reload (while working on the editor or tl itself): write the source, reply, then replace
 # this process with a fresh `tl --editor` of the same binary, file and port. An exec keeps the pid,
@@ -3404,8 +3535,8 @@ BOOT = "$(io.pid())-$(time())"
 reload = req ->
     exe = system?exe
     if not exe: return {error="cannot tell where the tl binary is"}
-    if isString(req?source): io.File($file or SCRATCH).write(req.source)
-    f = $file
+    if isString(req?scratch): io.File(SCRATCH).write(req.scratch)
+    f = fileArg and absolute(fileArg)
     !(
         catch: e -> print "hotel live editor: reload failed: $(try(e.msg, e))"
         Task.sleep(0.2) # let the reply go out first
@@ -3441,7 +3572,10 @@ buildChanged = ->
 
 # the scratch file keeps what was typed, it is saved on every run
 autosave = req ->
-    if not $file and isString(req?source): io.File(SCRATCH).write(req.source)
+    scratch = { isString(req?path) }: req.path == SCRATCH
+              {                    }: not $file
+    # (switch: the page only says which file it shows now)
+    if scratch and isString(req?source) and not (req?switch or false): io.File(SCRATCH).write(req.source)
 
 # ---- what the page asks ----
 
@@ -3458,8 +3592,11 @@ JSON = "application/json; charset=utf-8"
 # sent with it (parsed json), the same for http and the browser (below)
 handle = url, body ->
     peek()
-    io.chdir(dirOf())
-    { url == "/source"  }: return [JSON, json.toString(Object.set(fileInfo(), {source=source()}))]
+    try(io.chdir(dirOf()))
+    if STORE and url.startsWith("/files/"):
+        res = filestore.answer(STORE, url[8:], body())
+        return res and [JSON, json.toString(res)]
+    { url == "/source"  }: return [JSON, json.toString(Object.set(fileInfo(), {source=source(), scratchSource=source(SCRATCH)}))]
     { url == "/run"     }: req = body(); autosave(req); res = run(req); settleCanvases(req, res); return [JSON, json.toString(res)]
     { url == "/prints"  }: return [JSON, json.toString(printLog(body()))]
     { url == "/inspect" }: return [JSON, json.toString(inspect(body()))]
@@ -3471,8 +3608,9 @@ handle = url, body ->
     { url == "/complete" }: return [JSON, json.toString(complete(body()))]
     { url == "/doc"     }: return [JSON, json.toString(docOf(body()))]
     { url == "/docs"    }: return [JSON, json.toString(docIndex())]
-    { url == "/save"    }: return [JSON, json.toString(save(body()))]
-    { url == "/saveas"  }: return [JSON, json.toString(saveAs(body()))]
+    # the scratch file, when it does not run (it is saved as it runs)
+    { url == "/scratch" }: autosave({path=SCRATCH, source=body().source}); return [JSON, "{}"]
+    { url == "/outside" }: return [JSON, json.toString({outside=outside()})]
     { url == "/reload"  }: return [JSON, json.toString(reload(body()))]
     { url == "/boot"    }: return ["text/plain; charset=utf-8", BOOT]
     { url == "/build"   }: return [JSON, json.toString(buildChanged())]
@@ -3511,12 +3649,27 @@ listen = ->
 server, actualPort = listen()
 $port = actualPort
 print "hotel live editor: http://localhost:$actualPort/"
-{ $file }: print "editing $(shown($file))"
-{       }: print "editing the scratch file $SCRATCH"
+{ $file   }: print "editing $(shown($file))"
+{ fileArg }: print "editing the files in $ROOT"
+{         }: print "editing the scratch file $SCRATCH"
+
+# A page of another site must not get at the files here, nor run code: a request says which host it was sent to (a
+# name that its owner made to point here is not ours, DNS rebinding) and which page it is from
+LOCAL = Regex("^(https?://)?(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?$")
+fromHere = headers ->
+    var host = null
+    var origin = null
+    headers.each: k, v ->
+        if k.lower == "host": host = v
+        if k.lower == "origin": origin = v
+    (host == null or LOCAL.match(host.lower)) and (origin == null or origin.lower == "http://$((host or "").lower)")
 
 server.serve: conn ->
     url = try(conn.url.path)
     if not url: return # a connection without a request, like a port check
+    if not fromHere(conn.headers):
+        conn.status = 403
+        return reply(conn, "text/plain", "this editor only answers pages of its own, on localhost")
     { url == "/"        }: return reply(conn, "text/html; charset=utf-8", io.File("$here/index.html").readString)
     { url == "/reference.html" }:
         ref = "$here/../../target/web/reference.html"
@@ -3525,6 +3678,7 @@ server.serve: conn ->
         return reply(conn, "text/plain", "reference.html not built yet (run ./tl web/site/build.tl)")
     { url == "/editor.css" }: return reply(conn, "text/css; charset=utf-8", io.File("$here/editor.css").readString)
     { url == "/editor.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/editor.js").readString)
+    { url == "/files.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/files.js").readString)
     { url == "/edits.js" }: return reply(conn, "text/javascript; charset=utf-8", io.File("$here/edits.js").readString)
     res = handle(url, -> conn.body)
     { res }: reply(conn, res[1], res[2])

@@ -15,6 +15,12 @@ pub struct MemFs {
     /// open handles: the path and where reading is
     open: HashMap<u64, (String, usize)>,
     next: u64,
+    /// a directory whose files are elsewhere (a WebDAV server): the host gets them when a script looks (see wants)
+    mount: Option<String>,
+    /// directories below it that the host listed
+    listed: BTreeSet<String>,
+    /// files below it that are there, with their size, but not read yet
+    remote: BTreeMap<String, usize>,
     /// the time files are made and changed at, as the host says
     pub now: i64,
 }
@@ -37,13 +43,86 @@ fn clean(path: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
+/// see MemFs::wants
+#[derive(Clone, Debug, PartialEq)]
+pub enum Want {
+    Names(String),
+    File(String),
+}
+
 impl MemFs {
     pub fn new() -> MemFs {
         MemFs { next: 2, ..Default::default() }
     }
 
     pub fn put(&mut self, path: &str, data: Vec<u8>) {
-        self.files.insert(clean(path), data);
+        let path = clean(path);
+        self.remote.remove(&path);
+        self.files.insert(path, data);
+    }
+
+    /// from now on the files below path come from the host, forgetting those it gave before
+    pub fn mount(&mut self, path: &str) {
+        let path = clean(path);
+        let prefix = format!("{}/", path);
+        self.files.retain(|k, _| !k.starts_with(&prefix));
+        self.dirs.retain(|k| !k.starts_with(&prefix));
+        self.dirs.insert(path.clone());
+        self.remote.clear();
+        self.listed.clear();
+        self.mount = Some(path);
+    }
+
+    /// what the host has to get before op can be done: the names in a directory (put_dir), or a file (put, or gone)
+    pub fn wants(&self, op: &Op) -> Option<Want> {
+        let root = self.mount.as_ref()?;
+        let (path, inside, read) = match op {
+            Op::Stat { path } | Op::Mkdir { path } | Op::Rmdir { path } | Op::Unlink { path } => (path, false, false),
+            Op::ListDir { path } => (path, true, false),
+            Op::ReadFile { path } => (path, false, true),
+            Op::Open { path, flags } => (path, false, flags & open_flags::TRUNC == 0),
+            Op::Rename { from, .. } => (from, false, true),
+            _ => return None,
+        };
+        let path = clean(path);
+        if path != *root && !path.starts_with(&format!("{}/", root)) {
+            return None;
+        }
+        // the directories from the root to it, as far as they exist
+        let ends = path[root.len()..].match_indices('/').map(|(i, _)| root.len() + i).chain(inside.then_some(path.len()));
+        for end in ends {
+            let dir = &path[..end];
+            if !self.is_dir(dir) {
+                return None;
+            }
+            if !self.listed.contains(dir) {
+                return Some(Want::Names(dir.to_string()));
+            }
+        }
+        (read && self.remote.contains_key(&path)).then_some(Want::File(path))
+    }
+
+    /// what is in a directory, as the host found it: name, and the size of a file or None for a directory
+    pub fn put_dir(&mut self, path: &str, entries: Vec<(String, Option<usize>)>) {
+        let path = clean(path);
+        for (name, size) in entries {
+            let at = format!("{}/{}", path, name);
+            match size {
+                Some(size) if !self.files.contains_key(&at) => {
+                    self.remote.insert(at, size);
+                }
+                Some(_) => {}
+                None => {
+                    self.dirs.insert(at);
+                }
+            }
+        }
+        self.listed.insert(path);
+    }
+
+    /// a file the host could not get
+    pub fn gone(&mut self, path: &str) {
+        self.remote.remove(&clean(path));
     }
 
     pub fn get(&self, path: &str) -> Option<&Vec<u8>> {
@@ -72,6 +151,9 @@ impl MemFs {
         if let Some(f) = self.files.get(path) {
             return Some(info(S_IFREG | 0o644, f.len()));
         }
+        if let Some(size) = self.remote.get(path) {
+            return Some(info(S_IFREG | 0o644, *size));
+        }
         self.is_dir(path).then(|| info(S_IFDIR | 0o755, 0))
     }
 
@@ -95,7 +177,7 @@ impl MemFs {
                 }
                 let prefix = if path == "/" { "/".to_string() } else { format!("{}/", path) };
                 let mut names: BTreeSet<String> = BTreeSet::new();
-                for k in self.files.keys().map(|k| k.as_str()).chain(self.dirs.iter().map(|d| d.as_str())) {
+                for k in self.files.keys().map(|k| k.as_str()).chain(self.dirs.iter().map(|d| d.as_str())).chain(self.remote.keys().map(|k| k.as_str())) {
                     if let Some(rest) = k.strip_prefix(&prefix) {
                         if let Some(name) = rest.split('/').next().filter(|n| !n.is_empty()) {
                             names.insert(name.to_string());
@@ -145,13 +227,14 @@ impl MemFs {
                 }
                 Reply::Error("No such file or directory".into())
             }
-            Op::Unlink { path } => match self.files.remove(&clean(path)) {
-                Some(_) => Reply::Done,
-                None => Reply::Error("No such file or directory".into()),
+            Op::Unlink { path } => match (self.files.remove(&clean(path)), self.remote.remove(&clean(path))) {
+                (Some(_), _) | (_, Some(_)) => Reply::Done,
+                _ => Reply::Error("No such file or directory".into()),
             },
             Op::Open { path, flags } => {
                 let path = clean(path);
-                let exists = self.files.contains_key(&path);
+                // (one that is only truncated was not read)
+                let exists = self.remote.remove(&path).is_some() || self.files.contains_key(&path);
                 if flags & open_flags::CREAT != 0 && flags & open_flags::EXCL != 0 && exists {
                     return Reply::Error("File exists".into());
                 }
@@ -187,5 +270,53 @@ impl MemFs {
             Op::ShutdownWrite { .. } => Reply::Done,
             _ => Reply::Unsupported,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stat(path: &str) -> Op {
+        Op::Stat { path: path.into() }
+    }
+    fn read(path: &str) -> Op {
+        Op::ReadFile { path: path.into() }
+    }
+
+    #[test]
+    fn a_mount_asks_for_what_it_needs() {
+        let mut fs = MemFs::new();
+        fs.mount("/files");
+        assert_eq!(fs.wants(&stat("/home/x")), None);
+        assert_eq!(fs.wants(&stat("/files")), None);
+        assert_eq!(fs.wants(&stat("/files/src/a.tl")), Some(Want::Names("/files".into())));
+        fs.put_dir("/files", vec![("src".into(), None), ("b.txt".into(), Some(3))]);
+        assert_eq!(fs.wants(&stat("/files/none/a.tl")), None);
+        assert_eq!(fs.wants(&stat("/files/b.txt")), None);
+        assert!(matches!(fs.execute(&stat("/files/b.txt")), Reply::Stat(Some(s)) if s.size == 3));
+        assert_eq!(fs.wants(&stat("/files/src/a.tl")), Some(Want::Names("/files/src".into())));
+        assert_eq!(fs.wants(&Op::ListDir { path: "/files/src".into() }), Some(Want::Names("/files/src".into())));
+        assert_eq!(fs.wants(&read("/files/b.txt")), Some(Want::File("/files/b.txt".into())));
+        fs.put("/files/b.txt", b"abc".to_vec());
+        assert_eq!(fs.wants(&read("/files/b.txt")), None);
+        assert!(matches!(fs.execute(&read("/files/b.txt")), Reply::Bytes(b) if b == b"abc"));
+        // again from the start
+        fs.mount("/files");
+        assert_eq!(fs.wants(&read("/files/b.txt")), Some(Want::Names("/files".into())));
+    }
+
+    #[test]
+    fn a_file_that_is_gone_or_replaced_is_not_asked_for() {
+        let mut fs = MemFs::new();
+        fs.mount("/files");
+        fs.put_dir("/files", vec![("a".into(), Some(1)), ("b".into(), Some(1))]);
+        fs.gone("/files/a");
+        assert_eq!(fs.wants(&read("/files/a")), None);
+        assert!(matches!(fs.execute(&read("/files/a")), Reply::Error(_)));
+        let open = Op::Open { path: "/files/b".into(), flags: open_flags::WRONLY | open_flags::TRUNC };
+        assert_eq!(fs.wants(&open), None);
+        assert!(matches!(fs.execute(&open), Reply::Handle(_)));
+        assert_eq!(fs.wants(&read("/files/b")), None);
     }
 }

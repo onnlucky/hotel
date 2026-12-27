@@ -1,6 +1,6 @@
 import { basicSetup } from "codemirror"
 import { EditorView, ViewPlugin, Decoration, WidgetType, keymap, gutter, GutterMarker } from "@codemirror/view"
-import { StateField, StateEffect, EditorSelection, Prec, RangeSet, ChangeSet } from "@codemirror/state"
+import { EditorState, Text, StateField, StateEffect, EditorSelection, Prec, RangeSet, ChangeSet } from "@codemirror/state"
 import { StreamLanguage, syntaxHighlighting, HighlightStyle, indentUnit, indentService } from "@codemirror/language"
 import { indentMore, indentLess, moveLineUp, moveLineDown, toggleComment } from "@codemirror/commands"
 import { openSearchPanel, gotoLine } from "@codemirror/search"
@@ -740,6 +740,7 @@ function valuesFor(state, res) {
   const ranges = []
   const end = ranTo(doc, res)
   for (const r of res.results) {
+    if (r.status === "skipped") continue
     if (r.from < 1 || r.line < r.from || r.line > doc.lines) continue
     const from = doc.line(r.from).from, to = doc.line(r.line).to
     // an error of what is being typed waits (see holdErrors): what showed stays
@@ -1626,11 +1627,13 @@ function notRunFor(state, res) {
   const stop = stopsBelow(res), doc = state.doc
   // a run that stopped short of the end (up to the statement being edited) keeps what was dimmed
   if (!stop && res.results.length < res.total) return state.field(notRunLines)
-  if (!stop || stop.line < 1 || stop.line >= doc.lines) return Decoration.none
+  const ranges = []
+  // (statements that did not run as only the tests do)
+  for (const r of res.results) if (r.status === "skipped") for (let n = r.from; n <= r.line && n <= doc.lines; n++) ranges.push(notRunLine.range(doc.line(n).from))
+  if (!stop || stop.line < 1 || stop.line >= doc.lines) return Decoration.set(ranges)
   // (the blank lines right after it may show its value)
   let first = stop.line + 1
   while (first <= doc.lines && doc.line(first).text.trim() === "") first++
-  const ranges = []
   for (let n = first; n <= doc.lines; n++) ranges.push(notRunLine.range(doc.line(n).from))
   return Decoration.set(ranges)
 }
@@ -1829,6 +1832,7 @@ const BUDGET = 50, MAX_BUDGET = 1000
 // focusPausedEdit); its result is not shown, the text has changed since. more {budget, started}:
 // goes on with a run that answered with more
 async function run(mode, at, how, fresh, old, more, deadlock) {
+  if (current.plain) return
   const doc = old?.doc ?? view.state.doc
   const line = at ?? doc.lineAt(view.state.selection.main.head).number
   const breaking = mode === "break" || mode === "step"
@@ -1850,6 +1854,7 @@ async function run(mode, at, how, fresh, old, more, deadlock) {
   if (deadlock) extra.deadlock = true
   if (session) return session.run(sessionIndex, mode, line, extra, more, deadlock)
   extra.keep = seenIds()
+  Object.assign(extra, runExtra())
   const seq = ++latest
   const budget = more?.budget ?? BUDGET
   if (mode === "all" || mode === "restart" || mode === "moreQuota") extra.budget = budget
@@ -1873,7 +1878,9 @@ async function run(mode, at, how, fresh, old, more, deadlock) {
   if (breaking && (seq !== latest || res.stale)) { stepping = false; if (seq === latest) showStopBar(); return }
   if (seq !== latest || res.stale) return
   if (view.state.doc !== doc) return // edited meanwhile, a newer run is on its way
+  if (res.outside) { stoppedOutside(res.outside); return }
   applyRun(res, doc, mode, line, started, deadlock, seq, budget, at)
+  if (extra.auto && (res.results ?? []).some(r => r.tasks?.running)) watchOutside()
 }
 
 function applyRun(res, doc, mode, line, started, deadlock, seq, budget, at) {
@@ -1939,7 +1946,9 @@ function applyRun(res, doc, mode, line, started, deadlock, seq, budget, at) {
     }
     return
   }
+  const tests = res.results.filter(r => r.test), passed = tests.filter(r => r.status === "pass").length
   showStats(focusing && focused || paused ? `${ms} ms`
+    : isPage && current.mode === "tests" ? `${passed} of ${tests.length} tests passed${tasksText}, ${ms} ms`
     : res.returned ? `returned on line ${res.returned.line}, ${res.results.length} of ${res.total} statements${tasksText}, ${ms} ms`
     : `${res.results.length} of ${res.total} statements${tasksText}, ${ms} ms`)
 }
@@ -1980,6 +1989,8 @@ function releaseErrors() {
   view.dispatch({ effects: [setResults.of(valuesFor(view.state, shown.res)), setParseErrors.of(parseErrorsFor(view.state, shown.res))] })
 }
 function scheduleRuns() {
+  if (isPage && current.mode === "manual") { showStats("edited, not run"); return }
+  asked = false
   clearTimeout(editTimer)
   editTimer = setTimeout(() => run("all"), RUN_DELAY)
 }
@@ -4056,26 +4067,137 @@ function hotelIndent(cx, pos) {
 // open (or just popped open), so it closes the list and goes on as Enter (ahead of the completion
 // keymap of basicSetup, which takes the selected one on Enter)
 const enterKeys = Prec.highest(keymap.of([
+  // run now, from what was edited; what the script read before stays (Re-run reads again)
+  { key: "Mod-Enter", run: () => { if (isPage) runNow(); return isPage } },
   { key: "Enter", run: view => { closeCompletion(view); return false } },
 ]))
 
-// the file being edited; without one this is the scratch file (kept by the server as you
-// type), which "Save as" turns into a real file
-const loaded = await ask("/source")
-let file = loaded.file || null, dirty = false, path = loaded.path
+const modKey = k => MAC ? "⌘" + k : "Ctrl-" + k
 
-// what is typed is also kept in the browser, under `tleditor:<absolute path>` with the time it was
-// kept under `tleditor:<absolute path>:time`, to get it back after closing without saving; opening
-// a file that differs from what the browser kept for it offers to restore that. A minute after
+// ---- the open files ----
+// The page has several files open and shows one (current). A doc: {path in the store, or null for a text that is not
+// in there (the scratch file, a demo); vm: its path as scripts see it; name; state: the EditorState, while another
+// file shows; scroll; saved: the text as saved; version: of that, see files.js; eol; plain: no hotel code, it does
+// not run; mode, chosen: when it runs, see below}
+const loaded = await ask("/source")
+// where the files are: those of tl --editor; for the browser build, the directory this page is in, when that
+// supports WebDAV; or null, and then there is no list of files and nothing to save to
+const store = !isPage || DEMO ? null
+  : wasm ? await hotelFiles.findDav(new URL(".", location.href).href)
+    : loaded.files ? hotelFiles.server(post, loaded.files) : null
+const { join, dirOf, nameOf } = hotelFiles
+const vmPathOf = p => `${store.vmRoot}/${p}`
+const mount = () => { if (store && wasm) wasm.mount(store.vmRoot, { list: store.list, read: store.readBytes }) }
+mount()
+
+const isHotel = name => /\.(tl|tlg)$/.test(name) || !/\./.test(name)
+function newDoc(props, text) {
+  return { path: null, state: null, scroll: null, version: null, eol: "\n", mode: null, chosen: false, stale: false, plain: false,
+    saved: Text.of(text.split(/\r\n?|\n/)), ...props }
+}
+const firstDoc = newDoc({ vm: loaded.path, name: loaded.file ? nameOf(loaded.file) : "scratch" }, loaded.source)
+let current = firstDoc
+const docs = [firstDoc] // in the order they were opened
+const textNow = d => d === current ? view.state.doc : d.state?.doc ?? d.saved
+const isDirty = d => !!d.path && (d.version === null || !textNow(d).eq(d.saved))
+const isScratch = d => !d.path && d.vm === (loaded.scratchPath ?? SCRATCH_PATH)
+
+// ---- when the script runs ----
+// auto: as it opens and on every edit. tests: then only its tests run (see $tests in server.tl). manual: only when
+// asked. A file with tests starts in tests, any other in auto. Nobody asked for those runs, so they may not change
+// anything outside the script (server.tl stops one that is about to, `auto` in the request); then all it did is
+// undone and the file goes to manual. A mode the user chose stays (kept in this browser), and is not stopped so; the
+// scratch file always is auto
+const MODES = { auto: "Auto", tests: "Tests", manual: "Manual" }
+const MODE_KEPT = "tleditor-mode:"
+const hasTests = doc => { for (const l of doc.iterLines()) if (/^test(\s*\(|\s+["'])/.test(l)) return true; return false }
+function startMode(d) {
+  if (d.mode) return
+  let kept = null
+  if (isPage && d.path) try { kept = localStorage.getItem(MODE_KEPT + d.vm) } catch (e) {}
+  if (MODES[kept]) { d.mode = kept; d.chosen = true }
+  else if (!d.path) { d.mode = "auto"; d.chosen = true }
+  else d.mode = hasTests(textNow(d)) ? "tests" : "auto"
+}
+let asked = false // the last run was started by the user, not by opening or editing
+function setMode(mode) {
+  if (current.plain) return
+  current.mode = mode; current.chosen = true
+  if (current.path) try { localStorage.setItem(MODE_KEPT + current.vm, mode) } catch (e) {}
+  showMode()
+  if (mode === "manual") { clearTimeout(editTimer); setStatus(`runs only on Re-run or ${modKey("Enter")}`) }
+  else { setStatus(""); run("all") }
+}
+// a run that was about to change something outside: nothing ran, and nothing will until asked
+function stoppedOutside(o) {
+  clearTimeout(editTimer)
+  current.mode = "manual"; current.chosen = false
+  clearResults("not run")
+  showMode()
+  setStatus(`not run: ${o.line ? `line ${o.line}` : "it"} would ${o.what}. Now in manual: ${modKey("Enter")} runs it`, { sticky: true, kind: "note" })
+}
+function clearResults(stats) {
+  const res = { results: [], total: 0, traced: { bodies: [], runs: [], prints: [] }, names: [] }
+  shown = null; paused = null; stopped = null; focused = null; stepping = false
+  valueCache.clear(); docCache.clear()
+  root.classList.remove("paused")
+  view.dispatch({ effects: [setResults.of(Decoration.none), setRunWidgets.of(runWidgetsFor(view.state, res)), setSeen.of(Decoration.none),
+    setScopes.of(Decoration.none), setCached.of(cachedFor(view.state, res)), setNotRun.of(Decoration.none), setParseErrors.of(Decoration.none), ...stopEffects(view.state)] })
+  showCached(); showStopBar(); renderShowPanel(res)
+  showStats(stats)
+}
+// what a run says about the open files (see run)
+function runExtra(mode) {
+  if (!isPage) return {}
+  const unsaved = {}
+  for (const d of docs) if (d !== current && isDirty(d)) unsaved[d.vm] = textNow(d).toString()
+  return { path: current.vm, unsaved, tests: current.mode === "tests", auto: !asked && !current.chosen }
+}
+// a task that a run left behind can still be stopped later: look for a while
+let outsideTimer = null
+function watchOutside(n = 0) {
+  clearTimeout(outsideTimer)
+  const d = current, seq = latest
+  if (n < 20) outsideTimer = setTimeout(async () => {
+    const o = (await post("/outside", {}).catch(() => null))?.outside
+    if (d !== current || seq !== latest) return
+    if (o) stoppedOutside({ what: o, line: null })
+    else watchOutside(n + 1)
+  }, 500)
+}
+// the button that says when it runs, before Re-run
+const modeEl = isPage ? el("select", "hotel-mode") : null
+if (modeEl) {
+  modeEl.title = "when the script runs: Auto on every edit, Tests only the tests on every edit, Manual when you ask"
+  for (const [value, text] of Object.entries(MODES)) { const o = el("option", "", text); o.value = value; modeEl.append(o) }
+  modeEl.onchange = () => { setMode(modeEl.value); view.focus() }
+  restartEl?.before(modeEl)
+}
+function showMode() {
+  if (!modeEl) return
+  modeEl.value = current.mode ?? "auto"
+  modeEl.hidden = current.plain
+  if (restartEl) restartEl.hidden = current.plain
+}
+
+// ---- what this browser keeps ----
+// What is typed and not saved is kept in the browser, under `tleditor:<path as scripts see it>`, with when
+// (`:time`) and the version it changes (`:version`), to get it back after closing without saving: opening the file
+// shows it again. The scratch file is always kept, in the browser build that is all there is. A minute after
 // starting, what was kept more than a month ago is removed
 const KEPT = "tleditor:", KEPT_DAYS = 30
-const keptKey = p => KEPT + p
-function keep() {
-  const key = isPage ? keptKey(path) : opts.storageKey
-  if (!key) return
+const keptKey = d => KEPT + (store && wasm && d.path ? location.pathname + ":" : "") + d.vm
+function forget(d) { for (const end of ["", ":time", ":version"]) localStorage.removeItem(keptKey(d) + end) }
+function keep(d = current) {
+  if (!isPage && !opts.storageKey) return
   try {
-    localStorage.setItem(key, view.state.doc.toString())
-    if (isPage) localStorage.setItem(key + ":time", new Date().toISOString())
+    if (!isPage) { localStorage.setItem(opts.storageKey, view.state.doc.toString()); return }
+    if (d.path && !isDirty(d)) { forget(d); return }
+    localStorage.setItem(keptKey(d), textNow(d).toString())
+    localStorage.setItem(keptKey(d) + ":time", new Date().toISOString())
+    if (d.path) localStorage.setItem(keptKey(d) + ":version", d.version ?? "")
+    // (saved to its file as it runs)
+    else if (isScratch(d) && d.mode === "manual" && !wasm) post("/scratch", { source: textNow(d).toString() }).catch(() => {})
   } catch (e) { /* storage full or off: only the file keeps it */ }
 }
 let keepTimer = null
@@ -4083,69 +4205,435 @@ const keepSoon = () => { clearTimeout(keepTimer); keepTimer = setTimeout(keep, 3
 function pruneKept() {
   const old = Date.now() - KEPT_DAYS * 24 * 3600 * 1000
   for (const key of Object.keys(localStorage)) {
-    if (!key.startsWith(KEPT) || key.endsWith(":time")) continue
+    if (!key.startsWith(KEPT) || /:(time|version)$/.test(key)) continue
     const at = Date.parse(localStorage.getItem(key + ":time"))
-    if (!(at >= old)) { localStorage.removeItem(key); localStorage.removeItem(key + ":time") }
+    if (!(at >= old)) for (const end of ["", ":time", ":version"]) localStorage.removeItem(key + end)
   }
 }
-function offerKept() {
-  const kept = localStorage.getItem(keptKey(path))
-  if (kept === null || kept === view.state.doc.toString()) return
-  const at = new Date(localStorage.getItem(keptKey(path) + ":time") ?? 0)
-  if (!confirm(`This browser kept other text for ${file ?? "the scratch file"}, from ${at.toLocaleString()}` +
-    `, that is not in the file. Restore it? (Cancel keeps the file as it is, and forgets that text)`)) {
-    localStorage.removeItem(keptKey(path)); localStorage.removeItem(keptKey(path) + ":time")
-    return
-  }
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: kept } })
+// the text kept for d that is not in its file, or null; d gets the version that text changes, so saving it over a
+// file that changed since says so
+function takeKept(d) {
+  let kept = null
+  try { kept = localStorage.getItem(keptKey(d)) } catch (e) {}
+  if (kept === null) return null
+  if (kept === d.saved.toString()) { forget(d); return null }
+  const at = new Date(localStorage.getItem(keptKey(d) + ":time") ?? 0), version = localStorage.getItem(keptKey(d) + ":version")
+  const other = version !== null && version !== (d.version ?? "")
+  if (other) d.version = version || null
+  setStatus(`${d.name} has your unsaved edits of ${at.toLocaleString()}${other ? ", the file changed since" : ""}; Revert goes back to the file`, { kind: "note", ms: 15000 })
+  return kept
 }
 
 // closing or reloading the page with unsaved changes to a file asks first (the scratch file is
 // saved as you type). Browsers only allow their own question here: leave (discard) or stay (to save)
 if (isPage) onWin("beforeunload", e => {
-  if (!file || !dirty) return
   keep()
-  e.preventDefault()
-  e.returnValue = ""
+  if (!docs.some(isDirty)) return
+  for (const d of docs) if (isDirty(d)) keep(d)
+  if (!leaving) { e.preventDefault(); e.returnValue = "" }
 })
+let leaving = false // the page reloads itself, what is not saved is kept
+
 function showFile() {
   if (resetButton) resetButton.disabled = view.state.doc.toString() === initialSource
   if (!isPage) return
+  const d = current, dirty = isDirty(d)
   // the name only, the path is in its title (a long one would push the name out of view)
   if (fileEl) {
-    fileEl.textContent = (file ? file.split("/").pop() : "scratch") + (file && dirty ? " \u2022" : "")
-    fileEl.title = file ?? "not saved to a file yet, it is kept in ~/.tlscratch.tl"
+    fileEl.textContent = d.name + (dirty ? " \u2022" : "")
+    fileEl.title = d.path ?? (isScratch(d) && !wasm ? "not saved to a file yet, it is kept in ~/.tlscratch.tl" : "kept in this browser")
   }
-  if (saveButton) saveButton.textContent = file ? "Save" : "Save as\u2026"
-  document.title = `${file ?? "scratch"} \u2013 hotel`
+  if (saveButton) saveButton.textContent = d.path ? "Save" : "Save as\u2026"
+  document.title = `${d.path ?? d.name} \u2013 hotel`
+  if (dirty !== d.shownDirty) { d.shownDirty = dirty; showFiles() }
 }
 
+// a question over the page: with value (a text) an input to change it. Gives the text (true without one), or null
+function question(title, { value = null, ok = "OK", select } = {}) {
+  return new Promise(resolve => {
+    const box = el("form", "hotel-palette hotel-ask"), input = value === null ? null : el("input")
+    const buttons = el("div", "ask-buttons"), no = el("button", "", "Cancel"), yes = el("button", "ask-ok", ok)
+    no.type = "button"
+    buttons.append(no, yes)
+    box.append(el("div", "ask-title", title), ...input ? [input] : [], buttons)
+    document.body.append(box)
+    const done = v => { box.remove(); view.focus(); resolve(v) }
+    box.onsubmit = e => { e.preventDefault(); done(input ? input.value.trim() || null : true) }
+    no.onclick = () => done(null)
+    box.addEventListener("keydown", e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(null) } })
+    if (input) {
+      input.value = value; input.spellcheck = false; input.setAttribute("aria-label", title)
+      input.focus()
+      const at = value.lastIndexOf("/") + 1, dot = value.lastIndexOf(".")
+      input.setSelectionRange(select === "end" ? value.length : at, dot > at ? dot : value.length)
+    } else yes.focus()
+  })
+}
+// does something with files, and says it when that fails
+async function trying(what, work) {
+  try { return await work() }
+  catch (e) { setStatus(`${what}: ${e.message ?? e}`, { kind: "bad", sticky: true }); return undefined }
+}
+
+const cleanPath = p => p.split("/").map(s => s.trim()).filter(s => s && s !== ".").join("/")
+const toFile = d => { const t = textNow(d).toString(); return d.eol === "\n" ? t : t.replace(/\n/g, d.eol) }
+
+// save d; true when it is
+async function saveDoc(d, force = false) {
+  const text = textNow(d)
+  const res = await trying(`${d.name} is not saved`, () => store.write(d.path, toFile(d), d.version, force))
+  if (!res) return false
+  if (res.conflict) {
+    const how = await question(`${d.path} ${d.version === null ? "exists already" : "was changed by something else since you opened it"}. Replace that by what is here?`, { ok: "Replace" })
+    return how ? saveDoc(d, true) : false
+  }
+  const had = d.version
+  d.saved = text; d.version = res.version; d.stale = false
+  if (wasm) wasm.putFile(d.vm, toFile(d))
+  keep(d)
+  if (had === null) listAgain(dirOf(d.path))
+  // it can have its first test now, or no longer any
+  if (!d.chosen && d.mode !== "manual" && !d.plain) {
+    const mode = hasTests(text) ? "tests" : "auto"
+    if (mode !== d.mode) { d.mode = mode; if (d === current) { showMode(); run("all") } }
+  }
+  showFile(); showFiles()
+  return true
+}
 async function save() {
   if (isEmbed) {
     if (opts.storageKey) { keep(); setStatus("kept in this browser") }
     else setStatus("edits run live automatically")
     return
   }
-  // in the browser there are no files yet: the text is kept in this browser
-  if (wasm) { keep(); setStatus("kept in this browser"); return }
-  if (!file) return saveAs()
-  const res = await post("/save", { source: view.state.doc.toString() })
-  if (res.saved) { dirty = false; showFile(); keep() }
-  setStatus(res.error ?? `saved ${res.saved}`)
+  if (!store) { keep(); setStatus("kept in this browser"); return }
+  if (!current.path) return saveAs()
+  const d = current
+  if (await saveDoc(d)) setStatus(`saved ${d.path}`)
+}
+async function saveAll() {
+  let n = 0
+  for (const d of docs.filter(isDirty)) { if (!await saveDoc(d)) return; n++ }
+  setStatus(n ? `saved ${n} file${n === 1 ? "" : "s"}` : "all files are saved")
+}
+async function saveAs() {
+  const from = current
+  let path = await question(`Save as, in ${store.name}`, { value: from.path ?? join(newDir(), "script.tl") })
+  if (!path || !(path = cleanPath(path))) return
+  if (path === from.path) return save()
+  const open = docs.find(d => d.path === path)
+  if (open) { setStatus(`${path} is open already, save there or close it`, { kind: "bad" }); return }
+  const d = newDoc({ path, vm: vmPathOf(path), name: nameOf(path), eol: from.eol, plain: !isHotel(path) }, "")
+  d.saved = view.state.doc
+  if (!await saveDoc(d)) return
+  docs.push(d)
+  showDoc(d)
+  setStatus(`saved ${path}`)
+}
+// back to the file as it is now, dropping what was not saved
+async function revert(d = current) {
+  if (!d.path) return
+  const res = await trying(`cannot revert ${d.name}`, () => store.read(d.path))
+  if (!res) return
+  if (res.text === undefined) { setStatus(`${d.path} ${res.missing ? "is no longer there" : `is ${res.binary}`}`, { kind: "bad" }); return }
+  takeText(d, res)
+  setStatus(`${d.path} as it was saved`)
+}
+// d gets the text of its file (undo still goes back)
+function takeText(d, res) {
+  const now = textNow(d), text = Text.of(res.text.split(/\r\n?|\n/))
+  d.saved = text; d.version = res.version; d.stale = false
+  if (!now.eq(text)) {
+    // only what differs, so the cursor and the values above and below stay
+    const a = now.toString(), b = text.toString()
+    let from = 0, end = 0
+    while (from < a.length && from < b.length && a[from] === b[from]) from++
+    while (end < a.length - from && end < b.length - from && a[a.length - 1 - end] === b[b.length - 1 - end]) end++
+    const changes = { from, to: a.length - end, insert: b.slice(from, b.length - end) }
+    if (d === current) view.dispatch({ changes })
+    else if (d.state) d.state = d.state.update({ changes }).state
+  }
+  if (wasm) wasm.putFile(d.vm, res.text)
+  keep(d)
+  showFile(); showFiles()
+}
+function download() {
+  const a = el("a")
+  a.href = URL.createObjectURL(new Blob([toFile(current)], { type: "text/plain" }))
+  a.download = /\./.test(current.name) ? current.name : current.name + ".tl"
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000)
 }
 
-async function saveAs() {
-  const name = prompt(`Save as, relative to ${loaded.cwd}`, "script.tl")
-  if (!name) return
-  const source = view.state.doc.toString()
-  let res = await post("/saveas", { name, source })
-  if (res.exists) {
-    if (!confirm(`${res.exists} already exists. Replace it?`)) return
-    res = await post("/saveas", { name, source, overwrite: true })
+// ---- opening and showing files ----
+async function openFile(path) {
+  let d = docs.find(d => d.path === path)
+  if (!d) {
+    const res = await trying(`cannot open ${path}`, () => store.read(path))
+    if (!res) return false
+    if (res.binary) { setStatus(`${path}: ${res.binary}`, { kind: "note" }); return false }
+    d = docs.find(d => d.path === path) // clicked twice
+    if (!d) {
+      if (res.missing) { setStatus(`${path} is not there`, { kind: "bad" }); return false }
+      d = newDoc({ path, vm: vmPathOf(path), name: nameOf(path), version: res.version, plain: !isHotel(path),
+        eol: /\r\n/.test(res.text) && !/(^|[^\r])\n/.test(res.text) ? "\r\n" : "\n" }, res.text)
+      docs.push(d)
+    }
   }
-  if (res.saved) { file = res.file; path = res.path; dirty = false; showFile(); keep() }
-  setStatus(res.error ?? `saved ${res.saved}`)
+  showDoc(d)
+  return true
 }
+const stateFor = d => {
+  const kept = d.path ? takeKept(d) : null
+  return EditorState.create({ doc: kept ?? d.saved, extensions: d.plain ? plainExtensions : hotelExtensions })
+}
+function showDoc(d) {
+  if (d === current) { view.focus(); return }
+  clearTimeout(editTimer); clearTimeout(outsideTimer); clearTimeout(heldTimer)
+  if (docs.includes(current)) {
+    keep()
+    // (its values are those of a run that is over once another file runs)
+    clearResults("")
+    current.state = view.state
+    current.scroll = view.scrollSnapshot()
+  }
+  latest++ // what the runs of the other file answer is not for this one
+  setStatus("")
+  current = d
+  heldLine = 0; asked = false
+  seenByPath = new Map()
+  view.setState(d.state ?? stateFor(d))
+  d.state = null
+  if (d.scroll) view.dispatch({ effects: d.scroll })
+  setCodeCh()
+  startMode(d)
+  showMode(); showFile(); showFiles()
+  if (store) history.replaceState(null, "", d.path ? "#" + d.path.split("/").map(encodeURIComponent).join("/") : location.pathname + location.search)
+  startDoc()
+  view.focus()
+}
+// run it as it shows, if it does that by itself
+function startDoc() {
+  if (current.plain) { showStats(""); return }
+  if (current.mode !== "manual") { run("all"); return }
+  showStats("not run")
+  // what the server knows the names of the script by is of this file from now on
+  post("/run", { source: "", switch: true, mode: "all", path: current.vm }).catch(() => {})
+}
+async function closeDoc(d) {
+  if (isDirty(d) && !await question(`Close ${d.name} without saving?`, { ok: "Close" })) return
+  if (d.path) try { forget(d) } catch (e) {}
+  const at = docs.indexOf(d)
+  docs.splice(at, 1)
+  if (d === current) showDoc(docs[Math.max(0, at - 1)])
+  showFiles()
+}
+// text of the scratch file this browser kept that is not in it: the server was gone while it was typed, or the file
+// was changed elsewhere since (then this is older), so it asks
+async function offerKept(d) {
+  let kept = null, at = null
+  try { kept = localStorage.getItem(keptKey(d)); at = new Date(localStorage.getItem(keptKey(d) + ":time") ?? 0) } catch (e) {}
+  if (kept === null || kept === d.saved.toString() || current !== d) return
+  if (await question(`This browser kept another text of the scratch file, of ${at.toLocaleString()}. Replace the scratch file by that?`, { ok: "Replace" }))
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: kept } })
+  else forget(d)
+}
+
+// files changed by something else (an editor, git): one without unsaved edits shows the new text, any other is marked,
+// and saving it asks
+let checking = false
+async function checkFiles() {
+  const open = docs.filter(d => d.path && d.version !== null)
+  if (checking || document.hidden || !open.length) return
+  checking = true
+  try {
+    const before = open.map(d => d.version), now = await store.versions(open.map(d => d.path))
+    let changed = false
+    for (const [i, d] of open.entries()) {
+      if (d.version !== before[i] || now[i] === before[i]) continue // the same, or saved meanwhile
+      if (now[i] === null) {
+        d.version = null
+        setStatus(`${d.path} was deleted, saving makes it again`, { kind: "bad", ms: 15000 })
+      } else if (isDirty(d)) {
+        if (!d.stale) setStatus(`${d.path} was changed by something else, and has unsaved edits here`, { kind: "bad", ms: 15000 })
+        d.stale = true
+      } else {
+        const res = await store.read(d.path)
+        if (res.text !== undefined && !isDirty(d)) { takeText(d, res); changed ||= d !== current }
+      }
+      showFile(); showFiles()
+    }
+    // the script can use a file that changed
+    if (changed && !current.plain && current.mode !== "manual") run("all")
+  } catch (e) { /* not reachable now */ }
+  checking = false
+}
+if (store) {
+  const timer = setInterval(checkFiles, wasm ? 10000 : 2000)
+  cleanups.push(() => clearInterval(timer))
+  onWin("focus", () => { checkFiles(); if (!filesEl.hidden) listAgain() })
+}
+
+// ---- the list of files ----
+// at the left: the open files, and below them those in the store, a directory at a time
+const FILES_KEPT = "tleditor-files:"
+const SKIPPED = name => /^(\.git|\.hg|\.svn|node_modules|target)$/.test(name)
+const filesEl = el("aside", "hotel-files"), filesButton = el("button", "hotel-files-button", "Files")
+const names = new Map() // directory -> its entries
+const opened = new Set([""]) // directories that show what is in them
+filesEl.hidden = true
+if (store) {
+  // (the page has the editor in its body; the files go next to it)
+  const main = el("div", "hotel-main")
+  root.before(main)
+  main.append(filesEl, root)
+  filesButton.title = `the files in ${store.name} (${modKey("B")})`
+  filesButton.onmousedown = e => e.preventDefault()
+  filesButton.onclick = () => toggleFiles()
+  document.querySelector(".hotel-page header")?.prepend(filesButton)
+}
+function toggleFiles(on = filesEl.hidden, remember = true) {
+  filesEl.hidden = !on
+  filesButton.classList.toggle("on", on)
+  if (remember) try { localStorage.setItem(FILES_KEPT + location.pathname, on ? "open" : "closed") } catch (e) {}
+  if (on) { showFiles(); listAgain() }
+}
+// list a directory again, or all that show
+async function listAgain(dir) {
+  if (!store) return
+  allFiles = null
+  if (filesEl.hidden) return
+  const dirs = dir === undefined ? [...opened] : [dir]
+  await Promise.all(dirs.map(async d => {
+    try { names.set(d, await store.list(d)) }
+    catch (e) {
+      names.delete(d)
+      if (d) opened.delete(d)
+      else setStatus(`cannot list the files: ${e.message ?? e}`, { kind: "bad" })
+    }
+  }))
+  showFiles()
+}
+// where a new file goes: next to the one that shows
+const newDir = () => current.path ? dirOf(current.path) : ""
+function fileRow(cls, depth, name, click, buttons = []) {
+  const row = el("div", "file-row " + cls), text = el("button", "file-name", name)
+  text.style.paddingLeft = `${10 + depth * 12}px`
+  text.onclick = click
+  row.append(text, ...buttons.map(([label, title, run]) => {
+    const b = el("button", "file-do", label)
+    b.title = title; b.setAttribute("aria-label", title)
+    b.onclick = e => { e.stopPropagation(); run() }
+    return b
+  }))
+  return row
+}
+function showFiles() {
+  if (!store || filesEl.hidden) return
+  const top = filesEl.scrollTop, rows = []
+  rows.push(el("div", "files-head", "Open"))
+  for (const d of docs) {
+    const dirty = isDirty(d)
+    const row = fileRow("open" + (d === current ? " current" : "") + (dirty ? " dirty" : "") + (d.stale ? " stale" : ""), 0, d.name, () => showDoc(d),
+      d.path ? [...dirty ? [["\u2193", `save ${d.path}`, async () => { if (await saveDoc(d)) setStatus(`saved ${d.path}`) }]] : [], ["\u00d7", `close ${d.path}`, () => closeDoc(d)]] : [])
+    row.title = (d.path ?? "not in a file") + (d.stale ? ": changed by something else, and here" : dirty ? ": not saved" : "")
+    rows.push(row)
+  }
+  const head = el("div", "files-head", store.name)
+  for (const [label, title, run] of [["+", "new file", () => newFile("")], ["+/", "new directory", () => newFolder("")], ["\u21bb", "list the files again", () => listAgain()]]) {
+    const b = el("button", "file-do", label)
+    b.title = title; b.setAttribute("aria-label", title); b.onclick = run
+    head.append(b)
+  }
+  rows.push(head)
+  const add = (dir, depth) => {
+    const all = names.get(dir)
+    if (!all) return
+    for (const e of [...all.filter(e => e.dir), ...all.filter(e => !e.dir)]) {
+      const path = join(dir, e.name)
+      const both = [["\u270e", `rename ${path}`, () => renameFile(path)], ["\u00d7", `delete ${path}`, () => deleteFile(path, e.dir)]]
+      if (!e.dir) {
+        const d = docs.find(d => d.path === path)
+        rows.push(fileRow("file" + (d === current ? " current" : "") + (d && isDirty(d) ? " dirty" : ""), depth, e.name, () => openFile(path), both))
+        continue
+      }
+      const on = opened.has(path)
+      rows.push(fileRow("dir", depth, (on ? "\u25be " : "\u25b8 ") + e.name, () => {
+        if (on) { opened.delete(path); showFiles() }
+        else { opened.add(path); names.has(path) && showFiles(); listAgain(path) }
+      }, [["+", `new file in ${path}`, () => newFile(path)], ...both]))
+      if (on) add(path, depth + 1)
+    }
+  }
+  add("", 0)
+  filesEl.replaceChildren(...rows)
+  filesEl.scrollTop = top
+}
+const showIn = dir => { for (let d = dir; d; d = dirOf(d)) opened.add(d) }
+async function newFile(dir = newDir()) {
+  let path = await question("New file", { value: dir ? dir + "/" : "", select: "end" })
+  if (!path || !(path = cleanPath(path))) return
+  const res = await trying(`cannot make ${path}`, () => store.write(path, "", null))
+  if (!res) return
+  if (res.conflict) setStatus(`${path} exists already`, { kind: "note" })
+  showIn(dirOf(path))
+  if (wasm) mount()
+  await openFile(path)
+  listAgain()
+}
+async function newFolder(dir = newDir()) {
+  let path = await question("New directory", { value: dir ? dir + "/" : "", select: "end" })
+  if (!path || !(path = cleanPath(path))) return
+  if (await trying(`cannot make ${path}`, async () => { await store.mkdir(path); return true })) { showIn(path); listAgain() }
+}
+async function renameFile(path = current.path) {
+  let to = await question(`Rename ${path}`, { value: path, ok: "Rename" })
+  if (!to || !(to = cleanPath(to)) || to === path) return
+  if (!await trying(`cannot rename ${path}`, async () => { await store.rename(path, to); return true })) return
+  // the open files that were it, or in it
+  let moved = false
+  for (const d of docs) {
+    if (!d.path || (d.path !== path && !d.path.startsWith(path + "/"))) continue
+    try { forget(d) } catch (e) {}
+    d.path = to + d.path.slice(path.length)
+    d.vm = vmPathOf(d.path); d.name = nameOf(d.path)
+    // the version can go with where it is, on a server
+    if (!isDirty(d)) d.version = (await store.versions([d.path]).catch(() => [d.version]))[0]
+    moved ||= d === current
+    keep(d)
+  }
+  if (wasm) mount()
+  if (moved) {
+    history.replaceState(null, "", "#" + current.path.split("/").map(encodeURIComponent).join("/"))
+    startDoc()
+  }
+  showIn(dirOf(to))
+  showFile(); showFiles(); listAgain()
+  setStatus(`renamed to ${to}`)
+}
+async function deleteFile(path = current.path, dir = false) {
+  if (!await question(`Delete ${path}? It cannot be undone.`, { ok: "Delete" })) return
+  if (!await trying(`cannot delete ${path}`, async () => { await store.remove(path); return true })) return
+  if (wasm) mount()
+  const d = docs.find(d => d.path === path)
+  if (d) { d.saved = textNow(d); d.version ??= ""; await closeDoc(d) }
+  listAgain()
+  setStatus(`deleted ${path}`)
+}
+// open a file by (a part of) its name, in the palette
+let allFiles = null
+async function pickFile() {
+  openPalette([])
+  paletteInput.placeholder = "looking for files\u2026"
+  allFiles ??= await hotelFiles.walk(store, SKIPPED)
+  if (paletteEl.hidden) return
+  const here = docs.map(d => d.path).filter(p => p && p !== current.path).reverse()
+  const all = [...here, ...allFiles.filter(p => !here.includes(p))]
+  paletteInput.placeholder = "a part of the name of a file"
+  palettePicks = all.map(path => ({ id: path, title: path, run: () => openFile(path) }))
+  showPalette()
+}
+
 // save, have the server replace itself with a fresh tl (same binary, file and port, see reload in
 // server.tl), and reload the page once the new one answers: for working on the editor or tl itself.
 // The server's boot id tells the new one from the old one, so no guessing how long a restart takes
@@ -4159,7 +4647,7 @@ if (isPage && !wasm && upgradeEl) buildTimer = setInterval(async () => {
   if (!res) return // not reachable, or reloading
   const n = res.changed.length
   upgradeEl.hidden = !n
-  upgradeEl.title = n ? `tl or the editor changed (${res.changed.slice(0, 3).join(", ")}${n > 3 ? ` and ${n - 3} more` : ""}): save and reload the editor to upgrade` : ""
+  upgradeEl.title = n ? `tl or the editor changed (${res.changed.slice(0, 3).join(", ")}${n > 3 ? ` and ${n - 3} more` : ""}): reload the editor to upgrade (what is not saved is kept)` : ""
 }, 1000)
 // the browser build served by web/dev.tl, which builds it again when a source changes: the
 // page knows its build (HOTEL_BUILD), dev.json says the newest, what changed in each build since,
@@ -4180,24 +4668,23 @@ if (isPage && wasm && window.HOTEL_BUILD && upgradeEl) {
   onWin("pagehide", () => clearInterval(buildTimer))
 }
 async function saveAndReload() {
-  if (wasm) { keep(); location.reload(); return }
+  for (const d of docs) if (isDirty(d) || !d.path) keep(d)
+  if (wasm) { leaving = true; location.reload(); return }
   const boot = await fetch("/boot").then(r => r.text()).catch(() => null)
-  const res = await post("/reload", { source: view.state.doc.toString() }).catch(e => ({ error: String(e) }))
+  const res = await post("/reload", { scratch: docs.filter(isScratch).map(d => textNow(d).toString())[0] }).catch(e => ({ error: String(e) }))
   if (!res.reloading) { setStatus(`save and reload: ${res.error ?? "the server did not reload"}`); return }
-  dirty = false; showFile(); keep()
-  setStatus("saved, reloading the editor\u2026")
+  leaving = true
+  setStatus("reloading the editor\u2026")
   const until = Date.now() + 15000
   while (Date.now() < until) {
     await new Promise(r => setTimeout(r, 250))
     const now = await fetch("/boot").then(r => r.ok ? r.text() : null).catch(() => null)
     if (now && now !== boot) { location.reload(); return }
   }
+  leaving = false
   setStatus("the editor did not come back: see the terminal where tl runs")
 }
-const view = new EditorView({
-  parent: editorParent,
-  doc: loaded.source,
-  extensions: [
+const hotelExtensions = [
     enterKeys,
     basicSetup,
     tabKeys,
@@ -4240,7 +4727,7 @@ const view = new EditorView({
         // the focused run runs again as written now
         focused.pos = u.changes.mapPos(focused.pos)
         focused.changes = focused.changes.compose(u.changes)
-        if (!dirty) { dirty = true; showFile() }
+        showFile()
         keepSoon()
         clearTimeout(editTimer)
         editTimer = setTimeout(() => run("focusEdit"), EDIT_DELAY)
@@ -4249,18 +4736,22 @@ const view = new EditorView({
       const pf = pausedEditFrame(u)
       if (pf) {
         focusPausedEdit(pf, u)
-        if (!dirty) { dirty = true; showFile() }
+        showFile()
         keepSoon()
         return
       }
       if (stopped) exitStop(false) // the edit runs again
-      if (!dirty) dirty = true
       showFile()
       keepSoon()
       scheduleRuns()
     }),
-  ],
-})
+]
+// a file that is no hotel code: only its text (the fields are there as commands look at them, and stay empty)
+const plainExtensions = [
+  enterKeys, basicSetup, tabKeys, indentUnit.of(" ".repeat(INDENT)), results, runWidgets, seenTypes, scopes, cachedMarks, notRunLines, parseErrorMarks,
+  EditorView.updateListener.of(u => { if (u.docChanged) { showFile(); keepSoon() } }),
+]
+const view = new EditorView({ parent: editorParent, state: EditorState.create({ doc: loaded.source, extensions: hotelExtensions }) })
 // the width of a character of the code, for what shows at an indentation (see .live-after)
 const setCodeCh = () => view.dom.style.setProperty("--code-ch", `${view.defaultCharacterWidth}px`)
 setCodeCh()
@@ -4270,7 +4761,10 @@ if (isEmbed) {
 }
 document.fonts?.ready.then(() => { view.requestMeasure(); setTimeout(setCodeCh, 50) })
 function restart() {
+  if (current.plain) return
   clearTimeout(editTimer); stopped = null; focused = null
+  asked = true
+  mount() // read the files again too
   const line = breakpointLine(view.state)
   if (line) runTo(line, true)
   else run("restart")
@@ -4278,9 +4772,15 @@ function restart() {
 function reset() {
   if (view.state.doc.toString() === initialSource) return
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: initialSource } })
-  dirty = false
   showFile()
   restart()
+}
+function runNow() {
+  if (current.plain) return
+  clearTimeout(editTimer)
+  asked = true
+  setStatus("")
+  run("all")
 }
 if (restartEl) restartEl.onclick = restart
 if (resetButton) resetButton.onclick = reset
@@ -4301,7 +4801,7 @@ onWin("keydown", e => {
   if (!plainF2 && !r) return
   e.preventDefault(); e.stopPropagation()
   view.focus()
-  selectSameNames(view)
+  if (!current.plain) selectSameNames(view)
 }, { capture: true })
 // browsers show only their own text when leaving a page with unsaved changes, so after Safari
 // reloaded (Cmd-R does, the page cannot stop it) a hint says how to rename instead
@@ -4315,9 +4815,9 @@ if (isPage && SAFARI && performance.getEntriesByType("navigation")[0]?.type === 
 // type in the palette to run it at once (Cmd-K j n goes to the next use of the name at the cursor),
 // shortcut: its own key. Cmd-. runs the last command that went somewhere (nav) again, so after
 // Cmd-K j n, Cmd-. goes on to the use after that; the palette then shows it first, as "Repeat: …" with keys "."
-const modKey = k => MAC ? "⌘" + k : "Ctrl-" + k
 const nameHere = state => nameAtPos(state, state.selection.main.head)
 const notOnName = "the cursor is not on a name"
+const needsFile = () => current.path ? null : "this text is not in a file yet"
 const needsDefinition = state => { const n = nameHere(state); return !n ? notOnName : definitionOf(state, n) ? null : `${keyLabel(n)} is not defined in this file` }
 const needsUses = state => { const n = nameHere(state); return !n ? notOnName : sameName(state, n).length > 1 ? null : `${keyLabel(n)} is used only here` }
 const needsErrors = state => errorLines(state).length ? null : "there are no errors"
@@ -4325,14 +4825,29 @@ const needsClipboard = () => navigator.clipboard?.readText ? null : "this browse
 const COMMANDS = [
   ...(isPage
     ? [
-        { id: "save", title: "Save", keys: "ss", shortcut: modKey("S"), run: () => save() },
-        { id: "saveAs", title: "Save as…", keys: "sn", run: () => saveAs() },
+        // without a place for files there is nothing to save to
+        ...(store ? [
+          { id: "save", title: "Save", keys: "ss", shortcut: modKey("S"), any: true, run: () => save() },
+          { id: "saveAs", title: "Save as…", keys: "sn", any: true, run: () => saveAs() },
+          { id: "saveAll", title: "Save all files", keys: "sa", any: true, when: () => docs.some(isDirty) ? null : "all files are saved", run: () => saveAll() },
+          { id: "revert", title: "Revert to the saved file", keys: "sr", any: true, when: () => needsFile() ?? (isDirty(current) ? null : "it is as it was saved"), run: () => revert() },
+          { id: "openFile", title: "Open a file by name…", keys: "oo", shortcut: modKey("P"), any: true, run: () => pickFile() },
+          { id: "newFile", title: "New file…", keys: "on", any: true, run: () => newFile() },
+          { id: "newFolder", title: "New directory…", keys: "od", any: true, run: () => newFolder() },
+          { id: "renameFile", title: "Rename the file…", keys: "or", any: true, when: () => needsFile(), run: () => renameFile() },
+          { id: "deleteFile", title: "Delete the file…", keys: "ox", any: true, when: () => needsFile(), run: () => deleteFile() },
+          { id: "closeFile", title: "Close the file", keys: "oc", any: true, when: () => needsFile(), run: () => closeDoc(current) },
+          { id: "files", title: () => filesEl.hidden ? "Show the files" : "Hide the files", keys: "of", shortcut: modKey("B"), any: true, run: () => toggleFiles() },
+        ] : [{ id: "download", title: "Download the text as a file", keys: "sd", any: true, run: () => download() }]),
+        { id: "run", title: "Run what changed", keys: "ru", shortcut: modKey("Enter"), run: () => runNow() },
+        ...Object.keys(MODES).map(m => ({ id: "mode-" + m, title: { auto: "Run on every edit", tests: "Run only the tests on every edit", manual: "Run only when asked" }[m],
+          keys: { auto: "ra", tests: "rt", manual: "rm" }[m], when: () => current.mode === m && current.chosen ? "it does" : null, run: () => setMode(m) })),
       ]
     : [
         { id: "reset", title: "Reset to original snippet", keys: "rs", when: () => view.state.doc.toString() === initialSource ? "nothing changed" : null, run: () => reset() },
       ]),
   { id: "restart", title: "Re-run: run the whole script from scratch", keys: "rr", run: () => restart() },
-  { id: "rename", title: "Rename", keys: "rn", shortcut: modKey("R"), when: needsDefinition, run: selectSameNames },
+  { id: "rename", title: "Rename the name at the cursor", keys: "rn", shortcut: modKey("R"), when: needsDefinition, run: selectSameNames },
   { id: "format", title: state => state.selection.main.empty ? "Format the file" : "Format the selected lines", keys: "fm", run: formatCode },
   { id: "paste", title: "Paste", keys: "pp", shortcut: modKey("V"), when: needsClipboard, run: view => pasteFromClipboard(view, "plain") },
   { id: "pasteIndent", title: "Paste and indent", keys: "pi", when: needsClipboard, run: view => pasteFromClipboard(view, "indent") },
@@ -4359,7 +4874,14 @@ function repeatCommand() {
   const c = lastNav && COMMANDS.find(c => c.id === lastNav)
   return c && { id: "repeat", title: state => "Repeat: " + titleOf(c, state), keys: ".", shortcut: modKey("."), when: c.when, run: c.run }
 }
-const commandsNow = () => { const r = repeatCommand(); return r ? [r, ...COMMANDS] : COMMANDS }
+const PLAIN = new Set(["paste", "join", "up", "down", "find", "line"]) // those for a file that is no hotel code, besides any
+let palettePicks = null // what to choose from instead of the commands (see pickFile)
+const commandsNow = () => {
+  if (palettePicks) return palettePicks
+  if (current.plain) return COMMANDS.filter(c => c.any || PLAIN.has(c.id))
+  const r = repeatCommand()
+  return r ? [r, ...COMMANDS] : COMMANDS
+}
 function runCommand(c) {
   const why = c.when?.(view.state)
   if (why) { setStatus(`${titleOf(c, view.state)}: ${why}`); return }
@@ -4394,7 +4916,7 @@ function errorLines(state) {
     if (v.spec.stale || r.unrun) return
     const at = r.hint?.line ?? r.errorAt?.line
     if (at >= 1 && at <= doc.lines) lines.add(at)
-    else if ((r.status === "error" || r.status === "limit") && !r.trace) lines.add(doc.lineAt(from).number)
+    else if ((r.status === "error" || r.status === "limit" || r.status === "fail") && !r.trace) lines.add(doc.lineAt(from).number)
     else if (r.trace && r.status === "error" && r.origin) lines.add(doc.lineAt(to).number)
   })
   return [...lines].sort((a, b) => a - b)
@@ -4491,7 +5013,9 @@ document.body.append(paletteEl)
 const paletteInput = paletteEl.querySelector("input"), paletteList = paletteEl.querySelector(".hotel-palette-list")
 let paletteFrom = null, paletteItems = [], paletteAt = 0
 const fuzzy = (q, text) => { let i = 0; for (const ch of text.toLowerCase()) if (ch === q[i]) i++; return i === q.length }
-function openPalette() {
+function openPalette(picks = null) {
+  palettePicks = picks
+  paletteInput.placeholder = "a command, or its keys"
   paletteFrom = view.state
   paletteInput.value = ""
   paletteEl.hidden = false
@@ -4508,6 +5032,12 @@ function showPalette() {
   const all = commandsNow().map(c => ({ c, title: titleOf(c, paletteFrom), why: c.when?.(paletteFrom) ?? null }))
   const byKeys = q ? all.filter(it => it.c.keys?.startsWith(q)) : []
   paletteItems = [...byKeys, ...all.filter(it => !byKeys.includes(it) && (!lower || fuzzy(lower, it.title)))]
+  if (palettePicks && lower) {
+    // files: those with the text in their name first, then in their path
+    const rank = it => { const p = it.title.toLowerCase(); return nameOf(p).startsWith(lower) ? 0 : nameOf(p).includes(lower) ? 1 : p.includes(lower) ? 2 : 3 }
+    paletteItems.sort((a, b) => rank(a) - rank(b))
+  }
+  if (palettePicks) paletteItems = paletteItems.slice(0, 200)
   paletteAt = Math.max(0, paletteItems.findIndex(it => !it.why))
   paletteList.replaceChildren(...paletteItems.map((it, k) => {
     const row = el("div", "palette-item" + (it.why ? " off" : ""))
@@ -4521,7 +5051,7 @@ function showPalette() {
     row.onclick = () => choose(it.c)
     return row
   }))
-  if (!paletteItems.length) paletteList.append(el("div", "palette-empty", "no command like that"))
+  if (!paletteItems.length) paletteList.append(el("div", "palette-empty", palettePicks ? "no file like that" : "no command like that"))
   markPalette()
 }
 function markPalette() {
@@ -4552,6 +5082,8 @@ if (commandsButton) {
 onWin("keydown", e => {
   if (!isActive()) return
   if (!isMod(e) || e.altKey || e.shiftKey) return
+  if (store && e.key.toLowerCase() === "p") { e.preventDefault(); e.stopPropagation(); pickFile(); return }
+  if (store && e.key.toLowerCase() === "b") { e.preventDefault(); e.stopPropagation(); toggleFiles(); return }
   if (e.key.toLowerCase() === "k") {
     e.preventDefault(); e.stopPropagation()
     if (paletteEl.hidden) openPalette()
@@ -4564,8 +5096,9 @@ onWin("keydown", e => {
   }
 }, { capture: true })
 
+startMode(firstDoc)
+showMode()
 showFile()
-if (isPage) offerKept()
 showRuns()
 if (opts.autofocus ?? isPage) view.focus()
 if (session) {
@@ -4590,8 +5123,28 @@ if (session) {
       if (focused) { focused = null; showStopBar() }
     },
   })
-} else {
+} else if (!store) {
   run("restart")
+} else {
+  // the file in the address (after a reload), else the one tl was started with
+  let kept = null
+  try { kept = localStorage.getItem(FILES_KEPT + location.pathname) } catch (e) {}
+  const at = decodeURIComponent(location.hash.slice(1)), start = loaded.files?.start
+  showIn(dirOf(at || start || ""))
+  toggleFiles(kept ? kept === "open" : !!loaded.files?.open, false)
+  if (start) {
+    // that is what the page shows now: it becomes the doc of the file
+    const res = await store.read(start).catch(() => null)
+    Object.assign(firstDoc, { path: start, vm: vmPathOf(start), name: nameOf(start), version: res?.version ?? null, plain: !isHotel(start), mode: null, chosen: false,
+      eol: res?.text && /\r\n/.test(res.text) && !/(^|[^\r])\n/.test(res.text) ? "\r\n" : "\n" })
+    view.setState(stateFor(firstDoc))
+    startMode(firstDoc); showMode(); showFile(); showFiles()
+    // the scratch file is always there
+    docs.unshift(newDoc({ vm: loaded.scratchPath, name: "scratch" }, loaded.scratchSource))
+  }
+  if (!at || at === start || !await openFile(at)) { if (current.plain || current.mode === "manual") startDoc(); else run("restart") }
+  showFiles()
+  if (!wasm && isScratch(current)) offerKept(current)
 }
 if (isPage) {
   const pruneTimer = setTimeout(pruneKept, 60 * 1000)
@@ -4609,7 +5162,7 @@ return {
   run: () => restart(),
   reset: () => reset(),
   destroy() {
-    clearTimeout(editTimer); clearTimeout(keepTimer); clearTimeout(statusTimer)
+    clearTimeout(editTimer); clearTimeout(keepTimer); clearTimeout(statusTimer); clearTimeout(outsideTimer)
     if (buildTimer) clearInterval(buildTimer)
     for (const fn of cleanups) fn()
     view.destroy()

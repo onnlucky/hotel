@@ -167,6 +167,7 @@ Hovering a name shows its docs below its value, the same as the completion list 
 tl --editor                 # edit a scratch file
 tl --editor script.tl       # edit (or create) script.tl
 tl --editor script.tl 9000  # on another port
+tl --editor some/dir        # the files of a directory
 ```
 
 It prints the url to open, http://localhost:8017/ (or the next free port). In the repo, before
@@ -176,18 +177,36 @@ The server only listens on 127.0.0.1, it runs whatever code it is sent; to use i
 machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
 
 - Without a file you edit a scratch file, `~/.tlscratch.tl`, kept as you type and reopened next
-  time. "Save as" saves it under a name (relative to where tl was started) and from then on
-  edits that file. With a file, the bar shows its name (with a dot when unsaved) and
-  Cmd/Ctrl-S (or Save in the palette, Cmd-K) writes it.
+  time. "Save as" saves it under a name and from then on edits that file. With a file, the bar shows
+  its name (with a dot when unsaved) and Cmd/Ctrl-S (or Save in the palette, Cmd-K) writes it.
+- **Files** (Cmd-B) opens the files at the left: those that are open (a dot: not saved, red: also
+  changed by something else), and below them the directory tl was given, else where it was started, or
+  that of the file when it is not in there. Cmd-P opens a file by a part of its name. New, rename and
+  delete are there and in the palette; a directory is only deleted when it is empty. Files that are not
+  hotel (another ending than `.tl`) are edited as text and do not run; binary ones do not open.
+- A file changed by something else shows its new text, unless it has unsaved edits: then it is
+  marked, and saving asks before it replaces that. "Revert" goes back to the file.
+- A script finds the modules in its own directory (`helper.twice(1)` loads `helper.tl` next to it),
+  with their unsaved edits when they are open; it runs again when one changes. (`tl script.tl` itself
+  looks there too.)
 - The bar at the top: `hotel`, the file, and under it how many statements ran and how long that
   took (and `cached io` / `cached random`, see below); on the right **Commands**, **Re-run** and
-  **Reference** (and a green ↻ before them when tl or the editor changed, see Save and reload). Between them a status message (saved, a jump, disconnected, a hint) that goes after a
+  **Reference** (and a green ↻ before them when tl or the editor changed, see Reload). Between them a status message (saved, a jump, disconnected, a hint) that goes after a
   while or on a click; it never moves the buttons or changes the bar's height.
-- Closing or reloading the page with unsaved changes to a file asks first. Browsers only allow
-  their own question there ("Leave site?"): leave discards, stay keeps the page open to save.
-- What you type is also kept in the browser's localStorage, under `tleditor:<absolute path>`, with
-  when it was kept under `tleditor:<absolute path>:time`. Opening a file whose text differs from
-  what the browser kept for it asks to restore that text; Cancel keeps the file and forgets it.
+- When it runs is next to Re-run. **Auto**: on opening and on every edit. **Tests**: the same, but of
+  the bare statements only its `test "..."`s (and asserts) run; what they need, `x = ...`, runs too, the
+  others are dimmed. Tests show ✓ or why they fail. **Manual**: on Cmd-Enter, or Re-run.
+  A file with a test starts in Tests, any other in Auto, the scratch file always in Auto.
+  Nobody asked for those first runs, so one that is about to change something outside (write, rename or
+  delete a file, start a program, open or listen on a socket, a http request that is no GET) is stopped
+  just before: nothing it did stays, the file goes to Manual, and the bar says which line would do what.
+  Reading and `http.get` are fine, they are replayed (see below). Once you pick a mode yourself (kept
+  per file in this browser) or run it with Cmd-Enter or Re-run, nothing is stopped; tests may
+  always change things.
+- Closing or reloading the page with unsaved changes to a file asks first (the browser's own question).
+- What you type and did not save is also kept in the browser's localStorage, under
+  `tleditor:<absolute path>`, with when (`:time`) and the version of the file it changes (`:version`).
+  Opening the file shows it again as unsaved edits, and says so. The scratch file is always kept.
   A minute after the page opens, what was kept more than a month (30 days) ago is removed.
   The browser build (on the Rust VM in wasm) has no file system to keep the scratch file in: it
   starts from what the browser kept, or in a browser that kept nothing, from a short demo,
@@ -277,14 +296,18 @@ machine, forward the port over ssh (`ssh -L 8017:localhost:8017 host`).
   | `r n` | rename (Cmd-R) | | `j l` | join lines (Cmd-J) |
   | `f m` | format | | `t c` | comment or uncomment (Cmd-/) |
   | `p p` | paste (Cmd-V) | | `m u` / `m d` | move lines up / down (Cmd-Up, Cmd-Down) |
+  | `s a` / `s r` | save all / revert to the saved file | | `o o` | open a file by name (Cmd-P) |
+  | `o n` / `o d` | new file / directory | | `o f` | show or hide the files (Cmd-B) |
+  | `o r` / `o x` / `o c` | rename / delete / close the file | | `r a` / `r t` / `r m` | run: auto / tests / manual |
+  | `r u` | run what changed (Cmd-Enter) | | `s d` | download (when there is nothing to save to) |
   | `p i` | paste and indent | | `f r` | find and replace (Cmd-F) |
   | `p t` | paste and translate | | `g l` | go to line |
   | `v f` / `v s` | show the first / second run of every body | | `.` | repeat the last jump (Cmd-.) |
   | `v p` / `v l` | show the second last / last run of every body | | | |
-- Save and reload, for working on the editor or on tl itself: when the `tl` binary, a module
+- Reload, for working on the editor or on tl itself: when the `tl` binary, a module
   (`modules/*.tl`, `*.tlb`) or a file of the editor (`modules/live/*.tl`, `*.html`, `*.js`) changed
   since the server started (the page asks `/build` every second), a green ↻ shows before
-  Commands. Clicking it saves (the scratch file too), then
+  Commands. Clicking it keeps what is not saved (in the browser), then
   the server replaces itself with a fresh `tl --editor` of the same binary, file and port (an exec:
   same process, same terminal, Ctrl-C still stops it), and the page reloads once the new one
   answers. A new `server.tl`, `index.html`, `edits.js` or a rebuilt `tl` all take effect. When the
@@ -533,6 +556,23 @@ preview starts with `~` when it differs now. A `toString` for a preview runs in 
 read-only journal (`_journal_new(readonly=true)`): changing a var slot or mutable collection made
 before it, a mutable field, `io.effect` or print (`_journal_readonly()`) throws, random numbers
 leave the state alone. Tracing is off while it runs. Buffers are not guarded.
+
+Where the files are is apart from what runs them: `files.js` has the stores the page can use
+(`hotelFiles`, its head says what a store does), one for the files of `tl --editor` (`/files/list`, `read`,
+`write`, ... answered by `filestore.tl`, only below its directory) and one for WebDAV. The browser build uses
+that when the directory its page is served from answers `OPTIONS` with a `DAV` header: put the build in a WebDAV
+directory and it edits the files there (the ETag is the version). Scripts see them below `/files`: the VM asks
+the page for a listing or a file when a script looks there (`mount` in `web/hotel.js`, `MemFs::wants`), and what
+they write stays in memory. `node test/webdav.mjs target/web some/dir` serves one to try. Without a store
+there is no file list, and the commands to save, rename, revert and such are not there, only Download.
+
+`/run` has, next to the source, `path` (of the file), `unsaved` (the texts of the other open files that are not
+saved), `auto` (nobody asked for this run) and `tests`. An `auto` run has a guard on its tape
+(`_tape_guard(tape, true)`): the natives that change something outside, and `io` and `http`, call
+`outside` (`src/natives/journals.rs`; in hotel `_outside(what)`) first, which then stops the task, so no `catch` or `try`
+goes on, and keeps what it was for `_tape_outside(tape)`. The answer is `{outside: {what, line}}`; for a task that
+goes on after the run the page asks `/outside`. Requests from another website (a `Host` or `Origin` that is
+not the server's own) get a 403.
 
 Files: `server.tl` splits the script into statements, runs and caches them and serves the
 page; `index.html` is the CodeMirror 6 editor (loaded from esm.sh, pinned by an import map);

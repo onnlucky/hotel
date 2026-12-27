@@ -15,6 +15,7 @@ use crate::value::Value;
 use crate::vm::{downcast_opaque, Delivery, Flow, NativeFn, NativeFrame, Opaque, Step, Vm};
 
 use super::core::is_jump;
+use super::journals::outside;
 
 // ---- streams ----
 
@@ -312,6 +313,11 @@ fn writer_write(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if buf.size() == 0 {
         return vm.fail("write: failed: buffer empty");
     }
+    if s.is_file {
+        if let Some(stop) = outside(vm, || WRITES.into()) {
+            return stop;
+        }
+    }
     let size = buf.size();
     if s.writing.get() != 0 {
         let Some(bytes) = room(vm, &s, size) else { return Value::Null.into() };
@@ -321,6 +327,8 @@ fn writer_write(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     }
     Value::Int(size as i64).into()
 }
+/// what a write to a file that was there does, see outside
+const WRITES: &str = "write to a file";
 /// how many bytes writes may be put together to
 const MOST_MERGED: usize = 64 * 1024;
 /// where size more bytes can go that are written with those of the write that still waits for the host
@@ -354,6 +362,11 @@ fn writer_put(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if size == 0 {
         return Value::Null.into();
     }
+    if s.is_file {
+        if let Some(stop) = outside(vm, || WRITES.into()) {
+            return stop;
+        }
+    }
     let parts = values.items.iter().filter_map(part);
     if s.writing.get() != 0 {
         let Some(bytes) = room(vm, s, size) else { return Value::Null.into() };
@@ -382,6 +395,10 @@ fn write_last(vm: &mut Vm, s: &Gc<Stream>, buf: &Buffer) {
         return;
     }
     let bytes = buf.take(buf.size());
+    // (dropped then; the task ends at its next call)
+    if s.is_file && outside(vm, || WRITES.into()).is_some() {
+        return;
+    }
     if s.writing.get() != 0 {
         s.last.borrow_mut().extend_from_slice(&bytes);
     } else {
@@ -799,6 +816,11 @@ fn file_open(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Some(Value::Int(f)) if *f >= 0 => *f,
         _ => return vm.fail("expected flags"),
     };
+    if flags & (open_flags::CREAT | open_flags::TRUNC) != 0 {
+        if let Some(stop) = outside(vm, || format!("write {}", name)) {
+            return stop;
+        }
+    }
     let path = vm.host_path(&name);
     vm.host_request(Op::Open { path, flags }, move |vm, reply| -> Delivery {
         match reply {
@@ -889,6 +911,10 @@ impl NativeFrame for DirEach {
 /// a file system operation that gives null: mkdir, rmdir, unlink
 fn fs_op(vm: &mut Vm, args: &Gc<Args>, what: &'static str, op: fn(String) -> Op) -> Flow {
     let Some(name) = str_arg(args, 0) else { return vm.fail("expected a String") };
+    let verb = if what == "mkdir" { "make the directory" } else { "delete" };
+    if let Some(stop) = outside(vm, || format!("{} {}", verb, name)) {
+        return stop;
+    }
     let path = vm.host_path(&name);
     vm.host_request(op(path), move |vm, reply| -> Delivery {
         match reply {
@@ -909,6 +935,9 @@ fn io_unlink(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 /// _io_rename(from, to): rename a file or directory
 fn io_rename(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let (Some(from), Some(to)) = (str_arg(args, 0), str_arg(args, 1)) else { return vm.fail("expected a String") };
+    if let Some(stop) = outside(vm, || format!("rename {}", from)) {
+        return stop;
+    }
     let (from, to) = (vm.host_path(&from), vm.host_path(&to));
     vm.host_request(Op::Rename { from, to }, |vm, reply| -> Delivery {
         match reply {

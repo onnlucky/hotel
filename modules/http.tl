@@ -549,10 +549,12 @@ Server = {
     }
 }
 
-openstream = url ->
+openstream = method, url ->
+    # getting a page is no change outside, a live editor may do it by itself
+    if method != "GET" and method != "HEAD": _outside("send a $method to $(url.host)")
     if url.type == "https":
-        return ssl.Stream.new(io.Socket.open(url.host, url.port or 443), url.host)
-    return io.Socket.open(url.host, url.port or 80)
+        return ssl.Stream.new(io.Socket._connect(url.host, url.port or 443), url.host)
+    return io.Socket._connect(url.host, url.port or 80)
 
 #. send(method, url, body, userAgent, contentType, accept, stream=false, maxBody): send a request to a web server
 #. returns the body and the response, as two results; json is parsed, text a string, and anything else `Bytes`
@@ -585,7 +587,7 @@ readResponse = conn ->
 _send = method, url, body ->
     method = methodText(method)
     url = httpparser.url(url)
-    conn = openstream(url)
+    conn = openstream(method, url)
     catch: e -> try(conn.close); throw e
     conn.buffer
     conn.write(method + " " + url.request + " HTTP/1.0\r\n")

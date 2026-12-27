@@ -36,8 +36,9 @@ node test/bench/ab.mjs A B       # two built checkouts side by side, natively an
   binary path.
 - `tl` with no arguments starts the interactive REPL (`modules/commandline.tl`); without a terminal it
   runs its input the same way, a statement at a time: `echo "1 + 1" | tl` prints 2.
-- `tl --editor [file.tl] [port]` starts the live browser editor (`modules/live/`, its compiled
-  `server.tlb` when that is not older) and prints its url; without a file it edits a scratch file
+- `tl --editor [file.tl or directory] [port]` starts the live browser editor (`modules/live/`, its compiled
+  `server.tlb` when that is not older) and prints its url; it has a file list, and
+  runs files on edits, only their tests, or by hand (its README); without a file it edits a scratch file
   (`~/.tlscratch.tl`).
 - The same editor in the browser, on the VM in wasm (`wasm/`, a crate of its own using the root one):
   `web/build.sh` (`make web`) builds it into `target/web`; `./tl web/dev.tl [port]` (8018) serves that
@@ -157,7 +158,8 @@ starts), `_journal_undo(j)`; they record `var` slots, MutableLists, MutableSets 
 time a task changes them, so the live editor can put values back before re-running a statement.
 Tapes (`_tape_new`, `Task.new(tape=t)`) record outside effects so a re-run replays them:
 `io.effect(key, -> work)` in `modules/io.tl` wraps file, dir, stream, socket, command and http
-operations; `time()`/`localtime()` use the tape, `random` keeps its state in the journal
+operations; `_tape_guard(t, true)` stops a task on the tape that is about to change something outside
+(a new native or module function that does so calls `outside` / `_outside(what)` first); `time()`/`localtime()` use the tape, `random` keeps its state in the journal
 (`_random_seed(n)` reseeds). `_journal_exempt(v)` keeps a mutable collection out of all journals.
 `_journal_new(readonly=true)` records nothing: its tasks may only change values made after it, other
 changes (var slots, mutable collections and fields, `io.effect`) throw; the live editor runs a

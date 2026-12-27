@@ -12,7 +12,7 @@ use hotel::args::Args;
 use hotel::code::load_module;
 use hotel::heap::gc;
 use hotel::host::{Op, Reply, RunState};
-use hotel::memfs::MemFs;
+use hotel::memfs::{MemFs, Want};
 use hotel::value::{Str, Value};
 use hotel::vm::Vm;
 
@@ -103,10 +103,13 @@ struct State {
     vm: Option<Vm>,
     fs: MemFs,
     out: Vec<u8>,
+    /// commands that need something the page has to get first (see MemFs::wants), and what it was asked for
+    waiting: Vec<hotel::host::Command>,
+    wanted: Vec<Want>,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State { vm: None, fs: MemFs::new(), out: vec![] });
+    static STATE: RefCell<State> = RefCell::new(State { vm: None, fs: MemFs::new(), out: vec![], waiting: vec![], wanted: vec![] });
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
@@ -151,7 +154,73 @@ pub extern "C" fn hotel_out_len() -> usize {
 pub unsafe extern "C" fn hotel_put_file(path: *mut u8, path_len: usize, data: *mut u8, data_len: usize) {
     let path = text(path, path_len);
     let data = bytes(data, data_len);
-    with(|s| s.fs.put(&path, data));
+    with(|s| {
+        s.wanted.retain(|w| *w != Want::File(path.clone()));
+        s.fs.put(&path, data)
+    });
+}
+
+/// the files below path are elsewhere: the page gets them when they are needed (hotel_wanted). Again to forget
+/// what it gave
+///
+/// # Safety
+/// path is from hotel_alloc with that length, written, and not used again
+#[no_mangle]
+pub unsafe extern "C" fn hotel_mount(path: *mut u8, path_len: usize) {
+    let path = text(path, path_len);
+    with(|s| s.fs.mount(&path));
+}
+
+/// what the page has to get, once each, in the out buffer: lines of "names <directory>", to answer with
+/// hotel_put_names, or "file <path>", with hotel_put_file or hotel_no_file; and then hotel_run. The number of bytes
+#[no_mangle]
+pub extern "C" fn hotel_wanted() -> usize {
+    with(|s| {
+        let mut asked: Vec<Want> = vec![];
+        for want in s.waiting.iter().filter_map(|c| s.fs.wants(&c.op)) {
+            if !s.wanted.contains(&want) && !asked.contains(&want) {
+                asked.push(want);
+            }
+        }
+        let lines: Vec<String> = asked
+            .iter()
+            .map(|w| match w {
+                Want::Names(dir) => format!("names {}", dir),
+                Want::File(path) => format!("file {}", path),
+            })
+            .collect();
+        s.wanted.extend(asked);
+        s.out = lines.join("\n").into_bytes();
+        s.out.len()
+    })
+}
+
+/// what is in a directory below hotel_mount: lines of "d name" and "<size> name"
+///
+/// # Safety
+/// path and names are from hotel_alloc with that length, written, and not used again
+#[no_mangle]
+pub unsafe extern "C" fn hotel_put_names(path: *mut u8, path_len: usize, names: *mut u8, names_len: usize) {
+    let path = text(path, path_len);
+    let names = text(names, names_len);
+    let entries = names.lines().filter_map(|l| l.split_once(' ')).map(|(size, name)| (name.to_string(), size.parse().ok()));
+    with(|s| {
+        s.wanted.retain(|w| *w != Want::Names(path.clone()));
+        s.fs.put_dir(&path, entries.collect())
+    });
+}
+
+/// a file hotel_wanted asked for that the page could not get
+///
+/// # Safety
+/// path is from hotel_alloc with that length, written, and not used again
+#[no_mangle]
+pub unsafe extern "C" fn hotel_no_file(path: *mut u8, path_len: usize) {
+    let path = text(path, path_len);
+    with(|s| {
+        s.wanted.retain(|w| *w != Want::File(path.clone()));
+        s.fs.gone(&path)
+    });
 }
 
 /// a file of the file system in memory, in the out buffer; -1 when there is none
@@ -224,7 +293,11 @@ pub extern "C" fn hotel_run(budget: f64) -> i32 {
             // what was drawn shows when the page gets its turn
             hotel::natives::canvas::flush(vm);
             // the file system is in memory: commands are done at once
-            let commands = vm.take_commands();
+            // (but those below hotel_mount wait until the page got what they need)
+            let mut commands = std::mem::take(&mut s.waiting);
+            commands.extend(vm.take_commands());
+            let (waiting, commands): (Vec<_>, Vec<_>) = commands.into_iter().partition(|c| s.fs.wants(&c.op).is_some());
+            s.waiting = waiting;
             let any = !commands.is_empty();
             for c in commands {
                 let reply = match &c.op {

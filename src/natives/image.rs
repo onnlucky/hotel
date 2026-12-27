@@ -325,6 +325,9 @@ pub fn image_write_png(vm: &mut Vm, args: &Gc<Args>) -> Flow {
             Value::Null.into()
         }
         Some(Value::Str(s)) => {
+            if let Some(stop) = super::journals::outside(vm, || format!("write {}", s.as_str())) {
+                return stop;
+            }
             let path = vm.host_path(s.as_str());
             let bytes = png(img.width, img.height, &img.rgba());
             vm.host_request(crate::host::Op::WriteFile { path, bytes }, |vm, reply| match reply {

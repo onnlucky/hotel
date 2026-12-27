@@ -127,4 +127,119 @@ test "an undefined says why there is no value, and where it came from":
     assert e.stack.filter(f -> f.inFile).map(f -> f.line) == [3, 5]
     assert shows("xs = [1]\nassert xs[3]", "restart")[2] == "✗ undefined: no index 3, the list has 1 element"
 
+# ---- files, and when a script runs ----
+
+post = path, req -> (
+    res, _ = http.send("POST", "http://127.0.0.1:$port$path", json.toString(req), contentType="application/json")
+    res
+)
+# as the page asks for a file next to the script: the text it shows, and more of the request
+runFile = name, source, more(=null) -> run({..(more or {mode="all"}), source=source, mode="all", path="$DIR/$name"})
+valuesOf = res -> res.results.map(r -> r.value).toList
+
+test "a run nobody asked for stops when it is about to change something outside":
+    [
+        "io.File('$DIR/no.txt').write('a')",
+        "try(io.File('$DIR/no.txt').write('a'), 1)",
+        "(catch: e -> 1\n io.mkdir('$DIR/no.txt'))",
+        "io.shell('touch $DIR/no.txt')",
+        "io.Path('$FILE').unlink",
+        "io.Socket.open('127.0.0.1', $port)",
+        "http.post('http://127.0.0.1:$port/boot', '')"
+    ].each: code ->
+        res = runFile("auto.tl", "x = 1\n$code\nx + 1", {auto=true})
+        assert res.outside.line == 2, code
+        assert res.results.isEmpty, code
+        assert not io.Path("$DIR/no.txt").exists, code
+    assert io.Path(FILE).exists
+    # and runs when it is
+    res = runFile("auto.tl", """
+        x = 1
+        io.File("$DIR/yes.txt").write("a")
+        x + 1
+        """)
+    assert valuesOf(res)[3] == "2"
+    assert io.File("$DIR/yes.txt").readString == "a"
+
+test "reading, printing and http.get do not stop it":
+    res = runFile("auto.tl", """
+        io.File("$DIR/out").readString.size > 0
+        print "hi"
+        http.get("http://127.0.0.1:$port/boot").size > 0
+        """, {auto=true})
+    assert not Object.has(res, "outside") or res.outside == null
+    assert valuesOf(res)[1] == "true"
+    assert valuesOf(res)[3] == "true"
+
+test "only the tests run, and show whether they pass":
+    code = """
+        f = x -> x + 1
+        print "main"
+        test "good": assert f(1) == 2
+        test "bad": assert f(1) == 3
+        test "error": null + 1
+        test "endless": loop: 1
+        test "last": assert true
+        """
+    res = runFile("tests.tl", code, {tests=true, auto=true})
+    assert res.results.map(r -> r.status).toList == ["ok", "skipped", "pass", "fail", "error", "limit", "pass"]
+    assert res.results.filter(r -> r.test).size == 5
+    # a test may write, what is not in one does not run
+    code2 = """
+        test "writes": io.File("$DIR/test.txt").write("a")
+        io.File("$DIR/no.txt").write("a")
+        """
+    assert runFile("tests.tl", code2, {tests=true, auto=true}).results.map(r -> r.status).toList == ["pass", "skipped"]
+    assert io.Path("$DIR/test.txt").exists
+    assert not io.Path("$DIR/no.txt").exists
+
+test "a script uses the modules next to it, as they show in the editor":
+    io.File("$DIR/helper.tl").write("twice = x -> x * 2\n{{ twice }}")
+    last = more -> valuesOf(runFile("main.tl", "helper.twice(21)", more))[1]
+    assert last(null) == "42"
+    unsaved = text -> {unsaved=[=].set("$DIR/helper.tl", text)}
+    assert last(unsaved("twice = x -> x * 3\n{{ twice }}")) == "63"
+    assert last(unsaved("twice = (x ->")) != "42"
+    assert last(null) == "42"
+    io.File("$DIR/helper.tl").write("twice = x -> x + x + 1\n{{ twice }}")
+    assert last(null) == "43"
+    # what a module does counts as well
+    io.File("$DIR/effect.tl").write("""
+        io.File("$DIR/no.txt").write("a")
+        1
+        """)
+    assert runFile("main.tl", "x = effect", {auto=true}).outside.line == 1
+    assert not io.Path("$DIR/no.txt").exists
+
+test "the files of the editor: list, read, write, rename, delete":
+    files = what, req -> post("/files/$what", req)
+    v = files("write", {path="a.txt", text="one", version=null}).version
+    assert files("read", {path="a.txt"}) == {text="one", version=v}
+    assert files("list", {path=""}).entries.any(e -> e.name == "a.txt" and not e.dir)
+    # not over a file that is not as the page knows it
+    assert files("write", {path="a.txt", text="two", version=null}).conflict
+    v2 = files("write", {path="a.txt", text="two", version=v}).version
+    assert v2 != v
+    assert files("write", {path="a.txt", text="three", version=v}).conflict
+    assert io.File("$DIR/a.txt").readString == "two"
+    assert files("versions", {paths=["a.txt", "none"]}).versions == [v2, null]
+    files("mkdir", {path="d"})
+    files("rename", {path="a.txt", to="d/b.txt"})
+    assert files("read", {path="a.txt"}).missing
+    assert isString(files("delete", {path="d"}).error)
+    files("delete", {path="d/b.txt"})
+    files("delete", {path="d"})
+    assert not io.Path("$DIR/d").exists
+
+test "the files of the editor are those below its directory":
+    ["../x", "/etc/hosts", "a/../../x"].each: path ->
+        ["read", "write", "delete", "mkdir", "list"].each: what ->
+            assert isString(post("/files/$what", {path=path, text="", version=null}).error), "$what $path"
+
+test "another website cannot ask the editor":
+    status = header -> io.shell("curl -s -o /dev/null -w '%{http_code}' -X POST -d '{}' -H '" + header + "' http://127.0.0.1:$port/source").trim
+    assert status("Host: evil.example") == "403"
+    assert status("Origin: http://evil.example") == "403"
+    assert status("Origin: http://127.0.0.1:$port") == "200"
+
 io.shell('kill "$0"; rm -r "$1"', PID, DIR)

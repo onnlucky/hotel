@@ -434,26 +434,32 @@ UdpSocket = {
 Socket = {
     #. open(address, port): connect to a server; returns a `Stream`
     open = address, port -> effect(["Socket.open", address, port], ->
-        ip = _Socket_resolve(address)
-        Stream.new(_Socket_connect(ip, port))
+        _outside("connect to $address:$port")
+        this._connect(address, port)
     )
+    # without telling (see #_outside), for http.get
+    _connect = address, port -> Stream.new(_Socket_connect(_Socket_resolve(address), port))
     #. listen(port): a server that others can connect to; `accept` waits for the next connection and returns a `Stream`
     #. [port] default a free one, which `port` of the result tells
     listen = port ->
         host = args.get("host", "::")
-        effect(["Socket.listen", port, host], -> Server.new(_ServerSocket_listen(port, host=host)))
+        effect(["Socket.listen", port, host], ->
+            _outside("listen on port $(port or "(any)")")
+            Server.new(_ServerSocket_listen(port, host=host))
+        )
     #. unix(path): connect to another program on this computer, through a unix socket
     unix = name, dgram(=null) ->
-        effect(["Socket.unix", name, dgram], -> Stream.new(_Socket_connect_unix(name, dgram)))
+        effect(["Socket.unix", name, dgram], -> _outside("connect to $name"); Stream.new(_Socket_connect_unix(name, dgram)))
     #. udp(port, broadcast=false): send and receive separate messages (UDP), without a connection
     #. [port] the port to receive on, default a free one
     udp = port(=null), broadcast(=null) ->
         host = args.get("host", "::")
-        effect(["Socket.udp", port, broadcast, host], -> UdpSocket.new(_Socket_udp(port, broadcast, host=host)))
+        effect(["Socket.udp", port, broadcast, host], -> _outside("open a UDP socket"); UdpSocket.new(_Socket_udp(port, broadcast, host=host)))
 }
 
 _run = arglist, env, check, dir ->
     res = effect(["run", arglist, env, dir], ->
+        _outside("run $(arglist.join(" "))")
         # no stdin, no stderr, joined stdout/stderr
         child = _io.launch(dir, arglist, false, true, false, true, env, false)
         output = _with_close(child.out, -> Stream.new(child.out)._readString)
