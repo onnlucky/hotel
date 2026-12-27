@@ -1,240 +1,169 @@
-# http request and url parser
-DEBUG=false
-trace = in, &msg -> if DEBUG: print in.pos, msg()
+# http request, response and url parser
 
-lower = "abcdefghijklmnopqrstuvwxyz"
-upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-numbers = "0123456789"
+HEADER_NAME = Regex("^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$")
+METHOD_RE = Regex("^[A-Z]+$")
+STATUS_RE = Regex("^HTTP/[0-9]+\\.[0-9]+[ \t]+([0-9]{3})([ \t].*)?$")
+SCHEME_RE = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*)://")
+PORT_RE = Regex("^[0-9]+$")
 
-# TODO should be a class/object but class needs constructor and constructor needs class ...
-input = text, pos, value -> {
-        text= text
-        pos= pos
-        value= value
-        item= text.code(pos) or null # past the end: nothing
-        end= -> this.pos > this.text.size
-        set= val -> input(this.text, this.pos, val)
-        do= block -> this.set(block(this.value))
-        next= val -> input(this.text, this.pos + 1, val)
-        error= val -> throw this.set(val)
-    }
-rule = fn -> fn = args["block"] or fn; (a1, a2, a3, a4 -> (in -> in = args["block"] or in; fn(in, a1, a2, a3, a4)))
-
-parse = parser, text ->
-    out = (
-        catch: e -> throw "syntax error"
-        parser(input(text, 1, null))
-    )
-    if not out.end: throw "expected end of input"
-    return out.value
-
-pOptional = rule(in, parser ->
-    trace(in, "pOptional")
-    catch: e -> trace(in, "ERROR: $e"); return in.set(null)
-    in = parser(in)
-)
-_pmany = in, parser, res ->
-    trace(in, "_pmany")
-    catch: e -> trace(in, "ERROR: $e"); return in.set(res)
-    in = parser(in)
-    goto _pmany(in, parser, res.add(in.value))
-
-pMany = rule(in, parser ->
-    trace(in, "pMany")
-    _pmany(in, parser, [])
-)
-pManyOne = rule(in, parser ->
-    trace(in, "pManyOne")
-    in = parser(in)
-    _pmany(in, parser, [in.value])
-)
-pChar = rule(in, ch ->
-    trace(in, "pChar: $(in.item.toChar) == $(ch.toChar)")
-    if in.item == ch: return in.next(ch)
-    in.error(ch.toChar)
-)
-pChars = rule(in, chars ->
-    trace(in, "pChars: $(in.item.toChar) in $(chars)")
-    if chars.find(in.item.toChar): return in.next(in.item)
-    in.error(chars)
-)
-pNotChars = rule(in, chars ->
-    trace(in, "pNotChars: $(in.item.toChar) not in $(chars)")
-    if chars.find(in.item.toChar): return in.error("not $chars")
-    in.next(in.item)
-)
-pText = rule(in, text ->
-    trace(in, "pText: $(text)")
-    if in.text.startsWith(text, in.pos): return input(in.text, in.pos + text.size, text)
-    in.error(text)
-)
-
-# URL PARSING
-parseType = in ->
-    type = pManyOne(pNotChars(":/?# \n\r"))(in).do: v -> v.toChar
-    pChar(":".code)(type).set(type.value)
-
-parseHost = in ->
-    in = pOptional(pText("//"))(in)
-    if not in.value:
-        # TODO this is cheating ... just a bit ...
-        colon = in.text.find(":", in.pos)
-        slash = in.text.find("/", in.pos)
-        if not colon: return in
-        if slash and slash > colon: return in
-    # ipv6 like http://[::ffff:173.16.102.117]:8080/ ...
-    bracket = in.text.find("[", in.pos)
-    slash = in.text.find("/", in.pos)
-    if bracket and (not slash or bracket < slash):
-        in = pManyOne(pNotChars("]?/#;& \t\n\r"))(in).do(v -> v.toChar[2:])
-        return pOptional(pChar("]".code))(in).set(in.value)
-    host = pManyOne(pNotChars(":/?#;& \t\n\r"))(in).do: v -> v.toChar
-
-parsePort = in ->
-    in = pChar(":".code)(in)
-    port = pMany(pChars(numbers))(in).do: v -> Number(v.toChar)
-
-parsePath = in ->
-    path = pMany(pNotChars("?# \t\n\r"))(in).do: v -> v.toChar
-    text = path.value
-    if text.size == 0: return path.set("/")
-    if text[1] != "/": return path.set("/$(text)")
-    return path
-
-parseRequestPath = in ->
-    path = pMany(pNotChars("# \t\n\r"))(in).do: v -> v.toChar
-    text = path.value
-    if text.size == 0: return path.set("/")
-    if text[1] != "/": return path.set("/$(text)")
-    return path
-
-parseQueryKeyVal = in ->
-    key = pManyOne(pNotChars("=&# \t\n\r"))(in).do: v -> _urldecode(v.toChar)
-    eq = pOptional(pChar("=".code))(key)
-    val = pMany(pNotChars("&# \t\n\r"))(eq).do: v -> _urldecode(v.toChar)
-    am = pOptional(pChar("&".code))(val)
-    am.set({k=key.value,v=val.value})
-
-parseQuery = in ->
-    in = pChar("?".code)(in)
-    keyval = pMany(parseQueryKeyVal)(in)
-    map = Map.mutable
-    keyval.value.each: o -> map.set(o.k, o.v)
-    keyval.set(map)
-
-parseFragment = in ->
-    in = pChar("#".code)(in)
-    fragment = pMany(pNotChars(" \r\n\t"))(in).do: v -> v.toChar
-
-parseUrl = in ->
-    trace(in, "parseUrl")
-    type = pOptional(parseType)(in)
-    trace(type, "TYPE: $(type.value)")
-    host = pOptional(parseHost)(type)
-    port = pOptional(parsePort)(host)
-    path = parsePath(port)
-    reqpath = parseRequestPath(port) # not a mistake!
-    query = pOptional(parseQuery)(path)
-    fragment = pOptional(parseFragment)(query)
-    fragment.set({
-        type= type.value
-        host= host.value
-        port= port.value
-        request= reqpath.value
-        fragment= fragment.value
-        path= path.value
-        query= query.value
-    })
-
-parseSpaces = in ->
-    pManyOne(pChars("\t "))(in)
-
-parseNewline = in ->
-    trace(in, "parseNewline")
-    try: return pText("\r\n")(in)
-    try: return pText("\n\r")(in)
-    try: return pText("\n")(in)
-    pText("\r")(in)
-
-# the rest of the line, at once as it can be long
-parseLine = in ->
-    past = in.text.size + 1
-    end = min(in.text.find("\r", in.pos) or past, in.text.find("\n", in.pos) or past)
-    if end == in.pos: return in.set("")
-    input(in.text, end, in.text[in.pos:end - 1])
-
-parseHeader = in ->
-    trace(in, "parseHeader")
-    key = pManyOne(pNotChars(":\r\n"))(in).do: v -> v.toChar
-    colon = pChar(":".code)(key)
-    sp = pOptional(parseSpaces)(colon)
-    value = parseLine(sp)
-    nl = parseNewline(value)
-    trace(nl, "KEY: $(key.value) VALUE: $(value.value)")
-    nl.set({
-        key= key.value
-        value= value.value
-    })
-
-createmap = ls ->
-    map = Map.mutable
-    # the last one counts, but lengths that differ are joined, which is no number: the other side could take
-    # another one than we do
-    var length = null
-    ls.each: e ->
-        { e.key.lower != "content-length" }: map[e.key] = e.value
-        { length == null                  }: length = e.key; map[length] = e.value
-        { map[length] != e.value          }: map[length] = map[length] + ", " + e.value
-    return map
-
-# not with the rules above, a form can be large
 parseFormData = text ->
     map = Map.mutable
+    if text.size == 0: return map
     text.split("&").each: pair ->
         eq = pair.find("=") or pair.size + 1
         if eq > 1: map[_urldecode(pair[:eq - 1])] = _urldecode(pair[eq + 1:])
     map
 
-parseHttpRequest = in ->
-    method = pManyOne(pChars(upper))(in).do: v -> v.toChar
-    trace(method, "METHOD: $(method.value)")
-    sp = parseSpaces(method)
-    url = parseUrl(sp)
-    sp = parseSpaces(url)
-    http = pText("HTTP/1.")(sp)
-    trace(http, "HTTP: $(http.value)")
-    version = pChars(numbers)(http).do: v -> "1.$(v.toChar)"
-    nl = parseNewline(version)
-    headers = pMany(parseHeader)(nl)
-    nl = parseNewline(headers)
-    nl.set({
-        method= method.value
-        url= url.value
-        version= version.value
-        headers= createmap(headers.value)
-    })
+parseUrl = text ->
+    if not isString(text) or text.size == 0: throw "syntax error"
+    if text.find(" ") or text.find("\t") or text.find("\r") or text.find("\n") or text.find("\0"):
+        throw "syntax error"
 
-parseHttpResponse = in ->
-    http = pMany(pNotChars(" \r\n"))(in)
-    sp = pOptional(parseSpaces)(http)
-    status = pMany(pChars(numbers))(sp).do: v -> Number(v.toChar)
-    line = pMany(pNotChars("\r\n"))(status)
-    nl = parseNewline(line)
-    headers = pMany(parseHeader)(nl)
-    nl = parseNewline(headers)
-    nl.set({
-        status= status.value
-        headers= createmap(headers.value)
-    })
+    hash = text.find("#")
+    fragment = { hash }: text[hash + 1:]
+               {      }: null
+    rest = { not hash  }: text
+           { hash == 1 }: ""
+           {           }: text[:hash - 1]
+
+    var type = null
+    var host = null
+    var port = null
+    var tail = rest
+
+    m = SCHEME_RE.match(tail)
+    var hasAuthority = false
+    if m:
+        type = m[1]
+        tail = tail[m.main.size + 1:]
+        hasAuthority = true
+    else:
+        if tail.startsWith("//"):
+            tail = tail[3:]
+            hasAuthority = true
+
+    if hasAuthority:
+        s = tail.find("/")
+        q = tail.find("?")
+        end = { s and q }: min(s, q)
+              { s       }: s
+              { q       }: q
+              {         }: tail.size + 1
+        auth = { end == 1 }: ""
+               {          }: tail[:end - 1]
+        tail = { end > tail.size }: ""
+               {                 }: tail[end:]
+        if auth.size == 0: throw "syntax error"
+        if auth.startsWith("["):
+            close = auth.find("]")
+            if not close or close <= 2: throw "syntax error"
+            host = auth[2:close - 1]
+            after = auth[close + 1:]
+            if after.size > 0:
+                if not after.startsWith(":"): throw "syntax error"
+                p = after[2:]
+                if p.size > 0:
+                    if not PORT_RE.match(p): throw "syntax error"
+                    port = Number(p)
+        else:
+            colon = auth.find(":")
+            if colon:
+                if colon == 1: throw "syntax error"
+                host = auth[:colon - 1]
+                p = auth[colon + 1:]
+                if p.size > 0:
+                    if not PORT_RE.match(p): throw "syntax error"
+                    port = Number(p)
+            else:
+                host = auth
+
+    reqpath = { tail.size == 0 }: "/"
+              { tail[1] != "/" }: "/$tail"
+              {                }: tail
+    q = tail.find("?")
+    rawPath = { not q  }: tail
+              { q == 1 }: ""
+              {        }: tail[:q - 1]
+    path = { rawPath.size == 0 }: "/"
+           { rawPath[1] != "/" }: "/$rawPath"
+           {                   }: rawPath
+    query = { q }: parseFormData(tail[q + 1:])
+            {   }: null
+
+    {
+        type= type
+        host= host
+        port= port
+        request= reqpath
+        fragment= fragment
+        path= path
+        query= query
+    }
+
+parseHeaders = lines ->
+    map = Map.mutable
+    # differing Content-Length headers are joined so contentLength() rejects them;
+    # duplicate or conflicting Transfer-Encoding headers are always joined so framing rejects them
+    var clKey = null
+    var teKey = null
+    if lines.size > 3:
+        lines[2:-3].each: line ->
+            if line.find("\r") or line.find("\n"): throw "syntax error"
+            colon = line.find(":")
+            if not colon or colon == 1: throw "syntax error"
+            key = line[:colon - 1]
+            if not HEADER_NAME.match(key): throw "syntax error"
+            var pos = colon + 1
+            while pos <= line.size and (line[pos] == " " or line[pos] == "\t"): pos += 1
+            val = { pos > line.size }: ""
+                  {                 }: line[pos:]
+            low = key.lower
+            { low == "content-length" and clKey == null     }: clKey = key; map[clKey] = val
+            { low == "content-length" and map[clKey] != val }: map[clKey] = map[clKey] + ", " + val
+            { low == "content-length"                       }: null
+            { low == "transfer-encoding" and teKey == null  }: teKey = key; map[teKey] = val
+            { low == "transfer-encoding"                    }: map[teKey] = map[teKey] + ", " + val
+            {                                               }: map[key] = val
+    map
+
+splitHead = text ->
+    if not isString(text): throw "syntax error"
+    lines = text.split("\r\n")
+    if lines.size < 3 or lines[-1] != "" or lines[-2] != "": throw "syntax error"
+    if lines[1].find("\r") or lines[1].find("\n"): throw "syntax error"
+    lines
+
+parseHttpRequest = text ->
+    lines = splitHead(text)
+    parts = lines[1].split(" ")
+    if parts.size != 3: throw "syntax error"
+    method = parts[1]
+    if not METHOD_RE.match(method): throw "syntax error"
+    url = parseUrl(parts[2])
+    ver = parts[3]
+    if not ver.startsWith("HTTP/1.") or ver.size != 8 or not PORT_RE.match(ver[8]): throw "syntax error"
+    {
+        method= method
+        url= url
+        version= "1." + ver[8]
+        headers= parseHeaders(lines)
+    }
+
+parseHttpResponse = text ->
+    lines = splitHead(text)
+    m = STATUS_RE.match(lines[1])
+    if not m: throw "syntax error"
+    {
+        status= Number(m[1])
+        headers= parseHeaders(lines)
+    }
 
 test "should parse urls":
-    assert parse(parseUrl, "http://www.google.com/search?q=test").query["q"] == "test"
-
+    assert parseUrl("http://www.google.com/search?q=test").query["q"] == "test"
 
 {
-    request= text -> parse(parseHttpRequest, text)
-    response= text -> parse(parseHttpResponse, text)
-    formdata = parseFormData
-    url= text -> parse(parseUrl, text)
+    request= parseHttpRequest
+    response= parseHttpResponse
+    formdata= parseFormData
+    url= parseUrl
 }
-

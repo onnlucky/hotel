@@ -358,3 +358,90 @@ test "WebSocket.close does not wait for ever":
     Task.waitAll(!run(silent), !run(deaf))
     assert seen.size == 2 and seen.toSet == [|null, "threw"|], seen
     assert time() - start < 5
+
+test "repeated 1xx responses do not stall http.send forever":
+    server = io.Socket.listen(null, host="127.0.0.1")
+    bg = !(
+        conn = server.accept
+        conn.find("\r\n\r\n")
+        50.times: try(conn.write("HTTP/1.1 100 Continue\r\n\r\n"), null)
+        try(conn.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"), null)
+        conn.close
+    )
+    res = try(http.get("http://127.0.0.1:$(server.port)/"), "rejected")
+    server.close
+    bg.abort
+    assert res == "rejected", "http.get accepted 50 consecutive 100 Continue responses: $res"
+
+test "response without Content-Length or Transfer-Encoding respects maxBody":
+    server = io.Socket.listen(null, host="127.0.0.1")
+    bg = !(
+        conn = server.accept
+        conn.find("\r\n\r\n")
+        conn.write("HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\n")
+        try(conn.write("x".times(4096)), null)
+        conn.close
+    )
+    res = try(http.send("GET", "http://127.0.0.1:$(server.port)/", maxBody=1024), "too-large")
+    server.close
+    try(bg.value, null)
+    assert res == "too-large", "unbounded response bypassed maxBody"
+
+test "a server closes a slowloris client that never finishes its headers":
+    server = http.Server.new(null, host="127.0.0.1", headTimeout=0.2)
+    bg = !server.serve(req -> req.write(req.method))
+    conn = io.Socket.open("127.0.0.1", server.port)
+    conn.write("GET / HTTP/1.0\r\nHost: slow\r\n")
+    start = time()
+    reader = !try(conn.read, null)
+    Task.sleep(0.6)
+    done = reader.isDone
+    conn.close
+    server.close
+    bg.abort
+    assert done and time() - start < 1.5, "slowloris client was not timed out by server"
+
+test "conflicting or duplicate Transfer-Encoding headers are rejected":
+    ["Transfer-Encoding: chunked\r\nTransfer-Encoding: identity",
+     "Transfer-Encoding: chunked\r\ntransfer-encoding: identity",
+     "Transfer-Encoding: chunked\r\nContent-Length: 5"].each: hdrs ->
+        res = posted(hdrs, "5\r\nhello\r\n0\r\n\r\n")
+        assert res.startsWith("error:"), "accepted ambiguous headers ($hdrs): $res"
+
+test "bare LF or CR inside headers does not split headers":
+    ["GET / HTTP/1.1\r\nHost: a\nContent-Length: 5\r\n\r\n",
+     "GET / HTTP/1.1\r\nHost: a\rContent-Length: 5\r\n\r\n"].each: req ->
+        res = try(httpparser.request(req), "rejected")
+        assert res == "rejected", "httpparser accepted bare CR/LF smuggling: $(repr(res))"
+
+test "whitespace in header names is rejected":
+    ["GET / HTTP/1.1\r\nContent-Length : 5\r\n\r\n",
+     "GET / HTTP/1.1\r\nBad Header: 1\r\n\r\n"].each: req ->
+        res = try(httpparser.request(req), "rejected")
+        assert res == "rejected", "httpparser accepted whitespace in header name: $(repr(res))"
+
+test "method with spaces and header name with colon are rejected":
+    assert try(http.send("GET /evil", "http://127.0.0.1:1/"), "threw") == "threw"
+    res = rawly((req -> req.setHeader("X:Injected", "1")), "GET / HTTP/1.0\r\n\r\n")
+    assert res.startsWith("HTTP/1.0 500") and not res.find("Injected"), res
+
+test "httpparser parses a 30KB request line quickly":
+    req = "GET /" + "a".times(30_000) + " HTTP/1.1\r\nHost: example.com\r\nX-Long-" + "b".times(4000) + ": val\r\n\r\n"
+    start = time()
+    parsed = httpparser.request(req)
+    took = time() - start
+    assert parsed.url.path.size == 30_001
+    assert took < 0.05, "httpparser took $(took)s for 34KB request (expected < 0.05s)"
+
+test "WebSocket rejects unmasked client frames":
+    protoErr = Bytes(0x88, 2, 1002 >> 8, 1002 & 0xFF)
+    # unmasked client text frame (RFC 6455 §5.1 requires masking from client)
+    assert echoed([Bytes(0x81, 2, "hi")]) == protoErr
+
+test "WebSocket rejects excessive empty continuation frames":
+    protoErr = Bytes(0x88, 2, 1002 >> 8, 1002 & 0xFF)
+    # excessive 0-byte continuation frames (CPU spin DoS)
+    spam = List.mutable(frame(0x01, ""))
+    1500.times: spam.add(frame(0x00, ""))
+    spam.add(frame(0x80, "x"))
+    assert echoed(spam.toList) == protoErr

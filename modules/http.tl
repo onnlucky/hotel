@@ -7,11 +7,20 @@ MAX_HEADERS = 50 * 1024 + 1
 # the most bytes of a body that are read into memory at once
 MAX_BODY = 1_000_000_000
 PIECE = 1024 * 1024
+DEFAULT_HEAD_TIMEOUT = 30 # seconds to receive request headers
+MAX_INFO_RESPONSES = 8
+MAX_WS_FRAMES = 1024
+TOKEN_RE = Regex("^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$")
 
 # the headers of a request or response, as text
-readHead = conn ->
-    # TODO now we can just parse without "finding" first ...
+readHead = conn, timeout(=null) ->
+    timer = { timeout and timeout > 0 }: !(Task.sleep(timeout); try(conn.close))
+            {                         }: null
+    catch: e ->
+        if timer: timer.abort
+        throw e
     at = conn.find("\r\n\r\n", 0, MAX_HEADERS)
+    if timer: timer.abort
     if not at:
         if conn.size >= MAX_HEADERS: Error("Headers too long").throw
         Error("No headers received").throw
@@ -23,20 +32,30 @@ headerText = v ->
     if text.find("\r") or text.find("\n"): Error("a header cannot have a new line in it: $(repr(text))").throw
     text
 
+headerName = v ->
+    text = headerText(v)
+    if not TOKEN_RE.match(text): Error("invalid header name: $(repr(text))").throw
+    text
+
+methodText = v ->
+    text = headerText(v)
+    if not TOKEN_RE.match(text): Error("invalid HTTP method: $(repr(text))").throw
+    text
+
 endedEarly = -> Error("the connection ended in the middle of the body").throw
 
 # the body of a request or response. `more(want, into)` of the classes below adds at most `want` bytes to the
 # buffer `into`, or without `want` as many as it likes, and returns null when there are no more. They are
 # classes, as a function that can see its own name is a cycle, which keeps the connection open for longer.
 # Closing it closes `conn`, unless that has to stay for the answer of a server
-mutable class BodyStream(conn, keep):
+mutable class BodyStream(conn, keep, limit(=MAX_BODY)):
     buf = Buffer.new
     var closed = false
     fill = len ->
         if closed: return null
         while not len or buf.size < len:
             if this.more(len and len - buf.size, buf) == null: return
-            if buf.size > MAX_BODY: Error("the body is too large").throw
+            if buf.size > limit: Error("the body is too large").throw
         null
     # len bytes, less at the end, then null; without len all that is left
     read = len(=null) ->
@@ -58,6 +77,14 @@ mutable class BodyStream(conn, keep):
     readByte = ->
         fill(1)
         buf.readByte
+    find = what, from(=null), upto(=null) ->
+        if closed: return null
+        loop:
+            r = buf.find(what, from, upto)
+            if r: return r
+            if upto and buf.size >= upto: return null
+            if this.more(null, buf) == null: return null
+            if buf.size > limit: Error("the body is too large").throw
     close = ->
         closed = true
         buf.clear
@@ -69,16 +96,26 @@ contentLength = text ->
     if not m: Error("not a Content-Length: $(repr(text[:40]))").throw
     Number(m[1])
 
-mutable class SizedBody(local conn, local keep, var left):
-    extend BodyStream(conn, keep)
+mutable class SizedBody(local conn, local keep, var left, local limit(=MAX_BODY)):
+    extend BodyStream(conn, keep, limit)
     more = want, into ->
         if left == 0: return null
-        if (want or left) > MAX_BODY: Error("the body is too large: $left bytes").throw
+        if (want or left) > limit: Error("the body is too large: $left bytes").throw
         # in pieces, or there are two large buffers
         n = min(left, want or left, PIECE)
         got = into.write(conn.read(n))
         left -= got
         if got < n: endedEarly()
+        got
+
+mutable class CloseBody(local conn, local keep, local limit(=MAX_BODY)):
+    extend BodyStream(conn, keep, limit)
+    var total = 0
+    more = want, into ->
+        got = conn.readInto(into)
+        if got == 0: return null
+        total += got
+        if total > limit: Error("the body is too large").throw
         got
 
 # a line around the chunks, without its end. By the byte: it is short, and `find` copies all that is waiting
@@ -95,9 +132,10 @@ chunkLine = conn ->
         line.add(b)
 
 CHUNK_SIZE = Regex("^([0-9a-fA-F]{1,15})[ \t]*(;.*)?$")
-mutable class ChunkedBody(local conn, local keep):
-    extend BodyStream(conn, keep)
+mutable class ChunkedBody(local conn, local keep, local limit(=MAX_BODY)):
+    extend BodyStream(conn, keep, limit)
     var left = 0 # of the current chunk
+    var total = 0
     var done = false
     more = want, into ->
         if done: return null
@@ -117,7 +155,7 @@ mutable class ChunkedBody(local conn, local keep):
                     if trailers > MAX_HEADERS: Error("Headers too long").throw
                 done = true
                 return null
-        if (want or left) > MAX_BODY: Error("the body is too large").throw
+        if (want or left) > limit or total + left > limit: Error("the body is too large").throw
         n = min(left, want or left, PIECE)
         # with the new line after it, if this is all of the chunk
         size = { n == left }: n + 2
@@ -126,17 +164,18 @@ mutable class ChunkedBody(local conn, local keep):
         if not data or data.size < size: endedEarly()
         if n == left and data[-2:] != Bytes("\r\n"): Error("a chunk is longer than it said").throw
         left -= n
+        total += n
         into.write(data[:n])
 
-mutable class InflateBody(stream, gzip):
-    extend BodyStream(stream, false)
+mutable class InflateBody(stream, gzip, local limit(=MAX_BODY)):
+    extend BodyStream(stream, false, limit)
     var done = false
     # all of it at once
     more = want, into ->
         if done: return null
         done = true
         data = stream.read
-        if data and data.size > 0: into.write(_http_inflate(data, gzip, MAX_BODY))
+        if data and data.size > 0: into.write(_http_inflate(data, gzip, limit))
         0
 
 getHeader = headers, name ->
@@ -151,23 +190,26 @@ getHeader = headers, name ->
 # TODO read text encoding and not assume utf8
 # TODO allow more control over decoding of type
 # client: this is an answer, so without a length it goes on to the end, and closing it closes the connection
-bodyFromConnection = conn, headers, stream, client ->
+bodyFromConnection = conn, headers, stream, client, maxBody(=null) ->
+    limit = maxBody or MAX_BODY
     length = getHeader(headers, "Content-Length")
     transfer = getHeader(headers, "Transfer-Encoding")
     encoding = getHeader(headers, "Content-Encoding")
     type = getHeader(headers, "Content-Type")
+    if transfer != null and length != null:
+        Error("cannot have both Transfer-Encoding and Content-Length").throw
     chunked = transfer and transfer.trim.lower == "chunked"
     size = { length and not transfer }: contentLength(length)
            {                         }: null
-    body = { chunked       }: ChunkedBody(conn, not client)
+    body = { chunked       }: ChunkedBody(conn, not client, limit)
            { transfer      }: Error("unknown transfer encoding: $(repr(transfer[:40]))").throw
-           { size != null  }: SizedBody(conn, not client, size)
-           { not client    }: SizedBody(conn, true, 0)
-           {               }: conn
+           { size != null  }: SizedBody(conn, not client, size, limit)
+           { not client    }: SizedBody(conn, true, 0, limit)
+           {               }: CloseBody(conn, false, limit)
     encoding = encoding and encoding.trim.lower
     body = { size == 0 or not encoding or encoding == "identity" }: body
-           { encoding == "gzip"    }: InflateBody(body, true)
-           { encoding == "deflate" }: InflateBody(body, false)
+           { encoding == "gzip"    }: InflateBody(body, true, limit)
+           { encoding == "deflate" }: InflateBody(body, false, limit)
            {                       }: Error("unknown encoding: $(repr(encoding[:40]))").throw
 
     if stream: return body
@@ -255,6 +297,7 @@ mutable class FrameReader(socket, writer, goodbye, maxSize):
     read = ->
         parts = Buffer.new
         var kind = null # of a message in several frames
+        var frames = 0
         loop:
             if done: return null
             head = take(2)
@@ -264,6 +307,7 @@ mutable class FrameReader(socket, writer, goodbye, maxSize):
             masked = head[2] & 0x80 != 0
             len = head[2] & 0x7F
             if head[1] & 0x70 != 0: fail(1002, "a frame of an extension we do not know")
+            if not masked: fail(1002, "a client frame must be masked")
             # a longer length follows in 2 or 8 bytes, highest first, then the mask
             more = { len == 127 }: 8
                    { len == 126 }: 2
@@ -290,6 +334,8 @@ mutable class FrameReader(socket, writer, goodbye, maxSize):
             { opcode == WS_PONG }: continue
             { opcode > WS_BINARY }: fail(1002, "unknown opcode $opcode")
             { (opcode == WS_CONTINUE) != (kind != null) }: fail(1002, "the frames of a message are out of order")
+            frames += 1
+            if frames > MAX_WS_FRAMES: fail(1002, "too many frames in a message")
             if opcode != WS_CONTINUE: kind = opcode
             if final and parts.size == 0:
                 return { kind == WS_TEXT }: String(data)
@@ -348,7 +394,7 @@ finish = conn -> io.effect(["finish", conn.id], ->
     null
 )
 
-HttpConnection = conn ->
+HttpConnection = conn, headTimeout(=DEFAULT_HEAD_TIMEOUT) ->
     _Mutable_new {
         port = -> conn.port
         ip = -> conn.ip
@@ -374,11 +420,11 @@ HttpConnection = conn ->
         # another header to send, `conn.setHeader("Cache-Control", "no-store")`
         setHeader = name, value ->
             if this._didhead: throw "Already send headers"
-            this._headers = this._headers + [[headerText(name), headerText(value)]]
+            this._headers = this._headers + [[headerName(name), headerText(value)]]
 
         req = ->
             if this._req: return this._req
-            this._req = httpparser.request(readHead(conn))
+            this._req = httpparser.request(readHead(conn, headTimeout))
 
         method = -> this.req.method
         url = -> this.req.url
@@ -445,7 +491,7 @@ HttpConnection = conn ->
             conn.buffer
             conn.write("HTTP/1.0 $status Ok\r\n")
             if type: conn.write("Content-Type: $type\r\n")
-            this._headers.each: h -> conn.write("$(h[1]): $(h[2])\r\n")
+            this._headers.each: h -> conn.write("$(headerName(h[1])): $(headerText(h[2]))\r\n")
             if ending: conn.write("Content-Length: $(this._body.size)\r\n")
             conn.write("\r\n")
     }
@@ -456,15 +502,28 @@ HttpConnection = conn ->
 #. the answer goes out when the function ends; `flush` sends what is written so far, for one that comes in parts
 #. Server.close: stop listening
 Server = {
-    new = port(=null) -> { sock = io.Socket.listen(port, host=args.get("host", "::")), class = this.class }
+    new = port(=null) -> {
+        sock = io.Socket.listen(port, host=args.get("host", "::"))
+        headTimeout = args.get("headTimeout", DEFAULT_HEAD_TIMEOUT)
+        maxConnections = args.get("maxConnections", null)
+        class = this.class
+    }
     class = {
         port = -> this.sock.port
         ip = -> this.sock.ip
         close = -> this.sock.close
         serve = (fn ->
             block = args["block"] or fn; if not block: throw "expect a block"
+            slots = { this.maxConnections and this.maxConnections > 0 }:
+                        q = Queue.new(this.maxConnections)
+                        this.maxConnections.times: q.add(true)
+                        q
+                    { }: null
+            headTimeout = this.headTimeout
             loop:
+                if slots: slots.get
                 client = (catch: e ->
+                              if slots: slots.add(true)
                               # goes on once others are done with theirs
                               if not "$e".find("Too many open files"): throw e
                               log.error(e)
@@ -472,11 +531,18 @@ Server = {
                               return false
                           this.sock.accept)
                 if client == false: continue
-                if not client: return
-                conn = HttpConnection(client)
+                if not client:
+                    if slots: slots.add(true)
+                    return
+                conn = HttpConnection(client, headTimeout)
                 !(
-                    catch: e -> log.error(e); conn.error
-                    block(conn); conn.end
+                    catch: e ->
+                        log.error(e)
+                        try(conn.error, null)
+                        if slots: slots.add(true)
+                    block(conn)
+                    conn.end
+                    if slots: slots.add(true)
                 )
                 Task.yield
         )
@@ -488,30 +554,41 @@ openstream = url ->
         return ssl.Stream.new(io.Socket.open(url.host, url.port or 443), url.host)
     return io.Socket.open(url.host, url.port or 80)
 
-#. send(method, url, body, userAgent, contentType, accept, stream=false): send a request to a web server
+#. send(method, url, body, userAgent, contentType, accept, stream=false, maxBody): send a request to a web server
 #. returns the body and the response, as two results; json is parsed, text a string, and anything else `Bytes`
 #. [userAgent] [contentType] [accept] headers to send
 #. [stream] true to get the body as a stream, to read it bit by bit
+#. [maxBody] maximum response body size in bytes (default 1 GB)
 send = method, url, body(=null) ->
-    opts = [userAgent=args.get("userAgent", null), contentType=args.get("contentType", null), accept=args.get("accept", null), stream=args.get("stream", null)]
+    opts = [
+        userAgent=args.get("userAgent", null), contentType=args.get("contentType", null),
+        accept=args.get("accept", null), stream=args.get("stream", null), maxBody=args.get("maxBody", null)
+    ]
     res = io.effect(["http", method, url, body, opts.values], ->
-        b, r = _send(method, url, body, userAgent=opts["userAgent"], contentType=opts["contentType"], accept=opts["accept"], stream=opts["stream"])
+        b, r = _send(
+            method, url, body, userAgent=opts["userAgent"], contentType=opts["contentType"],
+            accept=opts["accept"], stream=opts["stream"], maxBody=opts["maxBody"]
+        )
         [b, r]
     )
     return res[1], res[2]
 
 readResponse = conn ->
+    var seen = 0
     loop:
         res = httpparser.response(readHead(conn))
         # 100 and the like: the answer is still to come
         if not res.status or res.status < 100 or res.status >= 200: return res
+        seen += 1
+        if seen > MAX_INFO_RESPONSES: Error("too many 1xx responses").throw
 
 _send = method, url, body ->
+    method = methodText(method)
     url = httpparser.url(url)
     conn = openstream(url)
     catch: e -> try(conn.close); throw e
     conn.buffer
-    conn.write(headerText(method) + " " + url.request + " HTTP/1.0\r\n")
+    conn.write(method + " " + url.request + " HTTP/1.0\r\n")
     conn.write("Host: " + url.host + "\r\n")
     if args["userAgent"]: conn.write("User-Agent: $(headerText(args["userAgent"]))\r\n")
     if args["userAgent"] == null: conn.write("User-Agent: Mozilla/5.0\r\n")
@@ -533,7 +610,7 @@ _send = method, url, body ->
     # some never have a body, whatever their headers say
     empty = method == "HEAD" or res.status == 204 or res.status == 304
     body = { empty }: null
-           {       }: bodyFromConnection(conn, res.headers, stream, true)
+           {       }: bodyFromConnection(conn, res.headers, stream, true, args.get("maxBody", null))
     # not left to the last reference: the server waits for it
     if empty or not stream: try(conn.close)
     return body, res
@@ -549,6 +626,9 @@ post = url, data ->
 
 #. listen(port): a web server on this port, or on a free one without `port`; see `Server`
 #. > http.listen(8080).serve: request -> request.write("hello")
-listen = port(=null) -> Server.new(port)
+listen = port(=null) -> Server.new(
+    port, host=args.get("host", "::"), headTimeout=args.get("headTimeout", DEFAULT_HEAD_TIMEOUT),
+    maxConnections=args.get("maxConnections", null)
+)
 {{ Server, WebSocket, listen, get, post, send }}
 
