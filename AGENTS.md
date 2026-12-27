@@ -716,7 +716,11 @@ What keeps it fast, and what a change has to respect:
 - **Memory** (`src/heap.rs`, `src/pool.rs`): a value is freed when its last reference goes, scripts see that
   through WeakMap. The pool keeps empty blocks by size, in wasm for everything, in tl for the heap.
 - **Files, pipes and sockets** close when the last reference to their `Stream` goes (`Drop` in
-  `src/natives/files.rs`, the host does it with its next commands), or earlier by `close`.
+  `src/natives/files.rs`, the host does it with its next commands), or earlier by `close`. `write`, `flush`,
+  `writeclose` and `close` wait until the system has all bytes, or throw; `abort` ends a connection at once, also
+  one a task is writing to, and what must not take forever sets its own limit with it. A task aborted in the middle
+  of a write aborts the connection. A stream that is gone with bytes `buffer` held back is an error, printed as that
+  of a lost task (`Left` in `src/natives/files.rs`).
 - **Values nested deep**: a native must not recurse as deep as a value is nested, the host stack is small.
   `==`, `compare` and hashing (`src/ops.rs`) recurse 500 levels and go on with a stack on the heap
   (`src/deep.rs`); a Rust test checks that both give the same.

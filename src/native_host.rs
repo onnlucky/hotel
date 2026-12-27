@@ -139,6 +139,7 @@ pub fn execute_path(op: &Op) -> Reply {
         | Op::Cancel { .. }
         | Op::Close { .. }
         | Op::ShutdownWrite { .. }
+        | Op::CancelWrite { .. }
         | Op::Resolve { .. }
         | Op::Connect { .. }
         | Op::Listen { .. }
@@ -240,6 +241,8 @@ mod sync {
         events: Events,
         handles: HashMap<u64, Handle>,
         waits: HashMap<u64, Waits>,
+        /// by handle: the Write a thread does to a pipe
+        piping: HashMap<u64, u64>,
         procs: HashMap<u64, ProcState>,
         next: u64,
         done: Vec<(u64, Reply)>,
@@ -266,6 +269,7 @@ mod sync {
                 events: Events::with_capacity(64),
                 handles: HashMap::new(),
                 waits: HashMap::new(),
+                piping: HashMap::new(),
                 procs: HashMap::new(),
                 next: 2,
                 done: vec![],
@@ -298,6 +302,16 @@ mod sync {
                 }
                 Op::Read { handle } => self.read(id, handle),
                 Op::Write { handle, bytes } => self.write(id, handle, bytes),
+                Op::CancelWrite { handle } => {
+                    // it can be done already
+                    self.drain_async();
+                    let waits = self.waits.get_mut(&handle).and_then(|w| w.write.take()).map(|w| w.0);
+                    if let Some(id) = self.piping.remove(&handle).or(waits) {
+                        self.close(handle);
+                        self.done.push((id, Reply::Cancelled));
+                    }
+                    None
+                }
                 Op::Close { handle } => {
                     self.close(handle);
                     Some(Reply::Done)
@@ -553,6 +567,7 @@ mod sync {
                 Some(Handle::File(f)) => Some(done(f.write_all(&bytes))),
                 Some(Handle::PipeWrite(writer)) => {
                     let writer = writer.clone();
+                    self.piping.insert(handle, id);
                     let q = self.async_done.clone();
                     let waker = self.waker.clone();
                     std::thread::spawn(move || {
@@ -673,6 +688,10 @@ mod sync {
                     self.done.push((wid, Reply::Error("Bad file descriptor".into())));
                 }
             }
+            // the thread that writes to a pipe ends when the other side reads or is gone; nobody waits for that
+            if let Some(id) = self.piping.remove(&handle) {
+                self.done.push((id, Reply::Error("Bad file descriptor".into())));
+            }
             self.handles.remove(&handle);
         }
 
@@ -737,6 +756,7 @@ mod sync {
         fn drain_async(&mut self) {
             let mut q = self.async_done.lock().unwrap();
             if !q.is_empty() {
+                self.piping.retain(|_, id| !q.iter().any(|(done, reply)| done == id && !matches!(reply, Reply::Wrote)));
                 self.done.extend(q.drain(..));
             }
             drop(q);

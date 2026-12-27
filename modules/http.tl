@@ -15,7 +15,7 @@ TOKEN_RE = Regex("^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$")
 
 # the headers of a request or response, as text
 readHead = conn, timeout(=null) ->
-    timer = { timeout and timeout > 0 }: !(Task.sleep(timeout); try(conn.close))
+    timer = { timeout and timeout > 0 }: !(Task.sleep(timeout); conn.abort)
             {                         }: null
     catch: e ->
         if timer: timer.abort
@@ -89,8 +89,10 @@ mutable class BodyStream(conn, keep, limit(=MAX_BODY)):
     close = ->
         closed = true
         buf.clear
-        if not keep: conn.close
+        # that of a server has to stay; a client has nothing more to say, a task of it can still be writing
+        if not keep: conn.abort
         null
+    abort = -> this.close # a body of a body, see InflateBody
 
 contentLength = text ->
     m = Regex("^[ \t]*([0-9]{1,18})[ \t]*$").match(text)
@@ -241,6 +243,23 @@ WS_PONG = 10
 
 LINGER = 2 # seconds for the other side to end a connection too
 
+# does work, and aborts the connection when who writes to it meanwhile waits for this many seconds while nothing goes
+# out; 0 for no limit
+limited = conn, seconds, work ->
+    if not seconds or seconds <= 0: return work()
+    watch = watching(conn, seconds, Task.current)
+    catch: e -> watch.abort; throw e
+    work()
+    watch.abort
+    null
+# (a task that is aborted does not stop its watch)
+watching = conn, seconds, owner -> !(
+    while not owner.isDone:
+        stalled = _writer_stalled(conn.file.writer)
+        if stalled >= seconds: conn.abort; break
+        Task.sleep(max(seconds - stalled, 0.01))
+)
+
 # closes the socket when saying goodbye takes too long. An object of its own, as a task that waits for the other
 # side can hold the lock of the reader or the writer
 mutable class Goodbye(socket):
@@ -249,7 +268,7 @@ mutable class Goodbye(socket):
     start = ->
         if timer or over: return null
         conn = socket
-        timer = !(Task.sleep(LINGER); conn.close)
+        timer = !(Task.sleep(LINGER); conn.abort)
         null
     stop = ->
         over = true
@@ -279,8 +298,8 @@ mutable class FrameReader(socket, writer, goodbye, maxSize):
     take = n ->
         if n == 0: return Bytes()
         data = (catch: e ->
-                    # the other side is gone without a goodbye
-                    if not "$e".find("Connection reset"): throw e
+                    # the other side is gone without a goodbye, or Goodbye had enough of it
+                    if not "$e".find("Connection reset") and not "$e".find("aborted"): throw e
                     null
                 socket.read(n))
         if not data or data.size < n: done = true; goodbye.stop; return null
@@ -288,8 +307,7 @@ mutable class FrameReader(socket, writer, goodbye, maxSize):
     # nothing is read after this; the other side can be gone already
     end = code ->
         done = true
-        goodbye.start
-        try(writer.close(code))
+        limited(socket, LINGER, -> try(writer.close(code)))
         goodbye.stop
     fail = code, message ->
         end(Bytes(code >> 8, code & 0xFF))
@@ -375,27 +393,24 @@ class WebSocket(socket, local req, local maxSize(=64 * 1024 * 1024)):
         { isBytes(msg) or isMutableBytes(msg) or isBuffer(msg) }: _writer.write(WS_BINARY, Bytes(msg))
         { }: Error("a WebSocket sends a String or Bytes, not $(repr(msg))").throw
     close = ->
+        # after a message another task is still sending, for as long as the other side reads
+        limited(socket, LINGER, -> try(_writer.close(Bytes(1000 >> 8, 1000 & 0xFF))))
         _goodbye.start
-        try(_writer.close(Bytes(1000 >> 8, 1000 & 0xFF)))
         null
 
 # end a connection the server answered on. Closing it while something of the request is still unread
 # (the handler need not look at it) resets it, and the client can lose the answer. So say that the
 # answer is complete, read what is left until the client closes its side, and only then close; a client
-# that does not is given LINGER seconds from when the answer is out. This returns once the answer is out, so
-# that it counts for maxConnections until then; one the client takes nothing of for writeTimeout seconds is dropped
-finish = conn, writeTimeout -> io.effect(["finish", conn.id], ->
-    sent = -> while _writer_moving(conn.file.writer, writeTimeout): Task.sleep(0.25)
-    late = !(sent(); Task.sleep(LINGER); conn.close)
+# that does not is given LINGER seconds
+finish = conn -> io.effect(["finish", conn.id], ->
+    late = !(Task.sleep(LINGER); conn.abort)
     try((
         conn.writeclose
         rest = Buffer.new
         while conn.readInto(rest) > 0: rest.clear
     ), null)
     late.abort
-    sent() # the client can close its side before it has read all
-    conn.close
-    conn.file.close # a second close drops what was not sent
+    try(conn.close)
     null
 )
 
@@ -465,18 +480,20 @@ HttpConnection = conn, headTimeout(=DEFAULT_HEAD_TIMEOUT), writeTimeout(=DEFAULT
                 this._headers = []
                 this._body.write("500 internal error")
                 try(this.flush(true), null)
-            finish(conn, writeTimeout)
+            finish(conn)
 
         end = ->
             # after an upgrade it is no longer ours to write to
             if not this._didend: this._didend = true; this.flush(true)
             # TODO don't always close
-            finish(conn, writeTimeout)
+            finish(conn)
 
         write = ->
             if this._didend: Error("Already ended response").throw
             { this._didhead and this._nobody }: null
-            { this._didhead                  }: conn.write(args)
+            { this._didhead                  }:
+                values = args
+                limited(conn, writeTimeout, -> conn.write(values))
             {                                }: this._body.write(args)
 
         # the answer to a HEAD request is only the headers
@@ -486,8 +503,11 @@ HttpConnection = conn, headTimeout(=DEFAULT_HEAD_TIMEOUT), writeTimeout(=DEFAULT
         flush = ending(=false) ->
             if not this._didhead: this._sendheaders(ending)
             if this._nobody: this._body.clear
-            conn.write(this._body)
-            conn.flush
+            body = this._body
+            limited(conn, writeTimeout, ->
+                conn.write(body)
+                conn.flush
+            )
 
         _sendheaders = ending ->
             type = this.contentType and headerText(this.contentType)
@@ -589,11 +609,24 @@ readResponse = conn ->
         seen += 1
         if seen > MAX_INFO_RESPONSES: Error("too many 1xx responses").throw
 
+# writes body in a task of its own, for as long as somebody wants the answer: the task calling this while `calling`,
+# which can be aborted, then who has the stream it returned, in the WeakMap `streams`
+sendBody = conn, body, calling, streams ->
+    owner = Task.current
+    !(sendGuarded(conn, body, -> (calling.get and not owner.isDone) or (not calling.get and streams.size > 0)))
+sendGuarded = conn, body, wanted ->
+    guard = !(
+        while wanted(): Task.sleep(0.1)
+        conn.abort
+    )
+    try((conn.write(body); conn.flush), null)
+    guard.abort
+
 _send = method, url, body ->
     method = methodText(method)
     url = httpparser.url(url)
     conn = openstream(url)
-    catch: e -> try(conn.close); throw e
+    catch: e -> conn.abort; throw e
     conn.buffer
     conn.write(method + " " + url.request + " HTTP/1.0\r\n")
     conn.write("Host: " + url.host + "\r\n")
@@ -609,8 +642,12 @@ _send = method, url, body ->
     conn.write("\r\n")
     # a large body goes out from its own buffer, not by way of that of conn
     if body and body.size > PIECE: conn.flush
-    conn.write(body)
-    conn.flush
+    # a server can answer before it has read all, and not read the rest: so look for the answer meanwhile, and leave
+    # it to that whether this worked. Not for https: a TLS stream does one thing at a time
+    calling = Var.new(true)
+    streams = WeakMap.new
+    { body and url.type != "https" }: sendBody(conn, body, calling, streams)
+    {                              }: conn.write(body); conn.flush
 
     res = readResponse(conn)
     stream = args.get("stream", null)
@@ -618,8 +655,10 @@ _send = method, url, body ->
     empty = method == "HEAD" or res.status == 204 or res.status == 304
     body = { empty }: null
            {       }: bodyFromConnection(conn, res.headers, stream, true, args.get("maxBody", null))
+    if stream and body: streams.set(body, true)
+    calling.set(false)
     # not left to the last reference: the server waits for it
-    if empty or not stream: try(conn.close)
+    if empty or not stream: conn.abort
     return body, res
 
 #. get(url): get a page; returns the body and the response, as two results, see `send`

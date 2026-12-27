@@ -61,30 +61,29 @@ test "a web server closes its connections":
     leavesNone(-> (assert http.get("http://127.0.0.1:$(server.port)/") == "hello"; null))
     server.close
 
-test "closing a socket with a stalled write does not leak FDs":
-    was = _write_stall(0.3)
-    catch: e -> _write_stall(was); throw e
+test "aborting a socket with a stalled write does not leak FDs":
     server = io.Socket.listen(null, host="127.0.0.1")
     peers = List.mutable
     big = "0123456789".times(200_000)
     before = openFiles()
     n = 10
-    n.times:
+    n.times: i ->
         acc = !server.accept
         a = io.Socket.open("127.0.0.1", server.port)
         b = acc.value
         peers.add(b)
         w = !try(a.write(big), null)
         Task.sleep(0.01)
-        a.close
+        # the connection, or the task that writes
+        if i % 2 == 0: a.abort
+        else: w.abort
         try(w.value, null)
-    Task.sleep(0.6)
+    Task.sleep(0.05)
     after = openFiles()
-    _write_stall(was)
     peers.each: p -> p.close
     server.close
-    # only the n peer sockets (b) are still held open; all n closed (a) sockets must be freed
-    assert after <= before + n + 2, "leaked closed sockets with stalled writes: before=$before after=$after (expected <= $(before + n + 2))"
+    # only the n peer sockets (b) are still held open; all n aborted (a) sockets must be freed
+    assert after <= before + n + 2, "leaked sockets with stalled writes: before=$before after=$after (expected <= $(before + n + 2))"
 
 test "a web server closes connections when handler throws after client disconnects":
     # if conn.error's flush(true) throws (broken pipe / closed peer), finish(conn) must still run

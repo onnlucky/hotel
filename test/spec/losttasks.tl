@@ -38,3 +38,20 @@ test "a value with a toString that throws":
 test "many of them, each once":
     lines = printed("List.fill(500): i -> !fail(i)\nTask.sleep(0.05)\nnull")
     assert lines.size == 500 and lines.toSet.size == 500
+
+test "a stream nobody refers to any more, with bytes that buffer held back":
+    path = "/tmp/tl-loststream-spec-$(_unique())"
+    script = "f = io.File(\"$path\").open(create=true)\n"
+    # in a function, a list, a cycle, and still there at the end
+    lines = printed("save = ->\n    $(script)    f.buffer; f.write(\"hello\")\n    null\nsave()\nTask.sleep(0.02)\nprint \"after\"")
+    assert lines.size == 2 and lines[1].find("5 bytes") and lines[1].find(":4") and lines[2] == "after", lines
+    lines = printed("xs = List.mutable\nadd = ->\n    $(script)    f.buffer; f.write(\"hello\")\n    xs.add(f); null\nadd()\nTask.sleep(0.02)\nprint \"one\"\nxs.clear\nTask.sleep(0.02)\nprint \"two\"")
+    assert lines.size == 3 and lines[1] == "one" and lines[2].find("5 bytes") and lines[3] == "two", lines
+    lines = printed("$(script)f.buffer; f.write(\"hello\")\nprint \"after\"")
+    assert lines.size == 2 and lines[1] == "after" and lines[2].find("5 bytes"), lines
+    # nothing lost: sent, dropped on purpose, or nothing written
+    ["f.flush", "f.close", "f.writeclose", "f.abort"].each: end ->
+        assert printed("(->\n    $(script)    f.buffer; f.write(\"hello\")\n    $end\n    null)()\nTask.sleep(0.02)\nprint \"after\"") == ["after"]
+    assert printed("(->\n    $(script)    f.buffer\n    null)()\nprint \"after\"") == ["after"]
+    assert printed("(->\n    $(script)    f.write(\"hello\")\n    null)()\nprint \"after\"") == ["after"]
+    io.Path(path).unlink

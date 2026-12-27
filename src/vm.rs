@@ -643,8 +643,6 @@ pub struct Vm {
     pub own_time_limit: bool,
     /// seconds, to measure the time tasks run (see task::default_clock)
     pub clock: fn() -> f64,
-    /// how long a closed socket or pipe that still writes may wait for the other side to take something
-    pub write_stall: f64,
     /// where a Canvas draws (natives/canvas.rs): a real canvas in the browser, none on its own
     pub canvas: Option<Box<dyn crate::natives::canvas::CanvasHost>>,
     /// how many runs of hotel code natives started inside each other (Vm::call): a task cannot wait
@@ -758,7 +756,6 @@ impl Vm {
             own_limit: false,
             own_time_limit: false,
             clock: crate::task::default_clock,
-            write_stall: crate::natives::files::WRITE_STALL,
             canvas: None,
             nested: 0,
             error_class,

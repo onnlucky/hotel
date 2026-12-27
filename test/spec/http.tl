@@ -60,6 +60,21 @@ test "a client that reads slowly gets the whole answer":
         n))
     assert size == big.size
 
+test "a client gets the answer of a server that does not read what is posted":
+    # more than fits on the way, and the server closes at once
+    server = io.Socket.listen(null)
+    bg = !(
+        conn = server.accept
+        conn.readLine
+        conn.write("HTTP/1.0 413 Too Large\r\nContent-Length: 2\r\n\r\nno")
+        Task.sleep(0.2)
+        conn.close
+    )
+    body, res = http.post("http://localhost:$(server.port)/", "x".times(20_000_000))
+    assert res.status == 413
+    server.close
+    bg.value
+
 test "a client that takes nothing of its answer is dropped":
     big = "0123456789".times(800_000)
     server = http.listen(writeTimeout=0.5)
@@ -80,6 +95,50 @@ test "a client that takes nothing of its answer is dropped":
     server.close
     bg.abort
     assert sizes.all(n -> n < big.size), sizes
+
+test "a request that is aborted, or its answer dropped, stops sending":
+    server = io.Socket.listen(null, host="127.0.0.1")
+    url = "http://127.0.0.1:$(server.port)/"
+    big = "0123456789".times(2_000_000)
+    # the server gets less than all of it
+    rest = conn ->
+        catch: e -> return 0
+        conn.readString.size
+    accepting = !server.accept
+    posting = !http.post(url, big)
+    conn = accepting.value
+    Task.sleep(0.1)
+    posting.abort
+    Task.sleep(0.3)
+    assert rest(conn) < big.size
+    accepting = !server.accept
+    text = !(
+        body, res = http.send("POST", url, big, stream=true)
+        body.readString
+    )
+    conn = accepting.value
+    conn.write("HTTP/1.0 200 Ok\r\nContent-Length: 2\r\n\r\nno")
+    assert text.value == "no"
+    Task.sleep(0.3)
+    assert rest(conn) < big.size
+    server.close
+
+test "a handler that waits does not keep the program going":
+    script = "/tmp/tl-httpwait-spec-$(_unique()).tl"
+    io.File(script).write([
+        "server = http.listen(host=\"127.0.0.1\")"
+        "bg = !server.serve: r -> r.url; Queue.new.get"
+        "s = io.Socket.open(\"127.0.0.1\", server.port)"
+        "s.write(\"GET / HTTP/1.0\\r\\n\\r\\n\")"
+        "Task.sleep(0.1)"
+        "server.close"
+        "s.close"
+        "print \"end\""
+    ].join("\n"))
+    start = time()
+    io.run(system.exe, script)
+    assert time() - start < 5
+    io.Path(script).unlink
 
 test "a server may send an answer in parts":
     # the second part waits until the client has the first
@@ -482,3 +541,22 @@ test "WebSocket rejects excessive empty continuation frames":
     1500.times: spam.add(frame(0x00, ""))
     spam.add(frame(0x80, "x"))
     assert echoed(spam.toList) == protoErr
+
+test "closing a WebSocket lets a message that is being sent go out":
+    big = "0123456789".times(1_000_000)
+    sent = Queue.new
+    handler = ws ->
+        writing = !try((ws.write(big); true), false)
+        Task.sleep(0.05)
+        ws.close
+        sent.add(writing.value)
+    socketing(handler, (conn ->
+        var got = 0
+        loop:
+            part = conn.read(1_000_000)
+            if not part: break
+            got += part.size
+            # longer than LINGER in all
+            Task.sleep(0.25)
+        assert got > big.size
+        assert sent.get))

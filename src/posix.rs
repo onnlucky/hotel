@@ -209,6 +209,13 @@ impl Platform {
                 }
                 None
             }
+            Op::CancelWrite { handle } => {
+                if let Some((id, ..)) = self.waits.get_mut(&handle).and_then(|w| w.write.take()) {
+                    self.close(handle);
+                    self.done.push((id, Reply::Cancelled));
+                }
+                None
+            }
             Op::Close { handle } => {
                 self.close(handle);
                 Some(Reply::Done)

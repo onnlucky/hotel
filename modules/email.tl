@@ -35,10 +35,13 @@ send = subject, body, to(=null), from(=null) ->
 
     cmd = ["mail", "-s", subject] + cc + bcc + from + ["--"] + to
     child = _io_launch("/tmp", cmd, true, true, false, true, null, false)
-    s = io.Stream.new(child.in); s.write(body); s.close
+    # it can say something before it has read all
+    writing = !(s = io.Stream.new(child.in); s.write(body); s.close; null)
     output = io.Stream.new(child.out).readString
     status = child.wait
-    if status != 0: Error("sending email failed: $output").throw
+    # a program that fails can stop reading too, its own words say more
+    failed = try((writing.value; null), "not all of it was read")
+    if status != 0 or failed: Error("sending email failed: $(output or failed)").throw
 
 {{ send }}
 

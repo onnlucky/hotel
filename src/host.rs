@@ -74,7 +74,10 @@ pub enum Op {
     /// nobody waits any more for the reply of a command: when it was not started yet (a Resolve in the
     /// queue) it gets Reply::Cancelled. A host may do nothing
     Cancel { command: u64 },
-    /// close a handle; nobody waits for the reply
+    /// nobody waits any more for the reply of a Write: when not all of it is out yet, it gets Reply::Cancelled and the
+    /// handle is closed, as what is written after it would be in the middle of it
+    CancelWrite { handle: u64 },
+    /// close a handle; nobody waits for the reply. What still waits for the handle gets its reply, a Write an error
     Close { handle: u64 },
     /// the names in a directory: Reply::Names
     ListDir { path: String },
@@ -231,6 +234,8 @@ enum Waiter {
     Nobody,
     /// a read (true) or write of a stream (natives/files.rs)
     Stream(Gc<crate::natives::files::Stream>, bool),
+    /// a write of a stream whose task was aborted
+    Cancelled(Gc<crate::natives::files::Stream>),
 }
 
 /// a message of io.tl's io loop to reply to with null when its time comes
@@ -334,10 +339,8 @@ pub struct HostState {
     lost: Vec<(Value, Value)>,
     /// what streams that are gone leave to be closed
     pub unused: crate::natives::files::Unused,
-    /// streams that are closed but still write, each with when to look whether its write is stuck
-    closing_writes: Vec<(f64, Gc<crate::natives::files::Stream>)>,
-    /// the first of those times (or one before it), when there are any
-    closing_due: f64,
+    /// a task waits for a write: `run` gives it to the host before the other tasks go on, they may take long
+    pub eager: bool,
 }
 
 impl Drop for HostState {
@@ -366,6 +369,7 @@ impl Vm {
             if !self.host.failed.is_empty() {
                 self.find_lost();
             }
+            self.find_dropped();
             let Some(task) = self.run_q.pop_front() else {
                 if self.host.io_task.is_some() || self.host.events > 0 || !self.host.timers.is_empty() || !self.host.pending.is_empty() {
                     return RunState::Wait(self.next_timer());
@@ -381,13 +385,26 @@ impl Vm {
             // between tasks no Rust code holds a borrow of a value's cells: free garbage cycles
             crate::heap::collect_if_due();
             crate::natives::canvas::release_dropped(self);
-            if budget < f64::INFINITY || !self.host.timers.is_empty() || !self.host.closing_writes.is_empty() {
+            if self.host.eager {
+                return RunState::Ready;
+            }
+            if budget < f64::INFINITY || !self.host.timers.is_empty() {
                 now = (self.clock)();
                 if now - start >= budget {
                     return RunState::Ready;
                 }
             }
         }
+    }
+
+    /// streams that are gone with bytes they held back
+    fn find_dropped(&mut self) {
+        if self.host.unused.borrow().dropped.is_empty() {
+            return;
+        }
+        let dropped = std::mem::take(&mut self.host.unused.borrow_mut().dropped);
+        self.host.lost.extend(dropped.into_iter().map(|e| (Value::string(e), Value::Null)));
+        self.wake_io();
     }
 
     /// which of the failed tasks nobody can ask for their result any more; looks at a few at a time
@@ -427,8 +444,11 @@ impl Vm {
     }
     /// the errors of tasks whose error nobody got; all: also of those somebody still has
     pub fn take_lost(&mut self, all: bool) -> Vec<(Value, Value)> {
+        self.find_dropped();
         let mut lost = std::mem::take(&mut self.host.lost);
         if all {
+            let held = self.host.unused.borrow_mut().take_held();
+            lost.extend(held.into_iter().map(|e| (Value::string(e), Value::Null)));
             for (id, w) in std::mem::take(&mut self.host.failed) {
                 if let Some(dead) = crate::task::take_dead_failed(id) {
                     if let Some(msg) = dead {
@@ -456,7 +476,8 @@ impl Vm {
     /// the commands for the host to do; each is answered with `complete`
     pub fn take_commands(&mut self) -> Vec<Command> {
         // first what nothing refers to any more: it may make room for a file one of the others opens
-        let unused = self.host.unused.take();
+        self.host.eager = false;
+        let unused = std::mem::take(&mut self.host.unused.borrow_mut().handles);
         if unused.is_empty() {
             return std::mem::take(&mut self.host.commands);
         }
@@ -493,6 +514,7 @@ impl Vm {
             }
             Waiter::Stream(s, read) => crate::natives::files::stream_done(self, &s, read, reply),
             Waiter::Process(child) => crate::natives::process::child_ended(self, &child, reply),
+            Waiter::Cancelled(s) => crate::natives::files::write_cancelled(self, &s, reply),
             Waiter::Nobody => match reply {
                 Reply::Handle(handle) => self.host_send(Op::Close { handle }),
                 Reply::Launched { process, stdin, stdout, stderr, .. } => {
@@ -552,25 +574,7 @@ impl Vm {
 
     /// the clock time the next timer is due, if any
     pub fn next_timer(&self) -> Option<f64> {
-        let close = (!self.host.closing_writes.is_empty()).then_some(self.host.closing_due);
-        match (self.host.timers.next(), close) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
-    }
-
-    /// a stream was closed while it writes: it goes on for as long as the other side takes something every
-    /// `write_stall` seconds, then the host closes it all the same
-    pub fn schedule_close_write(&mut self, s: Gc<crate::natives::files::Stream>) {
-        let due = (self.clock)() + self.write_stall;
-        self.host.closing_due = if self.host.closing_writes.is_empty() { due } else { due.min(self.host.closing_due) };
-        self.host.closing_writes.push((due, s));
-    }
-    /// the write of a closed stream is done
-    pub fn close_write_done(&mut self, s: &Gc<crate::natives::files::Stream>) {
-        if let Some(at) = self.host.closing_writes.iter().position(|(_, c)| Gc::ptr_eq(c, s)) {
-            self.host.closing_writes.swap_remove(at);
-        }
+        self.host.timers.next()
     }
 
     /// a native that needs the host: the current task waits for the reply, which convert turns
@@ -600,15 +604,6 @@ impl Vm {
         self.host.pending.insert(id, (Waiter::Stream(stream, read), true));
         self.host.commands.push(Command { id, op });
         id
-    }
-
-    /// the bytes of the write with this id, to add more to, when it is the last command and the host did not take it
-    /// yet: so all is done in the order it was asked for
-    pub fn host_last_write(&mut self, id: u64) -> Option<&mut Vec<u8>> {
-        match self.host.commands.last_mut() {
-            Some(Command { id: last, op: Op::Write { bytes, .. } }) if *last == id => Some(bytes),
-            _ => None,
-        }
     }
 
     /// a task waits again for a command whose task was aborted
@@ -695,23 +690,6 @@ impl Vm {
         if self.host.timers.next().is_some_and(|due| due <= now) {
             self.fire_due(now);
         }
-        if !self.host.closing_writes.is_empty() && self.host.closing_due <= now {
-            self.fire_closing_writes(now);
-        }
-    }
-    fn fire_closing_writes(&mut self, now: f64) {
-        let mut keep = Vec::new();
-        for (due, s) in std::mem::take(&mut self.host.closing_writes) {
-            // some of it went out since: that gives it more time
-            let due = due.max(s.last_wrote() + self.write_stall);
-            if due > now {
-                keep.push((due, s));
-            } else if let Some(handle) = s.force_close() {
-                self.host_send(Op::Close { handle });
-            }
-        }
-        self.host.closing_due = keep.iter().map(|(due, _)| *due).fold(f64::INFINITY, f64::min);
-        self.host.closing_writes = keep;
     }
     fn fire_due(&mut self, now: f64) {
         while let Some(t) = self.host.timers.pop(now) {
@@ -722,8 +700,8 @@ impl Vm {
     }
 
     /// what an aborted task waits for from the host is over: it gets an error, so it unwinds at once,
-    /// and what nobody waits for any more does not keep the io loop going. A command that was sent is
-    /// done all the same: a write to its end, and what a read got is there for the next one who reads.
+    /// and what nobody waits for any more does not keep the io loop going. What a read got is there for the
+    /// next one who reads; a write that is not all out is cut off, and ends the connection.
     pub fn cancel_wait(&mut self, task: &Gc<Task>) {
         let id = task.awaits.replace(0);
         if let Some(t) = self.host.timers.cancel(id) {
@@ -740,8 +718,20 @@ impl Vm {
                 }
                 Waiter::Stream(s, read) => {
                     let (s, read) = (s.clone(), *read);
-                    let Some(message) = s.take_message(task, read) else { return };
-                    if read && !s.has_readers() {
+                    if !read {
+                        if !s.stop_writing(task) {
+                            return;
+                        }
+                        let counted = std::mem::replace(counts, false);
+                        let handle = s.handle;
+                        *waiter = Waiter::Cancelled(s);
+                        self.event_done(counted);
+                        self.ready_aborted(task);
+                        self.host_send(Op::CancelWrite { handle });
+                        return self.wake_io();
+                    }
+                    let Some(message) = s.take_message(task) else { return };
+                    if !s.has_readers() {
                         let counted = std::mem::replace(counts, false);
                         self.event_done(counted);
                         self.host_send(Op::CancelRead { handle: s.handle });
@@ -753,7 +743,7 @@ impl Vm {
                     self.event_done(counted);
                     self.ready_aborted(task);
                 }
-                Waiter::Nobody => return,
+                Waiter::Cancelled(_) | Waiter::Nobody => return,
             }
         } else if self.host.request_waiter.as_ref().is_some_and(|(t, _)| Gc::ptr_eq(t, task)) {
             let counted = self.host.request_waiter.take().is_some_and(|w| w.1);

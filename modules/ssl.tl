@@ -88,6 +88,7 @@ Stream = {
 
         buffer = ->
             this._buffering.set(true)
+            _writer_hold(this.stream.file.writer, this.wbuf)
 
         flush = ->
             this._buffering.set(false)
@@ -118,10 +119,13 @@ Stream = {
                     if from.size == 0 and ssl.wbuf.size == 0: return
 
         close = ->
-            if _buffer_size(this.wbuf) > 0: try(this.flush)
+            catch: e -> this.stream.abort; throw e
+            if _buffer_size(this.wbuf) > 0: this.flush
+            # the other side can be gone already
             wbuf = openssl._tryClose(this.ssl)
             if wbuf and _buffer_size(wbuf) > 0: try(this.stream.write(wbuf))
             this.stream.close
+        abort = -> this.stream.abort
     }
 }
 

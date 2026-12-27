@@ -16,9 +16,7 @@ ioloop = failed(=null) ->
             if msg == null: break
             catch: e -> msg.throw(e)
             { msg.name == "waitread"  }: _io_waitread msg[1], msg
-            { msg.name == "waitwrite" }: _io_waitwrite msg[1], msg
             { msg.name == "wait"      }: _io_wait msg[1], msg
-            { msg.name == "close"     }: _io_close msg[1], msg
             { msg.name == "launch"    }:
                 msg.reply(_io_launch(
                     msg[1], msg[2],
@@ -69,19 +67,6 @@ readFull = reader, buf ->
         if len: $total += len; continue
         _io.waitread(reader)
 
-writeFull = writer, buf ->
-    total = buf.size
-    loop:
-        # (also when a task that closes the stream wrote it, see writer.last)
-        if buf.size == 0: return total
-        if not writer.write(buf): _io.waitwrite(writer)
-
-# wait until all that was written to a file is, and throw when that failed; not for a socket or pipe, the other
-# side may not read before this program does
-writeDone = writer ->
-    while writer.isBusy: _io.waitwrite(writer)
-    writer.check
-
 #. object Stream: a connection to read bytes from and write them to: a file, a socket or the output of a program
 Stream = {
     # TODO optimize the read/write buffer usage
@@ -109,10 +94,12 @@ Stream = {
             if isBuffer(val):
                 assert this.wbuf.size == 0 or val == this.wbuf
                 _with_lock(writer, val):
-                    return writeFull(writer, val)
-            _with_lock(writer, this.wbuf):
-                this.wbuf.write(val)
-                return writeFull(writer, this.wbuf)
+                    return writer.write(val)
+            # from a buffer of its own: this.wbuf is not locked while this waits, so others can go on holding back
+            _with_lock(writer):
+                out = Buffer.new
+                _with_lock(this.wbuf): out.write(this.wbuf); out.write(val)
+                return writer.write(out)
 
         # reading and writing are outside effects: recorded and replayed (see effect)
         readClosed = -> effect(["readClosed", this.id], -> this._readClosed)
@@ -150,13 +137,15 @@ Stream = {
             values = args[1:]
             if _untaped(): return this._write_(values)
             effect(["write", this.id, values], -> this._write_(values))
-        #. writeclose: say that no more will be written; reading goes on
-        #. for a file it waits until all is written, and throws when that failed
+        #. writeclose: say that no more will be written, after what `buffer` held back; reading goes on
         writeclose = -> effect(["writeclose", this.id], -> this._writeclose)
-        #. close: end the connection, or close the file; what was written before, or held back by `buffer`, still goes out
-        #. for a file it waits until all is written, and throws when that failed; a connection or pipe goes on
-        #. writing by itself, and keeps the program going, until nothing went out for 30 seconds
+        #. close: end the connection, or close the file, after what `buffer` held back; throws when that cannot be written
+        #. it waits for a task that is writing, see `abort` for one that hangs
         close = -> effect(["close", this.id], -> this._close)
+        #. abort: end the connection at once, for one that hangs; what was not sent yet is lost
+        #. tasks that wait to read or write get an error
+        #. > late = !(Task.sleep(10); conn.abort)
+        abort = -> effect(["abort", this.id], -> _stream_abort(this.file); null)
 
         _readClosed = ->
             return _buffer_size(this.rbuf) == 0 and _reader_closed(this.file.reader)
@@ -216,20 +205,21 @@ Stream = {
                     if this.file.reader.isClosed: return null
                     this._readSome
 
-        #. buffer: hold back what is written, until `flush` sends it all at once
+        #. buffer: hold back what is written, until `flush` or `close` sends it all at once
+        #. a stream that is forgotten while it still holds back something is an error, which is printed
         buffer = ->
             this._buffering.set(true)
+            _writer_hold(this.file.writer, this.wbuf)
         #. flush: send what was held back since `buffer`, and stop holding back; returns how many bytes that were
-        #. for a file it waits until all is written, and throws when that failed
         _flush = ->
             this._buffering.set(false)
             writer = this.file.writer
             _with_lock(writer):
-                len = this._write(null)
-                writeDone(writer)
-                len
+                this._write(null)
         #. write(*values): send bytes; returns how many, or null when they are held back, see `buffer`
-        #. it does not wait until they are written: when that fails, the next `write` throws, and for a file `flush` and `close`
+        #. it waits until the system has them all, for a connection as long as the other side does not read; throws if that fails
+        #. that says nothing about whether the other side got them: only its answer can
+        #. many small ones go faster between `buffer` and `flush`
         #. [values] strings (as utf8), `Bytes`, buffers, numbers from 0 to 255, or lists of those
         _write_ = values ->
             if this._buffering.get:
@@ -246,14 +236,18 @@ Stream = {
             writer = this.file.writer
             _with_lock(writer, this.wbuf):
                 this._buffering.set(false)
-                writer.close(this.wbuf)
-                writeDone(writer)
+                writer.write(this.wbuf)
+                writer.close
         _close = ->
             if this.file.isClosed: return
             writer = this.file.writer
-            _writer_last(writer, this.wbuf)
-            _io.close(this.file)
-            _writer_check(writer)
+            # after the task that writes
+            _with_lock(writer, this.wbuf):
+                this._buffering.set(false)
+                catch: e -> this.file.close; throw e
+                writer.write(this.wbuf)
+                this.file.close
+            null
     }
 }
 
@@ -273,8 +267,7 @@ Server = {
                     _io.waitread(reader)
         )
         close = (->
-            if this.file.isClosed: return
-            _io.close(this.file)
+            this.file.close
         )
         serve = (fn ->
             block = args["block"] or fn; if not block: throw "serve expects a block"
@@ -330,9 +323,7 @@ File = {
             this._writeAll(writer, Buffer.new(values))
         _writeAll = writer, buf ->
             _with_lock(writer, buf):
-                len = writeFull(writer, buf)
-                writeDone(writer)
-                len
+                writer.write(buf)
 
         #. open(create=false, truncate=false, readonly=false): the file as a `Stream`, to read or write it bit by bit
         #. [create] true to make the file if it does not exist

@@ -16,6 +16,8 @@ pair = ->
     other = !server.accept
     conn = io.Socket.open("127.0.0.1", server.port)
     return conn, other.value
+# more than fits in what the system keeps between the two sides of a connection
+much = "0123456789".times(500_000)
 
 test "read(size) gives what is left when the end comes first, then null":
     f = streamOf("abcde")
@@ -171,16 +173,16 @@ test "Buffer.rewind does not go back past a write":
     assert b.rewind.readString == "23456789x"
 
 test "errors of writing a file are thrown":
-    readonly = -> streamOf("abc")
-    assert fails(-> f = readonly(); f.write("x"); f.flush).find("Bad file descriptor")
-    assert fails(-> f = readonly(); f.write("x"); f.writeclose).find("Bad file descriptor")
-    assert fails(-> f = readonly(); f.write("x"); Task.sleep(0.01); f.write("y")).find("Bad file descriptor")
-    f = readonly()
-    f.write("x")
-    assert fails(-> f.close).find("Bad file descriptor")
-    # it is closed all the same
-    assert f.file.isClosed
-    f.close
+    f = streamOf("abc")
+    assert fails(-> f.write("x")).find("Bad file descriptor")
+    [(s -> s.flush), (s -> s.writeclose), (s -> s.close)].each: end ->
+        g = streamOf("abc")
+        g.buffer
+        g.write("x")
+        assert fails(-> end(g)).find("Bad file descriptor")
+        # after a close that failed it is closed all the same
+        g.close
+        assert g.file.isClosed
 
 test "all is written when flush, close and File.write return":
     f = io.File(name).open(create=true, truncate=true)
@@ -203,22 +205,22 @@ test "closing a connection the other side dropped does not throw":
     Task.sleep(0.01)
     a.close
     Task.sleep(0.01)
-    b.write("x".times(100_000))
-    Task.sleep(0.01)
+    assert fails(-> 10.times: b.write("x".times(100_000)); Task.sleep(0.01))
     b.close
     b.close
 
-test "closing while another task writes to who does not read":
+test "close waits for its turn when another task writes":
     a, b = pair()
-    big = "0123456789".times(2_000_000)
-    writes = [!fails(-> a.write(big); a.flush), !fails(-> a.write(big))]
-    Task.sleep(0.02)
+    writing = !a.write(much)
+    Task.yield
     closing = !a.close
-    Task.waitAll(writes)
-    assert a.file.isClosed
-    # the first write goes on to its end
-    assert b.readString.size >= big.size
+    late = !fails(-> a.write("late"))
+    Task.sleep(0.05)
+    assert closing.isDone == false
+    assert b.readString.size == much.size
+    writing.value
     closing.value
+    assert late.value.find("closed")
 
 test "Server.serve returns when the server is closed":
     server = io.Socket.listen(null, host="127.0.0.1")
@@ -260,75 +262,139 @@ test "reading is replayed from a tape":
 launch = cmd ->
     child = _io_launch("/tmp", cmd, true, true, false, true, null, false)
     return io.Stream.new(child.in), io.Stream.new(child.out)
-# more than the system holds for a socket or pipe
-much = "0123456789".times(500_000)
 
-test "write a lot, close, then read the answer, of a program":
+test "write a lot, close, while reading the answer, of a program":
     input, output = launch(["cat"])
-    input.write(much)
-    input.flush
-    input.close
-    assert output.readString == much
+    writing = !(input.write(much); input.close)
+    assert output.readString.size == much.size
+    writing.value
 
-test "write a lot, close for writing, then read the answer, of a server":
+test "write a lot, close for writing, while reading the answer, of a server":
     a, b = pair()
     !(
         buf = Buffer.new
         while b.readInto(buf) > 0: b.write(buf)
         b.close
     )
-    a.write(much)
-    a.flush
-    a.writeclose
-    assert a.readString == much
+    writing = !(a.write(much); a.writeclose)
+    assert a.readString.size == much.size
+    writing.value
 
-test "flush, writeclose and close do not wait for who does not read":
+test "write returns when all of it is out, however slow the other side reads":
     a, b = pair()
-    a.write(much)
-    start = time()
-    a.flush
-    a.writeclose
-    a.close
-    assert time() - start < 0.5
-    assert b.readString == much
-
-# reads all of conn, in pieces with a pause after each: the whole takes at least pauses * 0.15 seconds
-readSlowly = conn, size, pauses ->
-    total = Buffer.new
+    out = Var.new(0)
+    writing = !(a.write(much); out.set(1); a.close; out.set(2))
+    var got = 0
     loop:
-        part = conn.read(size // pauses)
-        if not part: return String(total)
-        total.write(part)
-        Task.sleep(0.15)
+        part = b.read(much.size // 5)
+        if not part: break
+        got += part.size
+        if got < much.size // 2: assert out.get == 0
+        Task.sleep(0.05)
+    writing.value
+    assert got == much.size and out.get == 2
 
-test "after close all goes out to who reads slowly":
-    a, b = pair()
-    # it takes longer than who takes nothing gets
-    was = _write_stall(1)
-    catch: e -> _write_stall(was); throw e
-    a.write(much)
-    a.close
-    got = readSlowly(b, much.size, 12)
-    _write_stall(was)
-    assert got.size == much.size
-    same = got == much # not in the assert: its error would show all of it
-    assert same
-
-test "after close all goes out to a program that starts to read late":
-    input, output = launch(["sh", "-c", "sleep 1.2; wc -c"])
+test "a program that starts to read late gets all":
+    input, output = launch(["sh", "-c", "sleep 0.7; wc -c"])
     input.write(much)
     input.close
     assert Number(output.readString.trim) == much.size
 
-test "a program that ended: the next write throws, writeclose and close do not":
+test "buffer, then close or writeclose, is buffer, flush, then close or writeclose":
+    ends = [(s -> s.close), (s -> s.flush; s.close), (s -> s.writeclose; s.close), (s -> s.flush; s.writeclose; s.close)]
+    # more than fits, so that it has to wait for the reader
+    [much, "abc", ""].each: text ->
+        ends.each: end ->
+            a, b = pair()
+            a.buffer
+            a.write(text)
+            reading = !b.readString
+            end(a)
+            assert reading.value.size == text.size
+    # the error too, for a side that is gone
+    ends.each: end ->
+        a, b = pair()
+        a.write("not read")
+        Task.sleep(0.01)
+        b.close
+        Task.sleep(0.01)
+        a.buffer
+        a.write(much)
+        assert fails(-> end(a))
+        a.close
+        assert a.file.isClosed
+
+test "abort does not wait, and wakes who reads and writes":
+    a, b = pair()
+    stuck = [!fails(-> a.write(much)), !fails(-> a.readLine), !fails(-> a.write("next")), !fails(-> a.close)]
+    Task.sleep(0.05)
+    assert stuck.any(t -> t.isDone) == false
+    start = time()
+    a.abort
+    a.abort
+    assert time() - start < 0.1
+    errors = Task.waitAll(stuck)
+    assert errors[1].find("aborted") and errors[2].find("aborted") and errors[3], errors
+    assert errors[4] == null
+    assert fails(-> a.write("x"))
+    assert fails(-> a.read(1)).find("aborted")
+    a.close
+    # part of it was out
+    got = try(b.readString, "") or ""
+    assert got.size < much.size
+
+test "holding back does not wait for a write that is going on":
+    a, b = pair()
+    writing = !try(a.write([1, 2, 3], much), 0)
+    Task.sleep(0.02)
+    a.buffer
+    holding = !a.write("held")
+    Task.sleep(0.02)
+    assert holding.isDone
+    a.abort
+    b.close
+    writing.value
+
+test "abort drops what buffer held back":
+    a, b = pair()
+    a.buffer
+    a.write("lost")
+    a.abort
+    got = b.readString or ""
+    assert got == ""
+
+test "a task aborted in a write aborts the connection, not when the write was done":
+    a, b = pair()
+    writing = !a.write(much)
+    Task.sleep(0.05)
+    writing.abort
+    Task.sleep(0.01)
+    assert fails(-> a.write("in the middle of the other"))
+    got = try(b.readString, "") or ""
+    assert got.size < much.size
+    a, b = pair()
+    writing = !a.write("whole")
+    writing.value
+    writing.abort
+    a.write(", more")
+    a.close
+    assert b.readString == "whole, more"
+    # a file is written at once: it can be used by others
+    f = io.File(name).open(create=true, truncate=true)
+    writing = !f.write("one ")
+    Task.yield
+    writing.abort
+    try(writing.value)
+    f.write("two")
+    f.close
+    assert io.File(name).readString.endsWith("two")
+    io.Path(name).unlink
+
+test "a program that ended: writing throws, writeclose and close do not":
     input, output = launch(["true"])
     output.read
-    input.write(much)
-    Task.sleep(0.05)
-    input.flush
+    assert fails(-> input.write(much)).find("write: failed")
     assert fails(-> input.write("x")).find("write: failed")
-    input.write(much)
-    Task.sleep(0.05)
     input.writeclose
     input.close
 
@@ -380,34 +446,22 @@ test "close and writeclose send what buffer held back":
     assert io.File(name).readString == "defg"
     io.Path(name).unlink
 
-test "held back bytes go out after a write that is still going on":
+test "close sends what was held back when another task writes":
     [(s -> s.close), (s -> s.writeclose)].each: end ->
         a, b = pair()
-        a.write(much)
-        a.buffer
-        a.write("the end")
-        start = time()
-        end(a)
-        assert time() - start < 0.5
-        assert b.readString == much + "the end"
-
-test "close sends what was held back when another task waits to write":
-    [(s -> s.close), (s -> s.writeclose)].each: end ->
-        a, b = pair()
-        a.write(much)
+        writing = !a.write(much)
+        Task.yield
         a.buffer
         a.write("held")
-        flushing = !a.flush
-        Task.sleep(0.01)
-        a.buffer
-        closing = !(a.write(" end"); end(a))
+        closing = !end(a)
         Task.yield
         late = !try((a.write("late"); "sent"), "threw")
         text = b.readString
-        flushing.value
+        writing.value
         closing.value
-        assert text == much + "held end" + ({ late.value == "sent" }: "late"
-                                            {                      }: "")
+        same = text == much + "held" + ({ late.value == "sent" }: "late"
+                                        {                      }: "")
+        assert same
 
 test "a buffered write after close throws":
     [(s -> s.close), (s -> s.writeclose)].each: end ->
