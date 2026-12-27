@@ -11,6 +11,95 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+thread_local! {
+    /// > 0 while inside a `catch_native` boundary: the panic hook records the location/message
+    /// silently instead of printing an uncaught crash report.
+    static CATCHING_PANIC: Cell<u32> = const { Cell::new(0) };
+    static LAST_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// True while inside a `catch_native` boundary: the panic hook should record the message/location
+/// via `record_caught_panic` instead of printing an uncaught crash report.
+pub fn in_catch_panic() -> bool {
+    CATCHING_PANIC.with(|c| c.get() > 0)
+}
+
+pub fn panic_payload_msg(payload: &(dyn Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
+/// Called by the panic hook when `in_catch_panic()` is true so `catch_native` can include the
+/// Rust source file:line in the hotel Error message.
+pub fn record_caught_panic(info: &std::panic::PanicHookInfo<'_>) {
+    let msg = panic_payload_msg(info.payload());
+    let detail = match info.location() {
+        Some(loc) => format!("{} (at {}:{})", msg, loc.file(), loc.line()),
+        None => msg,
+    };
+    LAST_PANIC.with(|slot| *slot.borrow_mut() = Some(detail));
+}
+
+/// Format a copy-paste-ready bug report for an uncaught VM panic.
+pub fn format_panic_report(version: &str, info: &std::panic::PanicHookInfo<'_>) -> String {
+    let msg = panic_payload_msg(info.payload());
+    let mut out = String::new();
+    out.push_str("hotel internal error (please report this bug):\n");
+    out.push_str(&format!("  version: {} ({}/{})\n", version, std::env::consts::OS, std::env::consts::ARCH));
+    out.push_str(&format!("  message: {}\n", msg));
+    if let Some(loc) = info.location() {
+        out.push_str(&format!("  at:      {}:{}:{}\n", loc.file(), loc.line(), loc.column()));
+    }
+    let bt = std::backtrace::Backtrace::force_capture();
+    out.push_str(&format!("backtrace:\n{}\n", bt));
+    out
+}
+
+/// Run a native function or library call inside `catch_unwind`, turning any Rust panic into
+/// a descriptive detail string for hotel. On wasm32 (no unwinding) this runs `f` directly.
+#[inline]
+pub fn catch_native<R>(f: impl FnOnce() -> R) -> Result<R, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        Ok(f())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                CATCHING_PANIC.with(|c| c.set(c.get().saturating_sub(1)));
+            }
+        }
+        CATCHING_PANIC.with(|c| c.set(c.get() + 1));
+        let _guard = Guard;
+        LAST_PANIC.with(|slot| *slot.borrow_mut() = None);
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            Ok(v) => Ok(v),
+            Err(payload) => {
+                let detail = LAST_PANIC
+                    .with(|slot| slot.borrow_mut().take())
+                    .unwrap_or_else(|| panic_payload_msg(&*payload));
+                Err(detail)
+            }
+        }
+    }
+}
+
+impl Vm {
+    #[cold]
+    #[inline(never)]
+    fn native_panic_error(&mut self, name: &str, detail: String) -> Value {
+        let _ = crate::ops::take_unhashable();
+        self.error(format!("internal error in {}: {}", name, detail))
+    }
+}
+
 use crate::args::Args;
 use crate::code::*;
 use crate::collections::{List, Object};
@@ -1045,9 +1134,12 @@ impl Vm {
                     }
                 }
                 Frame::Native(mut f) => {
-                    let step = match d {
+                    let step = match catch_native(|| match d {
                         Ok(v) => f.resume(self, v),
                         Err(e) => f.error(self, e),
+                    }) {
+                        Ok(step) => step,
+                        Err(detail) => Step::Throw(self.native_panic_error(f.name(), detail)),
                     };
                     match step {
                         Step::Call(call) => {
@@ -1293,7 +1385,9 @@ impl Vm {
     pub fn unwind_to(&mut self, len: usize) {
         while self.stack.len() > len {
             match self.stack.pop().unwrap() {
-                Frame::Native(mut n) => n.unwound(self),
+                Frame::Native(mut n) => {
+                    let _ = catch_native(|| n.unwound(self));
+                }
                 Frame::Code(f) => self.free_frame(f),
             }
         }
@@ -1573,9 +1667,21 @@ impl Vm {
                 Value::Native(n) => {
                     if let Some(inplace) = n.inplace.get() {
                         if let Some(a) = Gc::get_mut(&mut call) {
-                            if let Some(r) = inplace(self, a) {
-                                self.recycle(call);
-                                return Ok(r);
+                            match catch_native(|| inplace(self, a)) {
+                                Ok(Some(r)) => {
+                                    self.recycle(call);
+                                    return Ok(r);
+                                }
+                                Ok(None) => {}
+                                Err(detail) => {
+                                    let name = match &call.fn_ {
+                                        Value::Native(n) => n.name.clone(),
+                                        _ => Str::new("native"),
+                                    };
+                                    self.recycle(call);
+                                    let e = self.native_panic_error(name.as_str(), detail);
+                                    return self.throw(e);
+                                }
                             }
                         }
                     }
@@ -1623,10 +1729,12 @@ impl Vm {
                 Value::Native(n) => {
                     native = true;
                     let f = n.f;
-                    let flow = f(self, &call);
-                    match crate::ops::take_unhashable() {
-                        None => flow,
-                        Some(u) => self.unhashable_error(&u, &flow),
+                    match catch_native(|| f(self, &call)) {
+                        Ok(flow) => match crate::ops::take_unhashable() {
+                            None => flow,
+                            Some(u) => self.unhashable_error(&u, &flow),
+                        },
+                        Err(detail) => Flow::Throw(self.native_panic_error(n.name.as_str(), detail)),
                     }
                 }
                 Value::Lazy(l) => {
@@ -1997,7 +2105,11 @@ impl Vm {
     #[inline(never)]
     fn resume_native(&mut self, f: &mut CodeFrame, result: Value) -> Option<Step> {
         let Some(Frame::Native(mut native)) = self.stack.pop() else { unreachable!("not a native frame") };
-        let d = match native.resume(self, result) {
+        let step = match catch_native(|| native.resume(self, result)) {
+            Ok(step) => step,
+            Err(detail) => Step::Throw(self.native_panic_error(native.name(), detail)),
+        };
+        let d = match step {
             Step::Call(call) => {
                 self.stack.push(Frame::Native(native));
                 if let (Value::Closure(closure), None, None) = (&call.fn_, &call.target, &self.swap) {
@@ -2454,12 +2566,33 @@ impl Vm {
             return Err(Step::Call(call));
         }
         if let Some(inplace) = inplace {
-            if let Some(v) = inplace(self, Gc::get_mut_acyclic(&mut call).expect("new Args is shared")) {
-                self.recycle(call);
-                return Ok(v);
+            match catch_native(|| inplace(self, Gc::get_mut_acyclic(&mut call).expect("new Args is shared"))) {
+                Ok(Some(v)) => {
+                    self.recycle(call);
+                    return Ok(v);
+                }
+                Ok(None) => {}
+                Err(detail) => {
+                    let name = match &call.fn_ {
+                        Value::Native(n) => n.name.clone(),
+                        _ => Str::new("native"),
+                    };
+                    self.recycle(call);
+                    return Err(Step::Throw(self.native_panic_error(name.as_str(), detail)));
+                }
             }
         }
-        let flow = native(self, &call);
+        let flow = match catch_native(|| native(self, &call)) {
+            Ok(flow) => flow,
+            Err(detail) => {
+                let name = match &call.fn_ {
+                    Value::Native(n) => n.name.clone(),
+                    _ => Str::new("native"),
+                };
+                self.recycle(call);
+                return Err(Step::Throw(self.native_panic_error(name.as_str(), detail)));
+            }
+        };
         if let Some(u) = crate::ops::take_unhashable() {
             if let Flow::Throw(e) = self.unhashable_error(&u, &flow) {
                 return Err(Step::Throw(e));
@@ -2655,24 +2788,37 @@ impl Vm {
     /// `x = x.add(...)`: the result goes into the slot that holds the target; the slot lets go of it
     /// for the call, so a target nothing else refers to can change in place (nothing but the native
     /// runs before the store). The result, or the call as it was for the native
-    fn quick_inplace(&mut self, f: &CodeFrame, next: &Instr, inplace: InPlaceFn, mut call: Gc<Args>) -> Result<Value, Gc<Args>> {
+    fn quick_inplace(&mut self, f: &CodeFrame, next: &Instr, inplace: InPlaceFn, mut call: Gc<Args>) -> Result<Value, Result<Gc<Args>, Value>> {
         if !self.tick_quick() {
-            return Err(call);
+            return Err(Ok(call));
         }
         let slot = store_slot(f, next, call.target.as_ref()).filter(|(env, _)| self.record_env(env).is_none());
         if let Some((env, at)) = slot {
             let old = env.data.borrow_mut()[at].take();
             drop(old);
             let a = Gc::get_mut_acyclic(&mut call).expect("new Args is shared");
-            if let Some(r) = inplace(self, a) {
-                self.recycle(call);
-                return Ok(r);
+            match catch_native(|| inplace(self, a)) {
+                Ok(Some(r)) => {
+                    self.recycle(call);
+                    return Ok(r);
+                }
+                Ok(None) => {
+                    // it cannot: the slot as it was, and the call as always
+                    env.set(at, call.target.clone().unwrap_or(Value::Null));
+                }
+                Err(detail) => {
+                    env.set(at, call.target.clone().unwrap_or(Value::Null));
+                    let name = match &call.fn_ {
+                        Value::Native(n) => n.name.clone(),
+                        _ => Str::new("native"),
+                    };
+                    self.recycle(call);
+                    return Err(Err(self.native_panic_error(name.as_str(), detail)));
+                }
             }
-            // it cannot: the slot as it was, and the call as always
-            env.set(at, call.target.clone().unwrap_or(Value::Null));
         }
         self.untick();
-        Err(call)
+        Err(Ok(call))
     }
 
     /// the bytecode interpreter: run frame f, which waited for `input`
@@ -3241,20 +3387,27 @@ impl Vm {
                             let (op, leaf, inplace) = (n.op.get(), n.leaf.get(), n.inplace.get());
                             if op == OP_IS_LOOP && call.nnamed <= 1 && self.tick_quick() {
                                 let native = n.f;
-                                if let Flow::Push(l) = native(self, &call) {
-                                    self.recycle(call);
-                                    self.stack.push(Frame::Code(f));
-                                    self.stack.push(Frame::Native(l));
-                                    if let Round::Run(next) = self.next_round(None, &Value::Null, base) {
-                                        f = next;
-                                        input = Value::Null;
-                                        continue 'frame;
+                                match catch_native(|| native(self, &call)) {
+                                    Ok(Flow::Push(l)) => {
+                                        self.recycle(call);
+                                        self.stack.push(Frame::Code(f));
+                                        self.stack.push(Frame::Native(l));
+                                        if let Round::Run(next) = self.next_round(None, &Value::Null, base) {
+                                            f = next;
+                                            input = Value::Null;
+                                            continue 'frame;
+                                        }
+                                        let Some(Frame::Native(l)) = self.stack.pop() else { unreachable!() };
+                                        let Some(Frame::Code(f)) = self.stack.pop() else { unreachable!() };
+                                        return (f, Step::Push(l));
                                     }
-                                    let Some(Frame::Native(l)) = self.stack.pop() else { unreachable!() };
-                                    let Some(Frame::Code(f)) = self.stack.pop() else { unreachable!() };
-                                    return (f, Step::Push(l));
+                                    Ok(_) => self.untick(),
+                                    Err(detail) => {
+                                        let name = n.name.clone();
+                                        self.recycle(call);
+                                        return (f, Step::Throw(self.native_panic_error(name.as_str(), detail)));
+                                    }
                                 }
-                                self.untick();
                             } else if op == OP_IS_OPASSIGN {
                                 match self.quick_opassign(&call) {
                                     Some(Ok(r)) => {
@@ -3278,7 +3431,8 @@ impl Vm {
                             if let (Some(inplace), true) = (inplace, flags & CALL_METHOD != 0) {
                                 match self.quick_inplace(&f, &ins[pc], inplace, call) {
                                     Ok(r) => break 'value r,
-                                    Err(c) => call = c,
+                                    Err(Ok(c)) => call = c,
+                                    Err(Err(e)) => return (f, Step::Throw(e)),
                                 }
                             }
                             if leaf {
@@ -3879,5 +4033,133 @@ impl crate::heap::Trace for StackTrace {
             }
         }
         t.value(&self.task);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod panic_tests {
+    use super::*;
+    use crate::code::load_module;
+
+    const INIT: &[u8] = include_bytes!("boot/init.tlb");
+    const COMPILER: &[u8] = include_bytes!("boot/compiler.tlb");
+
+    struct PanickingFrame;
+    impl NativeFrame for PanickingFrame {
+        fn name(&self) -> &str {
+            "_test_frame_panic"
+        }
+        fn resume(&mut self, _vm: &mut Vm, _value: Value) -> Step {
+            panic!("boom from native frame");
+        }
+        fn trace(&self, _t: &mut crate::heap::Tracer) {}
+    }
+
+    fn run_script_with_panicking_natives(script: &str) -> Result<bool, Value> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static REACHED_END: AtomicBool = AtomicBool::new(false);
+        REACHED_END.store(false, Ordering::SeqCst);
+
+        let init = load_module(INIT, Str::new("<init>")).expect("load init");
+        let mut vm = Vm::new();
+        vm.host.env.insert("TL_MODULE_PATH".into(), concat!(env!("CARGO_MANIFEST_DIR"), "/modules").into());
+        vm.global("system", crate::natives::io::system_object(None, ""));
+        vm.init_module = Some(init.clone());
+        vm.compiler = Some(COMPILER.to_vec().into());
+        vm.native("_test_panic", |_, _| panic!("boom from native"));
+        let leaf = Vm::native_fn("_test_leaf_panic", |_, _| panic!("boom from leaf native"));
+        leaf.leaf.set(true);
+        vm.global("_test_leaf_panic", Value::Native(leaf));
+        vm.native("_test_frame_panic", |_, _| Flow::Push(Box::new(PanickingFrame)));
+        vm.native("_test_done", |_, _| {
+            REACHED_END.store(true, Ordering::SeqCst);
+            Value::Null.into()
+        });
+        vm.link(&init);
+        let tmp = std::env::temp_dir().join(format!("hotel_panic_test_{}.tl", std::process::id()));
+        std::fs::write(&tmp, script).expect("write temp script");
+        let args = gc(Args::new(Value::Null, vec![Value::string(tmp.to_string_lossy().into_owned())]));
+        let res = vm.run_module(&init, args);
+        let _ = std::fs::remove_file(&tmp);
+        res?;
+        if let Some(code) = vm.exit_code {
+            if code != 0 {
+                return Err(Value::string(format!("script exited with status {}", code)));
+            }
+        }
+        Ok(REACHED_END.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn native_panics_become_catchable_hotel_errors_and_preserve_other_tasks_and_locks() {
+        let res = run_script_with_panicking_natives(
+            r#"
+# 1. Catch panics from normal native, leaf native, and NativeFrame
+m1 = (catch: e -> return e.msg
+    _test_panic()
+    "not-caught")
+assert m1.find("internal error in _test_panic") and m1.find("boom from native"), m1
+
+m2 = (catch: e -> return e.msg
+    _test_leaf_panic()
+    "not-caught")
+assert m2.find("internal error in _test_leaf_panic") and m2.find("boom from leaf native"), m2
+
+m3 = (catch: e -> return e.msg
+    _test_frame_panic()
+    "not-caught")
+assert m3.find("internal error in _test_frame_panic") and m3.find("boom from native frame"), m3
+
+# 2. Uncaught native panic in one Task fails only that task while sibling tasks survive
+t_bad = !(_test_panic())
+t_ok = !(Task.yield; 21 * 2)
+assert t_ok.value == 42
+task_err = (catch: e -> return e.msg
+    t_bad.value
+    "no-error")
+assert task_err.find("internal error in _test_panic") and task_err.find("boom from native"), task_err
+
+# 3. Native panic inside a locked mutable class method releases the lock cleanly
+mutable class Box():
+    var n = 0
+    crash = ->
+        n += 1
+        _test_panic()
+    read = -> n
+
+b = Box()
+assert try(b.crash(), "caught") == "caught"
+t_after = !(b.read())
+assert t_after.value == 1
+
+_test_done()
+"#,
+        );
+        assert_eq!(res.expect("script should succeed"), true, "script did not reach _test_done()");
+    }
+
+    #[test]
+    fn uncaught_panic_report_contains_version_location_and_backtrace() {
+        let report = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let report_clone = report.clone();
+        let me = std::thread::current().id();
+        let prev = std::sync::Arc::new(std::panic::take_hook());
+        let prev_clone = prev.clone();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().id() == me {
+                *report_clone.lock().unwrap() = format_panic_report("0.3.3-test", info);
+            } else {
+                prev_clone(info);
+            }
+        }));
+        let _ = std::panic::catch_unwind(|| panic!("unhandled vm bug"));
+        let prev_restore = prev.clone();
+        std::panic::set_hook(Box::new(move |info| prev_restore(info)));
+        let text = report.lock().unwrap().clone();
+        assert!(text.contains("hotel internal error (please report this bug):"), "{}", text);
+        assert!(text.contains("version: 0.3.3-test"), "{}", text);
+        assert!(text.contains("message: unhandled vm bug"), "{}", text);
+        assert!(text.contains("at:"), "{}", text);
+        assert!(text.contains("backtrace:"), "{}", text);
     }
 }

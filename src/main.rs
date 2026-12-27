@@ -63,18 +63,25 @@ fn usage() -> ! {
     exit(2)
 }
 
-/// a panic (a bug in the VM, a closed stdout) prints its message and exits with 101, as it would when
-/// unwinding; tl is built without that (Cargo.toml), and would abort: a crash report, no exit code
-fn exit_on_panic() {
-    let print = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        print(info);
-        exit(101)
+/// Panic hook: panics inside a `catch_native` boundary are recorded silently so `catch_unwind` turns
+/// them into catchable hotel Errors; anything that escapes prints a copy-pasteable bug report and
+/// lets unwinding exit with code 101.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        if hotel::vm::in_catch_panic() {
+            hotel::vm::record_caught_panic(info);
+            return;
+        }
+        let msg = hotel::vm::panic_payload_msg(info.payload());
+        if msg.contains("Broken pipe") || msg.contains("failed printing to stdout") {
+            exit(1);
+        }
+        eprint!("{}", hotel::vm::format_panic_report(env!("TL_VERSION"), info));
     }));
 }
 
 fn main() {
-    exit_on_panic();
+    install_panic_hook();
     let argv: Vec<String> = std::env::args().collect();
     hotel::heap::set_log(std::env::var_os("HOTEL_GC_LOG").is_some());
     match argv.get(1).map(String::as_str) {

@@ -941,7 +941,7 @@ pub struct Raster {
 }
 
 impl Raster {
-    fn value(&self, r: &mut Reader) -> Result<Val, String> {
+    fn value_from(surfaces: &HashMap<u32, Surface>, r: &mut Reader) -> Result<Val, String> {
         Ok(match r.u8()? {
             enc::NULL => Val::Null,
             enc::NUM => Val::Num(r.f64()?),
@@ -949,18 +949,18 @@ impl Raster {
             enc::BOOL => Val::Bool(r.u8()? != 0),
             enc::LIST => {
                 let n = r.u32()?;
-                Val::List((0..n).map(|_| self.value(r)).collect::<Result<_, _>>()?)
+                Val::List((0..n).map(|_| Self::value_from(surfaces, r)).collect::<Result<_, _>>()?)
             }
             enc::OBJECT => {
                 let n = r.u32()?;
-                Val::Object((0..n).map(|_| Ok((r.str()?, self.value(r)?))).collect::<Result<_, String>>()?)
+                Val::Object((0..n).map(|_| Ok((r.str()?, Self::value_from(surfaces, r)?))).collect::<Result<_, String>>()?)
             }
             enc::IMAGE => {
                 let (w, h) = (r.u32()?, r.u32()?);
                 Val::Image(Rc::new(paint::premultiply(w, h, r.take(w as usize * h as usize * 4)?).ok_or(NO_MEMORY)?))
             }
             enc::CANVAS => {
-                let s = self.surfaces.get(&r.u32()?).ok_or("the canvas is gone")?;
+                let s = surfaces.get(&r.u32()?).ok_or("the canvas is gone")?;
                 Val::Image(Rc::new(s.pixels.clone()))
             }
             enc::PATH => {
@@ -968,7 +968,7 @@ impl Raster {
                 let mut p = Shape::default();
                 for _ in 0..n {
                     let (name, argc) = (r.str()?, r.u8()?);
-                    let args = (0..argc).map(|_| self.value(r)).collect::<Result<Vec<_>, _>>()?;
+                    let args = (0..argc).map(|_| Self::value_from(surfaces, r)).collect::<Result<Vec<_>, _>>()?;
                     match (name.as_str(), &args[..]) {
                         ("svg", [Val::Str(s), ..]) => p.add_svg(s),
                         ("roundRect", a) => round_rect(&mut p, a, &Matrix::IDENTITY)?,
@@ -998,7 +998,7 @@ impl Raster {
                 Val::Gradient(Rc::new(Gradient { kind, coords, stops }))
             }
             enc::PATTERN => {
-                let (source, repetition) = (self.value(r)?, self.value(r)?);
+                let (source, repetition) = (Self::value_from(surfaces, r)?, Self::value_from(surfaces, r)?);
                 let Val::Image(image) = source else { return Ok(Val::Null) };
                 let repeat = match &repetition {
                     Val::Str(s) => match s.as_str() {
@@ -1016,13 +1016,13 @@ impl Raster {
         })
     }
 
-    fn run(&mut self, handle: u32, cmd: &[u8]) -> Result<Out, String> {
+    fn run_on(surfaces: &mut HashMap<u32, Surface>, fonts: &mut Fonts, handle: u32, cmd: &[u8]) -> Result<Out, String> {
         let mut r = Reader::new(cmd);
         let (kind, name, argc) = (r.u8()?, r.str()?, r.u8()?);
-        let args = (0..argc).map(|_| self.value(&mut r)).collect::<Result<Vec<_>, _>>()?;
-        let s = self.surfaces.get_mut(&handle).ok_or("the canvas is gone")?;
+        let args = (0..argc).map(|_| Self::value_from(surfaces, &mut r)).collect::<Result<Vec<_>, _>>()?;
+        let s = surfaces.get_mut(&handle).ok_or("the canvas is gone")?;
         match (kind, &args[..]) {
-            (enc::CALL, _) => return s.call(&name, &args, &mut self.fonts),
+            (enc::CALL, _) => return s.call(&name, &args, fonts),
             (enc::SET, [v, ..]) => s.set(&name, v)?,
             (enc::GET, _) => return Ok(s.get(&name)),
             (enc::RESET, [w, h, ..]) => s.resize(w.num() as u32, h.num() as u32)?,
@@ -1036,6 +1036,21 @@ impl Raster {
     }
 }
 
+/// Removes a surface handle from `surfaces` if dropped during a panic unwind so a half-mutated
+/// canvas cannot be observed by surviving tasks after `catch_native` converts the panic to a hotel Error.
+struct DropSurfaceOnPanic<'a> {
+    surfaces: &'a mut HashMap<u32, Surface>,
+    handle: u32,
+    ok: bool,
+}
+impl Drop for DropSurfaceOnPanic<'_> {
+    fn drop(&mut self) {
+        if !self.ok {
+            self.surfaces.remove(&self.handle);
+        }
+    }
+}
+
 impl CanvasHost for Raster {
     fn create(&mut self, width: u32, height: u32) -> Result<u32, String> {
         self.next += 1;
@@ -1044,14 +1059,26 @@ impl CanvasHost for Raster {
     }
     fn draw(&mut self, handle: u32, cmd: &[u8]) {
         // as hotel.js does, a command that throws in a browser is a warning, it may be drawn later than
-        // the script gave it
-        if let Err(e) = self.run(handle, cmd) {
+        // the script gave it; a Rust panic drops the corrupted surface and unwinds to Vm::invoke
+        let res = {
+            let mut guard = DropSurfaceOnPanic { surfaces: &mut self.surfaces, handle, ok: false };
+            let r = Self::run_on(guard.surfaces, &mut self.fonts, handle, cmd);
+            guard.ok = true;
+            r
+        };
+        if let Err(e) = res {
             eprintln!("canvas: {}", e);
         }
     }
     fn read(&mut self, handle: u32, cmd: &[u8]) -> Vec<u8> {
+        let res = {
+            let mut guard = DropSurfaceOnPanic { surfaces: &mut self.surfaces, handle, ok: false };
+            let r = Self::run_on(guard.surfaces, &mut self.fonts, handle, cmd);
+            guard.ok = true;
+            r
+        };
         let mut w = Writer::default();
-        match self.run(handle, cmd) {
+        match res {
             Ok(v) => v.write(&mut w),
             Err(e) => {
                 w.u8(enc::ERROR);
@@ -1062,5 +1089,24 @@ impl CanvasHost for Raster {
     }
     fn release(&mut self, handle: u32) {
         self.surfaces.remove(&handle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drop_surface_on_panic_discards_only_corrupted_handle() {
+        let mut r = Raster::default();
+        let h1 = r.create(8, 8).unwrap();
+        let h2 = r.create(8, 8).unwrap();
+        let res = crate::vm::catch_native(|| {
+            let _guard = DropSurfaceOnPanic { surfaces: &mut r.surfaces, handle: h1, ok: false };
+            panic!("simulated tiny-skia panic");
+        });
+        assert!(res.is_err());
+        assert!(!r.surfaces.contains_key(&h1), "panicking surface must be discarded");
+        assert!(r.surfaces.contains_key(&h2), "other surfaces must remain intact");
     }
 }
