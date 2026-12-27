@@ -109,6 +109,8 @@ struct Waits {
     registered: Option<Interest>,
     /// a thread waits until it can be read
     watched: bool,
+    /// write end of a pipe closed to wake and terminate the watch_in_thread helper immediately
+    cancel: Option<OwnedFd>,
 }
 
 struct Proc {
@@ -198,8 +200,12 @@ impl Platform {
                 None
             }
             Op::CancelRead { handle } => {
-                if let Some(id) = self.waits.get_mut(&handle).and_then(|w| w.read.take()) {
-                    self.done.push((id, Reply::Cancelled));
+                if let Some(w) = self.waits.get_mut(&handle) {
+                    if let Some(id) = w.read.take() {
+                        self.done.push((id, Reply::Cancelled));
+                    }
+                    w.cancel = None;
+                    w.watched = false;
                 }
                 None
             }
@@ -480,20 +486,26 @@ impl Platform {
         }
     }
 
-    /// register handle for what its waiting commands need, when it is not yet
+    /// register or update handle for what its waiting commands need, clearing WRITABLE once done
     fn register_handle(&mut self, handle: u64) {
         let Some(w) = self.waits.get_mut(&handle) else { return };
-        let mut interest = w.registered;
-        for (needed, i) in [
-            (w.read.is_some() && !w.watched, Interest::READABLE),
-            (w.write.is_some() || w.connect.is_some(), Interest::WRITABLE),
-        ] {
-            if needed {
-                interest = Some(interest.map_or(i, |has| has | i));
-            }
+        let need_write = w.write.is_some() || w.connect.is_some();
+        let need_read = (w.read.is_some() && !w.watched) || w.registered.is_some_and(|i| i.is_readable());
+        let interest = match (need_read, need_write) {
+            (true, true) => Some(Interest::READABLE | Interest::WRITABLE),
+            (true, false) => Some(Interest::READABLE),
+            (false, true) => Some(Interest::WRITABLE),
+            (false, false) => None,
+        };
+        if interest == w.registered {
+            return;
         }
-        let Some(interest) = interest.filter(|_| interest != w.registered) else { return };
         let Some(fd) = self.handles.get(&handle).and_then(Handle::fd) else { return };
+        let Some(interest) = interest else {
+            let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
+            w.registered = None;
+            return;
+        };
         let token = Token(handle as usize);
         let res = match w.registered {
             Some(_) => self.poll.registry().reregister(&mut SourceFd(&fd), token, interest),
@@ -504,7 +516,9 @@ impl Platform {
             return;
         }
         // not something to wait for: ready (epoll refuses regular files), or a terminal kqueue refuses
-        w.registered = None;
+        if w.registered.take().is_some() {
+            let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
+        }
         if let Some((id, bytes, at)) = w.write.take() {
             self.done.push((id, done(write_all_fd(fd, &bytes[at..]))));
         }
@@ -523,8 +537,14 @@ impl Platform {
             Ok(copy) => copy,
             Err(e) => return self.done.push((id, Reply::Error(reason(&e)))),
         };
+        let (cancel_r, cancel_w) = match cancel_pipe() {
+            Ok(pair) => pair,
+            Err(e) => return self.done.push((id, Reply::Error(reason(&e)))),
+        };
         let failed = self.in_thread(move || {
-            readable(copy.as_raw_fd(), true);
+            let _ = readable_or_cancel(copy.as_raw_fd(), cancel_r.as_raw_fd());
+            drop(copy);
+            drop(cancel_r);
             Event::Readable(handle)
         });
         if let Some(error) = failed {
@@ -533,6 +553,7 @@ impl Platform {
         let w = self.waits.entry(handle).or_default();
         w.read = Some(id);
         w.watched = true;
+        w.cancel = Some(cancel_w);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -639,18 +660,19 @@ impl Platform {
             return;
         }
         let Some(child) = p.child.as_mut() else { return };
-        let status = match child.try_wait() {
-            Ok(Some(status)) => status,
+        let code = match child.try_wait() {
+            Ok(Some(status)) => {
+                use std::os::unix::process::ExitStatusExt;
+                status.code().map(|c| c as i64).or(status.signal().map(|s| 128 + s as i64)).unwrap_or(-1)
+            }
             // its event can come just before it can be waited for (macOS), and comes once: ask it again
             // every PROC_POLL
             Ok(None) => {
                 p.watched = false;
                 return;
             }
-            Err(_) => return,
+            Err(_) => -1,
         };
-        use std::os::unix::process::ExitStatusExt;
-        let code = status.code().map(|c| c as i64).or(status.signal().map(|s| 128 + s as i64)).unwrap_or(-1);
         p.exit = Some(code);
         if let Some(fd) = p.pidfd.take() {
             let _ = self.poll.registry().deregister(&mut SourceFd(&fd.as_raw_fd()));
@@ -699,7 +721,12 @@ impl Platform {
             }
             self.drain_threads();
             if unwatched {
-                let ps: Vec<u64> = self.procs.keys().copied().collect();
+                let ps: Vec<u64> = self
+                    .procs
+                    .iter()
+                    .filter(|(_, p)| p.exit.is_none() && !p.watched && !p.waiters.is_empty())
+                    .map(|(&k, _)| k)
+                    .collect();
                 for p in ps {
                     self.reap(p);
                 }
@@ -722,6 +749,7 @@ impl Platform {
                 Event::Readable(handle) => {
                     if let Some(w) = self.waits.get_mut(&handle) {
                         w.watched = false;
+                        w.cancel = None;
                         self.handle_ready(handle, true, false);
                     }
                 }
@@ -766,6 +794,7 @@ impl Platform {
         let write = if writable { w.write.take() } else { None };
         if let Some((id, bytes, at)) = write {
             if let Some(reply) = self.write_now(id, handle, bytes, at) {
+                self.register_handle(handle);
                 self.done.push((id, reply));
             }
         }
@@ -895,24 +924,93 @@ fn ready(fd: RawFd, events: libc::c_short) -> bool {
     n > 0
 }
 
-/// whether fd can be read, as select(2) says, which knows all devices; wait: until it can
+/// whether fd can be read; uses poll(2) (no FD_SETSIZE limit) and falls back to select(2) on macOS
+/// devices where poll(2) returns POLLNVAL
 fn readable(fd: RawFd, wait: bool) -> bool {
-    if fd < 0 || fd as usize >= libc::FD_SETSIZE {
+    if fd < 0 {
+        return true;
+    }
+    let timeout = if wait { -1 } else { 0 };
+    loop {
+        let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let n = unsafe { libc::poll(&mut p, 1, timeout) };
+        if n < 0 {
+            if std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            return true;
+        }
+        if n > 0 && p.revents & libc::POLLNVAL != 0 {
+            return readable_select(fd, None, wait);
+        }
+        return n > 0;
+    }
+}
+
+/// wait until fd is readable or cancel_fd becomes readable/closed (returns true if fd is ready)
+fn readable_or_cancel(fd: RawFd, cancel_fd: RawFd) -> bool {
+    if fd < 0 {
+        return true;
+    }
+    loop {
+        let mut pfds = [
+            libc::pollfd { fd, events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: cancel_fd, events: libc::POLLIN, revents: 0 },
+        ];
+        let n = unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) };
+        if n < 0 {
+            if std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+        if pfds[1].revents != 0 {
+            return false;
+        }
+        if pfds[0].revents & libc::POLLNVAL != 0 {
+            return readable_select(fd, Some(cancel_fd), true);
+        }
+        if pfds[0].revents != 0 {
+            return true;
+        }
+    }
+}
+
+fn readable_select(fd: RawFd, cancel_fd: Option<RawFd>, wait: bool) -> bool {
+    let max_fd = cancel_fd.map_or(fd, |c| fd.max(c));
+    if fd < 0 || max_fd as usize >= libc::FD_SETSIZE {
         return true;
     }
     loop {
         let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
         let timeout = if wait { std::ptr::null_mut() } else { &mut now as *mut _ };
-        // SAFETY: a set with one fd that fits in it
-        let n = unsafe {
+        // SAFETY: all fds are >= 0 and < FD_SETSIZE
+        let (n, ready_fd) = unsafe {
             let mut set: libc::fd_set = std::mem::zeroed();
             libc::FD_SET(fd, &mut set);
-            libc::select(fd + 1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), timeout)
+            if let Some(c) = cancel_fd {
+                libc::FD_SET(c, &mut set);
+            }
+            let n = libc::select(max_fd + 1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), timeout);
+            let cancelled = cancel_fd.is_some_and(|c| n > 0 && libc::FD_ISSET(c, &set));
+            (n, n > 0 && !cancelled && libc::FD_ISSET(fd, &set))
         };
         if n >= 0 || std::io::Error::last_os_error().kind() != ErrorKind::Interrupted {
-            return n != 0;
+            return ready_fd;
         }
     }
+}
+
+fn cancel_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    use std::os::fd::FromRawFd;
+    let mut fds = [0 as libc::c_int; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    for &fd in &fds {
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
 /// write to a non blocking fd what it takes now
@@ -1057,4 +1155,148 @@ fn pidfd_open(pid: libc::pid_t) -> Option<OwnedFd> {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn pidfd_open(_pid: libc::pid_t) -> Option<OwnedFd> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::FromRawFd;
+
+    fn make_pipe() -> (OwnedFd, OwnedFd) {
+        let mut fds = [0 as libc::c_int; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+    }
+
+    fn pipe_write_end_sees_closed_reader(w: RawFd) -> bool {
+        let mut pfd = libc::pollfd { fd: w, events: libc::POLLOUT, revents: 0 };
+        let _ = unsafe { libc::poll(&mut pfd, 1, 50) };
+        (pfd.revents & (libc::POLLERR | libc::POLLHUP)) != 0
+    }
+
+    #[test]
+    fn watch_in_thread_does_not_leak_dup_fd_on_close() {
+        let mut p = Platform::new();
+        let (r, w) = make_pipe();
+        nonblock(r.as_raw_fd());
+        let handle = p.add(Handle::Pipe(r));
+        let fd = p.handles.get(&handle).unwrap().fd().unwrap();
+        p.waits.entry(handle).or_default().read = Some(1);
+        p.watch_in_thread(handle, fd);
+        assert!(p.waits.get(&handle).is_some_and(|w| w.watched));
+
+        // closing the handle must close the underlying pipe read end, not leave a dup'd fd in a thread
+        let _ = p.execute(2, Op::Close { handle });
+        std::thread::sleep(Duration::from_millis(20));
+        let closed = pipe_write_end_sees_closed_reader(w.as_raw_fd());
+        // unblock the leaked thread (if any) before asserting so the test process exits cleanly
+        if !closed {
+            let b = [0u8; 1];
+            let _ = unsafe { libc::write(w.as_raw_fd(), b.as_ptr() as *const libc::c_void, 1) };
+        }
+        assert!(closed, "watch_in_thread leaked a dup'd fd keeping the pipe open after Op::Close");
+    }
+
+    #[test]
+    fn readable_handles_fd_above_fd_setsize() {
+        // macOS defaults RLIMIT_NOFILE soft limit to 256; raise it if hard limit allows
+        let mut rl = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) } == 0 {
+            let need = (libc::FD_SETSIZE as libc::rlim_t) + 64;
+            if rl.rlim_cur < need && rl.rlim_max >= need {
+                rl.rlim_cur = need;
+                let _ = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &rl) };
+            }
+        }
+        let (r, _w) = make_pipe();
+        // dup the empty pipe's read end to an fd >= FD_SETSIZE (1024)
+        let high = unsafe { libc::fcntl(r.as_raw_fd(), libc::F_DUPFD_CLOEXEC, libc::FD_SETSIZE as libc::c_int) };
+        assert!(high >= libc::FD_SETSIZE as libc::c_int, "could not dup fd >= FD_SETSIZE (errno={})", std::io::Error::last_os_error());
+        let high_fd = unsafe { OwnedFd::from_raw_fd(high) };
+        assert!(
+            !readable(high_fd.as_raw_fd(), false),
+            "readable() returned true for an empty pipe with fd={} >= FD_SETSIZE ({})",
+            high_fd.as_raw_fd(),
+            libc::FD_SETSIZE
+        );
+    }
+
+    #[test]
+    fn unwatched_process_does_not_infect_watched_processes() {
+        let mut p = Platform::new();
+        let launch_sleep = |p: &mut Platform| {
+            let Reply::Launched { process, .. } = p.launch(
+                "/tmp".into(),
+                vec!["sleep".into(), "10".into()],
+                vec![],
+                false,
+                false,
+                false,
+                false,
+                false,
+            ) else {
+                panic!("launch failed");
+            };
+            process
+        };
+        let p1 = launch_sleep(&mut p);
+        let p2 = launch_sleep(&mut p);
+        let p2_was_watched = p.procs.get(&p2).unwrap().watched;
+        if !p2_was_watched {
+            // platform has neither kqueue nor pidfd
+            for id in [p1, p2] {
+                if let Some(child) = p.procs.get_mut(&id).and_then(|pr| pr.child.as_mut()) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+            return;
+        }
+        // simulate p1 becoming unwatched with a waiter
+        {
+            let pr1 = p.procs.get_mut(&p1).unwrap();
+            pr1.watched = false;
+            pr1.waiters.push(99);
+        }
+        let _ = p.wait(Some(Duration::from_millis(5)));
+        let p2_still_watched = p.procs.get(&p2).unwrap().watched;
+        for id in [p1, p2] {
+            if let Some(child) = p.procs.get_mut(&id).and_then(|pr| pr.child.as_mut()) {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        assert!(p2_still_watched, "one unwatched process cleared watched=false on unrelated process p2");
+    }
+
+    #[test]
+    fn writable_interest_is_cleared_after_write_completes() {
+        let mut p = Platform::new();
+        let (r, w) = make_pipe();
+        nonblock(r.as_raw_fd());
+        nonblock(w.as_raw_fd());
+        let wh = p.add(Handle::Pipe(w));
+        // write more than the OS pipe buffer so Op::Write parks with Interest::WRITABLE
+        let payload = vec![b'x'; 256 * 1024];
+        assert!(p.execute(1, Op::Write { handle: wh, bytes: payload }).is_none());
+        assert!(p.waits.get(&wh).and_then(|w| w.registered).is_some_and(|i| i.is_writable()));
+
+        // drain the read end until the write finishes
+        let mut buf = [0u8; 16384];
+        let mut done = false;
+        for _ in 0..50 {
+            while unsafe { libc::read(r.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len()) } > 0 {}
+            for (id, _) in p.wait(Some(Duration::from_millis(10))) {
+                if id == 1 {
+                    done = true;
+                }
+            }
+            if done {
+                break;
+            }
+        }
+        assert!(done, "write did not complete");
+        let still_writable = p.waits.get(&wh).and_then(|w| w.registered).is_some_and(|i| i.is_writable());
+        assert!(!still_writable, "Interest::WRITABLE remained registered after write completed");
+    }
 }

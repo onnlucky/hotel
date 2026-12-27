@@ -61,12 +61,16 @@ new = name ->
         { cmd?del             }: ids[cmd.id]._back.remove(cmd.k)
         {                     }: Error("unknown command: $(repr cmd)").throw
 
-    while fd.find("\n"):
-        cmd = _from_repr(fd.rbuf)
-        assert fd.read(1) == Bytes("\n")
-        replay(cmd)
+    (
+        catch: e -> try(fd.close, null); throw e
+        while fd.find("\n"):
+            cmd = _from_repr(fd.rbuf)
+            assert fd.read(1) == Bytes("\n")
+            replay(cmd)
+    )
 
     return {
+        close = -> ids.clear; fd.close
         Object = {
             new = from ->
                 object = object_new()

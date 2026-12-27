@@ -416,6 +416,7 @@ UdpSocket = {
     class = {
         port = -> this.file.port
         ip = -> this.file.ip
+        close = -> effect(["udp.close", this.file], -> this.file.close)
         send = ip, port, buf -> effect(["udp.send", this.file, ip, port, buf], -> _Socket_sendto(this.file, ip, port, buf))
         receive = (buf ->
             buf = buf or Buffer.new
@@ -453,9 +454,9 @@ Socket = {
 
 _run = arglist, env, check, dir ->
     res = effect(["run", arglist, env, dir], ->
-        # no stdin, no stdin, no stderr, joined stdin/stderr
+        # no stdin, no stderr, joined stdout/stderr
         child = _io.launch(dir, arglist, false, true, false, true, env, false)
-        output = Stream.new(child.out)._readString
+        output = _with_close(child.out, -> Stream.new(child.out)._readString)
         [output, child.wait]
     )
     output = res[1]

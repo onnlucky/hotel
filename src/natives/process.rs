@@ -13,20 +13,14 @@ use crate::vm::{downcast_opaque, Flow, Opaque, Vm};
 
 use super::files::file_value;
 
-pub struct Child {
-    pid: i64,
-    stdin: Value,
-    stdout: Value,
-    stderr: Value,
-    /// its exit code, once it ended
+/// shared with Waiter::Process so the host can deliver the exit code without pinning Child's pipes
+pub struct ChildState {
     exit: Cell<Option<i64>>,
     /// the tasks in wait, and whether each counts as an event
     waiters: RefCell<Vec<(Gc<Task>, bool)>>,
-    /// the command that waits for its end
-    wait_id: Cell<u64>,
 }
 
-impl Child {
+impl ChildState {
     /// task does not wait for the end any more; whether it counted as an event, None when it did not wait
     pub fn stop_waiting(&self, task: &Gc<Task>) -> Option<bool> {
         let mut waiters = self.waiters.borrow_mut();
@@ -35,8 +29,18 @@ impl Child {
     }
 }
 
+pub struct Child {
+    pid: i64,
+    stdin: Value,
+    stdout: Value,
+    stderr: Value,
+    state: Gc<ChildState>,
+    /// the command that waits for its end
+    wait_id: Cell<u64>,
+}
+
 /// the end of a process: the tasks in wait go on
-pub fn child_ended(vm: &mut Vm, c: &Child, reply: Reply) {
+pub fn child_ended(vm: &mut Vm, c: &ChildState, reply: Reply) {
     let code = match reply {
         Reply::Exit(code) => code,
         _ => -1,
@@ -139,17 +143,16 @@ pub fn io_launch(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     };
     vm.host_request(op, |vm, reply| match reply {
         Reply::Launched { process, pid, stdin, stdout, stderr } => {
+            let state = gc(ChildState { exit: Cell::new(None), waiters: RefCell::new(vec![]) });
+            let wait_id = vm.host_process(process, state.clone());
             let child = gc(Child {
                 pid,
                 stdin: file_value(vm, stdin),
                 stdout: file_value(vm, stdout),
                 stderr: file_value(vm, stderr),
-                exit: Cell::new(None),
-                waiters: RefCell::new(vec![]),
-                wait_id: Cell::new(0),
+                state,
+                wait_id: Cell::new(wait_id),
             });
-            // its end, whether anybody waits for it or not (isRunning)
-            child.wait_id.set(vm.host_process(process, child.clone()));
             Ok(Value::Opaque(child.into_opaque()))
         }
         Reply::Unsupported => Err(vm.error("cannot run processes here: this platform has none")),
@@ -161,14 +164,14 @@ pub fn io_launch(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 /// wait: wait until the process ended; its exit code
 pub fn child_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(c) = child_of(args) else { return vm.fail("expected a Child") };
-    if let Some(code) = c.exit.get() {
+    if let Some(code) = c.state.exit.get() {
         return Value::Int(code).into();
     }
     if vm.nested > 0 {
         return vm.fail("a task cannot wait inside a native call");
     }
     let counted = vm.event_wait();
-    c.waiters.borrow_mut().push((vm.task.clone(), counted));
+    c.state.waiters.borrow_mut().push((vm.task.clone(), counted));
     vm.task.awaits.set(c.wait_id.get());
     let _ = vm.wait_for(None);
     Flow::Wait
@@ -176,7 +179,7 @@ pub fn child_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 
 pub fn child_running(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(c) = child_of(args) else { return vm.fail("expected a Child") };
-    Value::Bool(c.exit.get().is_none()).into()
+    Value::Bool(c.state.exit.get().is_none()).into()
 }
 
 pub fn child_in(vm: &mut Vm, args: &Gc<Args>) -> Flow {
@@ -194,11 +197,8 @@ pub fn child_err(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     c.stderr.clone().into()
 }
 
-impl crate::heap::Trace for Child {
+impl crate::heap::Trace for ChildState {
     fn trace(&self, t: &mut crate::heap::Tracer) {
-        t.value(&self.stdin);
-        t.value(&self.stdout);
-        t.value(&self.stderr);
         if let Ok(w) = self.waiters.try_borrow() {
             w.iter().for_each(|(task, _)| t.gc(task));
         }
@@ -207,6 +207,15 @@ impl crate::heap::Trace for Child {
         if let Ok(mut w) = self.waiters.try_borrow_mut() {
             w.clear();
         }
+    }
+}
+
+impl crate::heap::Trace for Child {
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.value(&self.stdin);
+        t.value(&self.stdout);
+        t.value(&self.stderr);
+        t.gc(&self.state);
     }
 }
 

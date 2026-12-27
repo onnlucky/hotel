@@ -222,8 +222,8 @@ pub type Convert = Box<dyn FnOnce(&mut Vm, Reply) -> Delivery>;
 enum Waiter {
     /// a task that waits in a native
     Task(Gc<Task>, Convert),
-    /// the end of a process
-    Process(Gc<crate::natives::process::Child>),
+    /// the end of a process (holds only ChildState so dropping Child still closes its pipes)
+    Process(Gc<crate::natives::process::ChildState>),
     /// nobody any more, its task was aborted: what the reply opened is closed
     Nobody,
     /// a read (true) or write of a stream (natives/files.rs)
@@ -331,6 +331,8 @@ pub struct HostState {
     lost: Vec<(Value, Value)>,
     /// what streams that are gone leave to be closed
     pub unused: crate::natives::files::Unused,
+    /// closed non-file streams whose in-flight write gets a linger deadline before forcing Op::Close
+    closing_writes: Vec<(f64, Gc<crate::natives::files::Stream>)>,
 }
 
 impl Drop for HostState {
@@ -374,7 +376,7 @@ impl Vm {
             // between tasks no Rust code holds a borrow of a value's cells: free garbage cycles
             crate::heap::collect_if_due();
             crate::natives::canvas::release_dropped(self);
-            if budget < f64::INFINITY || !self.host.timers.is_empty() {
+            if budget < f64::INFINITY || !self.host.timers.is_empty() || !self.host.closing_writes.is_empty() {
                 now = (self.clock)();
                 if now - start >= budget {
                     return RunState::Ready;
@@ -539,7 +541,17 @@ impl Vm {
 
     /// the clock time the next timer is due, if any
     pub fn next_timer(&self) -> Option<f64> {
-        self.host.timers.next()
+        let close = self.host.closing_writes.iter().map(|(due, _)| *due).min_by(f64::total_cmp);
+        match (self.host.timers.next(), close) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// force Op::Close on a closed non-file stream if its in-flight write is still stuck after linger seconds
+    pub fn schedule_close_write(&mut self, s: Gc<crate::natives::files::Stream>, linger: f64) {
+        let due = (self.clock)() + linger;
+        self.host.closing_writes.push((due, s));
     }
 
     /// a native that needs the host: the current task waits for the reply, which convert turns
@@ -590,7 +602,7 @@ impl Vm {
 
     /// wait for the end of a process, which goes to process::child_ended; this does not keep the io loop
     /// going. The id of the command
-    pub fn host_process(&mut self, process: u64, child: Gc<crate::natives::process::Child>) -> u64 {
+    pub fn host_process(&mut self, process: u64, child: Gc<crate::natives::process::ChildState>) -> u64 {
         self.host.next_id += 1;
         let id = self.host.next_id;
         self.host.pending.insert(id, (Waiter::Process(child), false));
@@ -664,6 +676,25 @@ impl Vm {
         if self.host.timers.next().is_some_and(|due| due <= now) {
             self.fire_due(now);
         }
+        if !self.host.closing_writes.is_empty() {
+            self.fire_closing_writes(now);
+        }
+    }
+    fn fire_closing_writes(&mut self, now: f64) {
+        let mut keep = Vec::new();
+        for (due, s) in std::mem::take(&mut self.host.closing_writes) {
+            if !s.is_closing_write() {
+                continue;
+            }
+            if due <= now {
+                if let Some(handle) = s.force_close() {
+                    self.host_send(Op::Close { handle });
+                }
+            } else {
+                keep.push((due, s));
+            }
+        }
+        self.host.closing_writes = keep;
     }
     fn fire_due(&mut self, now: f64) {
         while let Some(t) = self.host.timers.pop(now) {

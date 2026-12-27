@@ -355,10 +355,21 @@ mod sync {
                 Op::Launch { cwd, argv, env, reset_env, stdin, stdout, stderr, join_err } => {
                     Some(self.launch(cwd, argv, env, reset_env, stdin, stdout, stderr, join_err))
                 }
+                Op::CancelRead { handle } => {
+                    if let Some(id) = self.waits.get_mut(&handle).and_then(|w| w.read.take()) {
+                        self.done.push((id, Reply::Cancelled));
+                    }
+                    None
+                }
                 Op::Wait { process } => {
-                    let p = self.procs.get_mut(&process)?;
+                    let Some(p) = self.procs.get_mut(&process) else {
+                        return Some(Reply::Exit(-1));
+                    };
                     match p.exit {
-                        Some(code) => Some(Reply::Exit(code)),
+                        Some(code) => {
+                            self.procs.remove(&process);
+                            Some(Reply::Exit(code))
+                        }
                         None => {
                             p.waiters.push(id);
                             None
@@ -726,8 +737,11 @@ mod sync {
             for (process, code) in exits {
                 if let Some(p) = self.procs.get_mut(&process) {
                     p.exit = Some(code);
-                    for w in p.waiters.drain(..) {
-                        self.done.push((w, Reply::Exit(code)));
+                    if !p.waiters.is_empty() {
+                        for w in p.waiters.drain(..) {
+                            self.done.push((w, Reply::Exit(code)));
+                        }
+                        self.procs.remove(&process);
                     }
                 }
             }

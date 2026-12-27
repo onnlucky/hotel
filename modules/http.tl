@@ -413,7 +413,7 @@ HttpConnection = conn ->
                 this.contentType = "text/plain"
                 this._headers = []
                 this._body.write("500 internal error")
-                this.flush(true)
+                try(this.flush(true), null)
             finish(conn)
 
         end = ->

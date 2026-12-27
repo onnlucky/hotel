@@ -89,6 +89,18 @@ impl Stream {
     pub fn has_readers(&self) -> bool {
         !self.read_msgs.borrow().is_empty()
     }
+    pub fn is_closing_write(&self) -> bool {
+        self.close_after_write.get()
+    }
+    /// abort any lingering write after close; returns the handle to close if it was still pending
+    pub fn force_close(&self) -> Option<u64> {
+        if self.close_after_write.replace(false) {
+            self.last.borrow_mut().clear();
+            Some(self.handle)
+        } else {
+            None
+        }
+    }
 }
 
 pub struct File {
@@ -194,6 +206,7 @@ pub fn stream_done(vm: &mut Vm, s: &Gc<Stream>, read: bool, reply: Reply) {
             Reply::Cancelled => {}
             Reply::Bytes(b) if b.is_empty() => s.eof.set(true),
             Reply::Bytes(b) => s.inbox.borrow_mut().extend_from_slice(&b),
+            Reply::Handle(h) if s.closed.get() => vm.host_send(Op::Close { handle: h }),
             Reply::Handle(h) => s.accepted.borrow_mut().push_back(h),
             Reply::Datagram { bytes, ip, port } => s.datagrams.borrow_mut().push_back((bytes, ip, port)),
             Reply::Error(e) => *s.read_error.borrow_mut() = Some(e),
@@ -459,14 +472,28 @@ fn file_is_closed(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => vm.fail("expected a File"),
     }
 }
+/// how long a closed socket/pipe waits for an in-flight write to make progress before forcing Op::Close
+const CLOSE_LINGER: f64 = 0.5;
+
 /// close a stream; tasks that wait for it go on
 fn close_stream(vm: &mut Vm, s: &Gc<Stream>) {
     if s.closed.get() {
+        // a second close while a write is still stalled forces an immediate close
+        if s.close_after_write.replace(false) {
+            s.last.borrow_mut().clear();
+            vm.host_send(Op::Close { handle: s.handle });
+        }
         return;
     }
     s.closed.set(true);
+    if s.reading.get() != 0 {
+        vm.host_send(Op::CancelRead { handle: s.handle });
+    }
     if s.writing.get() != 0 {
         s.close_after_write.set(true);
+        if !s.is_file {
+            vm.schedule_close_write(s.clone(), CLOSE_LINGER);
+        }
     } else {
         vm.host_send(Op::Close { handle: s.handle });
     }
@@ -477,6 +504,50 @@ fn file_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(f) = file_of(args.this()) else { return vm.fail("expected a File") };
     close_stream(vm, &f.stream);
     Value::Null.into()
+}
+
+/// _with_close(file, fn): run fn(), closing file on return, error, or abort (even with quota=0)
+fn with_close(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(file) = file_of(args.get(0)) else { return vm.fail("expected a File") };
+    let Some(block) = args.block().cloned().or_else(|| args.get(1).cloned()) else {
+        close_stream(vm, &file.stream);
+        return Value::Null.into();
+    };
+    Flow::Push(Box::new(CloseFrame { file, block: Some(block) }))
+}
+
+struct CloseFrame {
+    file: Gc<File>,
+    block: Option<Value>,
+}
+
+impl NativeFrame for CloseFrame {
+    fn name(&self) -> &str {
+        "_with_close"
+    }
+    fn hidden(&self) -> bool {
+        true
+    }
+    fn resume(&mut self, vm: &mut Vm, value: Value) -> Step {
+        if let Some(b) = self.block.take() {
+            return Step::Call(gc(Args::new(b, vec![])));
+        }
+        close_stream(vm, &self.file.stream);
+        Step::Done(value)
+    }
+    fn error(&mut self, vm: &mut Vm, error: Value) -> Step {
+        close_stream(vm, &self.file.stream);
+        Step::Pass(error)
+    }
+    fn unwound(&mut self, vm: &mut Vm) {
+        close_stream(vm, &self.file.stream);
+    }
+    fn trace(&self, t: &mut crate::heap::Tracer) {
+        t.gc(&self.file);
+        if let Some(b) = &self.block {
+            t.value(b);
+        }
+    }
 }
 
 // ---- the io loop's side (io.tl's ioloop) ----
@@ -985,6 +1056,7 @@ pub fn install(vm: &mut Vm) {
         ("_writer_closed", writer_closed_fn),
         ("_writer_last", writer_last_fn),
         ("_writer_check", writer_check_fn),
+        ("_with_close", with_close),
         ("_File_open", file_open),
         ("_File_from", file_from),
         ("_Socket_resolve", socket_resolve),
