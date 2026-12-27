@@ -333,6 +333,25 @@ class Hotel {
   putFile(path, bytes) { this.x.hotel_put_file(...this.put(path), ...this.put(bytes)) }
   getFile(path) { return this.x.hotel_get_file(...this.put(path)) < 0 ? null : this.out() }
 
+  // the files below root are kept elsewhere: list(path) gives [{name, dir, size}] and read(path) the bytes, or null,
+  // for paths relative to root, when a script looks there. Again to forget what they gave
+  mount(root, { list, read }) {
+    this.mounted = { root, list, read }
+    this.x.hotel_mount(...this.put(root))
+  }
+  _getWanted() {
+    if (!this.mounted || !this.x.hotel_wanted()) return
+    const { root, list, read } = this.mounted
+    for (const line of this.decoder.decode(this.out()).split("\n")) {
+      const at = line.indexOf(" "), path = line.slice(at + 1), rel = path.slice(root.length + 1)
+      const got = line.slice(0, at) === "names"
+        ? list(rel).catch(() => []).then(all => this.x.hotel_put_names(...this.put(path),
+            ...this.put(all.map(e => `${e.dir ? "d" : e.size} ${e.name}`).join("\n"))))
+        : read(rel).catch(() => null).then(bytes => bytes ? this.putFile(path, bytes) : this.x.hotel_no_file(...this.put(path)))
+      got.then(() => this.wake())
+    }
+  }
+
   boot(args = []) {
     if (this.x.hotel_boot(...this.put(args.join("\n"))) < 0) throw new Error(this.decoder.decode(this.out()))
     this.wake()
@@ -404,6 +423,7 @@ class Hotel {
     this.canvases.dirty = false
     const state = this.x.hotel_run(SLICE)
     const dirty = this.flush() || this.canvases.dirty
+    this._getWanted()
     if (state === 2) {
       this.stop()
       this.x.hotel_result()

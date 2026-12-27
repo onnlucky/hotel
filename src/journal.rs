@@ -274,6 +274,10 @@ pub struct Tape {
     pub recorded: RefCell<HashMap<Key, Vec<Value>>>,
     /// effect -> how many times it was used: a MutableMap, so journals record it
     pub used: Gc<MMap>,
+    /// a run that was not asked for (see _tape_guard): a task about to change something outside stops instead
+    pub guard: Cell<bool>,
+    /// what the first of those was about to do
+    pub outside: RefCell<Option<String>>,
 }
 
 impl Opaque for Tape {
@@ -293,7 +297,12 @@ impl Default for Tape {
 
 impl Tape {
     pub fn new() -> Tape {
-        Tape { recorded: RefCell::new(HashMap::new()), used: Gc::new(MMap::new()) }
+        Tape {
+            recorded: RefCell::new(HashMap::new()),
+            used: Gc::new(MMap::new()),
+            guard: Cell::new(false),
+            outside: RefCell::new(None),
+        }
     }
 }
 

@@ -982,6 +982,8 @@ impl NativeFrame for SchedulerWaitFrame {
         if others == 0 && pending_io {
             *self.sched.controller.borrow_mut() = Some(vm.task.clone());
             self.sched.wait_mode.set(true);
+            vm.waiting_schedulers.retain(|s| s.waits() && !Gc::ptr_eq(s, &self.sched));
+            vm.waiting_schedulers.push(self.sched.clone());
             let _ = vm.wait_for(None);
             return Step::Wait;
         }

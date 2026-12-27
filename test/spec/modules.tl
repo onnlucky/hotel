@@ -10,11 +10,12 @@ files = (
         io.Dir("$MODULES/$dir").each: name -> found.add(dir + name) if name.endsWith(".tl")
     found.toList.sort
 )
-exists = name -> globals.has(name) or files.has("$name.tl")
+# (or, in the live editor, next to the module)
+exists = name, file -> globals.has(name) or files.has("$name.tl") or (file.startsWith("live/") and files.has("live/$name.tl"))
 
 unknown = file ->
     m = _Module_new(Buffer.new(compiler.compile(io.File("$MODULES/$file").readString, name=file)), file)
-    _module_links(m).filter(name -> not exists(name))
+    _module_links(m).filter(name -> not exists(name, file))
 
 test "names used by the modules":
     assert files.has("live/server.tl")

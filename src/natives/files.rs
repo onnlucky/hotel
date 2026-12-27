@@ -15,6 +15,7 @@ use crate::value::Value;
 use crate::vm::{downcast_opaque, Delivery, Flow, NativeFn, NativeFrame, Opaque, Step, Vm};
 
 use super::core::is_jump;
+use super::journals::outside;
 
 // ---- streams ----
 
@@ -29,6 +30,8 @@ pub enum StreamKind {
 pub struct Stream {
     pub handle: u64,
     pub kind: StreamKind,
+    /// opened by its path: writing to it changes a file, see outside
+    is_file: bool,
     closed: Cell<bool>,
     /// closed by abort: who still uses it gets an error
     aborted: Cell<bool>,
@@ -182,13 +185,14 @@ pub fn file_value(vm: &Vm, handle: u64) -> Value {
 }
 
 fn file_value_kind(vm: &Vm, handle: u64, kind: StreamKind) -> Value {
-    new_file(handle, kind, Some(vm.host.unused.clone()))
+    new_file(handle, kind, false, Some(vm.host.unused.clone()))
 }
 
-fn new_file(handle: u64, kind: StreamKind, unused: Option<Unused>) -> Value {
+fn new_file(handle: u64, kind: StreamKind, is_file: bool, unused: Option<Unused>) -> Value {
     let stream = gc(Stream {
         handle,
         kind,
+        is_file,
         closed: Cell::new(false),
         aborted: Cell::new(false),
         inbox: RefCell::new(vec![]),
@@ -385,6 +389,11 @@ fn host_write(vm: &mut Vm, s: &Gc<Stream>, bytes: Vec<u8>) -> Flow {
             vm.flush();
         }
         return Value::Int(size as i64).into();
+    }
+    if s.is_file {
+        if let Some(stop) = outside(vm, || "write to a file".into()) {
+            return stop;
+        }
     }
     if vm.nested > 0 {
         return vm.fail("a task cannot wait inside a native call");
@@ -747,10 +756,15 @@ fn file_open(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Some(Value::Int(f)) if *f >= 0 => *f,
         _ => return vm.fail("expected flags"),
     };
+    if flags & (open_flags::CREAT | open_flags::TRUNC) != 0 {
+        if let Some(stop) = outside(vm, || format!("write {}", name)) {
+            return stop;
+        }
+    }
     let path = vm.host_path(&name);
     vm.host_request(Op::Open { path, flags }, move |vm, reply| -> Delivery {
         match reply {
-            Reply::Handle(h) => Ok(new_file(h, StreamKind::Byte, Some(vm.host.unused.clone()))),
+            Reply::Handle(h) => Ok(new_file(h, StreamKind::Byte, true, Some(vm.host.unused.clone()))),
             Reply::Error(e) => Err(vm.error(format!("open: failed: {} file: '{}'", e, name))),
             r => Err(reply_fail(vm, "open", r)),
         }
@@ -758,7 +772,7 @@ fn file_open(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 fn file_from(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     match args.get(0) {
-        Some(Value::Int(fd)) if *fd >= 0 => new_file(*fd as u64, StreamKind::Byte, None).into(),
+        Some(Value::Int(fd)) if *fd >= 0 => new_file(*fd as u64, StreamKind::Byte, false, None).into(),
         _ => vm.fail("espected a file descriptor"),
     }
 }
@@ -837,6 +851,10 @@ impl NativeFrame for DirEach {
 /// a file system operation that gives null: mkdir, rmdir, unlink
 fn fs_op(vm: &mut Vm, args: &Gc<Args>, what: &'static str, op: fn(String) -> Op) -> Flow {
     let Some(name) = str_arg(args, 0) else { return vm.fail("expected a String") };
+    let verb = if what == "mkdir" { "make the directory" } else { "delete" };
+    if let Some(stop) = outside(vm, || format!("{} {}", verb, name)) {
+        return stop;
+    }
     let path = vm.host_path(&name);
     vm.host_request(op(path), move |vm, reply| -> Delivery {
         match reply {
@@ -857,6 +875,9 @@ fn io_unlink(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 /// _io_rename(from, to): rename a file or directory
 fn io_rename(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let (Some(from), Some(to)) = (str_arg(args, 0), str_arg(args, 1)) else { return vm.fail("expected a String") };
+    if let Some(stop) = outside(vm, || format!("rename {}", from)) {
+        return stop;
+    }
     let (from, to) = (vm.host_path(&from), vm.host_path(&to));
     vm.host_request(Op::Rename { from, to }, |vm, reply| -> Delivery {
         match reply {

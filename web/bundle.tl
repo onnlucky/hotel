@@ -4,7 +4,7 @@
 #
 # Reads the pinned CodeMirror import map from modules/live/index.html, fetches any missing builds
 # from esm.sh into <vendor_cache_dir>, and bundles all CodeMirror modules (in topological order),
-# web/hotel.js, modules/live/edits.js, and modules/live/editor.js
+# web/hotel.js, modules/live/edits.js, files.js and editor.js
 # into a single self-contained IIFE exposing `Hotel` (with Hotel.upgrade, Hotel.editor, Hotel.page).
 
 HOTEL = args[1]
@@ -161,6 +161,7 @@ convertEditor = code ->
 
 hotelJs = io.File("$HOTEL/web/hotel.js").readString
 editsJs = io.File("$HOTEL/modules/live/edits.js").readString
+filesJs = io.File("$HOTEL/modules/live/files.js").readString
 editorJs = convertEditor(io.File("$HOTEL/modules/live/editor.js").readString)
 
 parts = List.mutable(
@@ -184,6 +185,12 @@ parts = List.mutable(
     "const module = undefined;\n",
     editsJs,
     "\nreturn hotelEdits;\n",
+    "})();\n",
+    "\n// ---- where files are kept ----\n",
+    "const hotelFiles = (() => {\n",
+    "const module = undefined;\n",
+    filesJs,
+    "\nreturn hotelFiles;\n",
     "})();\n",
     "\n// ---- CodeMirror 6 ----\n",
     "const __m = Object.create(null);\n"

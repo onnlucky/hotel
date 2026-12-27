@@ -27,6 +27,9 @@ pub fn install(vm: &mut Vm) {
         ("_tape_get", tape_get),
         ("_tape_put", tape_put),
         ("_untaped", untaped),
+        ("_tape_guard", tape_guard),
+        ("_tape_outside", tape_outside),
+        ("_outside", outside_fn),
         ("_mutable_version", mutable_version),
     ]);
 }
@@ -399,6 +402,38 @@ fn tape_put(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     };
     tape_record(vm, key, result.clone());
     result.into()
+}
+
+// _tape_guard(tape, on): whether tasks with this tape are stopped when they are about to change something
+// outside the program: write or delete a file, start a program, use a socket. The live editor runs a script
+// nobody asked to run that way. Reading is fine, and so is http.get
+fn tape_guard(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(tape) = tape_of(args.get(0)) else { return vm.fail("expected a Tape") };
+    tape.guard.set(args.arg(1).truthy());
+    Value::Null.into()
+}
+
+// _tape_outside(tape): what the first task that was stopped was about to do ("write out.txt"), or null
+fn tape_outside(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(tape) = tape_of(args.get(0)) else { return vm.fail("expected a Tape") };
+    let what = tape.outside.borrow().clone();
+    what.map_or(Value::Null, Value::string).into()
+}
+
+/// call this right before changing something outside the program; gives the error to throw when the tape of
+/// this task is guarded (#_tape_guard). The task is aborted too, so a script that catches it gets no further
+pub fn outside(vm: &mut Vm, what: impl FnOnce() -> String) -> Option<Flow> {
+    let tape = vm.tape.clone().filter(|t| t.guard.get())?;
+    tape.outside.borrow_mut().get_or_insert_with(what);
+    let me = vm.task.clone();
+    vm.abort_task(&me);
+    Some(vm.fail("Out of quota"))
+}
+
+// _outside(what): the same, for hotel code that is about to do what (in io.tl)
+fn outside_fn(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let what = args.arg(0);
+    outside(vm, || what.as_str().map_or("change something outside", |s| s.as_str()).to_string()).unwrap_or(Value::Null.into())
 }
 
 /// _mutable_version(value): how many times a mutable value changed so far, null for others

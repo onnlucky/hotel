@@ -580,6 +580,8 @@ pub struct Vm {
     pub scheduler: Option<Gc<crate::task::Scheduler>>,
     pub lock_pause_granted: bool,
     pub io_loop_task: Option<Gc<crate::task::Task>>,
+    /// schedulers a task waits on in Scheduler.wait, see Vm::wake_scheduler_wait (and some that are done)
+    pub waiting_schedulers: Vec<Gc<crate::task::Scheduler>>,
     /// a traced run recorded the error being thrown (see trace.rs unwind)
     pub error_traced: bool,
     /// the epoch of the random state (see journal.rs)
@@ -735,6 +737,7 @@ impl Vm {
             scheduler: None,
             lock_pause_granted: false,
             io_loop_task: None,
+            waiting_schedulers: vec![],
             error_traced: false,
             rng_epoch: 0,
             tr: crate::trace::TraceGlobals::new(),
