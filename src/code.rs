@@ -3,6 +3,11 @@
 // The format is the one the hotel compiler (modules/compiler.tl) writes:
 // "tl01", then a count and that many values; a module ends with its list of global names (links)
 // and its main code. Values refer back to earlier ones by index.
+//
+// Security note: `.tlb` bytecode is a trusted cache of local compiler output — external or
+// untrusted code must be supplied as source and compiled, not loaded as raw bytecode. The loader
+// validates structural integrity, varint bounds, and flat table indices so corrupt or truncated
+// `.tlb` files fail cleanly with an error rather than panicking.
 
 use std::cell::{Cell, OnceCell, RefCell};
 
@@ -361,6 +366,12 @@ impl<'a> Reader<'a> {
         Ok(Value::Object(Object::from_pairs(pairs)))
     }
     fn bignum(&mut self, size: usize) -> LoadResult<Value> {
+        if size == 0 {
+            return Err("empty bignum".into());
+        }
+        if (size as u64) * 8 > number::MAX_BIG_BITS {
+            return Err("bignum too large".into());
+        }
         let b = self.bytes(size)?;
         let mut t = BigInt::from(0);
         for i in (1..size).rev() {
@@ -378,7 +389,7 @@ impl<'a> Reader<'a> {
         let s = std::str::from_utf8(b).map_err(|_| "bad decimal")?;
         number::parse_decimal(s).ok_or_else(|| "bad decimal".to_string())
     }
-    fn bytecode(&mut self, size: usize, data: &[Value], codes: &Codes) -> LoadResult<Value> {
+    fn bytecode(&mut self, size: usize, data: &[Value], codes: &Codes, max_global: &mut usize) -> LoadResult<Value> {
         if self.left() < size {
             return Err("not enough data".into());
         }
@@ -467,8 +478,9 @@ impl<'a> Reader<'a> {
                 _ => args.push(ArgSpec { name: None, default: None, lazy: false, this: false, undef: false }),
             }
         }
-        let (calldepth, stmts) = scan(&ops)?;
         let locals = localnames.items.len();
+        let (calldepth, stmts, code_max_global) = scan(&ops, locals, data)?;
+        *max_global = (*max_global).max(code_max_global);
         let code = gc(Code {
             module: Default::default(),
             debug,
@@ -489,7 +501,7 @@ impl<'a> Reader<'a> {
         Ok(Value::Code(code))
     }
 
-    fn sized(&mut self, b1: u8, data: &[Value], codes: &Codes) -> LoadResult<Value> {
+    fn sized(&mut self, b1: u8, data: &[Value], codes: &Codes, max_global: &mut usize) -> LoadResult<Value> {
         let size = self.size()?;
         if size > 100000 {
             return Err("value too large".into());
@@ -500,14 +512,14 @@ impl<'a> Reader<'a> {
             0xE2 => Err("unimplemented: set".into()),
             0xE3 => self.map(size, data),
             0xE4 => Err("unimplemented: raw".into()),
-            0xE5 => self.bytecode(size, data, codes),
+            0xE5 => self.bytecode(size, data, codes, max_global),
             0xE6 => self.bignum(size),
             0xE7 => self.decimal(size),
             _ => Err("not a sized value".into()),
         }
     }
 
-    fn value(&mut self, data: &[Value], codes: &Codes) -> LoadResult<Value> {
+    fn value(&mut self, data: &[Value], codes: &Codes, max_global: &mut usize) -> LoadResult<Value> {
         let b1 = self.byte()?;
         let size = (b1 & 0x1F) as usize;
         match b1 & 0xE0 {
@@ -516,7 +528,7 @@ impl<'a> Reader<'a> {
             0x40 => Err("not implemented: set".into()),
             0x60 => self.map(size, data),
             0x80 => Err("not implemented: raw".into()),
-            0xA0 => self.bytecode(size, data, codes),
+            0xA0 => self.bytecode(size, data, codes, max_global),
             0xC0 => {
                 if size == 8 {
                     let b = self.bytes(4)?;
@@ -543,23 +555,59 @@ impl<'a> Reader<'a> {
                 }
                 Ok(Value::Int(val))
             }
-            0xE0 => self.sized(b1, data, codes),
+            0xE0 => self.sized(b1, data, codes, max_global),
             _ => Err("unable to read value".into()),
         }
     }
 }
 
-/// an operand that says how many scopes up
-fn read_depth(ops: &[u8], pc: &mut usize) -> LoadResult<()> {
-    u16::try_from(read_size(ops, pc)).map(|_| ()).map_err(|_| "scopes nested too deep".into())
+/// bounds-checked varint size reader for load-time validation
+fn try_read_size(ops: &[u8], pc: &mut usize) -> LoadResult<usize> {
+    let mut res: usize = 0;
+    for _ in 0..10 {
+        let b = *ops.get(*pc).ok_or("truncated operand")?;
+        *pc += 1;
+        if b < 0x80 {
+            return Ok((res << 7) | b as usize);
+        }
+        res = (res << 6) | (b & 0x3F) as usize;
+    }
+    Err("operand too long".into())
 }
 
-/// the call depth and statements of code, and whether it is well formed
-fn scan(ops: &[u8]) -> LoadResult<(usize, Vec<usize>)> {
-    let (mut depth, mut maxdepth) = (0usize, 0usize);
+/// bounds-checked reference operand reader for load-time validation
+fn try_read_ref(ops: &[u8], pc: &mut usize) -> LoadResult<Ref> {
+    let b = *ops.get(*pc).ok_or("truncated operand")?;
+    if b > 0xC0 {
+        *pc += 1;
+        return Ok(Ref::Lit(decode_lit(b)));
+    }
+    Ok(Ref::Data(try_read_size(ops, pc)?))
+}
+
+/// an operand that says how many scopes up
+fn read_depth(ops: &[u8], pc: &mut usize) -> LoadResult<()> {
+    u16::try_from(try_read_size(ops, pc)?).map(|_| ()).map_err(|_| "scopes nested too deep".into())
+}
+
+/// the call depth, statements and highest global index of code, and whether it is well formed
+fn scan(ops: &[u8], locals: usize, data: &[Value]) -> LoadResult<(usize, Vec<usize>, usize)> {
+    let (mut depth, mut maxdepth, mut max_global) = (0usize, 0usize, 0usize);
     let mut stmts = vec![];
     let mut pc = 0;
     let mut at = 0; // how many ops before this one
+    let check_local = |slot: usize| -> LoadResult<()> {
+        if slot >= locals {
+            return Err("local slot out of range".into());
+        }
+        Ok(())
+    };
+    let check_data = |r: Ref| -> LoadResult<Option<&Value>> {
+        match r {
+            Ref::Lit(_) => Ok(None),
+            Ref::Data(i) => data.get(i).map(Some).ok_or_else(|| "data index out of range".into()),
+        }
+    };
     loop {
         if pc >= ops.len() {
             return Err("code runs past its end".into());
@@ -571,25 +619,38 @@ fn scan(ops: &[u8]) -> LoadResult<(usize, Vec<usize>)> {
             OP_END => break,
             OP_STMT => stmts.push(at - 1),
             OP_TRUE | OP_FALSE | OP_NULL | OP_UNDEF | OP_ARGS | OP_THIS => {}
-            OP_INT | OP_SYSTEM | OP_GLOBAL | OP_LOCAL | OP_VGET | OP_ARG | OP_STORE | OP_VSTORE | OP_VENV => {
-                read_size(ops, &mut pc);
+            OP_INT | OP_SYSTEM | OP_ARG => {
+                try_read_size(ops, &mut pc)?;
+            }
+            OP_GLOBAL => {
+                let idx = try_read_size(ops, &mut pc)?;
+                max_global = max_global.max(idx.saturating_add(1));
+            }
+            OP_LOCAL | OP_VGET | OP_STORE | OP_VSTORE | OP_VENV => {
+                check_local(try_read_size(ops, &mut pc)?)?;
             }
             OP_ENVARGS | OP_ENVTHIS => read_depth(ops, &mut pc)?,
-            OP_MODULE | OP_BIND => {
-                read_ref(ops, &mut pc);
+            OP_MODULE => {
+                check_data(try_read_ref(ops, &mut pc)?)?;
+            }
+            OP_BIND => {
+                match check_data(try_read_ref(ops, &mut pc)?)? {
+                    Some(Value::Code(_)) => {}
+                    _ => return Err("bind target is not code".into()),
+                }
             }
             OP_RSTORE | OP_VRSTORE => {
-                read_size(ops, &mut pc);
-                read_size(ops, &mut pc);
+                try_read_size(ops, &mut pc)?;
+                check_local(try_read_size(ops, &mut pc)?)?;
             }
             OP_ENV | OP_EVGET | OP_ENVARG | OP_EVSTORE | OP_EVENV => {
                 read_depth(ops, &mut pc)?;
-                read_size(ops, &mut pc);
+                try_read_size(ops, &mut pc)?;
             }
             OP_EVRSTORE => {
-                read_size(ops, &mut pc);
+                try_read_size(ops, &mut pc)?;
                 read_depth(ops, &mut pc)?;
-                read_size(ops, &mut pc);
+                try_read_size(ops, &mut pc)?;
             }
             OP_INVOKE => {
                 if depth == 0 {
@@ -600,12 +661,12 @@ fn scan(ops: &[u8]) -> LoadResult<(usize, Vec<usize>)> {
             }
             OP_CERR => {}
             OP_MCALL | OP_FCALL | OP_BCALL | OP_CCALL | OP_SCALL | OP_MCALLS => {
-                read_size(ops, &mut pc);
+                try_read_size(ops, &mut pc)?;
                 depth += 1;
             }
             OP_MCALLN | OP_FCALLN | OP_BCALLN | OP_MCALLNS => {
-                read_size(ops, &mut pc);
-                read_ref(ops, &mut pc);
+                try_read_size(ops, &mut pc)?;
+                check_data(try_read_ref(ops, &mut pc)?)?;
                 depth += 1;
             }
             _ => return Err(format!("not an opcode: {} ({})", op, op_name(op))),
@@ -614,7 +675,7 @@ fn scan(ops: &[u8]) -> LoadResult<(usize, Vec<usize>)> {
     if depth != 0 {
         return Err("call without invoke".into());
     }
-    Ok((maxdepth, stmts))
+    Ok((maxdepth, stmts, max_global))
 }
 
 /// the code a module's loader made, to point at the module once it is made
@@ -631,6 +692,7 @@ pub fn load_module(buf: &[u8], name: Str) -> LoadResult<Gc<Module>> {
         let weak = &codes;
         let mut r = Reader { buf, at: 4 };
         let mut data: Vec<Value> = vec![];
+        let mut max_global = 0usize;
         let res: LoadResult<()> = (|| {
             let b1 = r.byte()?;
             if b1 & 0xC0 == 0xC0 {
@@ -641,7 +703,7 @@ pub fn load_module(buf: &[u8], name: Str) -> LoadResult<Gc<Module>> {
                 return Err("too many values".into());
             }
             for _ in 0..size {
-                let v = r.value(&data, weak)?;
+                let v = r.value(&data, weak, &mut max_global)?;
                 data.push(v);
             }
             Ok(())
@@ -655,7 +717,11 @@ pub fn load_module(buf: &[u8], name: Str) -> LoadResult<Gc<Module>> {
                 match (n >= 2).then(|| (&data[n - 2], &data[n - 1])) {
                     Some((Value::List(l), Value::Code(c))) => {
                         links = l.items.iter().map(|v| v.as_sym().unwrap_or_else(|| Str::sym("?"))).collect();
-                        body = Some(c.clone());
+                        if max_global > links.len() {
+                            err = Some("global index out of range".into());
+                        } else {
+                            body = Some(c.clone());
+                        }
                     }
                     _ => err = Some("modules end with a linker list and code".into()),
                 }
@@ -883,5 +949,54 @@ mod tests {
         }
         collect();
         assert!(dropped.get(), "Module/Code cycle leaked after drop + collect()");
+    }
+
+    /// Build a minimal synthetic `.tlb` with 0 locals, empty links, and the given bytecode ops.
+    fn synthetic_tlb(ops: &[u8]) -> Vec<u8> {
+        let mut out = b"tl01".to_vec();
+        out.push(3); // 3 values: [0]=empty object (debug), [1]=empty list (argspec/localnames/links), [2]=code
+        out.push(0x60); // [0]: empty object {}
+        out.push(0x20); // [1]: empty list []
+        // [2]: bytecode value: name=null (0xC0), argspec=[1], localnames=[1], debug=[0], ops...
+        let body_len = 4 + ops.len();
+        out.push(0xE5);
+        out.push(body_len as u8);
+        out.push(0xC0); // name = null
+        out.push(1); // argspec = []
+        out.push(1); // localnames = []
+        out.push(0); // debuginfo = {} (also skips localvars)
+        out.extend_from_slice(ops);
+        out
+    }
+
+    #[test]
+    fn load_module_rejects_corrupt_and_out_of_bounds_bytecode() {
+        // 1. Empty bignum (0xE6 size=0) must return Err, not panic on b[0]
+        let empty_big = [b't', b'l', b'0', b'1', 1, 0xE6, 0];
+        assert!(load_module(&empty_big, Str::new("<bad>")).is_err());
+
+        // 2. Truncated multi-byte operand before OP_END must return Err, not panic
+        let trunc = synthetic_tlb(&[OP_INT, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, OP_END]);
+        assert!(load_module(&trunc, Str::new("<bad>")).is_err());
+
+        // 3. Out-of-range local slot
+        let bad_local = synthetic_tlb(&[OP_LOCAL, 0, OP_END]);
+        assert_eq!(load_module(&bad_local, Str::new("<bad>")).err().as_deref(), Some("local slot out of range"));
+
+        // 4. Out-of-range global index (links is empty)
+        let bad_global = synthetic_tlb(&[OP_GLOBAL, 0, OP_END]);
+        assert_eq!(load_module(&bad_global, Str::new("<bad>")).err().as_deref(), Some("global index out of range"));
+
+        // 5. Out-of-range data index in OP_MODULE
+        let bad_data = synthetic_tlb(&[OP_MODULE, 99, OP_END]);
+        assert_eq!(load_module(&bad_data, Str::new("<bad>")).err().as_deref(), Some("data index out of range"));
+
+        // 6. OP_BIND targeting non-code (index 0 is {})
+        let bad_bind = synthetic_tlb(&[OP_BIND, 0, OP_END]);
+        assert_eq!(load_module(&bad_bind, Str::new("<bad>")).err().as_deref(), Some("bind target is not code"));
+
+        // 7. Valid empty code still loads cleanly
+        let ok = synthetic_tlb(&[OP_NULL, OP_END]);
+        assert!(load_module(&ok, Str::new("<ok>")).is_ok());
     }
 }

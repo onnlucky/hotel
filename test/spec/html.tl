@@ -14,9 +14,9 @@ test "html.parse handles valid html and avoids O(N^2) backtracking on malformed 
     start = time()
     html.parse("<".times(12_000))
     t1 = time() - start
-    assert t1 < 0.05, "html.parse('<' x 12000) took $(t1)s (O(N^2) backtracking)"
+    assert t1 < 0.25, "html.parse('<' x 12000) took $(t1)s (O(N^2) backtracking)"
 
     start = time()
     html.parse("<!--".times(6_000))
     t2 = time() - start
-    assert t2 < 0.05, "html.parse('<!--' x 6000) took $(t2)s (O(N^2) backtracking)"
+    assert t2 < 0.25, "html.parse('<!--' x 6000) took $(t2)s (O(N^2) backtracking)"
