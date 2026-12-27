@@ -65,7 +65,8 @@ pub enum Op {
     Open { path: String, flags: i64 },
     /// the next bytes of a handle, as many as there are now: Reply::Bytes, empty at the end
     Read { handle: u64 },
-    /// write all bytes to a handle: Reply::Done
+    /// write all bytes to a handle: Reply::Done. A host that has to wait to write the rest says Reply::Wrote
+    /// each time some of it went out
     Write { handle: u64, bytes: Vec<u8> },
     /// nobody waits any more for the Read, Accept or RecvFrom of a handle: when it is still waiting, it
     /// gets Reply::Cancelled. A host that cannot take it back does nothing, its reply comes later
@@ -160,6 +161,8 @@ pub enum Reply {
     Names(Vec<String>),
     Link(Option<String>),
     Done,
+    /// part of a Write went out: not its reply yet, that one still comes
+    Wrote,
     /// what went wrong, as strerror says it
     Error(String),
     /// a process started: its handle for Wait, its pid, and the handles of its stdin, stdout and
@@ -331,8 +334,10 @@ pub struct HostState {
     lost: Vec<(Value, Value)>,
     /// what streams that are gone leave to be closed
     pub unused: crate::natives::files::Unused,
-    /// closed non-file streams whose in-flight write gets a linger deadline before forcing Op::Close
+    /// streams that are closed but still write, each with when to look whether its write is stuck
     closing_writes: Vec<(f64, Gc<crate::natives::files::Stream>)>,
+    /// the first of those times (or one before it), when there are any
+    closing_due: f64,
 }
 
 impl Drop for HostState {
@@ -471,6 +476,12 @@ impl Vm {
 
     /// the reply to a command: the task that waits for it can go on
     pub fn complete(&mut self, id: u64, reply: Reply) {
+        if let Reply::Wrote = reply {
+            if let Some((Waiter::Stream(s, false), _)) = self.host.pending.get(&id) {
+                s.wrote((self.clock)());
+            }
+            return;
+        }
         let Some((waiter, counts)) = self.host.pending.remove(&id) else { return };
         if counts {
             self.host.events -= 1;
@@ -541,17 +552,25 @@ impl Vm {
 
     /// the clock time the next timer is due, if any
     pub fn next_timer(&self) -> Option<f64> {
-        let close = self.host.closing_writes.iter().map(|(due, _)| *due).min_by(f64::total_cmp);
+        let close = (!self.host.closing_writes.is_empty()).then_some(self.host.closing_due);
         match (self.host.timers.next(), close) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
     }
 
-    /// force Op::Close on a closed non-file stream if its in-flight write is still stuck after linger seconds
-    pub fn schedule_close_write(&mut self, s: Gc<crate::natives::files::Stream>, linger: f64) {
-        let due = (self.clock)() + linger;
+    /// a stream was closed while it writes: it goes on for as long as the other side takes something every
+    /// `write_stall` seconds, then the host closes it all the same
+    pub fn schedule_close_write(&mut self, s: Gc<crate::natives::files::Stream>) {
+        let due = (self.clock)() + self.write_stall;
+        self.host.closing_due = if self.host.closing_writes.is_empty() { due } else { due.min(self.host.closing_due) };
         self.host.closing_writes.push((due, s));
+    }
+    /// the write of a closed stream is done
+    pub fn close_write_done(&mut self, s: &Gc<crate::natives::files::Stream>) {
+        if let Some(at) = self.host.closing_writes.iter().position(|(_, c)| Gc::ptr_eq(c, s)) {
+            self.host.closing_writes.swap_remove(at);
+        }
     }
 
     /// a native that needs the host: the current task waits for the reply, which convert turns
@@ -676,24 +695,22 @@ impl Vm {
         if self.host.timers.next().is_some_and(|due| due <= now) {
             self.fire_due(now);
         }
-        if !self.host.closing_writes.is_empty() {
+        if !self.host.closing_writes.is_empty() && self.host.closing_due <= now {
             self.fire_closing_writes(now);
         }
     }
     fn fire_closing_writes(&mut self, now: f64) {
         let mut keep = Vec::new();
         for (due, s) in std::mem::take(&mut self.host.closing_writes) {
-            if !s.is_closing_write() {
-                continue;
-            }
-            if due <= now {
-                if let Some(handle) = s.force_close() {
-                    self.host_send(Op::Close { handle });
-                }
-            } else {
+            // some of it went out since: that gives it more time
+            let due = due.max(s.last_wrote() + self.write_stall);
+            if due > now {
                 keep.push((due, s));
+            } else if let Some(handle) = s.force_close() {
+                self.host_send(Op::Close { handle });
             }
         }
+        self.host.closing_due = keep.iter().map(|(due, _)| *due).fold(f64::INFINITY, f64::min);
         self.host.closing_writes = keep;
     }
     fn fire_due(&mut self, now: f64) {

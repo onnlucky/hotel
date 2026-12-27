@@ -292,6 +292,34 @@ test "flush, writeclose and close do not wait for who does not read":
     assert time() - start < 0.5
     assert b.readString == much
 
+# reads all of conn, in pieces with a pause after each: the whole takes at least pauses * 0.15 seconds
+readSlowly = conn, size, pauses ->
+    total = Buffer.new
+    loop:
+        part = conn.read(size // pauses)
+        if not part: return String(total)
+        total.write(part)
+        Task.sleep(0.15)
+
+test "after close all goes out to who reads slowly":
+    a, b = pair()
+    # it takes longer than who takes nothing gets
+    was = _write_stall(1)
+    catch: e -> _write_stall(was); throw e
+    a.write(much)
+    a.close
+    got = readSlowly(b, much.size, 12)
+    _write_stall(was)
+    assert got.size == much.size
+    same = got == much # not in the assert: its error would show all of it
+    assert same
+
+test "after close all goes out to a program that starts to read late":
+    input, output = launch(["sh", "-c", "sleep 1.2; wc -c"])
+    input.write(much)
+    input.close
+    assert Number(output.readString.trim) == much.size
+
 test "a program that ended: the next write throws, writeclose and close do not":
     input, output = launch(["true"])
     output.read

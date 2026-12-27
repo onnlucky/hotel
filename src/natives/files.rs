@@ -59,6 +59,8 @@ pub struct Stream {
     last: RefCell<Vec<u8>>,
     /// writer half-closed while a write was still being done
     shutdown_after_write: Cell<bool>,
+    /// when (Vm::clock) the write being done started, or last got some of its bytes out
+    wrote: Cell<f64>,
     /// where its handle goes for the host to close when nothing refers to the stream any more; None for
     /// one that is not ours to close (stdin, stdout, stderr)
     unused: Option<Unused>,
@@ -89,8 +91,11 @@ impl Stream {
     pub fn has_readers(&self) -> bool {
         !self.read_msgs.borrow().is_empty()
     }
-    pub fn is_closing_write(&self) -> bool {
-        self.close_after_write.get()
+    pub fn wrote(&self, now: f64) {
+        self.wrote.set(now);
+    }
+    pub fn last_wrote(&self) -> f64 {
+        self.wrote.get()
     }
     /// abort any lingering write after close; returns the handle to close if it was still pending
     pub fn force_close(&self) -> Option<u64> {
@@ -176,6 +181,7 @@ fn new_file(handle: u64, kind: StreamKind, is_file: bool, unused: Option<Unused>
         close_after_write: Cell::new(false),
         last: RefCell::new(vec![]),
         shutdown_after_write: Cell::new(false),
+        wrote: Cell::new(0.0),
         unused,
     });
     let reader = Value::Opaque(crate::heap::gc_opaque(Reader(stream.clone(), Lock::default())));
@@ -217,11 +223,12 @@ pub fn stream_done(vm: &mut Vm, s: &Gc<Stream>, read: bool, reply: Reply) {
         s.writing.set(0);
         let last = std::mem::take(&mut *s.last.borrow_mut());
         if !last.is_empty() && !matches!(reply, Reply::Error(_)) {
-            s.writing.set(vm.host_stream(Op::Write { handle: s.handle, bytes: last }, s.clone(), false));
+            host_write(vm, s, last);
             s.write_msgs.borrow().iter().for_each(|m| awaits(m, s.writing.get()));
             return;
         }
         if s.close_after_write.replace(false) {
+            vm.close_write_done(s);
             vm.host_send(Op::Close { handle: s.handle });
         } else if s.shutdown_after_write.replace(false) {
             vm.host_send(Op::ShutdownWrite { handle: s.handle });
@@ -372,6 +379,7 @@ fn host_write(vm: &mut Vm, s: &Gc<Stream>, bytes: Vec<u8>) {
             vm.flush();
         }
     } else {
+        s.wrote((vm.clock)());
         s.writing.set(vm.host_stream(Op::Write { handle: s.handle, bytes }, s.clone(), false));
     }
 }
@@ -409,6 +417,21 @@ fn writer_last_fn(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 fn writer_is_busy(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(w) = of::<Writer>(args.this()) else { return vm.fail("expected a Writer") };
     Value::Bool(w.0.is_file && w.0.writing.get() != 0 && !w.0.closed.get()).into()
+}
+/// _writer_moving(writer, seconds): whether the host is still writing to a connection or pipe, and the other side
+/// took some of it in the last seconds
+fn writer_moving(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(w) = of::<Writer>(args.get(0)) else { return vm.fail("expected a Writer") };
+    let Some(seconds) = args.get(1).filter(|v| v.is_number()).map(crate::number::to_f64) else { return vm.fail("expected a number") };
+    let moving = w.0.writing.get() != 0 && (vm.clock)() - w.0.last_wrote() < seconds;
+    Value::Bool(moving).into()
+}
+/// _write_stall(seconds): sets how long a closed socket or pipe waits for who takes nothing (WRITE_STALL), for tests;
+/// returns what it was
+fn write_stall(vm: &mut Vm, args: &Gc<Args>) -> Flow {
+    let Some(seconds) = args.get(0).filter(|v| v.is_number()).map(crate::number::to_f64) else { return vm.fail("expected a number") };
+    let was = std::mem::replace(&mut vm.write_stall, seconds);
+    Value::Float(was).into()
 }
 /// writer.check: throws the error of an earlier write to a file that nobody was told about yet; that of a
 /// connection or pipe is for the next write
@@ -472,8 +495,11 @@ fn file_is_closed(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         None => vm.fail("expected a File"),
     }
 }
-/// how long a closed socket/pipe waits for an in-flight write to make progress before forcing Op::Close
-const CLOSE_LINGER: f64 = 0.5;
+/// how long a closed socket or pipe that still writes may have nothing go out, before it is closed all the same and
+/// the rest is lost. Each time some goes out it starts again. Long enough for a program that is slow to start
+/// reading, and for a network that is gone for a moment. The system takes more only when a good part of its
+/// buffer is free, so who reads just a few KB a second can still be cut off
+pub const WRITE_STALL: f64 = 30.0;
 
 /// close a stream; tasks that wait for it go on
 fn close_stream(vm: &mut Vm, s: &Gc<Stream>) {
@@ -481,6 +507,7 @@ fn close_stream(vm: &mut Vm, s: &Gc<Stream>) {
         // a second close while a write is still stalled forces an immediate close
         if s.close_after_write.replace(false) {
             s.last.borrow_mut().clear();
+            vm.close_write_done(s);
             vm.host_send(Op::Close { handle: s.handle });
         }
         return;
@@ -492,7 +519,7 @@ fn close_stream(vm: &mut Vm, s: &Gc<Stream>) {
     if s.writing.get() != 0 {
         s.close_after_write.set(true);
         if !s.is_file {
-            vm.schedule_close_write(s.clone(), CLOSE_LINGER);
+            vm.schedule_close_write(s.clone());
         }
     } else {
         vm.host_send(Op::Close { handle: s.handle });
@@ -1056,6 +1083,8 @@ pub fn install(vm: &mut Vm) {
         ("_writer_closed", writer_closed_fn),
         ("_writer_last", writer_last_fn),
         ("_writer_check", writer_check_fn),
+        ("_writer_moving", writer_moving),
+        ("_write_stall", write_stall),
         ("_with_close", with_close),
         ("_File_open", file_open),
         ("_File_from", file_from),

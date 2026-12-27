@@ -8,6 +8,7 @@ MAX_HEADERS = 50 * 1024 + 1
 MAX_BODY = 1_000_000_000
 PIECE = 1024 * 1024
 DEFAULT_HEAD_TIMEOUT = 30 # seconds to receive request headers
+DEFAULT_WRITE_TIMEOUT = 10 # seconds a client may take nothing of an answer
 MAX_INFO_RESPONSES = 8
 MAX_WS_FRAMES = 1024
 TOKEN_RE = Regex("^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$")
@@ -381,20 +382,24 @@ class WebSocket(socket, local req, local maxSize(=64 * 1024 * 1024)):
 # end a connection the server answered on. Closing it while something of the request is still unread
 # (the handler need not look at it) resets it, and the client can lose the answer. So say that the
 # answer is complete, read what is left until the client closes its side, and only then close; a client
-# that does not is given LINGER seconds
-finish = conn -> io.effect(["finish", conn.id], ->
-    late = !(Task.sleep(LINGER); conn.close)
+# that does not is given LINGER seconds from when the answer is out. This returns once the answer is out, so
+# that it counts for maxConnections until then; one the client takes nothing of for writeTimeout seconds is dropped
+finish = conn, writeTimeout -> io.effect(["finish", conn.id], ->
+    sent = -> while _writer_moving(conn.file.writer, writeTimeout): Task.sleep(0.25)
+    late = !(sent(); Task.sleep(LINGER); conn.close)
     try((
         conn.writeclose
         rest = Buffer.new
         while conn.readInto(rest) > 0: rest.clear
     ), null)
     late.abort
+    sent() # the client can close its side before it has read all
     conn.close
+    conn.file.close # a second close drops what was not sent
     null
 )
 
-HttpConnection = conn, headTimeout(=DEFAULT_HEAD_TIMEOUT) ->
+HttpConnection = conn, headTimeout(=DEFAULT_HEAD_TIMEOUT), writeTimeout(=DEFAULT_WRITE_TIMEOUT) ->
     _Mutable_new {
         port = -> conn.port
         ip = -> conn.ip
@@ -460,13 +465,13 @@ HttpConnection = conn, headTimeout(=DEFAULT_HEAD_TIMEOUT) ->
                 this._headers = []
                 this._body.write("500 internal error")
                 try(this.flush(true), null)
-            finish(conn)
+            finish(conn, writeTimeout)
 
         end = ->
             # after an upgrade it is no longer ours to write to
             if not this._didend: this._didend = true; this.flush(true)
             # TODO don't always close
-            finish(conn)
+            finish(conn, writeTimeout)
 
         write = ->
             if this._didend: Error("Already ended response").throw
@@ -505,6 +510,7 @@ Server = {
     new = port(=null) -> {
         sock = io.Socket.listen(port, host=args.get("host", "::"))
         headTimeout = args.get("headTimeout", DEFAULT_HEAD_TIMEOUT)
+        writeTimeout = args.get("writeTimeout", DEFAULT_WRITE_TIMEOUT)
         maxConnections = args.get("maxConnections", null)
         class = this.class
     }
@@ -520,6 +526,7 @@ Server = {
                         q
                     { }: null
             headTimeout = this.headTimeout
+            writeTimeout = this.writeTimeout
             loop:
                 if slots: slots.get
                 client = (catch: e ->
@@ -534,7 +541,7 @@ Server = {
                 if not client:
                     if slots: slots.add(true)
                     return
-                conn = HttpConnection(client, headTimeout)
+                conn = HttpConnection(client, headTimeout, writeTimeout)
                 !(
                     catch: e ->
                         log.error(e)
@@ -628,7 +635,7 @@ post = url, data ->
 #. > http.listen(8080).serve: request -> request.write("hello")
 listen = port(=null) -> Server.new(
     port, host=args.get("host", "::"), headTimeout=args.get("headTimeout", DEFAULT_HEAD_TIMEOUT),
-    maxConnections=args.get("maxConnections", null)
+    writeTimeout=args.get("writeTimeout", DEFAULT_WRITE_TIMEOUT), maxConnections=args.get("maxConnections", null)
 )
 {{ Server, WebSocket, listen, get, post, send }}
 

@@ -796,6 +796,8 @@ impl Platform {
             if let Some(reply) = self.write_now(id, handle, bytes, at) {
                 self.register_handle(handle);
                 self.done.push((id, reply));
+            } else if self.waits.get(&handle).and_then(|w| w.write.as_ref()).is_some_and(|w| w.2 > at) {
+                self.done.push((id, Reply::Wrote));
             }
         }
         if let Some(id) = read {
@@ -1284,11 +1286,14 @@ mod tests {
         // drain the read end until the write finishes
         let mut buf = [0u8; 16384];
         let mut done = false;
+        let mut parts = 0;
         for _ in 0..50 {
             while unsafe { libc::read(r.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len()) } > 0 {}
-            for (id, _) in p.wait(Some(Duration::from_millis(10))) {
-                if id == 1 {
-                    done = true;
+            for (id, reply) in p.wait(Some(Duration::from_millis(10))) {
+                assert_eq!(id, 1);
+                match reply {
+                    Reply::Wrote => parts += 1,
+                    _ => done = true,
                 }
             }
             if done {
@@ -1296,6 +1301,7 @@ mod tests {
             }
         }
         assert!(done, "write did not complete");
+        assert!(parts > 0, "nothing told that the write went on");
         let still_writable = p.waits.get(&wh).and_then(|w| w.registered).is_some_and(|i| i.is_writable());
         assert!(!still_writable, "Interest::WRITABLE remained registered after write completed");
     }

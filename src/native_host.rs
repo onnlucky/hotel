@@ -203,6 +203,8 @@ mod sync {
     use crate::net;
 
     const READ_SIZE: usize = 64 * 1024;
+    /// a pipe is written in parts of this size, to tell that it goes on
+    const PIPE_PART: usize = 16 * 1024;
     const WAKER_TOKEN: usize = (1 << 30) - 1;
 
     enum Handle {
@@ -556,7 +558,12 @@ mod sync {
                     std::thread::spawn(move || {
                         let mut guard = writer.lock().unwrap();
                         let reply = match guard.as_mut() {
-                            Some(w) => done(w.write_all(&bytes)),
+                            Some(w) => done(bytes.chunks(PIPE_PART).try_for_each(|part| {
+                                w.write_all(part)?;
+                                q.lock().unwrap().push((id, Reply::Wrote));
+                                let _ = waker.wake();
+                                Ok(())
+                            })),
                             None => Reply::Error("Bad file descriptor".into()),
                         };
                         q.lock().unwrap().push((id, reply));
@@ -793,7 +800,10 @@ mod sync {
                             }
                             Err(e) => self.done.push((id, Reply::Error(reason(&e)))),
                             Ok(n) if n == bytes.len() => self.done.push((id, Reply::Done)),
-                            Ok(n) => self.waits.get_mut(&handle).unwrap().write = Some((id, bytes[n..].to_vec())),
+                            Ok(n) => {
+                                self.done.push((id, Reply::Wrote));
+                                self.waits.get_mut(&handle).unwrap().write = Some((id, bytes[n..].to_vec()));
+                            }
                         }
                     }
                 }

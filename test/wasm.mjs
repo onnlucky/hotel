@@ -35,6 +35,8 @@ const SKIP = {
   "streams - write a lot, close, then read the answer, of a program": "no processes",
   "streams - write a lot, close for writing, then read the answer, of a server": "no sockets",
   "streams - flush, writeclose and close do not wait for who does not read": "no sockets",
+  "streams - after close all goes out to who reads slowly": "no sockets",
+  "streams - after close all goes out to a program that starts to read late": "no processes",
   "streams - a program that ended: the next write throws, writeclose and close do not": "no processes",
   "streams - a file that is the input of the program is read from its start to its end": "no processes",
   "streams - readString(size) does not wait for more after an invalid character": "no sockets",

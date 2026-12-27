@@ -44,6 +44,43 @@ test "a server does not wait long for a client that keeps its side open":
     server.close
     bg.abort
 
+test "a client that reads slowly gets the whole answer":
+    # it takes longer than a server waits for a client to close its side
+    big = "0123456789".times(800_000)
+    size = serving((req -> req.write(big)), (url ->
+        conn = io.Socket.open("localhost", Number(url.split(":")[-1]))
+        conn.write("GET / HTTP/1.0\r\n\r\n")
+        conn.read(conn.find("\r\n\r\n") + 3)
+        var n = 0
+        loop:
+            part = conn.read(400_000)
+            if not part: break
+            n += part.size
+            Task.sleep(0.2)
+        n))
+    assert size == big.size
+
+test "a client that takes nothing of its answer is dropped":
+    big = "0123456789".times(800_000)
+    server = http.listen(writeTimeout=0.5)
+    bg = !server.serve(req -> req.write(big))
+    # how much there is to read after a while, for one that closed its side and one that did not
+    getting = half ->
+        conn = io.Socket.open("localhost", server.port)
+        conn.write("GET / HTTP/1.0\r\n\r\n")
+        if half: conn.writeclose
+        Task.sleep(3.6)
+        var n = 0
+        catch: e -> return n # the connection can be reset
+        loop:
+            part = conn.read(100_000)
+            if not part: return n
+            n += part.size
+    sizes = Task.waitAll(!getting(true), !getting(false))
+    server.close
+    bg.abort
+    assert sizes.all(n -> n < big.size), sizes
+
 test "a server may send an answer in parts":
     # the second part waits until the client has the first
     seen = Queue.new

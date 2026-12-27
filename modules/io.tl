@@ -154,7 +154,8 @@ Stream = {
         #. for a file it waits until all is written, and throws when that failed
         writeclose = -> effect(["writeclose", this.id], -> this._writeclose)
         #. close: end the connection, or close the file; what was written before, or held back by `buffer`, still goes out
-        #. for a file it waits until all is written, and throws when that failed
+        #. for a file it waits until all is written, and throws when that failed; a connection or pipe goes on
+        #. writing by itself, and keeps the program going, until nothing went out for 30 seconds
         close = -> effect(["close", this.id], -> this._close)
 
         _readClosed = ->

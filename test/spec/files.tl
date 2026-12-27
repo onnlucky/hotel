@@ -62,6 +62,8 @@ test "a web server closes its connections":
     server.close
 
 test "closing a socket with a stalled write does not leak FDs":
+    was = _write_stall(0.3)
+    catch: e -> _write_stall(was); throw e
     server = io.Socket.listen(null, host="127.0.0.1")
     peers = List.mutable
     big = "0123456789".times(200_000)
@@ -78,6 +80,7 @@ test "closing a socket with a stalled write does not leak FDs":
         try(w.value, null)
     Task.sleep(0.6)
     after = openFiles()
+    _write_stall(was)
     peers.each: p -> p.close
     server.close
     # only the n peer sockets (b) are still held open; all n closed (a) sockets must be freed
