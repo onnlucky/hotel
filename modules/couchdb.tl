@@ -24,16 +24,11 @@ query = base, url, data ->
     if res.status >= 300: return null, data, res.status
     return data
 
-# using a weak value map, so we only ever have a single Document alive
-docs = WeakValueMap.new
-outs = IdentitySet.new
-changes = List.mutable
-
 store = doc ->
     res = query(doc._db.base, "/", doc._back, method="POST", contentType="application/json")
     id = res.id
     assert id
-    docs[res.id] = doc
+    doc._db._docs[id] = doc
     doc._back["_id"] = id
     doc._back["_rev"] = res.rev
 
@@ -42,12 +37,12 @@ createDocument = db, key, data ->
     if err: return null
     id = res.id
     assert id == key
-    docs[key] = Document(db, Object.set(data, {_id=key,_rev=res.rev}))
+    Document(db, Object.set(data, {_id=key,_rev=res.rev}))
 
 save = doc ->
     id = doc._id
     rev = doc._rev
-    assert id and docs[id]
+    assert id and doc._db._docs[id]
     res = query(doc._db.base, "/$(enc(id))?rev=$(enc(rev))", doc._back, method="PUT")
     doc._back["_rev"] = res.rev
 
@@ -56,7 +51,7 @@ remove = doc ->
     rev = doc._rev
     res = query(doc._db.base, "/$(enc(id))?rev=$(enc(rev))", method="DELETE")
     # TODO check result
-    docs.del(id)
+    doc._db._docs.del(id)
     doc._back.clear
 
 DocumentClass = {
@@ -64,27 +59,28 @@ DocumentClass = {
     _set = k, v ->
         if k == "_id" or k == "_rev": return v
         this._back.set(k, v)
-        { _has_lock(changes) }: outs.add(this)
-        {                    }: save(this)
+        { _has_lock(this._db._changes) }: this._db._outs.add(this)
+        {                              }: save(this)
         return v
 }
 Document = db, data ->
     id = data?_id
-    if id: doc = docs[id]; if doc: return doc
+    if id: doc = db._docs[id]; if doc: return doc
 
     doc = {
         class = DocumentClass
         _db = db
         _back = Map.mutable(data)
     }
-    { id                 }: docs[id] = doc
-    { _has_lock(changes) }: outs.add(doc)
-    {                    }: store(doc)
+    { id                     }: db._docs[id] = doc
+    { _has_lock(db._changes) }: db._outs.add(doc)
+    {                        }: store(doc)
     return doc
 
 isDocument = v -> isObject(v) and v isa DocumentClass
 
 sync = db, aftercb ->
+    docs, outs, changes = db._docs, db._outs, db._changes
     _with_lock(changes):
         outs.each: doc, n ->
             { doc._id }: save(doc)
@@ -127,6 +123,11 @@ Database = dbname, host, port, create ->
         port = port
         dbname = dbname
         base = base
+        # its documents by id, weak, so we only ever have a single Document alive for each
+        _docs = WeakValueMap.new
+        # the documents to save when `with` is done, and the changes the server told about; changes is the lock of both
+        _outs = IdentitySet.new
+        _changes = List.mutable
         onchange = fn -> afterChangeHandler = args["block"] or fn
         new = data -> Document(this, data)
         size = -> query(base, "/_all_docs?limit=0").total_rows
@@ -163,7 +164,7 @@ Database = dbname, host, port, create ->
             checkopen()
             block = args["block"] or fn
             if not block: Error("with requires block or function").throw
-            _with_lock(changes):
+            _with_lock(this._changes):
                 block()
                 sync(this)
         close = ->
@@ -186,7 +187,7 @@ Database = dbname, host, port, create ->
             if line.size <= 1: continue
             data = json.parse(line)
             if DEBUG: print "changes>", repr(data)
-            changes.add(data)
+            db._changes.add(data)
             !sync(db, afterChangeHandler)
     )
     return db
