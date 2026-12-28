@@ -5,7 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::io::{ErrorKind, Read, Write};
 use std::sync::{Arc, OnceLock};
 
-use rustls::pki_types::ServerName;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore};
 
 use crate::args::Args;
@@ -17,22 +18,43 @@ use super::kinds::Buffer;
 
 fn client_config() -> Arc<ClientConfig> {
     static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    CONFIG
-        .get_or_init(|| {
-            let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            #[allow(deprecated)]
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
-            let cfg = ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .expect("rustls protocol versions")
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-            Arc::new(cfg)
-        })
-        .clone()
+    CONFIG.get_or_init(|| config_with(public_roots())).clone()
+}
+
+fn public_roots() -> RootCertStore {
+    RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
+}
+
+fn config_with(roots: RootCertStore) -> Arc<ClientConfig> {
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("rustls protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Arc::new(cfg)
+}
+
+/// a config that trusts the certificates in pem too, besides the public ones
+fn trusting_config(pem: &[u8]) -> Result<Arc<ClientConfig>, String> {
+    let mut roots = public_roots();
+    let mut found = false;
+    for cert in CertificateDer::pem_slice_iter(pem) {
+        let cert = cert.map_err(|e| format!("trust: cannot read the certificate: {}", e))?;
+        roots.add(cert).map_err(|e| format!("trust: cannot use the certificate: {}", e))?;
+        found = true;
+    }
+    if !found {
+        return Err("trust: expected the text of a certificate, starting with -----BEGIN CERTIFICATE-----".into());
+    }
+    Ok(config_with(roots))
 }
 
 const MAX_PENDING_IN: usize = 4 * 1024 * 1024;
+
+/// how much ssl.write encrypts in one call; rustls holds at most 64 KB that was not taken out yet, and refuses the rest
+const WRITE_PIECE: usize = 32 * 1024;
 
 pub struct TlsCodec {
     conn: RefCell<ClientConnection>,
@@ -175,7 +197,8 @@ pub fn install(vm: &mut Vm) {
     );
 }
 
-/// openssl.newCodec(host): create a TLS client codec for SNI/verification against host
+/// openssl.newCodec(host, trust): create a TLS client codec for SNI/verification against host; trust is null or the
+/// text (pem) of certificates to trust besides the public ones
 pub fn new_codec(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let host = match args.get(0) {
         Some(Value::Str(s)) => s.as_str().to_string(),
@@ -185,7 +208,15 @@ pub fn new_codec(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         Ok(n) => n,
         Err(_) => return vm.fail("openssl.newCodec: invalid server host name"),
     };
-    let conn = match ClientConnection::new(client_config(), server_name) {
+    let config = match args.get(1) {
+        None | Some(Value::Null) => client_config(),
+        Some(Value::Str(s)) => match trusting_config(s.as_str().as_bytes()) {
+            Ok(c) => c,
+            Err(e) => return vm.fail(e),
+        },
+        _ => return vm.fail("trust: expected the text of a certificate, a String"),
+    };
+    let conn = match ClientConnection::new(config, server_name) {
         Ok(c) => c,
         Err(e) => return vm.fail(format!("openssl.newCodec: {}", e)),
     };
@@ -254,7 +285,8 @@ fn ssl_read(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 
 /// ssl.write(fromBuf): drive handshake and encrypt bytes from fromBuf into wbuf; returns true if
-/// more ciphertext must be read from the underlying stream to continue
+/// more ciphertext must be read from the underlying stream to continue. It takes at most WRITE_PIECE bytes, so the
+/// caller sends wbuf and calls again until fromBuf is empty
 fn ssl_write(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(s) = ssl_of(args.this()) else { return vm.fail("expected an SSL") };
     let Some(from) = buf_of(args.get(0)) else { return vm.fail("expected a Buffer") };
@@ -269,7 +301,7 @@ fn ssl_write(vm: &mut Vm, args: &Gc<Args>) -> Flow {
         let need_read = s.conn.borrow().wants_read();
         return Value::Bool(need_read).into();
     }
-    let data = from.take(from.size());
+    let data = from.take(WRITE_PIECE);
     if !data.is_empty() {
         let mut conn = s.conn.borrow_mut();
         if let Err(e) = conn.writer().write_all(&data).and_then(|()| conn.writer().flush()) {

@@ -590,27 +590,29 @@ Server = {
     }
 }
 
-openstream = method, url ->
+openstream = method, url, trust ->
     # getting a page is no change outside, a live editor may do it by itself
     if method != "GET" and method != "HEAD": _outside("send a $method to $(url.host)")
     if url.type == "https":
-        return ssl.Stream.new(io.Socket._connect(url.host, url.port or 443), url.host)
+        return ssl.Stream.new(io.Socket._connect(url.host, url.port or 443), url.host, trust)
     return io.Socket._connect(url.host, url.port or 80)
 
-#. send(method, url, body, userAgent, contentType, accept, stream=false, maxBody): send a request to a web server
+#. send(method, url, body, userAgent, contentType, accept, stream=false, maxBody, trust): send a request to a web server
 #. returns the body and the response, as two results; json is parsed, text a string, and anything else `Bytes`
 #. [userAgent] [contentType] [accept] headers to send
 #. [stream] true to get the body as a stream, to read it bit by bit
 #. [maxBody] maximum response body size in bytes (default 1 GB)
+#. [trust] for https: the text of a certificate (`-----BEGIN CERTIFICATE-----`) to trust besides the public ones
 send = method, url, body(=null) ->
     opts = [
         userAgent=args.get("userAgent", null), contentType=args.get("contentType", null),
-        accept=args.get("accept", null), stream=args.get("stream", null), maxBody=args.get("maxBody", null)
+        accept=args.get("accept", null), stream=args.get("stream", null), maxBody=args.get("maxBody", null),
+        trust=args.get("trust", null)
     ]
     res = io.effect(["http", method, url, body, opts.values], ->
         b, r = _send(
             method, url, body, userAgent=opts["userAgent"], contentType=opts["contentType"],
-            accept=opts["accept"], stream=opts["stream"], maxBody=opts["maxBody"]
+            accept=opts["accept"], stream=opts["stream"], maxBody=opts["maxBody"], trust=opts["trust"]
         )
         [b, r]
     )
@@ -641,7 +643,7 @@ sendGuarded = conn, body, wanted ->
 _send = method, url, body ->
     method = methodText(method)
     url = httpparser.url(url)
-    conn = openstream(method, url)
+    conn = openstream(method, url, args.get("trust", null))
     catch: e -> conn.abort; throw e
     conn.buffer
     conn.write(method + " " + url.request + " HTTP/1.0\r\n")
@@ -677,14 +679,14 @@ _send = method, url, body ->
     if empty or not stream: conn.abort
     return body, res
 
-#. get(url): get a page; returns the body and the response, as two results, see `send`
+#. get(url, trust=null): get a page; returns the body and the response, as two results, see `send`
 #. > body, response = http.get("https://example.com"); print response.status
-get = url ->
-    send("GET", url)
+get = url, trust(=null) ->
+    send("GET", url, trust=trust)
 
-#. post(url, body): send data to a web server; returns the body and the response, as two results, see `send`
-post = url, data ->
-    send("POST", url, data)
+#. post(url, body, trust=null): send data to a web server; returns the body and the response, as two results, see `send`
+post = url, data, trust(=null) ->
+    send("POST", url, data, trust=trust)
 
 #. listen(port): a web server on this port, or on a free one without `port`; see `Server`
 #. [maxConnections] how many requests to handle at once, others wait for their turn; no limit without it

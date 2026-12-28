@@ -3,9 +3,10 @@
 # a stream interface encrypting/decrypting through TLS onto a lower-level stream, like a socket
 
 Stream = {
-    new = stream, host(=null) -> {
+    # trust: the text of certificates (pem) to trust besides the public ones
+    new = stream, host(=null), trust(=null) -> {
         stream = stream,
-        ssl = openssl.newCodec(host),
+        ssl = openssl.newCodec(host, trust),
         rbuf = Buffer.new,
         wbuf = Buffer.new,
         _buffering = Var.new(false),
