@@ -3,10 +3,10 @@
 Natives not yet in the Rust VM are marked `todo` in src/natives/tables.rs.
 
 Upgrade rust using tooling to stay close to best practices.
+Use rust linter and undefined behavior checkers.
 
 ## Live Editor
 
-Should `tl --editor` run code in wasm, or code in host?
 When running with a directory/file reading backend, support a file tree,
 loading, saving, etc. Otherwise remove save commands.
 
@@ -32,6 +32,8 @@ A breakpoint stays on its line number when all text is replaced (select all, pas
 line that has nothing to do with it, also on a comment.
 
 ## language
+
+Task.background doesn't work fully. Protocols need clean shutdown. Half writing would be bad. A solution: let a task toggle between background and not. So it can finish critical work. Or let io reads throw Shutdown errors. Or let tasks listen for a shutdown signal. There is always abort, which kills a socket or task.
 
 Go over the APIs where varargs should be acceptable, but aren't: the collections, Bytes and hashes are
 done, the other modules not.
