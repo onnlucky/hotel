@@ -37,6 +37,13 @@ pub struct Parser {
     pub last_rule: Option<&'static str>,
     pub last_step: usize,
     memo: Memo,
+    /// where each line after the first starts, and where the tabs are: for parser_indent, which would
+    /// take longer the longer a line is if it looked for the start of it
+    lines: Vec<usize>,
+    tabs: Vec<usize>,
+    /// the lines a text in """ or ''' can end at (see closing_lines): each line of the text asks for the next
+    closing_double: Vec<(usize, usize)>,
+    closing_single: Vec<(usize, usize)>,
     pub value: Value,
     pub error_line: usize,
     pub error_char: usize,
@@ -114,7 +121,14 @@ impl Parser {
     pub fn new(text: &str) -> Parser {
         let mut input = text.as_bytes().to_vec();
         input.push(0);
+        let all = |c: u8| input.iter().enumerate().filter(move |(_, b)| **b == c).map(|(at, _)| at);
+        let lines = all(b'\n').map(|at| at + 1).collect();
+        let tabs = all(b'\t').collect();
         Parser {
+            lines,
+            tabs,
+            closing_double: closing_lines(&input, b'"'),
+            closing_single: closing_lines(&input, b'\''),
             len: text.len(),
             input,
             upto: 0,
@@ -252,20 +266,16 @@ impl Parser {
     }
 }
 
+/// how deep pos is on its line: a character is 1, a tab a lot more
 pub fn parser_indent(p: &Parser, pos: usize) -> i64 {
-    let mut indent = 0;
-    let mut begin = pos;
-    while begin > 0 && p.at(begin) != b'\n' {
-        begin -= 1;
+    // on a new line itself it is 0
+    if p.at(pos) == b'\n' {
+        return 0;
     }
-    if begin != 0 && begin < pos {
-        begin += 1;
-    }
-    while begin < pos {
-        indent += if p.at(begin) == b'\t' { 1 << 16 } else { 1 };
-        begin += 1;
-    }
-    indent
+    let line = p.lines.partition_point(|at| *at <= pos);
+    let begin = if line == 0 { 0 } else { p.lines[line - 1] };
+    let tabs = p.tabs.partition_point(|at| *at < pos) - p.tabs.partition_point(|at| *at < begin);
+    (pos - begin) as i64 + tabs as i64 * ((1 << 16) - 1)
 }
 
 pub fn parser_set_anchor(p: &mut Parser, anchor: Option<&'static str>) -> Option<&'static str> {
@@ -444,28 +454,39 @@ pub fn prim_linestart(p: &mut Parser, pos: usize, _ignored: bool) -> State {
     state_ok(pos, Value::Null)
 }
 
-/// the indentation of the closing delimiter of a text of several lines: of the first line from
-/// pos that starts with it after spaces and tabs, with where that line begins
-fn ml_close_indent(p: &Parser, pos: usize, delim: &[u8]) -> Option<(usize, usize)> {
-    let mut at = pos;
-    while p.at(at) != 0 {
-        let line = at;
-        while p.at(at) == b' ' || p.at(at) == b'\t' {
+/// the lines that start with delim (three quotes) after spaces and tabs: where each begins, and its indentation
+fn closing_lines(input: &[u8], delim: u8) -> Vec<(usize, usize)> {
+    let mut found = vec![];
+    let mut line = 0;
+    // up to the 0 that ends the text
+    while input[line] != 0 {
+        let mut at = line;
+        while input[at] == b' ' || input[at] == b'\t' {
             at += 1;
         }
-        if (0..3).all(|i| p.at(at + i) == delim[i]) {
-            return Some((at - line, line));
+        if input[at..].starts_with(&[delim; 3]) {
+            found.push((line, at - line));
         }
-        while p.at(at) != 0 && p.at(at) != b'\n' && p.at(at) != b'\r' {
+        while !matches!(input[at], 0 | b'\n' | b'\r') {
             at += 1;
         }
-        if p.at(at) == b'\r' && p.at(at + 1) == b'\n' {
-            at += 2;
-        } else if p.at(at) != 0 {
+        if input[at] == b'\r' && input[at + 1] == b'\n' {
             at += 1;
         }
+        if input[at] != 0 {
+            at += 1;
+        }
+        line = at;
     }
-    None
+    found
+}
+
+/// the indentation of the closing delimiter of a text of several lines: of the first line from
+/// pos (where a line begins) that starts with it after spaces and tabs, with where that line begins
+fn ml_close_indent(p: &Parser, pos: usize, delim: &[u8]) -> Option<(usize, usize)> {
+    let closing = if delim[0] == b'\'' { &p.closing_single } else { &p.closing_double };
+    let (line, indent) = *closing.get(closing.partition_point(|(line, _)| *line < pos))?;
+    Some((indent, line))
 }
 
 fn ml_indent(p: &mut Parser, pos: usize, delim: &[u8], name: &'static str) -> State {

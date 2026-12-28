@@ -928,3 +928,56 @@ test "a mistake inside many ( does not take longer with each of them":
     [7, 100].each: n ->
         slow = shapes.filter(_, make -> took(make(n)) > 0.1 and took(make(n)) > 0.1)
         assert slow.keys.toList == [], "with $n of them"
+
+test "a long line does not take longer than the same code on many lines":
+    took = code ->
+        start = time()
+        parse(code)
+        time() - start
+    n = 20_000
+    list = value, on -> "x = [\n" + List.fill(n, value).join("," + on) + "]"
+    shapes = [
+        "numbers in a list"=(on -> list("1", on)),
+        "calls in a list"=(on -> list("f(1)", on)),
+        "after a tab"=(on -> list("\t1", on)),
+        "statements"=(on -> List.fill(n, "f(1)").join(on.replace(" ", "; ")))
+    ]
+    # when each value looks for the start of its line it takes 14 times as long; the computer may be busy
+    slower = make -> [1, 2, 3, 4, 5].all(_ -> took(make(" ")) > 5 * took(make("\n")))
+    slow = shapes.filter(_, make -> slower(make))
+    assert slow.keys.toList == []
+
+test "a long text in triple quotes does not take longer than its lines in many short ones":
+    took = code ->
+        start = time()
+        parse(code)
+        time() - start
+    # so many texts, together of 20_000 lines
+    texts = count, quotes, line ->
+        body = List.fill(20_000 // count, "    $line\n").join("")
+        List.fill(count, "x = $quotes\n$body    $quotes\n").join("")
+    shapes = [
+        "with a dollar"=(count -> texts(count, "\"\"\"", "abc \$x")),
+        "plain"=(count -> texts(count, "'''", "abc")),
+        "with quotes in it"=(count -> texts(count, "\"\"\"", "a \"\"\" b"))
+    ]
+    # when each line looks for the closing quotes it takes over 10 times as long; the computer may be busy
+    slower = make -> [1, 2, 3, 4, 5].all(_ -> took(make(1)) > 5 * took(make(100)))
+    slow = shapes.filter(_, make -> slower(make))
+    assert slow.keys.toList == []
+
+test "code may start with an empty line":
+    assert "\na = 1\nb = 2\na + b".eval == 3
+    assert "\n\na = 1\nb = 2\na + b".eval == 3
+    assert "\r\na = 1\r\nb = 2\r\na + b".eval == 3
+    assert "\n  a = 1\n  b = 2\n  a + b".eval == 3
+    assert "\n\ta = 1\n\tb = 2\n\ta + b".eval == 3
+    assert "\nx = 1\n + 2\nx".eval == 3
+    assert "\nx = { false }: 1\n    {       }: 2\nx".eval == 2
+    assert "\nf = ->\n  1\n  2\nf()".eval == 2
+    # the indentation still counts
+    error = code -> (catch: e -> return "$(e.msg)"
+                     code.eval
+                     null)
+    assert error("\na = 1\n b = 2").find("no indentation here")
+    assert error("\n a = 1\nb = 2").find("parse error")
