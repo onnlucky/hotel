@@ -513,13 +513,18 @@ test "small writes to who does not read wait":
     a, b = pair()
     count = Var.new(0)
     writer = !(loop: a.write("0123456789".times(10)); count.set(count.get + 1))
-    Task.sleep(0.1)
-    before = count.get
-    Task.sleep(0.05)
-    assert before > 0 and count.get == before
+    # until the system takes no more, which can be a while on a busy machine
+    var before = 0
+    var tries = 0
+    while tries < 100 and (before == 0 or count.get != before):
+        before = count.get
+        tries += 1
+        Task.sleep(0.05)
+    stopped = before > 0 and count.get == before
     writer.abort
     a.close
     b.close
+    assert stopped
 
 test "small writes throw when the other side is gone":
     a, b = pair()
