@@ -1,13 +1,27 @@
 #. module: objects and lists that keep their contents in a file; made with `Persist.new(filename)`
 
+VERSION = 1
+# the first line of the file
+HEADER = "{persist=true,version=$VERSION}\n"
+
 #. new(filename): open the store in a file, or make it; each change is written to the file right away
+#. a line that cannot be read, as a crash can leave behind, is skipped with a warning; you can repair it by hand
+#. a file that does not start as a store does throws, and is not changed
 #. `store.Object.get(name)` and `store.List.get(name)` give what is stored under a name, or a new one
 #. > store = Persist.new("data.txt"); user = store.Object.get("user"); user.visits = 1
 new = name ->
     fd = io.File(name).open(create=true)
     ids = Map.mutable
 
-    record = cmd -> fd.write(_to_repr(cmd), "\n")
+    # does the file end in a whole line; not when the program that wrote it was cut off, or after a write that failed
+    # or is still going on. Then what is written next starts a line of its own (an empty one does no harm)
+    var whole = true
+    record = cmd ->
+        start = { whole }: ""
+                {       }: "\n"
+        whole = false
+        fd.write(start, _to_repr(cmd), "\n")
+        whole = true
 
     PersistObjectClass = {
         _name = "PersistObjectClass"
@@ -61,12 +75,46 @@ new = name ->
         { cmd?del             }: ids[cmd.id]._back.remove(cmd.k)
         {                     }: Error("unknown command: $(repr cmd)").throw
 
+    # what a line says; throws when there is anything else on it
+    parse = line ->
+        buf = Buffer.new(line)
+        cmd = _from_repr(buf)
+        assert buf.readString.trim == ""
+        cmd
+
+    # the next line, or null; the last one counts too when only its new line is missing
+    nextLine = ->
+        at = fd.find("\n")
+        line = fd.read(at or fd.size)
+        if not line or line.size == 0: return null
+        whole = at != null
+        line
+
+    checkHeader = line ->
+        header = try(parse(line), null)
+        if not isObject(header) or not header?persist:
+            Error("'$name' is not a Persist store: its first line is not $(HEADER.trim)").throw
+        if header?version != VERSION:
+            Error("'$name' is a Persist store of version $(header?version), this can read version $VERSION").throw
+
     (
         catch: e -> try(fd.close, null); throw e
-        while fd.find("\n"):
-            cmd = _from_repr(fd.rbuf)
-            assert fd.read(1) == Bytes("\n")
-            replay(cmd)
+        var line = nextLine()
+        { line }: checkHeader(line)
+        {      }: fd.write(HEADER)
+        var n = 1
+        var skipped = 0
+        var first = null
+        while (line = nextLine()):
+            n += 1
+            if line == Bytes("\n"): continue
+            if try((replay(parse(line)); true), false): continue
+            skipped += 1
+            if skipped == 1: first = "$name:$n: $(repr(String(line).trim[:60]))"
+        if skipped > 0:
+            more = { skipped > 1 }: ", and $(skipped - 1) more"
+                   {             }: ""
+            log.warning("skipped a line that cannot be read, $first$more")
     )
 
     return {

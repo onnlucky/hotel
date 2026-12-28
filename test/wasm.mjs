@@ -22,6 +22,7 @@ const SKIP = {
   "modules - a program that is started does not keep our sockets": "no sockets",
   "losttasks": "no processes",
   "explore - a scheduler that waits sees that what went on outside ended without waking a task": "no processes",
+  "persist - a store tells about the first line it skips": "no processes",
   "streams - a character that comes in two parts": "no sockets",
   "streams - two tasks reading lines each get a whole one": "no sockets",
   "streams - several readers of one stream take whole pieces": "no sockets",
