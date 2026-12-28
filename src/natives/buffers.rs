@@ -340,6 +340,14 @@ fn not_bytes(vm: &mut Vm, args: &Args) -> Flow {
     let t = args.target.clone().unwrap_or(Value::Null);
     vm.fail(format!("expected Bytes, not {}", crate::preview::preview(&t)))
 }
+/// what look finds in the bytes of the target, without a copy of them
+fn look_in(vm: &mut Vm, args: &Args, look: impl FnOnce(&[u8]) -> Value) -> Flow {
+    match args.target.as_ref().and_then(|v| with_bytes(v, look)) {
+        Some(v) => v.into(),
+        None => not_bytes(vm, args),
+    }
+}
+/// a copy of the bytes of the target; what only looks at them uses look_in
 macro_rules! target_data {
     ($vm:expr, $args:expr) => {
         match $args.target.as_ref().and_then(bytes_data) {
@@ -403,32 +411,26 @@ fn needle_of(v: Option<&Value>) -> Option<Vec<u8>> {
 //. [from] the index to start looking at
 //. > Bytes("a\r\nb").find("\r\n") == 2
 pub fn bytes_find(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let d = target_data!(vm, args);
     let Some(needle) = needle_of(args.get(0)) else {
         let v = args.get(0).cloned().unwrap_or(Value::undef());
         return vm.fail(format!("find: expected a byte (0 to 255), String or Bytes, not {}", crate::preview::preview(&v)));
     };
-    let from = offset_min(args.named("from").or_else(|| args.get(1)), d.len()).unwrap_or(0);
-    let mut at = from;
-    while at + needle.len() <= d.len() {
-        if d[at..at + needle.len()] == needle[..] {
-            return Value::Int(at as i64 + 1).into();
-        }
-        at += 1;
-    }
-    Value::Null.into()
+    look_in(vm, args, |d| {
+        let from = offset_min(args.named("from").or_else(|| args.get(1)), d.len()).unwrap_or(0);
+        let rest = d.get(from..).unwrap_or(&[]);
+        let at = if needle.is_empty() { Some(0) } else { find_bytes(rest, &needle) };
+        at.map_or(Value::Null, |at| Value::Int((from + at) as i64 + 1))
+    })
 }
 //. Bytes.startsWith(bytes): true if these bytes begin with `bytes`: a byte, string or `Bytes`
 pub fn bytes_starts_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let d = target_data!(vm, args);
     let Some(n) = needle_of(args.get(0)) else { return vm.fail("startsWith: expected a byte, String or Bytes") };
-    Value::Bool(d.starts_with(&n)).into()
+    look_in(vm, args, |d| Value::Bool(d.starts_with(&n)))
 }
 //. Bytes.endsWith(bytes): true if these bytes end with `bytes`: a byte, string or `Bytes`
 pub fn bytes_ends_with(vm: &mut Vm, args: &Gc<Args>) -> Flow {
-    let d = target_data!(vm, args);
     let Some(n) = needle_of(args.get(0)) else { return vm.fail("endsWith: expected a byte, String or Bytes") };
-    Value::Bool(d.ends_with(&n)).into()
+    look_in(vm, args, |d| Value::Bool(d.ends_with(&n)))
 }
 //. Bytes.reverse: new `Bytes` in the opposite order
 pub fn bytes_reverse(vm: &mut Vm, args: &Gc<Args>) -> Flow {

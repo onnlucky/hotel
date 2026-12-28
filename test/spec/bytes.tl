@@ -146,6 +146,43 @@ test "find, startsWith, endsWith":
     assert b.startsWith("GET ") and b.endsWith(Bytes(13, 10)) and not b.startsWith("POST")
     assert b.startsWith(71) and not b.endsWith(71)
 
+test "find gives the first place, wherever it is":
+    # around 64, as the search looks at so many bytes at a time
+    [1, 2, 63, 64, 65, 66, 128, 129, 200].each: at ->
+        b = Bytes(List.fill(at - 1, 7), "ab", List.fill(70, 7), "ab")
+        [b, b.mutable].each: b ->
+            assert b.find("ab") == at and b.find("a") == at and b.find(98) == at + 1
+            assert b.find("ab", from=at) == at and b.find("ab", from=at + 1) == at + 72
+            assert b.find("ab", from=at + 73) == null and b.find("abc") == null
+    # one that starts right before the match, and one cut short by the end
+    assert Bytes("aaab").find("aab") == 2 and Bytes("xaa").find("aab") == null
+    b = Bytes("abc")
+    assert b.find("") == 1 and b.find("", from=3) == 3 and b.find("", from=4) == 4 and b.find("", from=9) == 4
+    assert b.find("c", from=-1) == 3 and b.find("a", from=-1) == null
+    assert b.find("abcd") == null and Bytes().find("a") == null and Bytes().find("") == 1
+    m = Bytes.mutable("abab")
+    assert m.find(m) == 1 and m.startsWith(m) and m.endsWith(m)
+
+test "find, startsWith and endsWith do not take longer the more bytes there are":
+    size = 2_000_000
+    large = Bytes("a", "b".times(size), "c")
+    small = Bytes("abc")
+    took = b, fn ->
+        start = time()
+        2000.times: fn(b)
+        time() - start
+    calls = [
+        "find"=(b -> b.find("b")),
+        "find from the end"=(b -> b.find("c", from=b.size)),
+        "startsWith"=(b -> b.startsWith("ab")),
+        "endsWith"=(b -> b.endsWith("bc"))
+    ]
+    # copying them takes over 100 times as long; the computer may be busy
+    slower = b, fn -> [1, 2, 3, 4, 5].all(_ -> took(b, fn) > 10 * took(small, fn))
+    [large, large.mutable].each: b ->
+        slow = calls.filter(_, fn -> slower(b, fn))
+        assert slow.keys.toList == []
+
 test "the list methods give numbers":
     b = Bytes(1, 2, 3)
     assert b.map(x -> x * 2) == [2, 4, 6]
