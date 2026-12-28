@@ -78,11 +78,12 @@ fn io_wait(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     Value::Null.into()
 }
 
-/// _io_block(queue): false to go on, true when nothing is left to do; the io task waits for the
+/// _io_block(queue, main): false to go on, true when nothing is left to do; the io task waits for the
 /// host when only an event can make anything happen
 fn io_block(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let Some(empty) = args.get(0).and_then(tasks::queue_is_empty) else { return vm.fail("require the queue from init") };
-    match vm.io_block(empty) {
+    let main = args.get(1).and_then(|t| tasks::as_task(Some(t)));
+    match vm.io_block(empty, main.as_ref()) {
         Some(b) => Value::Bool(b).into(),
         None => Flow::Wait,
     }

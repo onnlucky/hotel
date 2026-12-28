@@ -525,6 +525,8 @@ Task.new(time=0.5)                  # "Out of time" after running 0.5 s (waiting
 Task.new(f)                         # starts f at once, as Task.new.run(f); also Task.new(1000, f) and a block
                                     # (an option it does not know or a wrong value throws)
 t.abort                             # stop it from another task
+Task.current.background(true)       # the program does not wait for this task, also not while it reads; what it writes
+                                    # is still written, and it goes on while the script itself waits for it
 ```
 Default recursion depth is 1,000,000 calls per task (~400MB of frames); `!` and
 `Task.new` inherit the current task's depth, `depth=0` is unlimited. Hotel code never runs on the host stack (its frames are in

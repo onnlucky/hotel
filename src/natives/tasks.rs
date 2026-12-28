@@ -15,7 +15,7 @@ fn task_value(t: &Gc<Task>) -> Value {
     Value::Opaque(o)
 }
 
-fn as_task(v: Option<&Value>) -> Option<Gc<Task>> {
+pub fn as_task(v: Option<&Value>) -> Option<Gc<Task>> {
     match v? {
         Value::Opaque(o) => downcast_opaque::<Task>(o),
         _ => None,
@@ -350,9 +350,9 @@ fn task_to_string(vm: &mut Vm, args: &Gc<Args>) -> Flow {
 }
 
 //. Task.background(on): true if the program does not wait for this task to end
+//. it ends when only such tasks are left; what one writes is still written, and one your script waits for goes on
 //. [on] true or false to change it
-/// background(flag?): a background task does not keep the program running (it never does here:
-/// the program ends with its main task)
+/// background(flag?): its timers and reads do not count for the io loop (see Vm::io_block), its writes do
 fn task_background(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let task = match target_task(vm, args) {
         Ok(t) => t,

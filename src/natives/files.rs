@@ -123,6 +123,11 @@ impl Stream {
     pub fn has_readers(&self) -> bool {
         !self.read_msgs.borrow().is_empty()
     }
+    /// does a task wait to read that is not in the background
+    pub fn has_foreground_reader(&self) -> bool {
+        let waiting = self.read_msgs.borrow();
+        waiting.iter().any(|m| !tasks::message_sender(m).is_some_and(|t| t.inner.borrow().background))
+    }
     pub fn wrote(&self, now: f64) {
         self.wrote.set(now);
     }
@@ -576,7 +581,7 @@ fn io_waitread(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     if s.reading.get() == 0 {
         start_read(vm, &s);
     } else {
-        vm.host_await(s.reading.get());
+        vm.host_count(s.reading.get(), s.has_foreground_reader());
     }
     Value::Null.into()
 }

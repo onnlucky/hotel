@@ -599,21 +599,27 @@ impl Vm {
         crate::vm::Flow::Wait
     }
 
-    /// a command for a stream: its reply goes to files::stream_done; the id of the command
+    /// a command for a stream: its reply goes to files::stream_done; the id of the command. A write always keeps
+    /// the program running, a read only while a task that is not in the background waits for it (host_count)
     pub fn host_stream(&mut self, op: Op, stream: Gc<crate::natives::files::Stream>, read: bool) -> u64 {
         self.host.next_id += 1;
         let id = self.host.next_id;
-        self.host.events += 1;
-        self.host.pending.insert(id, (Waiter::Stream(stream, read), true));
+        let counts = !read || stream.has_foreground_reader();
+        if counts {
+            self.host.events += 1;
+        }
+        self.host.pending.insert(id, (Waiter::Stream(stream, read), counts));
         self.host.commands.push(Command { id, op });
         id
     }
 
-    /// a task waits again for a command whose task was aborted
-    pub fn host_await(&mut self, id: u64) {
-        if let Some((_, counts @ false)) = self.host.pending.get_mut(&id) {
-            *counts = true;
-            self.host.events += 1;
+    /// other tasks wait for a read than when it started: does it keep the io loop going now
+    pub fn host_count(&mut self, id: u64, counts: bool) {
+        let Some((_, counted)) = self.host.pending.get_mut(&id) else { return };
+        match (std::mem::replace(counted, counts), counts) {
+            (false, true) => self.host.events += 1,
+            (true, false) => self.host.events -= 1,
+            _ => {}
         }
     }
 
@@ -670,13 +676,16 @@ impl Vm {
         self.host.events > 0 || !self.host.timers.is_empty() || !self.host.pending.is_empty()
     }
 
-    pub fn io_block(&mut self, queue_empty: bool) -> Option<bool> {
+    ///
+    /// The program ends when only background tasks are left, unless its script (main) waits for one of those
+    pub fn io_block(&mut self, queue_empty: bool, main: Option<&Gc<Task>>) -> Option<bool> {
         self.io_loop_task = Some(self.task.clone());
         if !queue_empty {
             return Some(false);
         }
         let fg = self.run_q.iter().any(|t| !t.inner.borrow().background);
-        if !fg && self.host.events == 0 {
+        let main_waits = main.is_some_and(|t| !t.is_done()) && self.has_pending_io();
+        if !fg && self.host.events == 0 && !main_waits {
             if !self.has_scheduler_wait() {
                 return Some(true);
             }
@@ -741,9 +750,8 @@ impl Vm {
                         return self.wake_io();
                     }
                     let Some(message) = s.take_message(task) else { return };
+                    self.host_count(id, s.has_foreground_reader());
                     if !s.has_readers() {
-                        let counted = std::mem::replace(counts, false);
-                        self.event_done(counted);
                         self.host_send(Op::CancelRead { handle: s.handle });
                     }
                     self.refuse_message(&message);

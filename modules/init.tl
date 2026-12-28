@@ -907,7 +907,7 @@ _taskFailed = (e, stack ->
 )
 
 # this will only return when there are no more tasks to run
-io.ioloop(_taskFailed)
+io.ioloop(_taskFailed, main)
 # those that could still be asked for their result, but were not
 _lost_tasks(true).each: lost -> _taskFailed(lost[1], lost[2])
 

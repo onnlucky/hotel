@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url"
 
 // a spec file, or one test in it: "file - name of the test"
 const SKIP = {
+  "background": "no processes",
   "canvas": "no canvas in node",
   "couchdb": "no sockets",
   "files": "no files the system keeps open",
