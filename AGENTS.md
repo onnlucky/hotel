@@ -81,6 +81,7 @@ node test/bench/ab.mjs A B       # two built checkouts side by side, natively an
 | `wasm/`, `web/` | The VM as a wasm module and its JavaScript host (`web/hotel.js`), the browser build of the editor and the website (`web/build.tl`, the pages in `web/site/`) |
 | `test/spec/*.tl` | Behaviour specs, the best reference for how built-ins behave (`test/runspec.sh [name...]`) |
 | `test/scripts/`, `test/noboot/` | More tests: scripts that assert (`net/` needs the network, not run by `make test`); `noboot` compares output against `.ref` files |
+| `tests/https.rs`, `tests/tls/` | https through `tl` against a server in the test, with certificates made for it (`cargo test --test https`) |
 | `test/fuzz/` | Random programs checked against Python (`gen.py`, `gen_values.py`, `gen_misc.py`), handwritten ones, bugs found and not fixed (`bugs/`); `ideas.md` says how to run them and what was tested. Not part of `make test` |
 | `test/bench/` | Benchmarks |
 | `modules/live/` | Live browser editor, started with `tl --editor [file]`: `server.tl` runs a script statement by statement in sandboxed Tasks and serves `index.html` (CodeMirror) showing each value, and the values inside functions and blocks (one of the first three or last three runs), and completes names, members and keys from the current values; `edits.js` formats, re-indents pastes and translates Python/JavaScript/Rust/Go to hotel (Cmd-K palette); see `modules/live/README.md` |
@@ -573,7 +574,7 @@ A new global goes in there; keep them few, all other names in the file are only 
 |---|---|
 | `io` | `File`, `Dir`, `Path`, `Socket`, `stdin/stdout/stderr`, `shell`, `run`, `getenv`, `chdir`, `mkdir` |
 | `json` | `parse`, `toString`, `toBuffer`, `toBytes` |
-| `http` | `get`, `post`, `send`, `listen`, `Server`, `WebSocket` |
+| `http` | `get`, `post`, `send`, `listen`, `Server`, `WebSocket`; `trust=` (the text of a certificate) for an https server with one of its own |
 | `html` | `parse`, `escape`, `unescape` |
 | `log` | `log.info(...)`, `log.error(...)`, levels |
 | others | `dom`, `sizzle` (CSS selectors), `Persist`, `ssl`, `email`, `couchdb`, `repl` |
