@@ -68,7 +68,7 @@ node test/bench/ab.mjs A B       # two built checkouts side by side, natively an
 |---|---|
 | `src/` | The VM in Rust: values (`value.rs`, `collections.rs`, `number.rs`), counting, collecting cycles and memory (`heap.rs`, `pool.rs`), bytecode loader, what it is decoded to and the interpreter (`code.rs`, `decode.rs`, `vm.rs`, `ops.rs`; see "The interpreter" below), tasks and locks (`task.rs`), tracing (`trace.rs`), journals (`journal.rs`), the event loop of the native host (`native_host.rs`, `posix.rs`, `net.rs`) and the wasm one (`host.rs`), the globals and methods (`natives/`), `main.rs` = `tl` |
 | `src/raster/`, `src/color.rs` | Canvas in the native tl: `mod.rs` the canvas, `path.rs`, `cover.rs` (antialiasing), `paint.rs` (gradients, blends, filters), `font.rs`; CSS colors |
-| `src/parser/` | The parsers (hotel, json, xml), generated from `tools/parser/*.tlg` by `make parsers`, and their runtime `meta.rs` |
+| `src/parser/` | The parsers of hotel and json, generated from `tools/parser/*.tlg` by `make parsers`, and their runtime `meta.rs`; `xml.rs`, written by hand, splits xml and html in tags and texts for `modules/html.tl` |
 | `src/boot/` | `init.tlb` and `compiler.tlb`, the compiled `modules/init.tl` and `modules/compiler.tl` that `tl` boots (`make pregen`) |
 | `modules/init.tl` | Boot script: defines the part of the std lib that is hotel (`try`, `min`, `max`, `toString`, `List.sum/mean/flatten/…`, `Map.each`, module resolution, `eval`; what calls a block per element, like `map` and `sort`, is in `src/natives/iterate.rs`) then runs the main script or the REPL |
 | `modules/compiler.tl` | Compiler from parse tree to bytecode (written in hotel) |

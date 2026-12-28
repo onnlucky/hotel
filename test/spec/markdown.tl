@@ -67,7 +67,7 @@ test "markdown images and image links":
     imgs = doc.findAll("img")
     assert imgs.size == 3
     assert imgs[1].attr("src") == "img/arch.png"
-    assert imgs[1].attr("alt") == 'A &quot;diagram&quot;'
+    assert imgs[1].attr("alt") == 'A "diagram"' and imgs[1].toString.find('alt="A &quot;diagram&quot;"')
     assert imgs[1].attr("title") == "System overview"
     assert imgs[2].attr("src") == "icon.svg"
     assert imgs[2].attr("alt") == ""

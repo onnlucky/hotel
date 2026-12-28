@@ -1,7 +1,6 @@
 #. module: read Markdown, and turn it into html
 
 esc = s -> html.escape(s)
-escAttr = s -> html.escape(s).replace('"', "&quot;")
 
 txt = s -> dom.Text.new(esc(s))
 el = name, attrs(=null), children(=null) -> dom.Node.new(name, attrs, children)
@@ -145,8 +144,8 @@ inline = s ->
                     flush()
                     alt = s[$i + 2 : close - 1]
                     url, title = parseDest(s[close + 2 : urlEnd - 1])
-                    attrs = Map.mutable(src=escAttr(url), alt=escAttr(alt))
-                    if title != null: attrs["title"] = escAttr(title)
+                    attrs = Map.mutable(src=url, alt=alt)
+                    if title != null: attrs["title"] = title
                     out.add(el("img", attrs))
                     $i = urlEnd + 1
                     continue
@@ -160,8 +159,8 @@ inline = s ->
                     flush()
                     label = s[$i + 1 : close - 1]
                     url, title = parseDest(s[close + 2 : urlEnd - 1])
-                    attrs = Map.mutable(href=escAttr(url))
-                    if title != null: attrs["title"] = escAttr(title)
+                    attrs = Map.mutable(href=url)
+                    if title != null: attrs["title"] = title
                     if url.startsWith("http://") or url.startsWith("https://"):
                         attrs["target"] = "_blank"
                         attrs["rel"] = "noopener"
@@ -355,11 +354,11 @@ parseBlocks = lines, parent ->
             if info.lang == "hotel":
                 preAttrs["class"] = "hotel"
                 info.attrs.each: k, v ->
-                    if k == "id" or k == "class": preAttrs[k] = escAttr(v)
-                    else: preAttrs["data-$k"] = escAttr(v)
+                    if k == "id" or k == "class": preAttrs[k] = v
+                    else: preAttrs["data-$k"] = v
             else if info.lang:
                 preAttrs["class"] = "static"
-                codeAttrs["class"] = escAttr("language-$(info.lang)")
+                codeAttrs["class"] = "language-$(info.lang)"
             else:
                 preAttrs["class"] = "static"
             codeNode = { codeAttrs.isEmpty }: el("code", null, txt(codeText))
@@ -376,7 +375,7 @@ parseBlocks = lines, parent ->
             if $htext.endsWith("}"):
                 brace = $htext.find("{#", backward=true)
                 if brace:
-                    attrs["id"] = escAttr($htext[brace + 2 : -2].trim)
+                    attrs["id"] = $htext[brace + 2 : -2].trim
                     $htext = $htext[:brace - 1].trim
             node = { attrs.isEmpty }: el("h$h", null, inline($htext))
                    {               }: el("h$h", attrs, inline($htext))

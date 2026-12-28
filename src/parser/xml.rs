@@ -29,6 +29,13 @@ impl<'a> Scanner<'a> {
         at
     }
 
+    /// does a tag, comment or the like start here; a < before anything else is text, as in `a < b`
+    #[inline]
+    fn is_markup(&self, at: usize) -> bool {
+        self.bytes[at] == b'<'
+            && self.bytes.get(at + 1).is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?' | b'_' | b':' | 128..))
+    }
+
     fn find(&self, from: usize, needle: &str) -> Option<usize> {
         self.text[from..].find(needle).map(|off| from + off)
     }
@@ -78,62 +85,38 @@ impl<'a> Scanner<'a> {
         (&self.text[start..at], at)
     }
 
-    /// quoted attribute value: supports \" \n \r \t \\ escapes and stops at '>' or EOF without backtracking
-    fn scan_string(&self, at: &mut usize, quote: u8) -> Value {
-        *at += 1; // skip opening quote
-        let start = *at;
-        let mut done = start;
-        let mut out = String::new();
-        while *at < self.bytes.len() {
-            let b = self.bytes[*at];
-            if b == quote {
-                let tail = &self.text[done..*at];
-                *at += 1;
-                if done == start {
-                    return Value::str(tail);
-                }
-                out.push_str(tail);
-                return Value::string(out);
-            }
-            if b == b'>' {
-                // unclosed quote: stop before '>' so the tag still terminates
-                let tail = &self.text[done..*at];
-                if done == start {
-                    return Value::str(tail);
-                }
-                out.push_str(tail);
-                return Value::string(out);
-            }
-            if b == b'\\' && *at + 1 < self.bytes.len() {
-                let esc = match self.bytes[*at + 1] {
-                    b'"' => Some('"'),
-                    b'n' => Some('\n'),
-                    b'r' => Some('\r'),
-                    b't' => Some('\t'),
-                    b'\\' => Some('\\'),
-                    _ => None,
-                };
-                if let Some(ch) = esc {
-                    out.push_str(&self.text[done..*at]);
-                    out.push(ch);
-                    *at += 2;
-                    done = *at;
-                    continue;
-                }
-            }
-            *at += 1;
+    /// quoted attribute value, as it is written: a backslash is no escape in html. An unclosed quote stops
+    /// before '>' so the tag still terminates, with `short` any quote does.
+    /// Not finding the quote happens once per kind of quote, the next one that opens would be found: linear.
+    fn scan_string(&self, start: usize, quote: u8, short: bool) -> (&'a str, usize) {
+        let rest = &self.bytes[start..];
+        let gt = rest.iter().position(|b| *b == b'>' || *b == quote);
+        let close = match gt {
+            Some(n) if rest[n] == quote => gt,
+            Some(n) if !short => rest[n..].iter().position(|b| *b == quote).map(|m| n + m),
+            _ => None,
+        };
+        if let Some(n) = close {
+            return (&self.text[start..start + n], start + n + 1);
         }
-        let tail = &self.text[done..*at];
-        if done == start {
-            Value::str(tail)
-        } else {
-            out.push_str(tail);
-            Value::string(out)
-        }
+        let end = start + gt.unwrap_or(rest.len());
+        (&self.text[start..end], end)
     }
 
-    /// scan attributes until '>' or '/>'; returns None only if no '>' exists before EOF
-    fn scan_attrs_to_gt(&self, mut at: usize) -> Option<(Value, bool, usize)> {
+    /// the attributes and the end of a tag. When a quote that is not closed took the end of the tag, with a
+    /// quote further on, it is scanned again with quotes that stop at '>'; so are all tags after it (`short`),
+    /// or this could be done for each of them. None: no '>' before EOF.
+    fn scan_tag_end(&self, at: usize, short: &mut bool) -> Option<(Value, bool, usize)> {
+        let found = self.scan_attrs_to_gt(at, *short);
+        if found.is_some() || *short {
+            return found;
+        }
+        *short = true;
+        self.scan_attrs_to_gt(at, true)
+    }
+
+    /// scan attributes until '>' or '/>'; returns None if there is none before EOF
+    fn scan_attrs_to_gt(&self, mut at: usize, short: bool) -> Option<(Value, bool, usize)> {
         let mut pairs: Vec<(Str, Value)> = Vec::new();
         loop {
             at = self.skip_ws(at);
@@ -164,14 +147,12 @@ impl<'a> Scanner<'a> {
             at = self.skip_ws(next);
             let val = if at < self.bytes.len() && self.bytes[at] == b'=' {
                 at = self.skip_ws(at + 1);
-                if at < self.bytes.len() && (self.bytes[at] == b'"' || self.bytes[at] == b'\'') {
-                    let q = self.bytes[at];
-                    self.scan_string(&mut at, q)
-                } else {
-                    let (v, vnext) = self.scan_name(at);
-                    at = vnext;
-                    Value::str(v)
-                }
+                let (v, vnext) = match self.bytes.get(at) {
+                    Some(&q) if q == b'"' || q == b'\'' => self.scan_string(at + 1, q, short),
+                    _ => self.scan_name(at),
+                };
+                at = vnext;
+                Value::str(v)
             } else {
                 Value::Null
             };
@@ -184,19 +165,27 @@ impl<'a> Scanner<'a> {
         let len = self.bytes.len();
         let mut pos = 0;
         let mut no_gt = false;
+        let mut short = false;
         let mut no_comment_end = false;
         let mut no_cdata_end = false;
 
         while pos < len {
             let ws_end = self.skip_ws(pos);
             if ws_end == len {
+                tokens.push(Value::str(&self.text[pos..]));
                 break;
             }
-            if self.bytes[ws_end] != b'<' {
-                let end = self.find(ws_end, "<").unwrap_or(len);
+            if !self.is_markup(ws_end) {
+                let mut end = ws_end + 1;
+                while end < len && !self.is_markup(end) {
+                    end += 1;
+                }
                 tokens.push(Value::str(&self.text[pos..end]));
                 pos = end;
                 continue;
+            }
+            if ws_end > pos {
+                tokens.push(Value::str(&self.text[pos..ws_end]));
             }
             pos = ws_end;
 
@@ -232,7 +221,7 @@ impl<'a> Scanner<'a> {
                 if self.bytes.get(p1) == Some(&b'/') {
                     let p2 = self.skip_ws(p1 + 1);
                     let (name, p3) = self.scan_name(p2);
-                    if let Some((attrs, _, end)) = self.scan_attrs_to_gt(p3) {
+                    if let Some((attrs, _, end)) = self.scan_tag_end(p3, &mut short) {
                         tokens.push(object_of([
                             ("attrs", attrs),
                             ("name", Value::str(name)),
@@ -244,7 +233,7 @@ impl<'a> Scanner<'a> {
                     no_gt = true;
                 } else {
                     let (name, p2) = self.scan_name(p1);
-                    if let Some((attrs, selfclose, end)) = self.scan_attrs_to_gt(p2) {
+                    if let Some((attrs, selfclose, end)) = self.scan_tag_end(p2, &mut short) {
                         if !selfclose && (name.eq_ignore_ascii_case("style") || name.eq_ignore_ascii_case("script")) {
                             let pat = if name.eq_ignore_ascii_case("style") { b"</style" as &[u8] } else { b"</script" };
                             let content_end = self.find_ascii_ci(end, pat).unwrap_or(len);
@@ -298,6 +287,11 @@ mod tests {
             "<!--".repeat(25_000),
             "<![CDATA[".repeat(10_000),
             "<div a=\"x".repeat(10_000),
+            "<div a=\"x>".repeat(10_000),
+            "<div a=\"x>".repeat(10_001),
+            "<div a='x>\"".repeat(10_001),
+            "<div a=\"x> <p b='y>".repeat(10_001),
+            "<p>".repeat(10_000) + "<a b=\"" + &"<p c='>".repeat(10_001),
             "<a / ".repeat(10_000) + ">",
             "<".repeat(50_000) + ">",
         ] {
