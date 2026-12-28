@@ -312,11 +312,20 @@ pub fn parser_pass(p: &mut Parser, start: usize, state: State, token: u32) -> St
 
 /// what a rule gave at pos before, under the same indentation: where a body ends depends on that, and
 /// the alternatives of `( )` try the same text with and without it
-pub fn cached(p: &Parser, pos: usize, token: u32) -> State {
-    match p.memo.get(pos, (token, p.indent)) {
-        Some(s) => s.clone(),
-        None => state_fail(pos),
+pub fn cached(p: &mut Parser, pos: usize, token: u32) -> Option<State> {
+    let s = p.memo.get(pos, (token, p.indent)).cloned()?;
+    p.backtracking |= !s.ok;
+    Some(s)
+}
+
+/// keep that a rule failed at pos (parser_pass keeps what it gave), but not when that was an error, as that
+/// ends the parse. Without this a mistake inside many `(` takes forever: each `(` is tried in all the ways it
+/// can be meant, and in each of those the next one is again
+pub fn failed(p: &mut Parser, pos: usize, token: u32, state: State) -> State {
+    if !state.ok && p.error_line == 0 {
+        p.memo.add(pos, (token, p.indent), state.clone());
     }
+    state
 }
 
 /// what a rule gave at pos before, failed or not (token tells which rule, and if its value was ignored)

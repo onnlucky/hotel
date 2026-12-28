@@ -927,13 +927,12 @@ fn r_body_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
 }
 
 fn r_body(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // or
-    let c = cached(p, start, 8 + ignored as u32);
-    if c.ok { return parser_pass(p, start, c, 0); }
-    if too_deep(p, start) { return c; }
+    if let Some(s) = cached(p, start, 8 + ignored as u32) { return s; }
+    if too_deep(p, start) { return state_fail(start); }
     p.depth += 1;
     let r = r_body_depth(p, start, rec, ignored);
     p.depth -= 1;
-    r
+    failed(p, start, 8 + ignored as u32, r)
 }
 
 fn r_body_depth(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
@@ -1168,13 +1167,12 @@ fn r_bodynl_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> Stat
 }
 
 fn r_bodynl(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // or
-    let c = cached(p, start, 10 + ignored as u32);
-    if c.ok { return parser_pass(p, start, c, 0); }
-    if too_deep(p, start) { return c; }
+    if let Some(s) = cached(p, start, 10 + ignored as u32) { return s; }
+    if too_deep(p, start) { return state_fail(start); }
     p.depth += 1;
     let r = r_bodynl_depth(p, start, rec, ignored);
     p.depth -= 1;
-    r
+    failed(p, start, 10 + ignored as u32, r)
 }
 
 fn r_bodynl_depth(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
@@ -3856,13 +3854,12 @@ fn r_expr_2(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State 
 }
 
 fn r_expr(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // or
-    let c = cached(p, start, 2 + ignored as u32);
-    if c.ok { return parser_pass(p, start, c, 0); }
-    if too_deep(p, start) { return c; }
+    if let Some(s) = cached(p, start, 2 + ignored as u32) { return s; }
+    if too_deep(p, start) { return state_fail(start); }
     p.depth += 1;
     let r = r_expr_depth(p, start, rec, ignored);
     p.depth -= 1;
-    r
+    failed(p, start, 2 + ignored as u32, r)
 }
 
 fn r_expr_depth(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
@@ -7103,13 +7100,12 @@ fn r_mexpr_4(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
 }
 
 fn r_mexpr(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // or
-    let c = cached(p, start, 4 + ignored as u32);
-    if c.ok { return parser_pass(p, start, c, 0); }
-    if too_deep(p, start) { return c; }
+    if let Some(s) = cached(p, start, 4 + ignored as u32) { return s; }
+    if too_deep(p, start) { return state_fail(start); }
     p.depth += 1;
     let r = r_mexpr_depth(p, start, rec, ignored);
     p.depth -= 1;
-    r
+    failed(p, start, 4 + ignored as u32, r)
 }
 
 fn r_mexpr_depth(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
@@ -13335,13 +13331,12 @@ fn r_value_3(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
 }
 
 fn r_value(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // or
-    let c = cached(p, start, 6 + ignored as u32);
-    if c.ok { return parser_pass(p, start, c, 0); }
-    if too_deep(p, start) { return c; }
+    if let Some(s) = cached(p, start, 6 + ignored as u32) { return s; }
+    if too_deep(p, start) { return state_fail(start); }
     p.depth += 1;
     let r = r_value_depth(p, start, rec, ignored);
     p.depth -= 1;
-    r
+    failed(p, start, 6 + ignored as u32, r)
 }
 
 fn r_value_depth(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or

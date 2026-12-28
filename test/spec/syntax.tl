@@ -904,3 +904,27 @@ test "a chain that is likely a mistake is an error":
     assert fails("1 < 2 > 1").startsWith("cannot chain `<` and `>` on line 1")
     assert fails("1 != 2 != 1").startsWith("cannot chain `!=` and `!=` on line 1")
     assert fails("a = 1; a == 1 == true").startsWith("a chain of comparisons on line 1 has true or false in it")
+
+test "a mistake inside many ( does not take longer with each of them":
+    # how long the parser takes to find out that code is wrong
+    took = code ->
+        start = time()
+        error = (
+            catch: e -> return "$e"
+            code.eval
+            null
+        )
+        assert error and error.find("parse error"), code
+        time() - start
+    shapes = [
+        "unclosed"=(n -> "x = " + "(".times(n) + "1"),
+        "closed, with a mistake inside"=(n -> "x = " + "(".times(n) + "1 +* 2" + ")".times(n)),
+        "with an operator before them"=(n -> "x = " + "-(".times(n) + "1"),
+        "after not"=(n -> "not (".times(n) + "1"),
+        "on lines of their own"=(n -> "x = " + "(\n  ".times(n) + "1"),
+        "in blocks"=(n -> "if a:\n  b = " + "(".times(n) + "1")
+    ]
+    # a few first: when each ( makes it 6 times slower, 100 would take forever
+    [7, 100].each: n ->
+        slow = shapes.filter(_, make -> took(make(n)) > 0.1 and took(make(n)) > 0.1)
+        assert slow.keys.toList == [], "with $n of them"

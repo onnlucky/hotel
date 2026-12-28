@@ -1272,13 +1272,12 @@ fn r_value_6(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State
 }
 
 fn r_value(p: &mut Parser, start: usize, rec: u64, ignored: bool) -> State { // or
-    let c = cached(p, start, 6 + ignored as u32);
-    if c.ok { return parser_pass(p, start, c, 0); }
-    if too_deep(p, start) { return c; }
+    if let Some(s) = cached(p, start, 6 + ignored as u32) { return s; }
+    if too_deep(p, start) { return state_fail(start); }
     p.depth += 1;
     let r = r_value_depth(p, start, rec, ignored);
     p.depth -= 1;
-    r
+    failed(p, start, 6 + ignored as u32, r)
 }
 
 fn r_value_depth(p: &mut Parser, start: usize, mut rec: u64, ignored: bool) -> State { // or
