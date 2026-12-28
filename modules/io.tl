@@ -302,13 +302,16 @@ File = {
                 if buf.size == 0: return null
                 return buf._all
 
-        #. readString: all of the file as a string
+        #. readString: all of the file as a string, reading the bytes as utf8: each invalid part becomes `"\u{FFFD}"`
+        #. without the byte order mark that some programs put at the start; `read` gives the bytes as they are
         readString = -> effect(["File.readString", this.name], ->
             buf = Buffer.new
             reader = _File_open(this.name, _File_RDONLY).reader
             _with_lock(reader, buf):
                 readFull(reader, buf)
-                buf._text(null, true)
+                text = buf._text(null, true)
+                { text and text[1] == "\u{FEFF}" }: text[2:]
+                {                                }: text
         )
 
         #. write(*values): replace what is in the file, or make a new one; returns how many bytes were written

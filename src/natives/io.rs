@@ -145,7 +145,7 @@ fn string_from_file(vm: &mut Vm, args: &Gc<Args>) -> Flow {
     let path = vm.host_path(name.as_str());
     vm.host_request(Op::ReadFile { path }, |vm, reply| -> Delivery {
         match reply {
-            Reply::Bytes(b) => Ok(super::buffers::text_value(&b)),
+            Reply::Bytes(b) => Ok(super::buffers::text_value(super::buffers::without_bom(&b))),
             r => Err(reply_error(vm, r)),
         }
     })

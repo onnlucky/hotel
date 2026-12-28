@@ -79,8 +79,9 @@ impl Vm {
 
 /// what this host is and can do
 fn host_info() -> HostInfo {
-    let procname = std::env::args()
+    let procname = std::env::args_os()
         .next()
+        .map(|a| a.to_string_lossy().into_owned())
         .map(|a| a.rsplit(['/', '\\']).next().unwrap_or(&a).to_string())
         .unwrap_or_else(|| "tl".into());
     HostInfo { pid: std::process::id() as i64, procname, processes: true }

@@ -211,3 +211,38 @@ test "strings sort by code point":
 test "a character is a code point: a combining accent is a character of its own":
     assert "e\u{301}".size == 2 and "é".size == 1
     assert "é" != "e\u{301}"                                  # no normalization
+
+# a file for a test, gone when it is done
+withFile = bytes, fn ->
+    path = "/tmp/tl-utf8-spec-$(_unique()).tl"
+    io.File(path).write(bytes)
+    res = try([fn(path)], null)
+    io.Path(path).unlink
+    assert res
+    res[1]
+
+test "a byte order mark at the start of a file is no part of its text":
+    bom = Bytes(0xEF, 0xBB, 0xBF)
+    assert withFile(bom + "héllo\n", (path -> io.File(path).readString)) == "héllo\n"
+    assert withFile(bom, (path -> io.File(path).readString)) == ""
+    # only the first; and the bytes are all there
+    assert withFile(bom + bom + "x", (path -> io.File(path).readString)) == "\u{FEFF}x"
+    assert withFile("x" + bom, (path -> io.File(path).readString)) == "x\u{FEFF}"
+    assert withFile(bom + "x", (path -> io.File(path).read)) == bom + "x"
+    # one cut short is two or fewer invalid bytes, as anywhere else
+    assert withFile(Bytes(0xEF, 0xBB), (path -> io.File(path).readString)) == "\u{FFFD}"
+
+test "a script can start with a byte order mark":
+    script = Bytes(0xEF, 0xBB, 0xBF) + "x = 1\nprint \"ok\", x\nnope.foo\n"
+    out = withFile(script, (path -> io.run(system.exe, path, allowerror=true)))
+    assert out.startsWith("ok 1\n") and out.find("nope.foo") and not out.find("\u{FEFF}"), out
+    out = withFile(Bytes(0xEF, 0xBB, 0xBF) + "1 + 1\n", (path -> io.run(system.exe, "--parse", path, allowerror=true)))
+    assert not out.find("error"), out
+
+test "arguments and environment variables that are not utf8":
+    script = "print args[1], args[1].size\nprint io.getenv(\"BAD\")\nprint io.run(\"sh\", \"-c\", \"printenv BAD\").size\n" +
+        "print io.run(\"sh\", \"-c\", \"printenv BAD | wc -c\").trim"
+    out = withFile(script, (path ->
+        io.shell("BAD=$$(printf 'x\\351') \"$0\" \"$1\" \"$$(printf 'caf\\351')\" 2>&1", system.exe, path, allowerror=true)))
+    # a program that is started gets the variable as it is: x, one byte and a new line
+    assert out == "caf\u{FFFD} 4\nx\u{FFFD}\n3\n3\n", out

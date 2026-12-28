@@ -80,9 +80,14 @@ fn install_panic_hook() {
     }));
 }
 
+/// an argument or environment variable as text: what is not utf8 in it becomes U+FFFD
+fn text(s: std::ffi::OsString) -> String {
+    s.to_string_lossy().into_owned()
+}
+
 fn main() {
     install_panic_hook();
-    let argv: Vec<String> = std::env::args().collect();
+    let argv: Vec<String> = std::env::args_os().map(text).collect();
     hotel::heap::set_log(std::env::var_os("HOTEL_GC_LOG").is_some());
     match argv.get(1).map(String::as_str) {
         Some("--help" | "-h") => print!("{}", HELP),
@@ -135,7 +140,7 @@ fn run(init: &[u8], name: &str, compiler: Vec<u8>, module_path: Option<String>, 
         }
     };
     let mut vm = Vm::new();
-    vm.host.env = std::env::vars().collect();
+    vm.host.env = std::env::vars_os().map(|(name, value)| (text(name), text(value))).collect();
     if let Some(p) = module_path {
         vm.host.env.entry("TL_MODULE_PATH".into()).or_insert(p);
     }
@@ -180,11 +185,11 @@ fn run(init: &[u8], name: &str, compiler: Vec<u8>, module_path: Option<String>, 
 fn tool(mode: &str, file: &str) {
     if mode == "--parse" {
         // the parse tree of a hotel source, as `parse` gives it
-        let text = std::fs::read_to_string(file).unwrap_or_else(|e| {
+        let bytes = std::fs::read(file).unwrap_or_else(|e| {
             eprintln!("unable to read: {}: {}", file, e);
             exit(1)
         });
-        match hotel::parser::parse_hotel(&text) {
+        match hotel::parser::parse_hotel(&String::from_utf8_lossy(hotel::natives::buffers::without_bom(&bytes))) {
             Ok(v) => println!("{}", code_of(&v)),
             Err(e) => println!("{}", e),
         }

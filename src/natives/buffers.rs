@@ -731,6 +731,10 @@ fn first_size(d: &[u8]) -> Option<usize> {
     };
     valid.chars().next().map(char::len_utf8)
 }
+/// what is in a file without the byte order mark (U+FEFF as utf8) some programs start it with
+pub fn without_bom(d: &[u8]) -> &[u8] {
+    d.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(d)
+}
 /// bytes read as utf8, each invalid part as U+FFFD
 pub fn text_value(d: &[u8]) -> Value {
     Value::Str(match std::str::from_utf8(d) {
