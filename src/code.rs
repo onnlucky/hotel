@@ -503,8 +503,9 @@ impl<'a> Reader<'a> {
 
     fn sized(&mut self, b1: u8, data: &[Value], codes: &Codes, max_global: &mut usize) -> LoadResult<Value> {
         let size = self.size()?;
-        if size > 100000 {
-            return Err("value too large".into());
+        // everything in it takes a byte or more, so a broken size reserves no memory
+        if size > self.left() {
+            return Err("not enough data".into());
         }
         match b1 {
             0xE0 => self.string(size),
@@ -699,8 +700,9 @@ pub fn load_module(buf: &[u8], name: Str) -> LoadResult<Gc<Module>> {
                 return Err("module is a single value".into());
             }
             let size = r.decode_ref2(b1)?;
-            if size > 1000000 {
-                return Err("too many values".into());
+            // a value takes a byte or more
+            if size > r.left() {
+                return Err("not enough data".into());
             }
             for _ in 0..size {
                 let v = r.value(&data, weak, &mut max_global)?;
@@ -998,5 +1000,18 @@ mod tests {
         // 7. Valid empty code still loads cleanly
         let ok = synthetic_tlb(&[OP_NULL, OP_END]);
         assert!(load_module(&ok, Str::new("<ok>")).is_ok());
+    }
+
+    /// a size in a broken file may be anything: it is an error, and no memory is reserved for it
+    #[test]
+    fn sizes_past_the_end_of_a_module_are_errors() {
+        let huge = [0xBF, 0xBF, 0xBF, 0xBF, 0x7F];
+        for kind in [0xE0, 0xE1, 0xE3, 0xE5, 0xE6, 0xE7] {
+            // one value, of that kind and size, with little after it
+            let buf = [b"tl01".as_slice(), &[1, kind], &huge, &[0xC0; 8]].concat();
+            assert!(load_module(&buf, Str::new("<huge>")).is_err(), "kind {kind:x}");
+        }
+        let buf = [b"tl01".as_slice(), &huge, &[0xC0; 8]].concat();
+        assert_eq!(load_module(&buf, Str::new("<many>")).err().unwrap(), "not enough data");
     }
 }

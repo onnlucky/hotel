@@ -966,6 +966,25 @@ test "a long text in triple quotes does not take longer than its lines in many s
     slow = shapes.filter(_, make -> slower(make))
     assert slow.keys.toList == []
 
+test "a literal, a list and a function may be large":
+    # around the sizes that take a byte more in bytecode, and over 100_000
+    [127, 128, 8191, 8192, 100_001, 524_287, 524_288].each: n ->
+        text = "a".times(n - 1) + "b"
+        assert "x = \"$text\"\nx".eval == text
+        assert "x = '''\n$text\n'''\nx".eval == text
+    list = values -> "x = [$(values.join(", "))]\nx".eval
+    many = 100_001
+    assert list(List.fill(many, "7")) == List.fill(many, 7)
+    # different ones, each a value of the module
+    k = 40_000
+    assert list(k.to(k * 2)) == k.to(k * 2)
+    map = list(1.to(k).map(i -> "k$i=$i"))
+    assert map.size == k and map["k1"] == 1 and map["k$k"] == k
+    # bytecode: calls, and a function of that many statements
+    assert list(List.fill(k, "max(1, 2)")) == List.fill(k, 2)
+    steps = List.fill(k, "    c += 1\n").join("")
+    assert "var c = 0\nf = ->\n$steps    c\nf()".eval == k
+
 test "code may start with an empty line":
     assert "\na = 1\nb = 2\na + b".eval == 3
     assert "\n\na = 1\nb = 2\na + b".eval == 3
